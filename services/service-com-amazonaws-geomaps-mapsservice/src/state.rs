@@ -320,6 +320,21 @@ pub struct Palette {
     /// [`style_layers::BASEMAP_LAYERS`] are read from. A layer absent here is
     /// painted from the entry its tile layer gives it.
     pub land_cover: &'static [(&'static str, ColorStops)],
+    /// How the feature CLASSES one layer draws are told apart in paint, keyed
+    /// by the id of the layer that draws them.
+    ///
+    /// A published surface layer draws several classes at once, and the
+    /// published documents do not paint them all alike: a military ground and
+    /// an institutional campus each carry their own tint, and a commercial
+    /// parcel is drawn deeper than the working ground around it. The style
+    /// states that as a DATA-DRIVEN paint value — a `match` over the class
+    /// attribute the tiles carry — so a renderer paints each feature from its
+    /// own class rather than painting the whole layer one colour.
+    ///
+    /// Empty for a scheme that tells no class apart: a desaturated release is
+    /// one ramp, and a tint it cannot show would only be a colour in a document
+    /// that has none.
+    pub class_tints: &'static [(&'static str, &'static [ClassTint])],
 }
 
 impl Palette {
@@ -330,6 +345,51 @@ impl Palette {
             .iter()
             .find(|(layer, _)| *layer == id)
             .map(|(_, stops)| *stops)
+    }
+
+    /// The tints this scheme tells the classes of the layer `id` apart by, in
+    /// the order the release states them, and `&[]` for a layer painted one
+    /// colour throughout.
+    pub fn class_tints(&self, id: &str) -> &'static [ClassTint] {
+        self.class_tints
+            .iter()
+            .find(|(layer, _)| *layer == id)
+            .map_or(&[], |(_, tints)| *tints)
+    }
+}
+
+/// How ONE group of a layer's feature classes is told apart from the rest of
+/// the layer in paint.
+///
+/// The tint is stated as a derivation from the surface the layer draws rather
+/// than as a colour of its own, because that is what keeps it a tint: the same
+/// distinction reads the same way in every scheme, light or dark, instead of
+/// being a literal that belongs to one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClassTint {
+    /// The classes drawn at this tint, as the `kind` values the tiles carry and
+    /// in the order the release lists them.
+    pub classes: &'static [&'static str],
+    /// The `(hue, saturation)` the class is drawn at where the release draws it
+    /// at its own rather than at the surface's, and `None` where it keeps the
+    /// surface's.
+    pub tone: Option<(u16, u8)>,
+    /// How many percentage points darker than the surface it is drawn.
+    pub darker: u8,
+}
+
+impl ClassTint {
+    /// This tint applied to the `surface` the layer paints.
+    pub const fn over(&self, surface: Hsla) -> Hsla {
+        let toned = match self.tone {
+            Some((hue, saturation)) => Hsla {
+                hue,
+                saturation,
+                ..surface
+            },
+            None => surface,
+        };
+        toned.darker(self.darker)
     }
 }
 
@@ -732,6 +792,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             label: Hsla::new(0, 0, 20),
             marker: Hsla::new(16, 90, 45),
             land_cover: STANDARD_LIGHT_LAND_COVER,
+            class_tints: DISTINGUISHED_CLASSES,
         },
         (MapStyleKind::Standard, ColorSchemeKind::Dark) => Palette {
             land: Hsla::new(180, 5, 16),
@@ -743,6 +804,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             label: Hsla::new(0, 0, 90),
             marker: Hsla::new(14, 100, 63),
             land_cover: STANDARD_DARK_LAND_COVER,
+            class_tints: DISTINGUISHED_CLASSES,
         },
         // The Monochrome styles are a single desaturated ramp, so every entry
         // keeps the ramp's hue and differs only in lightness.
@@ -756,6 +818,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             label: Hsla::new(MONOCHROME_HUE, 0, 15),
             marker: Hsla::new(MONOCHROME_HUE, 0, 35),
             land_cover: MONOCHROME_LIGHT_LAND_COVER,
+            class_tints: &[],
         },
         (MapStyleKind::Monochrome, ColorSchemeKind::Dark) => Palette {
             land: Hsla::new(MONOCHROME_HUE, 0, 12),
@@ -767,6 +830,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             label: Hsla::new(MONOCHROME_HUE, 0, 95),
             marker: Hsla::new(MONOCHROME_HUE, 0, 65),
             land_cover: MONOCHROME_DARK_LAND_COVER,
+            class_tints: &[],
         },
         (MapStyleKind::Hybrid | MapStyleKind::Satellite, ColorSchemeKind::Light) => Palette {
             land: Hsla::new(93, 23, 30),
@@ -778,6 +842,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             label: Hsla::new(0, 0, 100),
             marker: Hsla::new(46, 100, 65),
             land_cover: IMAGERY_LIGHT_LAND_COVER,
+            class_tints: DISTINGUISHED_CLASSES,
         },
         (MapStyleKind::Hybrid | MapStyleKind::Satellite, ColorSchemeKind::Dark) => Palette {
             land: Hsla::new(93, 23, 17),
@@ -789,6 +854,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             label: Hsla::new(0, 0, 94),
             marker: Hsla::new(45, 100, 51),
             land_cover: IMAGERY_DARK_LAND_COVER,
+            class_tints: DISTINGUISHED_CLASSES,
         },
     }
 }
@@ -915,6 +981,66 @@ const DESERT_LAYER: &str = "landuse_desert";
 const URBAN_LAYER: &str = "landuse_urban";
 const GREENSPACE_LAYER: &str = "landuse_greenspace";
 const BEACH_LAYER: &str = "landuse_beach";
+
+/// The layers whose own feature classes the published documents tell apart in
+/// paint: the working ground, which draws a military reservation and a
+/// commercial parcel alongside the industrial ground, and the institutional
+/// grounds, which draw a hospital campus alongside a university and a school.
+const MISC_LAYER: &str = "landuse_misc";
+const PUBLIC_COMPLEX_LAYER: &str = "landuse_public-complex";
+const PUBLIC_COMPLEX_ABOVE_LAYER: &str = "landuse_public-complex-above";
+
+/// How each of those layers tells its classes apart (see
+/// [`Palette::class_tints`]), stated once for every scheme that CAN show a
+/// tint: the tints are derivations from the surface the layer paints, so one
+/// statement serves a light and a dark release alike.
+///
+/// Source: the style documents the Maps style-descriptor endpoint publishes,
+/// the same catalog the layer ids are read from — the model describes the
+/// document's body no further than `Blob`. The classes themselves are the
+/// `kind` values the tiles carry.
+const DISTINGUISHED_CLASSES: &[(&str, &[ClassTint])] = &[
+    (
+        MISC_LAYER,
+        &[
+            // Trade is drawn deeper than the working ground around it, in the
+            // ground's own tone.
+            ClassTint {
+                classes: &["commercial", "retail"],
+                tone: None,
+                darker: TRADE_DEEPENING,
+            },
+            // A military reservation carries the restrictive tone the published
+            // documents mark a closed ground with.
+            ClassTint {
+                classes: &["military"],
+                tone: Some(RESTRICTED_TONE),
+                darker: 0,
+            },
+        ],
+    ),
+    (PUBLIC_COMPLEX_LAYER, CAMPUS_CLASSES),
+    (PUBLIC_COMPLEX_ABOVE_LAYER, CAMPUS_CLASSES),
+];
+
+/// The classes the institutional grounds tell apart: a hospital campus is drawn
+/// in the care tone, the university and school campuses in the grounds' own.
+const CAMPUS_CLASSES: &[ClassTint] = &[ClassTint {
+    classes: &["hospital"],
+    tone: Some(CARE_TONE),
+    darker: 0,
+}];
+
+/// The tones the published documents mark a class with, as `(hue, saturation)`:
+/// the red of a restricted ground and the rose of a place of care. Both are
+/// drawn at the lightness of the surface they belong to, which is what keeps
+/// them readable in a light and a dark release alike.
+const RESTRICTED_TONE: (u16, u8) = (0, 18);
+const CARE_TONE: (u16, u8) = (354, 20);
+
+/// How many percentage points deeper than the working ground a commercial
+/// parcel is drawn.
+const TRADE_DEEPENING: u8 = 4;
 
 /// The hue the Monochrome styles' LAND COVER ramp is written at.
 const MONOCHROME_COVER_HUE: u16 = 120;
@@ -1221,8 +1347,12 @@ pub const LANDUSE_LAYER: &str = "landuse";
 /// The basemap layer that carries the road, rail and ferry network.
 pub const ROAD_LAYER: &str = "roads";
 
-/// The basemap layer that carries administrative boundaries.
-pub const ADMIN_LAYER: &str = "admin";
+/// The basemap layer that carries administrative boundaries, under the name the
+/// published basemap gives it: the style documents read their boundary layers
+/// from `boundaries`, so that is the name the tiles behind them carry too — a
+/// style layer pointed at a tile layer the tiles do not contain draws nothing at
+/// all.
+pub const ADMIN_LAYER: &str = "boundaries";
 
 /// The basemap layer that carries points of interest, which `PoiDensity` and
 /// `PoiCategories` project onto.
@@ -1472,14 +1602,23 @@ fn is_width_variant_of(name: &str, plate: &str) -> bool {
 /// with sprites" in the Amazon Location Service Developer Guide). The index
 /// reports the symbol iconography and the route shields through the Korean
 /// expressway shields on the first row, and the rest of the shields from the
-/// Korean national shield on, so the sheet is as wide as that first row and not
+/// Korean national shield on, so the sheet is as wide as its WIDEST row and not
 /// as wide as its whole iconography.
 ///
-/// The NUMBER therefore follows from that row break and from the footprints
-/// this section carries, which is why the two are one piece of catalog data: it
-/// is the first row's own width, so a footprint corrected in this section moves
-/// it, and the index's row break is what says where it has to land.
-pub const SPRITE_SHEET_WIDTH: u32 = 1977;
+/// The NUMBER therefore follows from the published row breaks and from the
+/// footprints this section carries, which is why the two are one piece of
+/// catalog data: it is the widest published row's own reach, so a footprint
+/// corrected in this section moves it, and the index's row breaks are what say
+/// where it has to land. Two breaks state it together:
+///
+/// * the restriction-sign run that closes the SECOND row reaches 1992 on a
+///   light sheet (the weight-per-axle sign is reported at 1962 and is 30 wide)
+///   and 1996 on a dark one, whose United States highway plates are two pixels
+///   wider, and on both sheets the sign listed after it opens the row below —
+///   so the rows wrap no earlier than 1996;
+/// * the first row closes on the Korean expressway shield at 1977 and the plate
+///   listed next is 25 wide, so they wrap before 2002.
+pub const SPRITE_SHEET_WIDTH: u32 = 1996;
 
 /// The box most place (point-of-interest) icons occupy at `pixelRatio` 1: the
 /// published index reports this square for every place icon that does not
@@ -1575,14 +1714,12 @@ pub const RESTRICTION_SHIELD_BOX: u32 = 24;
 /// in order: two whose rectangle the index reports, then the signs of the runs
 /// whose WIDTH the published offsets of those runs state, each at the square the
 /// index reports for the signs it draws at that width (30 and 34, read from the
-/// signs of this family whose rectangle the index reports directly). Where
-/// the index reports neither, the sign is left to the fallback rather than given
-/// an invented figure: a footprint is the published artwork's own size, and a
-/// wrong rectangle is served to every client that crops by it. Three signs are
-/// left to the fallback for exactly that reason — `length_restriction`,
-/// `length_restriction_kpra_usa` and `trailer_restriction_usa`, whose published
-/// figures the index states neither as a rectangle nor through an offset of a
-/// neighbour.
+/// signs of this family whose rectangle the index reports directly), and last
+/// the signs the index reports at a rectangle of their own that is neither of
+/// those squares. Where the index reports neither a rectangle nor an offset
+/// that states one, the sign is left to the fallback rather than given an
+/// invented figure: a footprint is the published artwork's own size, and a wrong
+/// rectangle is served to every client that crops by it.
 const RESTRICTION_SHIELD_BOXES: &[(&str, u32, u32)] = &[
     // The rectangle the published index reports for these two.
     ("shield-hgv-axle_number_restriction", 30, 38),
@@ -1621,10 +1758,20 @@ const RESTRICTION_SHIELD_BOXES: &[(&str, u32, u32)] = &[
     // 34, which is what the offsets across this run state.
     ("shield-hgv-height_restriction", 30, 30),
     ("shield-hgv-height_restriction_usa", 34, 34),
+    // The signs the published index reports at a rectangle of their own rather
+    // than at either square of the family: the European length sign is taller
+    // than it is wide, the Korean-expressway United States length placard taller
+    // and wider still, the United States trailer sign is drawn at the 30 square
+    // its European sign uses rather than at the 34 the other United States
+    // placards use, and the weight-per-axle sign is the one 30-wide sign of the
+    // family the index reports taller than that square.
+    ("shield-hgv-length_restriction", 30, 34),
+    ("shield-hgv-length_restriction_kpra_usa", 34, 35),
     ("shield-hgv-length_restriction_usa", 34, 34),
     ("shield-hgv-speed_limit", 30, 30),
     ("shield-hgv-trailer_restriction", 30, 30),
-    ("shield-hgv-weight_per_axle_restriction", 30, 30),
+    ("shield-hgv-trailer_restriction_usa", 30, 30),
+    ("shield-hgv-weight_per_axle_restriction", 30, 36),
     ("shield-hgv-weight_per_axle_restriction_usa", 34, 34),
     ("shield-hgv-weight_restriction", 30, 30),
     ("shield-hgv-weight_restriction_usa", 34, 34),
@@ -1683,9 +1830,13 @@ fn city_dot_box(name: &str) -> u32 {
 /// the family but narrower — so such a shield is listed here with
 /// [`SHIELD_BASE_WIDTH`] or [`SHIELD_HEIGHT`] in the dimension it shares with
 /// the family rather than being left to the fallback, which would report the
-/// family's box in both. A row carries that constant only where the published
-/// index reports the plate at the family's figure in that dimension: a
-/// dimension the published index gives a figure of its own is read like any
+/// family's box in both. A row carries that constant where the published index
+/// reports the plate at the family's figure in that dimension, and where the
+/// index states the plate's OTHER dimension alone — a width the offset of the
+/// plate listed next states, with no height of its own anywhere in the index —
+/// in which case the plate keeps the family's figure in the unread dimension
+/// until the published one is read, rather than being given an invented one.
+/// A dimension the published index gives a figure of its own is read like any
 /// other, never left at the family's.
 ///
 /// The two colour schemes of this catalog do not draw every plate at one size:
@@ -1758,7 +1909,18 @@ const ROUTE_SHIELD_BOXES: &[RouteShieldBox] = &[
     (None, "shield-green-red-kite", 23, 26),
     (None, "shield-green-red-kite-long", 32, 27),
     (None, "shield-green-square-kite", 23, 23),
+    (None, "shield-kite-white", 18, 23),
+    // The published index states this plate's WIDTH through the offset of the
+    // plate listed after it — the narrow kite it widens opens 22 pixels after it
+    // on the same row — and states no height of its own for it, so it keeps the
+    // family's [`SHIELD_HEIGHT`] in that dimension. The plate it widens is
+    // published 23 tall, which is the likelier figure for this one too, but a
+    // footprint is read, not guessed: it belongs here as a figure once the
+    // index reports one for it.
+    (None, "shield-kite-white-long", 22, SHIELD_HEIGHT),
+    (None, "shield-mashreq", 23, 24),
     (None, "shield-md:national", 23, 26),
+    (None, "shield-na", 22, 28),
 ];
 
 /// One row of [`ROUTE_SHIELD_BOXES`]: the colour scheme whose index the figure

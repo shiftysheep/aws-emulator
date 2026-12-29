@@ -60,10 +60,19 @@ impl Connect {
 
     /// `StopContactMediaProcessing`: `POST /contact/stop-contact-media-processing`.
     async fn stop_media_processing(&self, instance_id: &str, contact_id: &str) -> Answer {
+        self.stop_media_processing_body(
+            json!({ "InstanceId": instance_id, "ContactId": contact_id }),
+        )
+        .await
+    }
+
+    /// The same call with the body a row states, for the rows whose point is a member the
+    /// convenience form above could not express.
+    async fn stop_media_processing_body(&self, body: Value) -> Answer {
         self.send_answer(
             "POST",
             "/contact/stop-contact-media-processing",
-            Some(json!({ "InstanceId": instance_id, "ContactId": contact_id })),
+            Some(body),
         )
         .await
     }
@@ -321,10 +330,11 @@ async fn a_stop_withdraws_the_published_processor_and_a_start_arms_it_again() {
 
 /// RULE: a request this operation cannot act on starts nothing. A parameter it cannot act
 /// without is named in the refusal; a contact that cannot be resolved is the missing resource
-/// it is, reported by the TYPE of what resolved to nothing — a request MEMBER for a label that
-/// is no identifier of that member's resource at all (a `ContactId` outside the minted form, an
-/// `InstanceId` carrying a resource name) and the KIND of resource for a contact a lookup did
-/// not find — and never by quoting the identifier the
+/// it is, reported by the TYPE of what resolved to nothing, the containing instance judged ahead
+/// of the contact inside it — a request MEMBER for an identifier that names no resource that
+/// member could address (an `InstanceId` naming no instance this account holds, a `ContactId`
+/// outside the minted form) and the KIND of resource for a contact a lookup did not find inside
+/// an instance that resolved — and never by quoting the identifier the
 /// caller sent; a processor ARN that names no Lambda function names no processor, and the
 /// refusal names that member.
 #[tokio::test]
@@ -606,5 +616,173 @@ async fn a_request_that_breaks_a_rule_starts_no_processing() {
     assert!(
         published_processor(&connect, &contact_id).is_some(),
         "and the served start hands the session its processor"
+    );
+}
+
+/// RULE: a stop resolves the resources its members name in the order those resources are NESTED —
+/// the containing instance before the contact inside it — and reports the TYPE of the one it could
+/// not resolve: the request MEMBER for an identifier no resource of that member could carry (an
+/// `InstanceId` naming no instance this account holds, whatever form it takes, and a `ContactId`
+/// outside the identifier form this service mints), and the KIND of resource only for a contact a
+/// lookup did not find inside an instance that DID resolve. A stop that is refused withdraws
+/// nothing.
+///
+/// The rows span what the rule generalises over: which of the two members fails to resolve, both
+/// failing at once, and the forms an unresolvable identifier takes (a label of no identifier form,
+/// a minted identifier naming nothing, a resource ARN, an ARN of another service, a value past the
+/// member's own modelled bound).
+#[tokio::test]
+async fn a_stop_reports_the_type_of_what_it_could_not_resolve() {
+    let connect = Connect::new();
+    let (instance_id, contact_id) = instance_with_a_chat(&connect, "media-processing-stop").await;
+    let processor = format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:message-processor");
+
+    // The contact is processing messages when the refused rows arrive, so a row that withdrew
+    // anything would show as a session handed nothing afterwards.
+    let armed = connect
+        .start_media_processing(json!({
+            "InstanceId": instance_id,
+            "ContactId": contact_id,
+            "ProcessorArn": processor,
+            "FailureMode": DO_NOT_DELIVER_UNPROCESSED,
+        }))
+        .await;
+    assert_eq!(
+        armed.status, 200,
+        "setup: the start is served, got {} {}",
+        armed.status, armed.body
+    );
+    let expected_processing = Some((
+        processor.clone(),
+        DO_NOT_DELIVER_UNPROCESSED.to_string(),
+        REGION.to_string(),
+    ));
+
+    // (case, the body, expected status, expected error code, expected sentence)
+    let rows: Vec<(&str, Value, u16, &str, String)> = vec![
+        (
+            "an instance this account does not hold, with a contact that does exist",
+            json!({ "InstanceId": ABSENT_ID, "ContactId": contact_id }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: InstanceId".to_string(),
+        ),
+        (
+            "an instance that is not an identifier this service mints",
+            json!({ "InstanceId": "not-an-instance", "ContactId": contact_id }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: InstanceId".to_string(),
+        ),
+        (
+            "an instance addressed by its own ARN rather than its identifier",
+            json!({
+                "InstanceId": format!("arn:aws:connect:{REGION}:{ACCOUNT}:instance/{instance_id}"),
+                "ContactId": contact_id,
+            }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: InstanceId".to_string(),
+        ),
+        (
+            "an instance addressed by an ARN of another service",
+            json!({
+                "InstanceId": format!("arn:aws:connectcases:{REGION}:{ACCOUNT}:instance/{instance_id}"),
+                "ContactId": contact_id,
+            }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: InstanceId".to_string(),
+        ),
+        (
+            "neither identifier resolves: the instance is the one reported",
+            json!({ "InstanceId": ABSENT_ID, "ContactId": "pats-chat" }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: InstanceId".to_string(),
+        ),
+        (
+            // The one row of this table that is not a 404: a value past `InstanceId`'s modelled
+            // maximum is no value this operation can read, so the whole BODY is reported as what
+            // it could not read, in this plane's fixed sentence and naming no member — the
+            // sibling row of the start table states the same answer for the same cause.
+            "an instance past the bound its member admits",
+            json!({
+                "InstanceId": "k".repeat(INSTANCE_ID_MAX_LENGTH + 1),
+                "ContactId": contact_id,
+            }),
+            400,
+            "InvalidRequestException",
+            "Invalid request body".to_string(),
+        ),
+        (
+            "a contact that is not an identifier this service mints",
+            json!({ "InstanceId": instance_id, "ContactId": "pats-chat" }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: ContactId".to_string(),
+        ),
+        (
+            "a contact past the bound its member admits",
+            json!({
+                "InstanceId": instance_id,
+                "ContactId": "k".repeat(CONTACT_ID_MAX_LENGTH + 1),
+            }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: ContactId".to_string(),
+        ),
+        (
+            "a contact of the minted form this instance does not hold",
+            json!({ "InstanceId": instance_id, "ContactId": ABSENT_ID }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: CONTACT".to_string(),
+        ),
+    ];
+    for (case, body, status, error_code, sentence) in rows {
+        let answer = connect.stop_media_processing_body(body).await;
+        assert_eq!(
+            answer.status, status,
+            "case {case:?}: expected HTTP {status}, got {} {}",
+            answer.status, answer.body
+        );
+        assert!(
+            answer.error_code.starts_with(error_code),
+            "case {case:?}: expected {error_code:?}, got {:?} {}",
+            answer.error_code,
+            answer.body
+        );
+        let actual = answer
+            .body
+            .get("Message")
+            .or_else(|| answer.body.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            actual, sentence,
+            "case {case:?}: expected {sentence:?}, got {actual:?}"
+        );
+        let published = published_processor(&connect, &contact_id);
+        assert_eq!(
+            published, expected_processing,
+            "case {case:?}: a refused stop withdraws nothing, expected \
+             {expected_processing:?}, got {published:?}"
+        );
+    }
+
+    // Both identifiers resolving is what a stop needs: the same contact, addressed by the
+    // identifiers it was minted under, is served and withdraws the processor.
+    let served = connect.stop_media_processing(&instance_id, &contact_id).await;
+    assert_eq!(
+        served.status, 200,
+        "the resolvable request is served, got {} {}",
+        served.status, served.body
+    );
+    let published = published_processor(&connect, &contact_id);
+    assert_eq!(
+        published, None,
+        "and the served stop withdraws the processor, got {published:?}"
     );
 }

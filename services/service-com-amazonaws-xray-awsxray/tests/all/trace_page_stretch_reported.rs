@@ -7,11 +7,11 @@
 //! (`smithy_query(query="shape",shape="GetTraceSummariesResult",
 //! model_path="services/service-com-amazonaws-xray-awsxray/smithy-model/com-amazonaws-xray-awsxray.json")`)
 //! — where the stretch of time that page reads its results out of begins, which
-//! is its own bucket of the clock inside the requested window. A stretch a whole
+//! is read off the clock's own hour grid. A stretch a whole
 //! page-length long is read out of the page-length bucket of the clock it ends in,
 //! so the page reports the start of that bucket; a stretch shorter than that — the
-//! one that reaches the requested `StartTime`, the part of the bucket the
-//! `EndTime` falls in, and a whole window narrower than a page-length — is read
+//! one that reaches the requested `StartTime`, and a whole window narrower than a
+//! page-length — is read
 //! out as the stretch it is, so the page reports where that stretch begins. The
 //! member is a function of the requested bounds and the cursor ALONE: one bucket
 //! earlier per page, the same on every page cut out of ONE stretch, the same
@@ -53,8 +53,9 @@ struct Row {
 }
 
 /// Windows spanning both branches of the rule and every placement of a bound on
-/// the clock's own buckets. `pages` counts the buckets the window reaches back
-/// through, which is what decides how many pages an empty store answers it in.
+/// the clock's own buckets. `pages` counts the page-lengths the window reaches
+/// back through from its own end, which is what decides how many pages an empty
+/// store answers it in.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -85,7 +86,7 @@ fn rows() -> Vec<Row> {
             label: "exactly one page-length, neither bound on a boundary",
             start: 1_500.0,
             end: 1_500.0 + HOUR,
-            pages: 2,
+            pages: 1,
         },
         Row {
             label: "a second more than one page-length, starting on a boundary",
@@ -103,7 +104,7 @@ fn rows() -> Vec<Row> {
             label: "four page-lengths, neither bound on a boundary",
             start: 2_700.0,
             end: 2_700.0 + 4.0 * HOUR,
-            pages: 5,
+            pages: 4,
         },
         Row {
             label: "the widest window the read serves",

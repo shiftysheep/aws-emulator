@@ -54,6 +54,12 @@
 #[path = "benefit_catalog_record/allocation_benefit_offered.rs"]
 mod allocation_benefit_offered;
 
+// The single construction of the benefit- and allocation-not-found refusals — the rule this
+// crate already holds for the catalog, the application and the tagging resource — is the
+// suite beside it, pointed at the same way.
+#[path = "benefit_catalog_record/lookup_refusal_one_construction.rs"]
+mod lookup_refusal_one_construction;
+
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::ops::types::BENEFIT_APPLICATION_STATUS_VALUES;
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{

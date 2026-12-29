@@ -11,7 +11,10 @@
 //!
 //! The asset identifier is RESOLVED and not constraint-checked (`skip_validation`, see
 //! [`super::types::delete_attachment_types`]), so an identifier of any shape reaches the
-//! lookup. An `IterableFormName` outside the set this catalog supports
+//! lookup; a member carrying NO VALUE names no asset at all and is refused as invalid input
+//! stating the parameter's requirement
+//! ([`crate::state::asset_identifier_required_refusal`]). An `IterableFormName` outside the set
+//! this catalog supports
 //! ([`crate::state::SUPPORTED_ITERABLE_FORMS`]) names no iterable form at all and is refused as
 //! invalid input naming that set, while a supported name the asset does not carry is the miss
 //! above.
@@ -178,6 +181,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // "The unique identifier of the asset from which to delete the attachment" is how the
+        // request names the resource it addresses, so a member carrying NO VALUE names no asset
+        // at all: a property of the request itself, judged with the request's other shape before
+        // the store is read, with the modelled `InvalidInputException` stating the parameter's
+        // requirement (`crate::state::asset_identifier_required_refusal`).
+        if let Some(message) = crate::state::asset_identifier_required_refusal(
+            crate::state::ASSET_IDENTIFIER_MEMBER,
+            &input.asset_identifier,
+        ) {
+            return Err(DeleteAttachmentErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
 
         // "The identifier of the item within the iterable form. Required when
         // iterableFormName is specified" (`ItemIdentifier`), and the form name is what says

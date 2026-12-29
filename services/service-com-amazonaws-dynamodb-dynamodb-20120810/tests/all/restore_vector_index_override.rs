@@ -17,7 +17,8 @@
 
 use serde_json::{json, Value};
 
-use crate::emulator::{call, describe_when_active, emulator, error_code, ok};
+use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok,
+                      validation_envelope};
 
 /// The table the backup is taken from.
 const SOURCE: &str = "VectorOverrideSource";
@@ -230,19 +231,27 @@ async fn an_override_the_backup_cannot_match_is_refused_and_creates_no_table() {
     let attribute = vector_attribute();
     let past_the_bound = "e".repeat(MAX_VECTOR_ATTRIBUTE_NAME + 1);
 
-    // Each row: an override no restore can carry out, and the target name it would have
-    // created. The first row sits one character past the published attribute-name bound, the
-    // row beside it ON that bound is the one the test above restores.
-    let rows: [(&str, &str, Value); 3] = [
+    // Each row: an override no restore can carry out, the target name it would have created,
+    // and — where the refusal is the MODELLED bound of the member the override carried — the
+    // whole message AWS words it with, which names the submitted value, the member path the
+    // validating walk reports it under and the published limit.
+    let rows: [(&str, &str, Value, Option<String>); 3] = [
         (
             "a vector attribute name one past the published bound",
             "VectorRefusedLongAttribute",
             json!([declaration(FIRST_INDEX, &past_the_bound)]),
+            Some(validation_envelope(&[format!(
+                "Value '{past_the_bound}' at \
+                 'vectorIndexOverride.1.member.vectorAttribute.attributeName' failed to satisfy \
+                 constraint: Member must have length less than or equal to \
+                 {MAX_VECTOR_ATTRIBUTE_NAME}"
+            )])),
         ),
         (
             "an index name the backup records nothing for",
             "VectorRefusedUnknownIndex",
             json!([declaration("vidx.absent", &attribute)]),
+            None,
         ),
         (
             "the same index named twice",
@@ -251,10 +260,11 @@ async fn an_override_the_backup_cannot_match_is_refused_and_creates_no_table() {
                 declaration(FIRST_INDEX, &attribute),
                 declaration(FIRST_INDEX, &attribute),
             ]),
+            None,
         ),
     ];
 
-    for (case, target, override_value) in rows {
+    for (case, target, override_value, expected_message) in rows {
         let (status, refused) = call(
             &router,
             "RestoreTableFromBackup",
@@ -270,6 +280,13 @@ async fn an_override_the_backup_cannot_match_is_refused_and_creates_no_table() {
             (400, "ValidationException"),
             "case {case:?}: expected the override to be refused, got {status} with {refused}"
         );
+        if let Some(expected) = expected_message {
+            assert_eq!(
+                message(&refused),
+                expected,
+                "case {case:?}: the refusal must word the bound as AWS does, got {refused}"
+            );
+        }
         // ...and no table was left behind: the refused restore created nothing.
         let (status, described) = call(&router, "DescribeTable", json!({"TableName": target})).await;
         assert_eq!(

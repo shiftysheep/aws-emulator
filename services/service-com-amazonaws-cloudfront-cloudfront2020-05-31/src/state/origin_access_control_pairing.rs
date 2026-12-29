@@ -80,7 +80,9 @@ use super::*;
 /// [`resolve_distribution_config`] stores as the empty string — is fronted by nothing and pairs
 /// with everything. A type this emulator cannot place is not judged either, and neither is an
 /// address a multi-tenant template has not resolved yet, so a control is refused only where the
-/// pairing is KNOWN to be wrong.
+/// pairing is KNOWN to be wrong — which an address that states no service at all is not, so a
+/// bare address of this emulator, the address a service with no hostname of AWS's own to
+/// announce publishes a resource's data plane at, is not judged either.
 pub fn origin_access_control_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     config: &DistributionConfig,

@@ -122,6 +122,26 @@ pub fn parameter_pattern_violation_message(path: &str, value: &str, pattern: &st
     )
 }
 
+/// The sentence that layer refuses a member whose value is outside the VALUE SET the
+/// parameter's own validator holds it to: the same envelope and the same `Value '<value>' at
+/// '<path>'` opening as [`parameter_format_violation_message`], closed by the fixed
+/// `failed to satisfy constraint: Member must satisfy enum value set: ` and the words that set
+/// holds, in brackets.
+///
+/// The clause AWS words when a member is checked against the value set it publishes rather than
+/// against a parameter-specific rule, so the caller is told which words the member takes.
+/// `offered` is the set as AWS states it — its ORDER is part of the fixed text, which is why it
+/// is passed in rather than rendered from the generated catalog here — and `value` is what the
+/// request sent, bounded the way every refusal of this crate bounds a value the caller chose the
+/// length of.
+pub fn parameter_enum_value_set_message(path: &str, value: &str, offered: &str) -> String {
+    format!(
+        "{ONE_PARAMETER_VALIDATION_ERROR}Value '{value}' at '{path}' failed to satisfy \
+         constraint: Member must satisfy enum value set: [{offered}]",
+        value = echoed_resource_id(value),
+    )
+}
+
 /// The sentence that layer refuses a member whose value is outside the LENGTH BOUNDS the
 /// parameter's own validator holds it to: the same envelope and the same `Value '<value>' at
 /// '<path>'` opening as [`parameter_format_violation_message`], closed by the fixed
@@ -313,6 +333,30 @@ pub fn blob_parameter_is_readable(value: &str) -> bool {
 /// stated back, which is why this is [`beyond_ascii_parameter_message`] asked without a value.
 pub fn unreadable_blob_parameter_message(member: &str) -> String {
     beyond_ascii_parameter_message(member, None)
+}
+
+/// The ONE sentence EC2 words for a parameter whose value is longer than the API publishes —
+/// `Value (<value>) for parameter <parameter> is invalid. Length exceeds maximum of <max>.`,
+/// and the same sentence without the parenthesis for a parameter whose value is not echoed
+/// back.
+///
+/// RECORDED: the tail is AWS's own for this class and the head is the parameter template every
+/// refused value of this API is stated in ([`beyond_ascii_parameter_message`] is the same
+/// template with the other tail). `parameter` is spelled the way the refusal of THAT parameter
+/// was recorded spelling it, `max` is the bound the model or the documentation publishes for
+/// the member, and `value` — where the recorded refusal states it back — is what the request
+/// sent. The ONE place this sentence is built, so no member's refusal can word the same class
+/// a second way.
+pub fn length_exceeded_parameter_message(
+    parameter: &str,
+    value: Option<&str>,
+    max: usize,
+) -> String {
+    let sent = match value {
+        None => String::new(),
+        Some(value) => format!(" ({value})"),
+    };
+    format!("Value{sent} for parameter {parameter} is invalid. Length exceeds maximum of {max}.")
 }
 
 /// The ONE sentence EC2 words for a parameter whose value it does not take the characters of —

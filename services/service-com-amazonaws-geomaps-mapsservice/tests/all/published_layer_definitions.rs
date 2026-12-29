@@ -33,6 +33,10 @@ enum Fill {
     Flat,
     /// An `interpolate` expression over zoom, stated at these zooms.
     Ramp(&'static [f64]),
+    /// A `match` over the feature class: the release tells these groups of the
+    /// layer's classes apart in paint, in the order it states them, and paints
+    /// every other class it draws from the layer's own surface colour.
+    Classes(&'static [&'static [&'static str]]),
 }
 
 /// How a layer's opacity is stated: not at all (the layer is drawn opaque), one
@@ -123,27 +127,30 @@ const ROWS: &[Row] = &[
         fill: Some(Fill::Ramp(&[3.0, 7.5])),
         opacity: Opacity::Flat(0.7),
     },
-    // Four classes its id does not state, drawn from its own zoom and faded in
-    // over the band the generalized cover is replaced in.
+    // Five classes its id states none of, drawn from its own zoom and faded in
+    // over the band the generalized cover is replaced in — and painted by the
+    // class each feature carries, because the release draws a trade parcel and
+    // a military reservation apart from the working ground around them.
     Row {
         id: "landuse_misc",
-        kinds: &["industrial", "harbour", "commercial", "military"],
+        kinds: &["industrial", "harbour", "commercial", "retail", "military"],
         ranked_until: None,
         min_zoom: Some(9),
         max_zoom: None,
-        fill: Some(Fill::Flat),
+        fill: Some(Fill::Classes(&[&["commercial", "retail"], &["military"]])),
         opacity: Opacity::Ramp(&[(3.0, 0.0), (3.5, 0.8)]),
     },
     // Three classes its id states as neither class nor qualifier: the
-    // institutional grounds.
+    // institutional grounds, which tell the hospital campus apart from the rest
+    // and fade in over the quarter zoom after the zoom they come in at.
     Row {
         id: "landuse_public-complex",
         kinds: &["hospital", "university", "school"],
         ranked_until: None,
         min_zoom: Some(12),
         max_zoom: None,
-        fill: Some(Fill::Flat),
-        opacity: Opacity::Unstated,
+        fill: Some(Fill::Classes(&[&["hospital"]])),
+        opacity: Opacity::Ramp(&[(12.0, 0.0), (12.25, 1.0)]),
     },
     // Nineteen classes and a `step` over zoom before them: below the zoom its
     // full detail is carried, only the features the tiles rank highest are
@@ -180,12 +187,12 @@ const ROWS: &[Row] = &[
     },
     // A STROKE rather than a surface, and two classes its id states one of: the
     // sub-national boundary draws a country's regions and the groupings above
-    // them from one layer.
+    // them from one layer, from the zoom the regions of a country come in at.
     Row {
         id: "admin_region",
         kinds: &["region", "macroregion"],
         ranked_until: None,
-        min_zoom: Some(3),
+        min_zoom: Some(2),
         max_zoom: None,
         fill: None,
         opacity: Opacity::Unstated,
@@ -196,7 +203,7 @@ const ROWS: &[Row] = &[
         id: "landuse_aerodrome",
         kinds: &["aerodrome"],
         ranked_until: None,
-        min_zoom: Some(10),
+        min_zoom: Some(9),
         max_zoom: None,
         fill: Some(Fill::Flat),
         opacity: Opacity::Unstated,
@@ -229,6 +236,13 @@ fn style_cases() -> Vec<(String, String)> {
         }
     }
     rows
+}
+
+/// Whether the release a case names tells its layers' feature classes apart in
+/// paint at all: a desaturated release is one ramp, so it paints every class of
+/// a layer from the layer's own entry.
+fn tells_classes_apart(case: &str) -> bool {
+    !case.starts_with(MapStyleKind::Monochrome.as_wire())
 }
 
 async fn document(emulator: &Emulator, case: &str, path: &str) -> serde_json::Value {
@@ -434,11 +448,25 @@ async fn a_layer_carries_the_paint_values_its_definition_states() {
                          got {fill}",
                         row.id
                     );
+                    // The one stroke row is an administrative boundary, whose
+                    // colour the release states OVER ZOOM: the detail colour
+                    // the boundary comes in at, deepening as the map closes in
+                    // on it. Every stop of it is a colour literal.
                     let stroke = &layer["paint"]["line-color"];
+                    let stops = interpolation_stops(stroke).unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: layer {} states its stroke colour over zoom, \
+                             got {stroke}",
+                            row.id
+                        )
+                    });
                     assert!(
-                        stroke.as_str().is_some_and(|text| text.starts_with("hsl")),
-                        "case {case:?}: layer {} is a stroke, so it states a line colour, \
-                         got {stroke}",
+                        stops.len() >= 2
+                            && stops.iter().all(|(_, colour)| {
+                                colour.as_str().is_some_and(|text| text.starts_with("hsl"))
+                            }),
+                        "case {case:?}: layer {} is a stroke, so every stop of its colour is a \
+                         colour literal, got {stroke}",
                         row.id
                     );
                 }
@@ -450,6 +478,42 @@ async fn a_layer_carries_the_paint_values_its_definition_states() {
                          got {fill}",
                         row.id
                     );
+                }
+                Some(Fill::Classes(groups)) => {
+                    forms.insert("class match");
+                    // WHICH classes are told apart, in what operator form and
+                    // with what fallback is asserted over every style and
+                    // scheme in the `class_driven_paint` suite. The row here
+                    // pins the form this layer's fill takes in this scheme: a
+                    // `match` over the class attribute with one branch per
+                    // group where the scheme can tell a class apart, and the
+                    // layer's own one colour where it cannot.
+                    if tells_classes_apart(&case) {
+                        let items = fill.as_array().cloned().unwrap_or_default();
+                        let branches = items[2..].chunks(2).filter(|pair| pair.len() == 2).count();
+                        assert_eq!(
+                            (
+                                items.first().and_then(serde_json::Value::as_str),
+                                items.get(1),
+                                branches
+                            ),
+                            (
+                                Some("match"),
+                                Some(&serde_json::json!(["get", "kind"])),
+                                groups.len()
+                            ),
+                            "case {case:?}: layer {} tells {groups:?} apart, so its fill is a \
+                             match over the class attribute with one branch each, got {fill}",
+                            row.id
+                        );
+                    } else {
+                        assert!(
+                            fill.as_str().is_some_and(|text| text.starts_with("hsl")),
+                            "case {case:?}: layer {} is drawn in a scheme that tells no class \
+                             apart, so its fill is the layer's own colour, got {fill}",
+                            row.id
+                        );
+                    }
                 }
                 Some(Fill::Ramp(zooms)) => {
                     forms.insert("ramp");
@@ -530,6 +594,7 @@ async fn a_layer_carries_the_paint_values_its_definition_states() {
         BTreeSet::from([
             "flat",
             "ramp",
+            "class match",
             "stroke",
             "opaque",
             "one opacity",

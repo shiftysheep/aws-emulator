@@ -234,9 +234,10 @@ async fn an_export_is_written_only_in_the_format_its_resource_is_exported_in() {
     }
 }
 
-/// RULE: an export archive holds ONE directory, named after the bot the definition was taken
-/// from, with the manifest and the definition files inside it — and an export OF a custom
-/// vocabulary carries the locale's phrases as the tab-separated file the TSV format names.
+/// RULE: an export archive states what it holds in a `manifest.json` at its own ROOT, and
+/// beside it holds ONE directory, named after the bot the definition was taken from, with the
+/// definition files inside it — and an export OF a custom vocabulary carries the locale's
+/// phrases as the tab-separated file the TSV format names.
 #[tokio::test]
 async fn a_custom_vocabulary_export_carries_the_phrases_as_one_tab_separated_file() {
     let router = emulator();
@@ -287,10 +288,19 @@ async fn a_custom_vocabulary_export_carries_the_phrases_as_one_tab_separated_fil
         let entries = archive_entries(case, &fetched.body, None);
         let paths: Vec<&String> = entries.iter().map(|(path, _)| path).collect();
 
-        // ONE directory, named after the bot, holding the manifest and the tree.
+        // The manifest at the ROOT, and ONE directory beside it, named after the bot,
+        // holding the tree.
+        assert!(
+            paths
+                .iter()
+                .any(|path| **path == state::EXPORT_ARCHIVE_MANIFEST),
+            "case {case:?}: the archive must state what it holds in a manifest at its root, \
+             got {paths:?}"
+        );
         let roots: Vec<&str> = {
             let mut roots: Vec<&str> = paths
                 .iter()
+                .filter(|path| ***path != *state::EXPORT_ARCHIVE_MANIFEST)
                 .map(|path| path.split('/').next().unwrap_or_default())
                 .collect();
             roots.sort_unstable();
@@ -300,14 +310,8 @@ async fn a_custom_vocabulary_export_carries_the_phrases_as_one_tab_separated_fil
         assert_eq!(
             roots,
             vec!["VocabularyExportBot"],
-            "case {case:?}: every entry must sit in the one directory the archive holds, \
-             got {paths:?}"
-        );
-        assert!(
-            paths
-                .iter()
-                .any(|path| **path == format!("VocabularyExportBot/{}", state::EXPORT_ARCHIVE_MANIFEST)),
-            "case {case:?}: the tree must state what it holds in its manifest, got {paths:?}"
+            "case {case:?}: every definition file must sit in the one directory the archive \
+             holds, got {paths:?}"
         );
 
         // The delimited files: one for an export of the vocabulary, none for an export of

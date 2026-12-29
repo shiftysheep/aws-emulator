@@ -431,6 +431,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: input.tags.clone().unwrap_or_default(),
             versions,
             highest_version_number: registered_version,
+            // Nothing has deleted the set this create is making.
+            removed_at: None,
         };
         let stored = registry
             .schemas

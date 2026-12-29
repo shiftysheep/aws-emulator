@@ -57,8 +57,7 @@ pub fn minted_token(label: &str, mint: u64, width: usize) -> String {
 /// (`DbiResourceId`, `DbClusterResourceId`, and every other `<kind>-` plus
 /// [`RESOURCE_ID_TOKEN_LEN`] id below), so it carries only base32's digits — a token
 /// holding one of the four digits that alphabet leaves out is no id AWS ever published,
-/// and a client validating an id, or the resource-id segment of an ARN derived from one
-/// ([`super::cluster_automated_backup_arn`]), reads it as malformed. That is the one
+/// and a client validating an id reads it as malformed. That is the one
 /// difference from [`minted_token`], whose digits-and-uppercase alphabet is the wider form
 /// other minted values of this service are written in; everything said there about
 /// uniqueness and stability holds here too, since the seed is the same.
@@ -155,9 +154,9 @@ const GLOBAL_CLUSTER_RESOURCE_ID_TOKEN_LEN: usize = 16;
 /// the one store-wide counter and the per-minting seed, so no two resources of this service
 /// can be minted the same id.
 ///
-/// It is also the id a cluster automated backup's ARN names that backup by
-/// ([`super::cluster_automated_backup_arn`]), so the value is read by clients both as this
-/// member and as that ARN's resource-id segment.
+/// It is also what a cluster automated backup's own id is derived from
+/// ([`super::cluster_automated_backup_id`]), so the backup of one cluster is named by one
+/// stable id for as long as the Region remembers it.
 pub fn mint_db_cluster_resource_id(mint: u64) -> String {
     format!(
         "cluster-{}",

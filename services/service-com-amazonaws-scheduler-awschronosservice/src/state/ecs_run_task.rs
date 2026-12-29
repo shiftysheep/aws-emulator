@@ -294,11 +294,16 @@ pub(crate) fn run_task_request(target: &Target, payload: &str) -> Option<Value> 
 }
 
 /// Run the task this target describes, and answer what the call came to.
+///
+/// `signing` is the session of the schedule's execution role the call is made as
+/// ([`super::target_role_session`]), so Amazon ECS resolves that session as its caller;
+/// `None` leaves the call signed with this emulator's own credential.
 pub(crate) async fn run_task(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     target: &Target,
     payload: &str,
+    signing: Option<&super::RoleSession>,
 ) -> Attempt {
     let Some(request) = run_task_request(target, payload) else {
         return Attempt::NotAttempted(
@@ -309,13 +314,14 @@ pub(crate) async fn run_task(
         Ok(call) => call,
         Err(why) => return Attempt::NotAttempted(why),
     };
-    let answered = match integration::call_answered(callback, region, &call, &request).await {
-        Ok(answered) => answered,
-        // The call was made and nothing came back: that establishes nothing about the
-        // request, so it is reported as a failure another attempt could still come to
-        // something else for.
-        Err(why) => return Attempt::Failed(unanswered(&why)),
-    };
+    let answered =
+        match integration::call_answered_as(callback, region, &call, &request, signing).await {
+            Ok(answered) => answered,
+            // The call was made and nothing came back: that establishes nothing about the
+            // request, so it is reported as a failure another attempt could still come to
+            // something else for.
+            Err(why) => return Attempt::Failed(unanswered(&why)),
+        };
     if ::service_common::in_process_refusal::is_transport_refusal(answered.payload()) {
         return Attempt::NotAttempted(
             "no service of this emulator served the task run this ECS target names".to_string(),

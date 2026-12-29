@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListLeaderboards
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListLeaderboards`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListLeaderboards::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the leaderboards of this account in the Region the request signed for, a page at a
+//! time. A pure read: it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -101,6 +95,10 @@ impl From<ListLeaderboardsErrorModeled> for ListLeaderboardsError {
     }
 }
 
+/// How many leaderboards one page carries when the request names no `MaxResults`: "the
+/// default is 20" (`ListLeaderboards$MaxResults`), the listing's own documented default.
+const DEFAULT_PAGE_SIZE: i32 = 20;
+
 /// The `ListLeaderboards` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -137,18 +135,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListLeaderboards` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListLeaderboardsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListLeaderboards"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // "The leaderboards in your account in the current Region": the Region the request
+        // signed for is what decides which stored leaderboards are listed at all, exactly as
+        // it decides which ARNs the family's reader resolves.
+        let region = crate::state::request_region(ctx);
+        let store = state.lock();
+        let mut listed: Vec<&crate::state::Leaderboard> = store
+            .leaderboards
+            .values()
+            .filter(|leaderboard| store.leaderboard(&region, &leaderboard.arn).is_some())
+            .collect();
+        // The model declares no sort member for this listing, so the order is this service's
+        // own: newest first with the ARN as the tie-break, the order its sibling listings
+        // report. It is STABLE across reads, which is what a `NextToken` resolved against a
+        // freshly computed result set needs.
+        listed.sort_by(|left, right| {
+            right
+                .creation_time
+                .cmp(&left.creation_time)
+                .then_with(|| left.arn.cmp(&right.arn))
+        });
+
+        let arns: Vec<&str> = listed
+            .iter()
+            .map(|leaderboard| leaderboard.arn.as_str())
+            .collect();
+        // The crate's one pagination walk, with this listing's own documented default page
+        // size: the page the request asked for, bounded by the service's own ceiling, and a
+        // token only where a further page exists. A token it cannot resolve against the
+        // current result set is refused in the crate's one wording.
+        let (page, next_token) = crate::state::name_page(
+            &arns,
+            input.max_results,
+            input.next_token.as_deref(),
+            DEFAULT_PAGE_SIZE,
+        )
+        .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN))?;
+
+        let items: Vec<LeaderboardSummary> = page
+            .iter()
+            .filter_map(|arn| store.leaderboards.get(arn))
+            .map(|leaderboard| LeaderboardSummary {
+                arn: Some(leaderboard.arn.clone()),
+                name: Some(leaderboard.name.clone()),
+                creation_time: Some(crate::state::timestamp(leaderboard.creation_time)),
+                // The model binds no operation that MODIFIES a leaderboard — the family is
+                // the create, the read, this listing and the delete, and "you can't change
+                // the list after you create the leaderboard" — so the instant one was last
+                // modified is the instant it was created.
+                last_modified_time: Some(crate::state::timestamp(leaderboard.creation_time)),
+            })
+            .collect();
+        drop(store);
+
+        Ok(ListLeaderboardsOutput {
+            items: Some(items),
+            next_token,
+        })
     }
 }

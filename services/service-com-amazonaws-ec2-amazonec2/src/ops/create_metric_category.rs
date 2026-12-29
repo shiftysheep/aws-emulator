@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateMetricCategory
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateMetricCategory`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateMetricCategory::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creates a metric category and stores it, so `DescribeMetricCategories` reports exactly
+//! what this call minted. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -144,18 +137,170 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateMetricCategory` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateMetricCategoryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateMetricCategory"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{
+            idempotent_parameter_mismatch, metric_category_limit_exceeded,
+            metric_category_payload_bytes, missing_parameter, missing_required_parameter_message,
+            require_service_state, same_metric_category_request, stored_bytes_exhausted_message,
+            tags_from_specifications, MAX_CLIENT_TOKEN_CHARS, MAX_METRICS_PER_METRIC_CATEGORY,
+            MAX_METRIC_CATEGORIES, MAX_METRIC_CATEGORY_METRIC_NAME_CHARS,
+            METRIC_CATEGORY_TAGGABLE_RESOURCE,
+        };
+
+        // `ctx` carries request metadata only; this operation reads none of it — the modelled
+        // `MetricCategory` names neither a Region nor an ARN. The store is reached through
+        // the engine held on `self`.
+        let _ = ctx;
+
+        // "The names of the metrics to include in the metric category" (`$Metrics`): a
+        // category with no metric in it includes nothing at all, so the required list has to
+        // carry at least one entry. A request that names the member nowhere at all is already
+        // refused at the boundary, which words an absent required member through the crate's
+        // one template; a list that is PRESENT and empty is refused here, in those same words,
+        // so the two readings of "no metric was given" cannot answer differently.
+        if input.metrics.is_empty() {
+            return Err(missing_parameter(missing_required_parameter_message(
+                "Metrics",
+            )));
+        }
+        // `MetricCategoryMetricNameList` publishes no `@length` and
+        // `MetricCategoryMetricName` no size, so the COUNT of names and the length of each
+        // are bounded here — the store keeps them for the process's lifetime, and a bounded
+        // count of unbounded strings is not a bounded payload.
+        if input.metrics.len() > MAX_METRICS_PER_METRIC_CATEGORY {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "A metric category holds at most {MAX_METRICS_PER_METRIC_CATEGORY} metrics, \
+                 and the request names {}",
+                input.metrics.len()
+            )));
+        }
+        if let Some(oversize) = input
+            .metrics
+            .iter()
+            .find(|metric| metric.chars().count() > MAX_METRIC_CATEGORY_METRIC_NAME_CHARS)
+        {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "A metric name accepts at most {MAX_METRIC_CATEGORY_METRIC_NAME_CHARS} \
+                 characters, and one of the names carries {}",
+                oversize.chars().count()
+            )));
+        }
+
+        // "Unique, case-sensitive identifier that you provide to ensure the idempotency of
+        // the request" (`$ClientToken`): the token map keeps whatever it is given for the
+        // process's lifetime, so its length is bounded the way every other create in this
+        // crate bounds it. The model puts no `@length` on this member at all, so this handler
+        // is the only place that bound exists.
+        if input
+            .client_token
+            .as_ref()
+            .is_some_and(|token| token.chars().count() > MAX_CLIENT_TOKEN_CHARS)
+        {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "clientToken accepts at most {MAX_CLIENT_TOKEN_CHARS} characters"
+            )));
+        }
+
+        // "The tags to apply to the metric category during creation" (`$TagSpecifications`):
+        // the category is the only resource this call creates, so a specification naming any
+        // other resource type is refused rather than accepted and discarded. The tag
+        // payload's own bounds are the ones every create in this crate holds its tags to, so
+        // they are applied by the one shared reader.
+        let tags: Vec<Tag> = tags_from_specifications(
+            input.tag_specifications.as_deref(),
+            METRIC_CATEGORY_TAGGABLE_RESOURCE,
+            Self::NAME,
+        )?;
+
+        // The record this call would store, built BEFORE the store is locked. "The two names
+        // for a measurement are separate entries, and you can include both" (`$Metrics`), so
+        // the names are kept as the request listed them rather than folded together.
+        let category = MetricCategory {
+            // Minted by the store at the insert, so an id is never chosen twice.
+            metric_category_id: None,
+            metrics: Some(input.metrics.clone()),
+            tags: Some(tags),
+        };
+        // The caller-chosen bytes this create would retain for the process's lifetime,
+        // counted by the ONE definition of that charge. A COUNT ceiling admits megabytes on
+        // its own, because the record holds strings the caller chose the length of, so both
+        // are asked below.
+        let payload_bytes = metric_category_payload_bytes(&category, input.client_token.as_deref());
+
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+
+        // Idempotency: one token names the one category it created, so a replay reports that
+        // category and creates nothing. Read here, answered below the DryRun check, because a
+        // replay stores nothing and so passes the ceilings a fresh create has to clear.
+        let replayed = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.metric_category_client_tokens.get(token).cloned());
+
+        // A token is only idempotent for the REQUEST it was first given with: replayed with a
+        // different request it names a category the caller did not ask for, which EC2 refuses
+        // rather than answers. Checked before the DryRun flag, so a dry run of such a request
+        // is refused with this reason too.
+        if let Some(metric_category_id) = replayed.as_deref() {
+            let stored = store.metric_categories.get(metric_category_id).ok_or_else(|| {
+                Scaffolded::internal_error(format!(
+                    "a client token names metric category '{metric_category_id}', which is \
+                     not stored"
+                ))
+            })?;
+            if !same_metric_category_request(
+                stored,
+                &input.metrics,
+                category.tags.as_deref().unwrap_or_default(),
+            ) {
+                return Err(idempotent_parameter_mismatch());
+            }
+        }
+
+        if replayed.is_none() {
+            // A count ceiling first, then the byte budget: a record count on its own admits
+            // megabytes, because each record holds strings the caller chose the length of.
+            if !store.has_metric_category_capacity() {
+                return Err(metric_category_limit_exceeded(format!(
+                    "This emulator holds {MAX_METRIC_CATEGORIES} metric categories, which is \
+                     as many as it stores"
+                )));
+            }
+            if store.would_exceed_stored_bytes(payload_bytes) {
+                return Err(Scaffolded::request_limit_exceeded(
+                    stored_bytes_exhausted_message(store.stored_bytes(), payload_bytes),
+                ));
+            }
+        }
+
+        // DryRun sits AFTER every parameter has been validated and BEFORE the first write:
+        // the flag asks whether the request WOULD have worked, so one that would have been
+        // refused is refused with that reason instead, and one that would have succeeded
+        // leaves state untouched.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        let metric_category_id = match replayed {
+            Some(metric_category_id) => metric_category_id,
+            None => store.insert_metric_category(category, input.client_token.as_deref()),
+        };
+
+        // Read the response back OUT of the store, so the caller sees what a later
+        // `DescribeMetricCategories` will see rather than the request object.
+        store
+            .metric_categories
+            .get(&metric_category_id)
+            .cloned()
+            .map(|metric_category| CreateMetricCategoryOutput {
+                metric_category: Some(metric_category),
+            })
+            .ok_or_else(|| {
+                Scaffolded::internal_error(format!(
+                    "the newly created metric category '{metric_category_id}' could not be \
+                     read back"
+                ))
+            })
     }
 }

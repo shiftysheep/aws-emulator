@@ -11,13 +11,23 @@
 //! only — the request's SigV4 scope is where the ARN's region and the rule's
 //! `CreatedBy` principal come from.
 //!
-//! Three input rules the MODEL cannot express are applied here, before anything is
-//! inserted: `Resource` must name a resource of a type this service supports, every
-//! `EventTypeIds` entry must be an event type the service publishes, and every `Targets`
-//! entry must carry a target type the service publishes (see
-//! [`crate::state::SUPPORTED_RESOURCE_SERVICES`],
-//! [`crate::state::event_type_ids_violation`] and
-//! [`crate::state::target_types_violation`]).
+//! The input rules the MODEL cannot express that this handler applies, before anything is
+//! inserted, are the entries of the census in [`crate::state`] that bear on this
+//! operation's input: `Resource` must name a resource of a type this service supports
+//! ([`crate::state::resource_type_is_supported`], [`crate::state::SUPPORTED_RESOURCE_SERVICES`]),
+//! every `EventTypeIds` entry must be an event type the service publishes
+//! ([`crate::state::event_type_ids_violation`]), every `Targets` entry must carry a target
+//! type the service publishes ([`crate::state::target_types_violation`]) AND both of its
+//! own members, neither of which the model marks `@required`
+//! ([`crate::state::rule_targets_from`]), and a supplied `Tags` map is held to the
+//! per-rule tag count bound and names no key the service keeps for itself
+//! ([`crate::state::rule_tags_from`]).
+//!
+//! The bounds this operation keeps on the STORE — how many rules one region and the
+//! account hold ([`crate::state::MAX_RULES_PER_REGION`],
+//! [`crate::state::MAX_RULES_TOTAL`]) and the account-wide uniqueness of a rule name — are
+//! not rules about the request's values and are decided further down, where the store is
+//! read.
 //!
 //! ---
 //!

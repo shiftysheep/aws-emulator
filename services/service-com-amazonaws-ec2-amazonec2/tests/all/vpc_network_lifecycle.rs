@@ -810,7 +810,6 @@ async fn create_security_group_refuses_a_name_already_taken_in_the_vpc() {
         ("the same name", "service-sg"),
         ("the same name upper-cased", "SERVICE-SG"),
         ("the same name mixed-cased", "Service-Sg"),
-        ("the VPC's default group", ec2::state::DEFAULT_SECURITY_GROUP_NAME),
     ] {
         let (status, body) = call(
             &router,

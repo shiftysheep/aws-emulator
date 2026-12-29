@@ -30,7 +30,8 @@
 use serde_json::{json, Value};
 
 use crate::domain_export_lifecycle::{
-    emulator, member, ok_call, poll_get_export, poll_until_succeeded,
+    answer_export_run_as_written, emulator_and_engine_with_domains, member, ok_call,
+    poll_get_export, poll_until_succeeded,
 };
 use crate::simpledb_query_api::{create_domain, put_attribute, served, text_of};
 
@@ -126,7 +127,10 @@ async fn held_items(router: &smithy_server_runtime::MultiServiceRouter, domain: 
 
 #[tokio::test]
 async fn the_published_cutoff_is_the_instant_the_exported_data_was_read() {
-    let router = emulator();
+    // The engine beside the router: a single-service router has no Amazon S3, so nothing
+    // answers an export's write and the answer a COMPLETED export is settled off is recorded
+    // through the store's own seam (`answer_export_run_as_written`).
+    let (router, engine) = emulator_and_engine_with_domains(&[]);
 
     for (round, row) in rows().into_iter().enumerate() {
         let case = row.case;
@@ -139,6 +143,7 @@ async fn the_published_cutoff_is_the_instant_the_exported_data_was_read() {
         let export_arn = member(&started, "exportArn").unwrap_or_else(|| {
             panic!("case {case:?}: the start answers an exportArn, got {started:?}")
         });
+        answer_export_run_as_written(&engine, &export_arn);
         let get = json!({ "exportArn": export_arn.clone() });
 
         // An export that has not completed carried nothing out, so it publishes no cutoff.
@@ -181,6 +186,7 @@ async fn the_published_cutoff_is_the_instant_the_exported_data_was_read() {
         let later_arn = member(&later, "exportArn").unwrap_or_else(|| {
             panic!("case {case:?}: the start answers an exportArn, got {later:?}")
         });
+        answer_export_run_as_written(&engine, &later_arn);
 
         let succeeded = poll_until_succeeded(&router, case, &export_arn).await;
         let cutoff = instant(&succeeded, "exportDataCutoffTime", case);

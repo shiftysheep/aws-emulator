@@ -47,8 +47,8 @@ use crate::ops::types::ServiceQuotaWarningSummary;
 pub const QUOTA_WARNING_INSUFFICIENT_PERMISSIONS: &str = "insufficientPermissions";
 
 /// Every service quota warning the plans `selected` accepts carry, in plan-ARN order and,
-/// within a plan, in ascending Region order — a stable order, so a position in it is a
-/// position a pagination token can name.
+/// within a plan, in ascending Region order — a stable order of a pair that identifies
+/// each warning, so a pagination token can name the warning a page ended on.
 ///
 /// `checked_at` is the instant the check this listing performs ran, which is what every
 /// warning reports as its `lastCheckedAt`.

@@ -172,11 +172,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            address_limit_exceeded, address_payload_bytes, internal_error,
-            invalid_address_not_found, is_ipv4_address, network_border_group_of_region,
-            request_region, require_service_state, tag_list_bytes, tags_from_specifications,
-            ADDRESS_DOMAIN_STANDARD, ADDRESS_DOMAIN_VPC, ADDRESS_TAGGABLE_RESOURCE,
-            AMAZON_ADDRESS_POOL, MAX_STORED_ADDRESSES, MAX_STORED_BYTES,
+            address_limit_exceeded, address_payload_bytes, coip_pool_id_does_not_exist,
+            internal_error, invalid_address_not_found, invalid_public_ipv4_pool_not_found,
+            is_ipv4_address, network_border_group_of_region, request_region,
+            require_known_ipam_pool, require_service_state, tag_list_bytes,
+            tags_from_specifications, ADDRESS_DOMAIN_STANDARD, ADDRESS_DOMAIN_VPC,
+            ADDRESS_TAGGABLE_RESOURCE, AMAZON_ADDRESS_POOL, MAX_STORED_ADDRESSES,
+            MAX_STORED_BYTES,
         };
 
         // The Region of the request's SigV4 credential scope: an Elastic IP address is a
@@ -255,15 +257,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exactly the stored tags) so the gate below and the insert agree.
         let payload_bytes = tag_list_bytes(&tags);
 
-        // A pool is a resource of the account, and an Elastic IP address drawn from one has
-        // to come out of a CIDR provisioned INTO that pool: `ProvisionPublicIpv4PoolCidr`,
-        // `CreateIpamPool`'s provisioning and `CreateCoipPool` are all still stubs, and an
-        // Outpost's customer-owned pool cannot exist at all without an Outpost. So no pool
-        // this emulator can hold carries an address to give out — a pool
-        // `CreatePublicIpv4Pool` mints is empty — and the value is refused instead of being
-        // quietly ignored and answered with an Amazon-pool address.
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+
+        // A pool is a RESOURCE OF THE ACCOUNT, named by its id, so a request naming one is
+        // resolved against the pools the account holds before anything else is said about it:
+        // an id no pool of that kind answers to is refused with that resource's own not-found
+        // code and sentence — the answer every other reader of such an id in this crate gives
+        // ([`crate::state::invalid_public_ipv4_pool_not_found`] is what `DeletePublicIpv4Pool`
+        // answers, [`crate::state::coip_pool_id_does_not_exist`] what the customer-owned pool
+        // surface answers, and [`crate::state::require_known_ipam_pool`] what every operation
+        // that takes an `IpamPoolId` as a parameter of some other action answers) — rather than
+        // a complaint about the PARAMETER, which tells a client that branches on the code to
+        // create or locate the pool nothing it can act on.
+        //
+        // Except for ONE value: `amazon` is not a pool of the account at all but the name
+        // AWS gives its OWN pool of IPv4 addresses — the `Address$PublicIpv4Pool` every
+        // address allocated out of it is reported under ([`AMAZON_ADDRESS_POOL`]) — so a
+        // request naming it asks for exactly what a request naming no pool asks for, and is
+        // served out of that pool rather than refused as a pool the account does not hold.
+        let names_amazons_own_pool = input.public_ipv4_pool.as_deref() == Some(AMAZON_ADDRESS_POOL);
+        if let Some(pool_id) = input.public_ipv4_pool.as_deref() {
+            if !names_amazons_own_pool && !store.public_ipv4_pools.contains_key(pool_id) {
+                return Err(invalid_public_ipv4_pool_not_found(pool_id));
+            }
+        }
+        if let Some(pool_id) = input.customer_owned_ipv4_pool.as_deref() {
+            if !store.coip_pools.contains_key(pool_id) {
+                return Err(coip_pool_id_does_not_exist(pool_id));
+            }
+        }
+        if let Some(pool_id) = input.ipam_pool_id.as_deref() {
+            require_known_ipam_pool(&store, pool_id)?;
+        }
+
+        // A pool the account DOES hold is a pool this emulator cannot draw an address out of:
+        // an address allocated from one has to come out of a range provisioned into it and be
+        // reported as that pool's address for the rest of its life, which is a capability
+        // nothing here has yet. So the value is refused instead of being quietly ignored and
+        // answered with an Amazon-pool address the caller did not ask for.
         for (member, value) in [
-            ("publicIpv4Pool", input.public_ipv4_pool.as_deref()),
+            (
+                "publicIpv4Pool",
+                input
+                    .public_ipv4_pool
+                    .as_deref()
+                    .filter(|_| !names_amazons_own_pool),
+            ),
             (
                 "customerOwnedIpv4Pool",
                 input.customer_owned_ipv4_pool.as_deref(),
@@ -278,26 +318,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let state = require_service_state(&*self.engine)?;
-        let mut store = state.lock();
-
         // "The Elastic IP address to recover or an IPv4 address from an address pool"
         // (`AllocateAddressRequest$Address`). An address pool the request could draw from is
         // already refused above, so the only remaining reading is a recovery: "To attempt to
         // recover an Elastic IP address that you released, specify it in this operation".
-        // An address the account still holds is in use, and one it never released is not an
-        // address of this account at all.
-        if let Some(address) = input.address.as_deref() {
-            if !is_ipv4_address(address) {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "Invalid value '{address}' for address. It must be an IPv4 address"
-                )));
+        //
+        // A recovery can only reclaim an address this account RELEASED and nobody has taken
+        // since ([`crate::state::ComAmazonawsEc2Amazonec2State::can_recover_address`], which is
+        // what `ReleaseAddress` writes). Every other address is the one condition AWS words for
+        // an address a recovery cannot be made from — it "does not exist or is not available"
+        // ([`invalid_address_not_found`], this crate's one wording of that code) — including an
+        // address the account STILL HOLDS, which is not available to recover either: an in-use
+        // classification would say the address is there to be had and send a retrying client
+        // back for an address no recovery will ever give it.
+        let recovered = match input.address.as_deref() {
+            None => None,
+            Some(address) => {
+                if !is_ipv4_address(address) {
+                    return Err(Scaffolded::invalid_parameter_value(format!(
+                        "Invalid value '{address}' for address. It must be an IPv4 address"
+                    )));
+                }
+                if !store.can_recover_address(address) {
+                    return Err(invalid_address_not_found(address));
+                }
+                Some(address.to_string())
             }
-            if store.allocation_id_for_public_ip(address).is_some() {
-                return Err(Scaffolded::invalid_ip_address_in_use(address));
-            }
-            return Err(invalid_address_not_found(address));
-        }
+        };
 
         // Nothing in this emulator reclaims a stored address, so both ceilings — the number
         // of records and the caller-chosen bytes they hold — are asked BEFORE the first
@@ -324,13 +371,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(Scaffolded::dry_run_operation());
         }
 
-        // The address and the allocation id are the service's to mint, never the caller's:
-        // the address comes out of Amazon's pool through the store's own monotonic source,
-        // which is also what keeps two allocations from holding one address.
-        let Some(public_ip) = store.mint_elastic_ip() else {
-            return Err(address_limit_exceeded(
-                "Amazon's pool of IPv4 addresses has no free address left in this emulator",
-            ));
+        // The address a RECOVERY asked for is the one the account gets back, and it stops
+        // being recoverable the moment the account holds it again — so a second recovery of
+        // it finds nothing to recover until it is released once more.
+        let public_ip = match recovered {
+            Some(address) => {
+                store.forget_recoverable_address(&address);
+                address
+            }
+            // Otherwise the address and the allocation id are the service's to mint, never
+            // the caller's: the address comes out of Amazon's pool through the store's own
+            // monotonic source, which is also what keeps two allocations from holding one
+            // address.
+            None => {
+                let Some(minted) = store.mint_elastic_ip() else {
+                    return Err(address_limit_exceeded(
+                        "Amazon's pool of IPv4 addresses has no free address left in this \
+                         emulator",
+                    ));
+                };
+                minted
+            }
         };
         let allocation_id = store.next_id("eipalloc");
         let record = Address {

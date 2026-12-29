@@ -139,6 +139,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The VALUES the request states for its own members are judged before anything it
+        // names is resolved: a `shutdownGracePeriodInSeconds` outside the window this
+        // service admits is a fault in the request, so it is refused whether or not the
+        // route's labels name a job run that exists
+        // (`crate::state::admits_shutdown_grace_period`).
+        if let Some(seconds) = input.shutdown_grace_period_in_seconds {
+            if !crate::state::admits_shutdown_grace_period(seconds) {
+                return Err(CancelJobRunErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::SHUTDOWN_GRACE_PERIOD_OUT_OF_RANGE_MESSAGE
+                            .to_string(),
+                    },
+                )
+                .into());
+            }
+        }
+
         // The log artifacts the clock owes a job run that has just finished, published
         // before this call reads the store it settles (`crate::state::job_run_logs`).
         crate::state::job_run_logs::publish_due(&*self.engine, ctx).await;
@@ -150,21 +167,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-
-        // `shutdownGracePeriodInSeconds` carries no modelled range, so the window the
-        // service accepts for it is read HERE, and before the ids the route carries: a
-        // recorded cancel that named both a wait outside the window and a job-run id of no
-        // id form is answered with the window's refusal
-        // (`crate::state::shutdown_grace_period_out_of_range`).
-        if input
-            .shutdown_grace_period_in_seconds
-            .is_some_and(|seconds| !crate::state::is_shutdown_grace_period(seconds))
-        {
-            return Err(CancelJobRunErrorModeled::ValidationException(
-                crate::state::shutdown_grace_period_out_of_range(),
-            )
-            .into());
-        }
 
         // The id the route names is read BEFORE anything is resolved: a value that is not
         // of this service's id form at all names no job run of any application, so it is a
@@ -194,14 +196,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `shutdownGracePeriodInSeconds` is "the duration in seconds to wait before
         // forcefully terminating the job after cancellation is requested" — a wait the
-        // CALLER asked for, so it keeps its value. With none named, the emulator's own
-        // transition span applies. The model puts no bound on the member, so the due
-        // instant is computed with `state::due_at`, which holds a span the platform
-        // clock could not represent to one it can rather than overflowing it.
+        // CALLER asked for, so it keeps its value, inside the window this service admits
+        // for it (judged at the top of this handler). With the member absent, the
+        // emulator's own transition span applies.
         let grace = input
             .shutdown_grace_period_in_seconds
-            .and_then(|seconds| u64::try_from(seconds).ok())
-            .map(::std::time::Duration::from_secs)
+            .map(crate::state::shutdown_grace_period)
             .unwrap_or(crate::state::LIFECYCLE_TRANSITION);
 
         let output = {

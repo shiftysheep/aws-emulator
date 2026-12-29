@@ -312,6 +312,7 @@ mod tests {
             parent_recovery_point_arn: None,
             composite_member_identifier: None,
             tags: BTreeMap::new(),
+            source_backup_vault_arn: None,
             index_status: None,
             created_by_job_id: "a-job".to_string(),
             captured_restore_metadata: BTreeMap::new(),

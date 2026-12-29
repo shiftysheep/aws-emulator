@@ -2027,24 +2027,53 @@ fn sorted_map<V: Debug>(map: &Option<HashMap<String, V>>) -> String {
     }
 }
 
+/// How many levels of a `Configuration` tree this fingerprint descends into.
+///
+/// `Configuration$configurations` holds `Configuration` again, so the tree a single request
+/// carries decides how deep the walk below would go. A budget decided HERE bounds it instead:
+/// the depth of the walk is a constant of this module rather than a number the request
+/// chooses, which is what keeps one request from driving the walk past the thread's stack.
+/// The bound is far deeper than the nesting an application's classifications take.
+const MAX_FINGERPRINTED_CONFIGURATION_DEPTH: usize = 32;
+
+/// What stands in for the part of a tree deeper than that budget.
+const DEEPER_CONFIGURATIONS: &str = "...";
+
 /// A `Configuration` list rendered with each entry's `properties` map sorted, and the
-/// same applied to the nested lists each entry may carry.
+/// same applied to the nested lists each entry may carry, to
+/// [`MAX_FINGERPRINTED_CONFIGURATION_DEPTH`] levels.
 fn fingerprint_configurations(configurations: Option<&[Configuration]>) -> String {
+    fingerprint_configurations_within(configurations, MAX_FINGERPRINTED_CONFIGURATION_DEPTH)
+}
+
+/// The same, with the levels this walk may still descend.
+fn fingerprint_configurations_within(
+    configurations: Option<&[Configuration]>,
+    levels: usize,
+) -> String {
     match configurations {
         None => "none".to_string(),
         Some(list) => {
-            let rendered: Vec<String> = list.iter().map(fingerprint_configuration).collect();
+            // The budget is spent BEFORE the entries are walked, so a tree deeper than it
+            // is rendered as the marker and nothing below it is descended into.
+            let Some(remaining) = levels.checked_sub(1) else {
+                return DEEPER_CONFIGURATIONS.to_string();
+            };
+            let rendered: Vec<String> = list
+                .iter()
+                .map(|configuration| fingerprint_configuration(configuration, remaining))
+                .collect();
             format!("[{}]", rendered.join(","))
         }
     }
 }
 
-fn fingerprint_configuration(configuration: &Configuration) -> String {
+fn fingerprint_configuration(configuration: &Configuration, levels: usize) -> String {
     format!(
         "{{classification={:?},properties={},configurations={}}}",
         configuration.classification,
         sorted_map(&configuration.properties),
-        fingerprint_configurations(configuration.configurations.as_deref())
+        fingerprint_configurations_within(configuration.configurations.as_deref(), levels)
     )
 }
 
@@ -2670,35 +2699,38 @@ pub const JOB_RUN_ATTEMPT_NOT_FOUND_MESSAGE: &str = "Job Run with given attempt 
 /// is not in a state a cancel can act on), not the state the run happens to be in.
 pub const JOB_RUN_NOT_CANCELLABLE_MESSAGE: &str = "Job run is not in a cancellable state";
 
-/// The shortest wait a cancel may ask for before the job is forcefully terminated.
+/// The shortest wait a cancel may ask for, and the longest.
 ///
-/// `CancelJobRunRequest$shutdownGracePeriodInSeconds` is "the duration in seconds to wait
-/// before forcefully terminating the job after cancellation is requested" and carries no
-/// modelled range, but the service bounds the window it will hold a cancelling run in:
-/// RECORDED behaviour refuses a value outside it as client input and states BOTH bounds in
-/// the refusal, so the window is the service's own rule rather than one request's value.
-pub const SHUTDOWN_GRACE_PERIOD_MIN_SECONDS: i32 = 15;
+/// `CancelJobRunRequest$shutdownGracePeriodInSeconds` targets a plain `integer` with no
+/// `@range` (`smithy_query(query="operation",operation="CancelJobRun")`), so the window is
+/// not the model's: it is the one the service states in the refusal it answers a value
+/// outside it with ([`SHUTDOWN_GRACE_PERIOD_OUT_OF_RANGE_MESSAGE`]), which is where these two
+/// bounds are read from.
+pub const MIN_SHUTDOWN_GRACE_PERIOD_SECONDS: i32 = 15;
+pub const MAX_SHUTDOWN_GRACE_PERIOD_SECONDS: i32 = 1800;
 
-/// The longest such wait, from the same recorded refusal.
-pub const SHUTDOWN_GRACE_PERIOD_MAX_SECONDS: i32 = 1800;
+/// What a `ValidationException` says for a `shutdownGracePeriodInSeconds` outside the window
+/// the service admits: the condition and the two bounds, and nothing of the value that was
+/// sent.
+pub const SHUTDOWN_GRACE_PERIOD_OUT_OF_RANGE_MESSAGE: &str =
+    "Shutdown grace period must be between 15 seconds and 1800 seconds.";
 
-/// Whether `seconds` is a wait a cancel may ask for.
-pub fn is_shutdown_grace_period(seconds: i32) -> bool {
-    (SHUTDOWN_GRACE_PERIOD_MIN_SECONDS..=SHUTDOWN_GRACE_PERIOD_MAX_SECONDS).contains(&seconds)
+/// Whether a cancel may ask to wait `seconds` before the job is terminated: the window
+/// [`MIN_SHUTDOWN_GRACE_PERIOD_SECONDS`]..=[`MAX_SHUTDOWN_GRACE_PERIOD_SECONDS`], either
+/// bound included.
+pub fn admits_shutdown_grace_period(seconds: i32) -> bool {
+    (MIN_SHUTDOWN_GRACE_PERIOD_SECONDS..=MAX_SHUTDOWN_GRACE_PERIOD_SECONDS).contains(&seconds)
 }
 
-/// The `ValidationException` payload for a wait outside that window.
+/// The wait a cancel asks for, as a span, for the value a request carried.
 ///
-/// The sentence states the window's two bounds, read from the constants above so neither
-/// can drift from the value the handler enforces, and carries no part of the request: the
-/// submitted value is not echoed.
-pub fn shutdown_grace_period_out_of_range() -> ValidationException {
-    ValidationException {
-        message: format!(
-            "Shutdown grace period must be between {SHUTDOWN_GRACE_PERIOD_MIN_SECONDS} \
-             seconds and {SHUTDOWN_GRACE_PERIOD_MAX_SECONDS} seconds."
-        ),
-    }
+/// `CancelJobRunRequest$shutdownGracePeriodInSeconds` is "the duration in seconds to wait
+/// before forcefully terminating the job after cancellation is requested": a wait the CALLER
+/// asked for, so it keeps its value. A value outside the window the service admits never
+/// reaches here — the call is refused for it ([`admits_shutdown_grace_period`]) — and a span
+/// the platform clock could not represent is held by [`due_at`] rather than overflowing it.
+pub fn shutdown_grace_period(seconds: i32) -> Duration {
+    Duration::from_secs(u64::try_from(seconds).unwrap_or_default())
 }
 
 /// The same, for the session a request names: one phrase for the resource class, naming
@@ -3454,6 +3486,114 @@ mod tests {
             (span - JOB_RUN_STAGE_TRANSITION.as_secs_f64()).abs() < 1e-6,
             "expected the reported span to be {:?}, got {span} seconds",
             JOB_RUN_STAGE_TRANSITION
+        );
+    }
+
+    /// RULE: a wait the CALLER asked for keeps the value the request named, and its member
+    /// carries no modelled range, so every value of the modelled type maps to a span — one at
+    /// or below zero to no wait at all.
+    ///
+    /// Source for the rows: `CancelJobRunRequest$shutdownGracePeriodInSeconds` targets a plain
+    /// `integer` with no `@range`
+    /// (`smithy_query(query="shape",shape="ShutdownGracePeriodInSeconds")`), so they span that
+    /// type — both extremes it carries, zero, and values either side of it.
+    #[test]
+    fn a_requested_shutdown_grace_period_keeps_its_value() {
+        let cases = [
+            ("no wait at all", 0, Duration::ZERO),
+            ("a negative wait", -1, Duration::ZERO),
+            (
+                "the smallest value the member's type can carry",
+                i32::MIN,
+                Duration::ZERO,
+            ),
+            ("one second", 1, Duration::from_secs(1)),
+            ("a quarter of a minute", 15, Duration::from_secs(15)),
+            ("half an hour", 1800, Duration::from_secs(1800)),
+            (
+                "the largest value the member's type can carry",
+                i32::MAX,
+                Duration::from_secs(2_147_483_647),
+            ),
+        ];
+        for (case, seconds, expected) in cases {
+            let span = shutdown_grace_period(seconds);
+            assert_eq!(
+                span, expected,
+                "case {case:?}: expected a wait of {expected:?}, got {span:?}"
+            );
+        }
+    }
+
+    /// A `Configuration` nested `depth` levels deep, each level naming its own.
+    fn nested_configuration(depth: usize) -> Configuration {
+        let mut configuration = Configuration {
+            classification: format!("level-{depth}"),
+            properties: None,
+            configurations: None,
+        };
+        for level in (1..depth).rev() {
+            configuration = Configuration {
+                classification: format!("level-{level}"),
+                properties: None,
+                configurations: Some(vec![configuration]),
+            };
+        }
+        configuration
+    }
+
+    /// RULE: a walk over a self-recursive modelled shape descends as many levels as this
+    /// module budgets, never as many as the request's own nesting asks for, and renders a
+    /// marker for the part it did not descend into.
+    #[test]
+    fn a_configuration_tree_is_fingerprinted_to_a_bounded_depth() {
+        // The rows sit either side of the budget, on the shallowest tree there is and on one
+        // far deeper than any request would carry.
+        let cases = [
+            1usize,
+            MAX_FINGERPRINTED_CONFIGURATION_DEPTH - 1,
+            MAX_FINGERPRINTED_CONFIGURATION_DEPTH,
+            MAX_FINGERPRINTED_CONFIGURATION_DEPTH + 1,
+            MAX_FINGERPRINTED_CONFIGURATION_DEPTH * 8,
+        ];
+        for depth in cases {
+            let tree = nested_configuration(depth);
+            let rendered = fingerprint_configurations(Some(::std::slice::from_ref(&tree)));
+            let walked = rendered.matches("classification").count();
+            assert_eq!(
+                walked,
+                depth.min(MAX_FINGERPRINTED_CONFIGURATION_DEPTH),
+                "case {depth:?}: expected at most \
+                 {MAX_FINGERPRINTED_CONFIGURATION_DEPTH} levels walked, got {walked}"
+            );
+            assert_eq!(
+                rendered.contains(DEEPER_CONFIGURATIONS),
+                depth > MAX_FINGERPRINTED_CONFIGURATION_DEPTH,
+                "case {depth:?}: a tree deeper than the budget, and only such a tree, is \
+                 rendered with the marker, got {rendered:?}"
+            );
+        }
+    }
+
+    /// RULE: within that budget the fingerprint still tells two trees apart, so bounding the
+    /// walk does not make different configurations look like one request.
+    #[test]
+    fn configurations_that_differ_within_the_budget_fingerprint_apart() {
+        let shallow = nested_configuration(1);
+        let deeper = nested_configuration(MAX_FINGERPRINTED_CONFIGURATION_DEPTH - 1);
+        let same_again = nested_configuration(MAX_FINGERPRINTED_CONFIGURATION_DEPTH - 1);
+        let rendered = |tree: &Configuration| {
+            fingerprint_configurations(Some(::std::slice::from_ref(tree)))
+        };
+        assert_ne!(
+            rendered(&shallow),
+            rendered(&deeper),
+            "trees of different depth within the budget must fingerprint apart"
+        );
+        assert_eq!(
+            rendered(&deeper),
+            rendered(&same_again),
+            "one tree must fingerprint to one value"
         );
     }
 }

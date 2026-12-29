@@ -60,7 +60,10 @@
 //! and no other ([`DataPlane::routing_control`], [`DataPlane::routing_controls_in`],
 //! [`DataPlane::holds_control_panel`], [`DataPlane::cluster_for_update`]). A resource
 //! another cluster hosts is served at THAT cluster's endpoint, so here it is as unknown as
-//! one the control plane never minted.
+//! one the control plane never minted. That narrowing is one predicate over the cluster a
+//! registry record names as its host, so every lookup above — the single control, the
+//! listing and the control-panel filter's existence check — asks the same question in the
+//! same place.
 
 use std::collections::BTreeMap;
 use std::sync::MutexGuard;
@@ -218,6 +221,29 @@ pub struct DataPlane<'a> {
     switches: MutexGuard<'a, ComAmazonawsRoute53recoveryclusterTogglecustomerapiState>,
 }
 
+/// Whether the cluster endpoint this request reached serves a resource the control plane's
+/// registry hosts on `cluster_arn`.
+///
+/// This is the ONE reading of "hosted here" every lookup of this plane is narrowed by —
+/// the single-control lookup behind the state read and both updates
+/// ([`DataPlane::record`]), the listing ([`DataPlane::routing_controls_in`]) and the
+/// control-panel existence check its filter is held to ([`DataPlane::holds_control_panel`])
+/// — so a change to how "hosted here" is decided is made once and the lookups cannot drift
+/// apart.
+///
+/// `addressed` is the cluster whose endpoint the request was sent to
+/// ([`crate::service::cluster_endpoint::AddressedCluster`]): a resource hosted on another
+/// cluster is served at THAT cluster's endpoint and not at this one, so it is as unknown
+/// here as one the control plane never minted. A request that named no cluster was not
+/// addressed to a cluster endpoint at all, and then every resource the registry holds
+/// answers.
+///
+/// Asked about the HOSTING CLUSTER rather than about a record, so the routing-control
+/// lookups and the control-panel one reach the same test over their own record type.
+fn hosted_here(addressed: Option<AddressedCluster<'_>>, cluster_arn: &str) -> bool {
+    addressed.is_none_or(|cluster| cluster.hosts(cluster_arn))
+}
+
 impl DataPlane<'_> {
     /// The secret this store's page tokens are authenticated under.
     ///
@@ -246,9 +272,9 @@ impl DataPlane<'_> {
     }
 
     /// The registry's record for `routing_control_arn` as the cluster endpoint this request
-    /// reached serves it: the ONE reading of "a routing control this endpoint hosts", so
-    /// every lookup of this plane — the state read, the cluster an update resolves and the
-    /// write itself — narrows the registry the same way.
+    /// reached serves it: "a routing control this endpoint hosts" read through
+    /// [`hosted_here`], so the state read, the cluster an update resolves, the write itself
+    /// and the listing narrow the registry by the one predicate.
     fn record(
         &self,
         addressed: Option<AddressedCluster<'_>>,
@@ -257,18 +283,15 @@ impl DataPlane<'_> {
         self.registry
             .routing_controls
             .get(routing_control_arn)
-            .filter(|record| addressed.is_none_or(|cluster| cluster.hosts(&record.cluster_arn)))
+            .filter(|record| hosted_here(addressed, &record.cluster_arn))
     }
 
     /// Whether the control plane holds a control panel under `arn` that the cluster
-    /// endpoint this request reached hosts.
-    ///
-    /// `addressed` is the cluster whose endpoint the request was sent to
-    /// ([`crate::service::cluster_endpoint::AddressedCluster`]): a panel hosted on another
-    /// cluster is served at THAT cluster's endpoint and not at this one, so it is as
-    /// unknown here as a panel the control plane never minted. A request that named no
-    /// cluster was not addressed to a cluster endpoint at all, and then every panel the
-    /// registry holds answers.
+    /// endpoint this request reached hosts — the panel held to the one hosting predicate
+    /// every routing-control lookup here is narrowed by as well, so a panel hosted on
+    /// another cluster is served at THAT cluster's endpoint and is as unknown here as one
+    /// the control plane never minted, while a request that named no cluster is answered
+    /// every panel the registry holds.
     pub fn holds_control_panel(
         &self,
         addressed: Option<AddressedCluster<'_>>,
@@ -277,9 +300,7 @@ impl DataPlane<'_> {
         self.registry
             .control_panels
             .get(arn)
-            .is_some_and(|panel| {
-                addressed.is_none_or(|cluster| cluster.hosts(&panel.cluster_arn))
-            })
+            .is_some_and(|panel| hosted_here(addressed, &panel.cluster_arn))
     }
 
     /// The cluster hosting the control panel that hosts `arn`, if that routing control is
@@ -315,7 +336,7 @@ impl DataPlane<'_> {
             .routing_controls
             .values()
             .filter(|record| {
-                addressed.is_none_or(|cluster| cluster.hosts(&record.cluster_arn))
+                hosted_here(addressed, &record.cluster_arn)
                     && control_panel_arn.is_none_or(|panel| record.control_panel_arn == panel)
             })
             .map(|record| self.project(record))

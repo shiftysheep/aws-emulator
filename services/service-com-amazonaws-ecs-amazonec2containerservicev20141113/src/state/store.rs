@@ -1084,6 +1084,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // Nothing has published a Container Insights datapoint for it yet.
                 insights_published_at: None,
                 insights_published_tally: None,
+                // Nothing deleted it: it is a cluster this account holds.
+                tombstoned_at: None,
             },
         );
     }

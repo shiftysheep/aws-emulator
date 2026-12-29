@@ -183,20 +183,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a search this service can run, so neither is answered with a result.
         let bearer = crate::state::resolved_bearer(input.chime_bearer.as_deref())
             .map_err(input_arn_refused)?;
-        for field in &input.fields {
-            if !SEARCH_FIELD_KEY_VALUES.contains(&field.key.as_str()) {
-                return Err(bad_request(format!(
-                    "Fields[].Key must be one of {SEARCH_FIELD_KEY_VALUES:?}; got {:?}",
-                    field.key
-                )));
-            }
-            if !SEARCH_FIELD_OPERATOR_VALUES.contains(&field.operator.as_str()) {
-                return Err(bad_request(format!(
-                    "Fields[].Operator must be one of {SEARCH_FIELD_OPERATOR_VALUES:?}; got {:?}",
-                    field.operator
-                )));
-            }
-        }
         // A `SearchFieldKey` is one dimension of the channel to search on, so the list may
         // name each key ONCE: a second field on the same key either repeats it or asks for
         // a different set of values or a different operator on it, and no channel can
@@ -214,15 +200,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = crate::state::input_arn_refusal(&field_values) {
             return Err(input_arn_refused(refusal));
         }
-        // `MaxResults` is modelled `range 1..50`; an omitted page size takes that
-        // maximum, so a caller that asks for no size still gets a bounded page.
-        let requested = input.max_results.unwrap_or(MAX_RESULTS_MAX);
-        if !(1..=MAX_RESULTS_MAX).contains(&requested) {
-            return Err(bad_request(format!(
-                "MaxResults must be between 1 and {MAX_RESULTS_MAX}; got {requested}"
-            )));
-        }
-        let page_size = usize::try_from(requested).unwrap_or(0);
+        // How many rows this page holds is the one page-size reading every paginated
+        // listing of this service shares ([`crate::state::page_size`]).
+        let page_size = crate::state::page_size(input.max_results);
 
         // The model states the search's SCOPE on the operation itself: a user or bot searches
         // the channels it belongs to, and an identity in the `AppInstanceAdmin` role searches
@@ -347,9 +327,6 @@ fn matches_membership(channel: &crate::state::ChannelRecord, field: &SearchField
         _ => wanted.is_subset(&members),
     }
 }
-
-/// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
-const MAX_RESULTS_MAX: i32 = 50;
 
 /// Refuse the request with this service's own client-input error, HTTP 400.
 fn bad_request(message: String) -> SearchChannelsError {

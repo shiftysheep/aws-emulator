@@ -598,12 +598,37 @@ pub(super) async fn ready_attributes(
 
 /// Whether Cloud Map has finished removing a deleted resource.
 ///
-/// Nothing is asked for any of the five: `DeleteNamespace`, `DeleteService` and
-/// `DeregisterInstance` each take the resource away as they answer — a later read of one is that
-/// resource's own not-found error — and the `Operation` a namespace delete and a deregistration
-/// file is the RECORD of that delete rather than a state the resource is still in.
-pub(super) fn removal() -> Removal {
-    Removal::Gone
+/// `DeleteService` takes the service away as it answers and `DeregisterInstance` takes the
+/// instance out of the service's registry as it answers, so neither is asked about: a later read
+/// of one is that resource's own not-found error.
+///
+/// A NAMESPACE is not: `DeleteNamespace` answers an `OperationId` and nothing else ("a value that
+/// you can use to determine whether the request completed successfully. To get the status of the
+/// operation, see `GetOperation`"), so the namespace — and the private hosted zone Cloud Map
+/// created with it — goes on being reported while that operation is still running. The call being
+/// ACCEPTED is therefore no evidence that the namespace is gone, so that arm asks Cloud Map's own
+/// read until it no longer holds the namespace, and the stack's deletion is held open until then
+/// ([`crate::state::stabilising`]): CloudFormation does not report a resource `DELETE_COMPLETE`
+/// while the service that owns it still serves it. Cloud Map reports no status of its own on a
+/// namespace it is removing, so what the resource is still in is CloudFormation's own deleting
+/// state.
+pub(super) async fn removal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    physical_resource_id: &str,
+) -> Result<Removal, Refusal> {
+    match kind {
+        Kind::HttpNamespace | Kind::PublicDnsNamespace | Kind::PrivateDnsNamespace => {
+            match read_namespace(ctx, region, physical_resource_id).await? {
+                Some(_) => Ok(Removal::Pending(
+                    crate::state::resource_status::DELETE_IN_PROGRESS.to_string(),
+                )),
+                None => Ok(Removal::Gone),
+            }
+        }
+        Kind::Service | Kind::Instance => Ok(Removal::Gone),
+    }
 }
 
 /// Apply a CHANGED declaration to the resource the stack already has, through Cloud Map's own

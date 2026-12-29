@@ -46,16 +46,17 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use crate::ops::describe_account_vpc_encryption_control::account_configuration::{
-    EXCLUDABLE_RESOURCES, ExcludableResource, Exclusion,
+    EXCLUDABLE_RESOURCES, ExcludableResource, Exclusion, exclusion_state_input,
 };
 use crate::ops::types::{
-    Tag, VPC_ENCRYPTION_CONTROL_MODE_VALUES, VpcEncryptionControl, VpcEncryptionControlExclusion,
+    Tag, VPC_ENCRYPTION_CONTROL_MODE_VALUES, Vpc, VpcEncryptionControl,
+    VpcEncryptionControlConfiguration, VpcEncryptionControlExclusion,
     VpcEncryptionControlExclusions,
 };
 use crate::scaffolded::Scaffolded;
 use crate::state::{
-    MAX_STORED_RECORDS_PER_STORE, TRANSITION_DELAY, id_not_found, invalid_parameter_value,
-    require_well_formed_id,
+    MAX_STORED_RECORDS_PER_STORE, TRANSITION_DELAY, exclusions_refusal_message, id_not_found,
+    invalid_parameter_value, require_well_formed_id,
 };
 
 /// The id prefix a VPC Encryption Control configuration is minted under.
@@ -99,6 +100,28 @@ pub const STATE_MONITOR_IN_PROGRESS: &str = "monitor-in-progress";
 /// of this store, and a delete takes the configuration OUT of the store, so the id it retired
 /// names no configuration from that instant on rather than naming one in `deleted`.
 pub const STATE_DELETING: &str = "deleting";
+
+/// What a configuration whose last move has been MADE says about that move: "a message
+/// providing additional information about the encryption control state"
+/// (`VpcEncryptionControl$StateMessage`), which states how that move went.
+///
+/// FIXED text: it names neither the move nor anything the request carried.
+pub const STATE_MESSAGE_SUCCEEDED: &str = "succeeded";
+
+/// The `VpcEncryptionControl$StateMessage` reported beside `state`.
+///
+/// The message states how the configuration's last move went: [`STATE_MESSAGE_SUCCEEDED`] once
+/// that move has been made — [`STATE_AVAILABLE`] being the state every move of this store ends
+/// in — and the move still being made otherwise, which is the word the state itself carries. So
+/// a client waiting for a configuration to settle always has a message to read, and it never
+/// reads `succeeded` while something is still owed.
+pub fn state_message(state: &str) -> &str {
+    if state == STATE_AVAILABLE {
+        STATE_MESSAGE_SUCCEEDED
+    } else {
+        state
+    }
+}
 
 /// The `VpcEncryptionControlMode` a configuration nothing has modified is in: the enum's
 /// `monitor` member (`smithy_query(query="shape",shape="VpcEncryptionControlMode")`).
@@ -240,26 +263,110 @@ pub fn vpc_encryption_control_mode(requested: &str) -> Option<&'static str> {
         .find(|mode| *mode == requested)
 }
 
-/// The `ModifyVpcEncryptionControl` request member that asks about `resource`, spelled as the
-/// wire spells it — which is the name a refusal of that member has to carry.
+/// What ONE `VpcEncryptionControlConfiguration` asks for: the mode the configuration it
+/// describes is in, and per resource type whether that resource's traffic is excluded from
+/// enforcement.
 ///
-/// The per-VPC modify spells each member with the `Exclusion` suffix
-/// (`smithy_query(query="operation",operation="ModifyVpcEncryptionControl")`) where the
-/// account-level one spells it plain ([`ExcludableResource::request_member`]), so the two
-/// spellings live beside their own operation rather than one being taken for the other.
-pub fn exclusion_request_member(resource: ExcludableResource) -> &'static str {
-    match resource {
-        ExcludableResource::InternetGateway => "internetGatewayExclusion",
-        ExcludableResource::EgressOnlyInternetGateway => "egressOnlyInternetGatewayExclusion",
-        ExcludableResource::NatGateway => "natGatewayExclusion",
-        ExcludableResource::VirtualPrivateGateway => "virtualPrivateGatewayExclusion",
-        ExcludableResource::VpcPeering => "vpcPeeringExclusion",
-        ExcludableResource::Lambda => "lambdaExclusion",
-        ExcludableResource::VpcLattice => "vpcLatticeExclusion",
-        ExcludableResource::ElasticFileSystem => "elasticFileSystemExclusion",
-        ExcludableResource::GlobalAccelerator => "globalAcceleratorExclusion",
-        ExcludableResource::ApiGatewayV2 => "apiGatewayV2Exclusion",
+/// "Specifies the encryption control configuration to apply to the VPC during creation"
+/// (`CreateVpcRequest$VpcEncryptionControl`) — the whole configuration in one member, so
+/// unlike a modify's patch every member of it is answered: a resource type the configuration
+/// says nothing about is not excluded.
+///
+/// The mode is a `&'static str` out of the modelled `VpcEncryptionControlMode` catalog
+/// ([`vpc_encryption_control_mode`]), so a request's own text never reaches the store.
+#[derive(Debug, Clone)]
+pub struct ControlConfiguration {
+    /// The `VpcEncryptionControlMode` the configuration names, out of the modelled catalog.
+    mode: &'static str,
+    /// Per [`EXCLUDABLE_RESOURCES`] member, whether that resource type is excluded.
+    exclusions: [bool; EXCLUDABLE_RESOURCES.len()],
+}
+
+impl ControlConfiguration {
+    /// The `VpcEncryptionControlMode` this configuration is in.
+    pub fn mode(&self) -> &'static str {
+        self.mode
     }
+
+    /// Refuse a configuration that asks for a resource type to be EXCLUDED while it only
+    /// monitors: an exclusion takes a resource type out of what encryption in transit is
+    /// ENFORCED for, and a configuration in monitor mode enforces nothing to take out of — the
+    /// same rule, in the same words, a modify of a stored configuration is held to
+    /// ([`EXCLUSIONS_NOT_ENABLED_IN_MONITOR_MODE`]).
+    ///
+    /// Asked where the configuration is APPLIED rather than where the request is read: the
+    /// rule is about what the configuration would do, so a `DryRun` probe of a request that
+    /// breaks it is told the request would have succeeded, exactly as EC2 answers one.
+    pub fn require_exclusions_may_be_enabled<E>(&self) -> Result<(), Scaffolded<E>> {
+        if self.mode == MODE_MONITOR && self.exclusions.contains(&true) {
+            return Err(invalid_parameter_value(
+                EXCLUSIONS_NOT_ENABLED_IN_MONITOR_MODE,
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The `VpcEncryptionControlExclusionStateInput` `requested` states about `resource`, or
+/// `None` where it states nothing.
+///
+/// One reading of the configuration's ten exclusion members, so no caller of it can take one
+/// member for another.
+fn configuration_exclusion(
+    requested: &VpcEncryptionControlConfiguration,
+    resource: ExcludableResource,
+) -> Option<&str> {
+    match resource {
+        ExcludableResource::InternetGateway => requested.internet_gateway_exclusion.as_deref(),
+        ExcludableResource::EgressOnlyInternetGateway => {
+            requested.egress_only_internet_gateway_exclusion.as_deref()
+        }
+        ExcludableResource::NatGateway => requested.nat_gateway_exclusion.as_deref(),
+        ExcludableResource::VirtualPrivateGateway => {
+            requested.virtual_private_gateway_exclusion.as_deref()
+        }
+        ExcludableResource::VpcPeering => requested.vpc_peering_exclusion.as_deref(),
+        ExcludableResource::Lambda => requested.lambda_exclusion.as_deref(),
+        ExcludableResource::VpcLattice => requested.vpc_lattice_exclusion.as_deref(),
+        ExcludableResource::ElasticFileSystem => requested.elastic_file_system_exclusion.as_deref(),
+        ExcludableResource::GlobalAccelerator => requested.global_accelerator_exclusion.as_deref(),
+        ExcludableResource::ApiGatewayV2 => requested.api_gateway_v2_exclusion.as_deref(),
+    }
+}
+
+/// Read the configuration a request carries, refusing every value EC2 refuses — before
+/// anything at all is written.
+///
+/// Each enumerated member is resolved against its own modelled catalog, so the words stored
+/// are the catalog's own and never the request's text; the framework's boundary validator
+/// already refuses a value no catalog holds before a handler runs, so the two refusals here
+/// are the backstop for a member whose catalog the model stops declaring.
+///
+/// The PAIRING of monitor mode with an exclusion is not asked here: it is a rule about what
+/// the configuration would do rather than about a value the request stated, so EC2 answers it
+/// where the configuration is applied, AFTER a `DryRun` probe has been told the request would
+/// have succeeded ([`ControlConfiguration::require_exclusions_may_be_enabled`]).
+pub fn requested_configuration<E>(
+    requested: &VpcEncryptionControlConfiguration,
+) -> Result<ControlConfiguration, Scaffolded<E>> {
+    // "The encryption mode for the VPC Encryption Control configuration"
+    // (`VpcEncryptionControlConfiguration$Mode`, required).
+    let Some(mode) = vpc_encryption_control_mode(&requested.mode) else {
+        return Err(invalid_parameter_value(
+            vpc_encryption_control_mode_refusal_message(),
+        ));
+    };
+    let mut exclusions = [false; EXCLUDABLE_RESOURCES.len()];
+    for resource in EXCLUDABLE_RESOURCES {
+        let Some(state) = configuration_exclusion(requested, resource) else {
+            continue;
+        };
+        let Some(excluded) = exclusion_state_input(state) else {
+            return Err(invalid_parameter_value(exclusions_refusal_message()));
+        };
+        exclusions[resource.index()] = excluded;
+    }
+    Ok(ControlConfiguration { mode, exclusions })
 }
 
 /// Where one configuration is in its lifecycle, and when the move it is making falls due.
@@ -273,6 +380,9 @@ pub fn exclusion_request_member(resource: ExcludableResource) -> &'static str {
 /// state for.
 #[derive(Debug, Clone, Copy)]
 enum Lifecycle {
+    /// [`STATE_AVAILABLE`] from the create that minted it, nothing being owed: where a
+    /// configuration created as PART OF ITS VPC sits, the VPC create answering it in force.
+    InForce,
     /// [`STATE_CREATING`] until the instant the create recorded, [`STATE_AVAILABLE`] from it.
     ///
     /// There is no settled variant beside these two: a configuration whose last move has
@@ -356,7 +466,9 @@ impl VpcEncryptionControlRecord {
                 in_progress,
                 settles_at,
             } if now < settles_at => in_progress,
-            Lifecycle::Creating { .. } | Lifecycle::ModeChanging { .. } => STATE_AVAILABLE,
+            Lifecycle::InForce
+            | Lifecycle::Creating { .. }
+            | Lifecycle::ModeChanging { .. } => STATE_AVAILABLE,
         }
     }
 
@@ -376,10 +488,9 @@ impl VpcEncryptionControlRecord {
             mode: Some(self.mode.to_string()),
             state: Some(state.to_string()),
             // "A message providing additional information about the encryption control state"
-            // (`VpcEncryptionControl$StateMessage`): every state this store reaches is a state
-            // of the lifecycle itself, with nothing additional to say about it — no failure
-            // state is reachable, nothing here being able to fail a move.
-            state_message: None,
+            // (`VpcEncryptionControl$StateMessage`): how the configuration's last move went,
+            // through the one reading of that pairing ([`state_message`]).
+            state_message: Some(state_message(state).to_string()),
             resource_exclusions: Some(VpcEncryptionControlExclusions {
                 internet_gateway: Some(self.exclusion_at(ExcludableResource::InternetGateway, now)),
                 egress_only_internet_gateway: Some(
@@ -517,6 +628,19 @@ impl VpcEncryptionControls {
         self.configurations.len() < MAX_STORED_RECORDS_PER_STORE
     }
 
+    /// Refuse a create this store has no room for ([`Self::has_capacity`]), in the ONE wording
+    /// this crate states that ceiling in — so a configuration created on its own and one
+    /// created with its VPC are refused alike. Asked before anything is written.
+    pub fn require_capacity<E>(&self) -> Result<(), Scaffolded<E>> {
+        if self.has_capacity() {
+            return Ok(());
+        }
+        Err(vpc_encryption_control_limit_exceeded(format!(
+            "This emulator holds {MAX_STORED_RECORDS_PER_STORE} VPC Encryption Control \
+             configurations, which is as many as it stores",
+        )))
+    }
+
     /// Store a configuration of `vpc_id` under `id` carrying `tags`, and answer it as it
     /// stands at `now`.
     ///
@@ -534,7 +658,7 @@ impl VpcEncryptionControls {
     ) -> VpcEncryptionControl {
         let record = VpcEncryptionControlRecord {
             vpc_id,
-            id: id.clone(),
+            id,
             mode: MODE_MONITOR,
             exclusions: [Exclusion::default(); EXCLUDABLE_RESOURCES.len()],
             lifecycle: Lifecycle::Creating {
@@ -542,9 +666,73 @@ impl VpcEncryptionControls {
             },
             tags,
         };
+        self.store(record, now)
+    }
+
+    /// Store the configuration `requested` describes, of `vpc_id`, under `id` carrying `tags`,
+    /// already IN FORCE, and answer it as it stands at `now`.
+    ///
+    /// What a create of the VPC ITSELF leaves behind: the configuration is provisioned as part
+    /// of that VPC, which is why AWS answers it [`STATE_AVAILABLE`] in the create's own
+    /// response rather than in a transient state a later reader has to wait out. The mode and
+    /// the exclusions are the ones the request asked for, each already settled, so no move is
+    /// owed and nothing is slept for.
+    pub fn insert_in_force(
+        &mut self,
+        id: String,
+        vpc_id: String,
+        requested: &ControlConfiguration,
+        tags: Vec<Tag>,
+        now: Instant,
+    ) -> VpcEncryptionControl {
+        let mut exclusions = [Exclusion::default(); EXCLUDABLE_RESOURCES.len()];
+        for resource in EXCLUDABLE_RESOURCES {
+            if requested.exclusions[resource.index()] {
+                // Settled at the instant the configuration exists: the move the create made is
+                // the one this answers, so the exclusion is reported in force, not enabling.
+                exclusions[resource.index()] = Exclusion::moving_to(true, now);
+            }
+        }
+        self.store(
+            VpcEncryptionControlRecord {
+                vpc_id,
+                id,
+                mode: requested.mode,
+                exclusions,
+                lifecycle: Lifecycle::InForce,
+                tags,
+            },
+            now,
+        )
+    }
+
+    /// Put `record` in the store and answer it as it stands at `now`.
+    ///
+    /// The ONE place a configuration is written, whichever create minted it, so what a later
+    /// report answers is always what a create left here.
+    fn store(&mut self, record: VpcEncryptionControlRecord, now: Instant) -> VpcEncryptionControl {
         let view = record.view_at(now);
-        self.configurations.insert(id, record);
+        self.configurations.insert(record.id.clone(), record);
         view
+    }
+
+    /// Take the configuration of `vpc_id` OUT of the store, and answer whether there was one.
+    ///
+    /// "The ID of the VPC associated with the encryption control configuration"
+    /// (`VpcEncryptionControl$VpcId`): a configuration exists for ONE VPC and for nothing else,
+    /// so a VPC that has been deleted leaves none behind — the same reading by which deleting a
+    /// VPC takes its default security group, network ACL and route table with it ("when you
+    /// delete the VPC, it deletes the default security group, network ACL, and route table for
+    /// the VPC", `DeleteVpc`). Called by that delete once the VPC is gone, so no reader can
+    /// report a configuration of a VPC the account no longer holds.
+    pub fn remove_governing(&mut self, vpc_id: &str) -> bool {
+        let Some(id) = self
+            .governing(vpc_id)
+            .map(|record| record.id().to_string())
+        else {
+            return false;
+        };
+        self.configurations.remove(&id).is_some()
     }
 
     /// The configuration `id` names, refusing a request this store cannot resolve: a
@@ -601,4 +789,33 @@ pub fn require_vpc_encryption_controls<Eng: Send + Sync + 'static, E>(
         .ok_or_else(|| {
             Scaffolded::internal_error("the EC2 emulator is mounted on an engine that holds no state")
         })
+}
+
+/// Fill `Vpc$EncryptionControl` on every VPC of `reported` that a configuration governs.
+///
+/// A VPC is reported with the configuration in force FOR IT, whichever operation reports the
+/// VPC: the configuration is a fact of the VPC rather than of the call that created it, so a
+/// create's answer and a later describe report the same one through this. A VPC no
+/// configuration governs carries no such member, which is the VPC a caller that never asked
+/// for encryption control has.
+///
+/// The state words come from the one projection of a configuration
+/// ([`VpcEncryptionControlRecord::view_at`]) as of ONE instant, so the VPCs of a page cannot
+/// report two readings of the clock. Call it with the service's main store NOT locked: each
+/// handler finishes with one store before it takes the other.
+pub fn attach_encryption_controls<Eng: Send + Sync + 'static, E>(
+    engine: &Eng,
+    reported: &mut [Vpc],
+) -> Result<(), Scaffolded<E>> {
+    let configurations = require_vpc_encryption_controls(engine)?;
+    let configurations = configurations.lock();
+    let now = Instant::now();
+    for vpc in reported.iter_mut() {
+        vpc.encryption_control = vpc
+            .vpc_id
+            .as_deref()
+            .and_then(|vpc_id| configurations.governing(vpc_id))
+            .map(|record| record.view_at(now));
+    }
+    Ok(())
 }

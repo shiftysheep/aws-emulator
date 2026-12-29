@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
-    ConflictException, EmailContact, ResourceNotFoundException, ServiceQuotaExceededException,
-    ValidationException, ValidationExceptionField,
+    ConflictException, EmailContact, InternalServerException, ResourceNotFoundException,
+    ServiceQuotaExceededException, ValidationException, ValidationExceptionField,
 };
 
 /// The channel associations the sibling User Notifications store holds for a
@@ -230,37 +230,6 @@ where
     pattern_violations(TAG_KEY_PATTERN, refused.map(|_| member.to_string()))
 }
 
-/// Every violation of [`TAG_KEY_PATTERN`] a `TagKeys` member carrying `keys` has: one per
-/// offending ELEMENT.
-///
-/// A list arrives in the order the caller wrote it, and the centralized walk names a list
-/// element by the member, its 1-based position and the step into the collection
-/// (`names.2.member`), so each violation blames the position the request wrote the key at
-/// — the same position the walk would have named had it been able to apply this pattern.
-/// The walk collects a violation for EVERY element it refuses, so a list carrying several
-/// refused keys carries one violation each rather than only its first.
-pub fn tag_key_list_violations<'a, I>(member: &str, keys: I) -> Vec<PatternViolation>
-where
-    I: IntoIterator<Item = &'a str>,
-{
-    pattern_violations(
-        TAG_KEY_PATTERN,
-        keys.into_iter()
-            .enumerate()
-            .filter(|(_, key)| !satisfies_tag_key_pattern(key))
-            .map(|(index, _)| element_path(member, index + 1)),
-    )
-}
-
-/// The path the framework's own path spelling gives the `position`-th (1-based) element
-/// of the list member `member`.
-fn element_path(member: &str, position: usize) -> String {
-    ::aws_smithy_schema_server::constraints::path::join(&[
-        member.to_string(),
-        ::aws_smithy_schema_server::constraints::path::element(position),
-    ])
-}
-
 /// One value a `@pattern` this service applies by hand does not admit: the member path a
 /// clause blames, and the modelled expression the value broke.
 ///
@@ -271,9 +240,9 @@ fn element_path(member: &str, position: usize) -> String {
 /// them in one envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatternViolation {
-    /// The member path a clause blames, spelled the way the framework spells one: a
-    /// member names itself, and a collection element names its position too (see
-    /// [`element_path`]).
+    /// The member path a clause blames, spelled the way the framework spells one: the map
+    /// member a refused KEY arrived through, which is the one position the shared walk
+    /// cannot name (see `crate::service::applied_patterns`).
     path: String,
     /// The modelled expression the value broke, as the model writes it.
     pattern: &'static str,
@@ -439,9 +408,10 @@ fn is_email_contact_name_char(character: char) -> bool {
 /// walk either: the walk compiles a `@pattern` with the `regex` crate, which rejects this
 /// expression's character class outright (see [`EMAIL_CONTACT_NAME_LITERAL_CHARS`]), and
 /// a `@pattern` that fails to compile is treated there as matching EVERY value. So the
-/// expression is applied here instead, by the one operation that accepts a name
-/// (`CreateEmailContact`), as the class it is: every character of the value is one
-/// [`is_email_contact_name_char`] admits, and the `+` quantifier wants at least one of
+/// class the expression names is stated here instead and held against the request by the
+/// boundary front's walk over the operation's own input schema
+/// (`crate::service::applied_patterns`), as the class it is: every character of the value is
+/// one [`is_email_contact_name_char`] admits, and the `+` quantifier wants at least one of
 /// them (the member's own `@length` 1..64 refuses an empty value at the boundary too).
 ///
 /// It holds over the WHOLE value, which is what the service enforces: a value merely
@@ -449,19 +419,6 @@ fn is_email_contact_name_char(character: char) -> bool {
 /// the modelled expression's own anchored siblings are.
 pub fn satisfies_email_contact_name_pattern(name: &str) -> bool {
     !name.is_empty() && name.chars().all(is_email_contact_name_char)
-}
-
-/// Every violation of the modelled `EmailContactName` `@pattern` a `name` arriving
-/// through `member` has — one when the value is outside
-/// [`EMAIL_CONTACT_NAME_PATTERN`], none otherwise.
-///
-/// `member` is the member the caller named, so a clause blames what the request wrote
-/// rather than the shape behind it.
-pub fn email_contact_name_violations(member: &str, name: &str) -> Vec<PatternViolation> {
-    pattern_violations(
-        EMAIL_CONTACT_NAME_PATTERN,
-        (!satisfies_email_contact_name_pattern(name)).then(|| member.to_string()),
-    )
 }
 
 /// The modelled `EmailContactAddress` pattern, verbatim
@@ -483,9 +440,10 @@ pub const EMAIL_CONTACT_ADDRESS_SEPARATOR: char = '@';
 /// [`PATTERN_DOT_EXCLUDED_CHARS`]. So a value carrying a carriage return, a line
 /// separator or a paragraph separator satisfies the compiled expression while the
 /// modelled one excludes it, and the member that reports the stored value back
-/// (`EmailContact$address`) declares that same modelled expression. The expression is
-/// therefore applied here as the parts it is, by the one operation that accepts an
-/// address (`CreateEmailContact`): no character of the value is one `.` does not match,
+/// (`EmailContact$address`) declares that same modelled expression. The class the expression
+/// names is therefore stated here as the parts it is, and held against the request by the
+/// boundary front's walk over the operation's own input schema
+/// (`crate::service::applied_patterns`): no character of the value is one `.` does not match,
 /// and `(.+)@(.+)` anchored at both ends wants a [`EMAIL_CONTACT_ADDRESS_SEPARATOR`]
 /// with at least one such character on each side of it.
 ///
@@ -506,19 +464,6 @@ pub fn satisfies_email_contact_address_pattern(address: &str) -> bool {
                 && position > 0
                 && position + 1 < characters
         })
-}
-
-/// Every violation of the modelled `EmailContactAddress` `@pattern` an `address` arriving
-/// through `member` has — one when the value is outside
-/// [`EMAIL_CONTACT_ADDRESS_PATTERN`], none otherwise.
-///
-/// `member` is the member the caller named, so a clause blames what the request wrote
-/// rather than the shape behind it.
-pub fn email_contact_address_violations(member: &str, address: &str) -> Vec<PatternViolation> {
-    pattern_violations(
-        EMAIL_CONTACT_ADDRESS_PATTERN,
-        (!satisfies_email_contact_address_pattern(address)).then(|| member.to_string()),
-    )
 }
 
 /// Whether `value` carries a character a modelled `@pattern`'s `.` does not match (one of
@@ -924,6 +869,26 @@ fn resource_not_found(title: &str, arn: &str, resource_type: &str) -> ResourceNo
 /// The modelled 404 for an email contact this store does not hold.
 pub fn contact_not_found(arn: &str) -> ResourceNotFoundException {
     resource_not_found(CONTACT_RESOURCE_TITLE, arn, CONTACT_RESOURCE_TYPE)
+}
+
+/// What this service's modelled server error says when a call could not reach the
+/// email-contact store at all — ONE sentence for every exit that answers it, whichever
+/// class of call took it, so the wording does not drift between them.
+pub const STORE_UNAVAILABLE: &str = "the email contact store is unavailable";
+
+/// That server error for a call this service only REPORTS from: worded, and attributed
+/// nowhere.
+///
+/// A reporting call records no audit event, because it attempts no change there would be
+/// anything to attribute ([`audit`]), so it cannot word this error through
+/// [`audit::AuditedCall::store_unavailable`] — which is the assembler the state-changing
+/// calls reach, and which names the outcome of the record it is closing. Both word
+/// [`STORE_UNAVAILABLE`], so the two classes of call answer the same sentence and differ
+/// only in whether a record was owed.
+pub fn store_unavailable() -> InternalServerException {
+    InternalServerException {
+        message: STORE_UNAVAILABLE.to_string(),
+    }
 }
 
 /// The wire error CODE the ARN-addressed TAG operations of this service answer for an ARN

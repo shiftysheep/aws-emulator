@@ -161,7 +161,7 @@ pub(crate) struct TypeRow {
 pub(crate) const CATALOG: &[TypeRow] = &[
     TypeRow {
         kind: "HTTP",
-        members: "<IPAddress>192.0.2.44</IPAddress><Port>80</Port>\
+        members: "<IPAddress>8.8.8.44</IPAddress><Port>80</Port>\
                   <ResourcePath>/docs/route53-health-check.html</ResourcePath>",
         endpoint_probe: true,
     },
@@ -173,7 +173,7 @@ pub(crate) const CATALOG: &[TypeRow] = &[
     },
     TypeRow {
         kind: "HTTP_STR_MATCH",
-        members: "<IPAddress>192.0.2.45</IPAddress><Port>8080</Port>\
+        members: "<IPAddress>8.8.8.45</IPAddress><Port>8080</Port>\
                   <SearchString>healthy</SearchString>",
         endpoint_probe: true,
     },
@@ -185,7 +185,7 @@ pub(crate) const CATALOG: &[TypeRow] = &[
     },
     TypeRow {
         kind: "TCP",
-        members: "<IPAddress>2001:db8:85a3::abcd:1:2345</IPAddress><Port>22</Port>",
+        members: "<IPAddress>2600:1f14:85a3::abcd:1:2345</IPAddress><Port>22</Port>",
         endpoint_probe: true,
     },
     TypeRow {
@@ -235,7 +235,7 @@ pub(crate) async fn child_for(router: &MultiServiceRouter, row: &TypeRow) -> Str
     let reply = create_health_check(
         router,
         &format!("child-of-{}", row.kind),
-        "<Type>TCP</Type><IPAddress>192.0.2.60</IPAddress><Port>443</Port>",
+        "<Type>TCP</Type><IPAddress>8.8.8.60</IPAddress><Port>443</Port>",
     )
     .await;
     health_check_id(&reply, "the child of a CALCULATED health check")
@@ -363,7 +363,7 @@ async fn a_request_that_asks_for_its_own_interval_and_threshold_keeps_them() {
             &router,
             &format!("explicit-{index}"),
             &format!(
-                "<Type>HTTP</Type><IPAddress>192.0.2.50</IPAddress><Port>80</Port>\
+                "<Type>HTTP</Type><IPAddress>8.8.8.50</IPAddress><Port>80</Port>\
                  <RequestInterval>{interval}</RequestInterval>\
                  <FailureThreshold>{threshold}</FailureThreshold>"
             ),
@@ -497,7 +497,7 @@ async fn a_repeated_caller_reference_is_served_or_refused_by_its_settings() {
     // grow, and a reference of its own creates a second health check even when
     // the settings are identical.
     let router = router();
-    let config = "<Type>HTTP</Type><IPAddress>192.0.2.70</IPAddress><Port>80</Port>";
+    let config = "<Type>HTTP</Type><IPAddress>8.8.8.70</IPAddress><Port>80</Port>";
     let first = create_health_check(&router, "idempotent-ref", config).await;
     let id = health_check_id(&first, "the first create");
     assert_eq!(
@@ -524,7 +524,7 @@ async fn a_repeated_caller_reference_is_served_or_refused_by_its_settings() {
     let differing = create_health_check(
         &router,
         "idempotent-ref",
-        "<Type>HTTP</Type><IPAddress>192.0.2.71</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.71</IPAddress><Port>80</Port>",
     )
     .await;
     assert_eq!(
@@ -584,7 +584,7 @@ async fn a_configuration_that_does_not_hold_together_is_refused() {
         },
         RefusalRow {
             case: "an HTTP_STR_MATCH check with no SearchString",
-            config: "<Type>HTTP_STR_MATCH</Type><IPAddress>192.0.2.80</IPAddress>",
+            config: "<Type>HTTP_STR_MATCH</Type><IPAddress>8.8.8.80</IPAddress>",
         },
         RefusalRow {
             case: "an HTTPS_STR_MATCH check with no SearchString",
@@ -649,7 +649,7 @@ async fn an_id_that_names_no_health_check_is_refused() {
     let created = create_health_check(
         &router,
         "lookup-reference",
-        "<Type>HTTP</Type><IPAddress>192.0.2.90</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.90</IPAddress><Port>80</Port>",
     )
     .await;
     let id = health_check_id(&created, "the created health check");

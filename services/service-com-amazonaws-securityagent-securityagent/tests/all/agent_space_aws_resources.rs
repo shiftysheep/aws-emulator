@@ -110,8 +110,13 @@ async fn create_in(
     answer.body
 }
 
-/// The stored agent space, read back through `BatchGetAgentSpaces`.
-async fn read_back(router: &MultiServiceRouter, id: &str, case: &str) -> Value {
+/// The stored agent space, read back through `BatchGetAgentSpaces`, as the record list
+/// `list` of that answer reports it.
+///
+/// `list` is a parameter because the recorded 200 carries the SAME resolved records under
+/// two names — the modelled `agentSpaces` and the recorded `agentInstances` — so a case
+/// about what a read reports can state which view it is reading.
+async fn read_back(router: &MultiServiceRouter, id: &str, list: &str, case: &str) -> Value {
     let payload = ok(
         router,
         "BatchGetAgentSpaces",
@@ -119,16 +124,13 @@ async fn read_back(router: &MultiServiceRouter, id: &str, case: &str) -> Value {
         case,
     )
     .await;
-    let found = payload
-        .get("agentSpaces")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: BatchGetAgentSpaces answered no agentSpaces list: {payload}")
-        });
+    let found = payload.get(list).and_then(Value::as_array).unwrap_or_else(|| {
+        panic!("case {case:?}: BatchGetAgentSpaces answered no {list} list: {payload}")
+    });
     assert_eq!(
         found.len(),
         1,
-        "case {case:?}: expected exactly the agent space {id:?} back, got {payload}"
+        "case {case:?}: expected exactly the agent space {id:?} in {list}, got {payload}"
     );
     found[0].clone()
 }
@@ -313,7 +315,7 @@ async fn create_reports_every_resource_by_name_and_by_arn() {
 
         let id = member(&created, "agentSpaceId")
             .unwrap_or_else(|| panic!("case {case:?}: no agentSpaceId: {created}"));
-        let read = read_back(&router, &id, case).await;
+        let read = read_back(&router, &id, "agentSpaces", case).await;
         assert_eq!(
             reported_resources(&read),
             reported_resources(&created),
@@ -394,7 +396,7 @@ async fn iam_roles_are_echoed_and_absent_when_none_are_listed() {
 
         let id = member(&created, "agentSpaceId")
             .unwrap_or_else(|| panic!("case {case:?}: no agentSpaceId: {created}"));
-        let read = read_back(&router, &id, case).await;
+        let read = read_back(&router, &id, "agentSpaces", case).await;
         assert_eq!(
             reported_resources(&read)
                 .as_ref()
@@ -531,7 +533,7 @@ async fn update_renormalises_the_resources_it_writes() {
             assert_paired(&patched, "us-east-1", &expected, case);
         }
 
-        let read = read_back(&router, &id, case).await;
+        let read = read_back(&router, &id, "agentSpaces", case).await;
         assert_eq!(
             reported_resources(&read),
             reported_resources(&patched),
@@ -542,6 +544,203 @@ async fn update_renormalises_the_resources_it_writes() {
         );
         if !nothing {
             assert_paired(&read, "us-east-1", &expected, case);
+        }
+    }
+}
+
+/// Every list an `awsResources` structure carries on an agent space that holds a resource
+/// at all.
+///
+/// FIVE of the nine are modelled: `vpcs`, `logGroups`, `s3Buckets`, `secretArns` and
+/// `lambdaFunctionArns` are list members `AWSResources` declares
+/// (`smithy_query(query="shape",shape="AWSResources")`, which declares `iamRoles` beside
+/// them and nothing else).
+///
+/// The other FOUR — `logGroupArns`, `s3BucketArns`, `secretIds` and `lambdaFunctionNames` —
+/// are RECORDED, not modelled, one per paired category ([`PAIRED`]): the recorded 200 of an
+/// agent space that holds resources carries the bare-name list and the ARN list of every
+/// category side by side, each present and either populated or empty — the form the recorded
+/// creates of `securityagent-threat-lifecycle` (setup#5), `securityagent-threat-model-job-
+/// lifecycle` (setup#6) and `securityagent-threat-model-batch-delete` (setup#2) answer. The
+/// recorded wire outranks the model where the two differ about what a response CARRIES, so
+/// this suite requires all nine: a projection cut back to the six MODELLED members would
+/// drop four lists the recording shows, and must fail here until a recording says otherwise.
+///
+/// `iamRoles` is deliberately absent from this list: the one category with no companion is
+/// reported only where the space lists a role, which
+/// [`iam_roles_are_echoed_and_absent_when_none_are_listed`] owns.
+const REPORTED_LISTS: [&str; 9] = [
+    "vpcs",
+    "logGroups",
+    "logGroupArns",
+    "s3Buckets",
+    "s3BucketArns",
+    "secretIds",
+    "secretArns",
+    "lambdaFunctionNames",
+    "lambdaFunctionArns",
+];
+
+/// Assert how one agent space, as `path` reports it, carries the optional `awsResources`
+/// member: ABSENT for a space associated with no AWS resource at all, and otherwise a
+/// structure carrying every reported list ([`REPORTED_LISTS`]) and no member beside those
+/// and `iamRoles`.
+fn assert_member_reported(answer: &Value, holds: bool, path: &str, case: &str) {
+    let reported = reported_resources(answer);
+    if !holds {
+        assert!(
+            reported.is_none(),
+            "case {case:?}: expected {path} to carry NO awsResources member for an agent \
+             space associated with no resource at all, got {answer}"
+        );
+        return;
+    }
+    let reported = reported.unwrap_or_else(|| {
+        panic!("case {case:?}: expected {path} to carry an awsResources member, got {answer}")
+    });
+    let members = reported.as_object().unwrap_or_else(|| {
+        panic!("case {case:?}: expected {path} to carry an awsResources structure, got {reported}")
+    });
+    for list in REPORTED_LISTS {
+        assert!(
+            members.get(list).is_some_and(Value::is_array),
+            "case {case:?}: expected {path} to carry the list {list}, got {reported}"
+        );
+    }
+    for name in members.keys() {
+        assert!(
+            REPORTED_LISTS.contains(&name.as_str()) || name == "iamRoles",
+            "case {case:?}: {path} carries the awsResources member {name:?}, which no agent \
+             space response reports: {reported}"
+        );
+    }
+}
+
+/// RULE: `awsResources` is an optional member, so an agent space reports it only where it
+/// is associated with at least one AWS resource — absent otherwise — and that one reading
+/// holds on every path that reports an agent space: the echo of the call that wrote the
+/// record and both record lists a batch read answers.
+#[tokio::test]
+async fn the_resources_member_is_reported_only_where_a_resource_is_associated() {
+    let router = emulator();
+
+    // Rows: what the request names, and whether the agent space then holds any resource
+    // at all — spanning the member's absence, a structure naming nothing, an empty list
+    // per category, one resource in each single category (the two with no companion
+    // list included) and every category at once.
+    let rows: Vec<(&str, Option<Value>, bool)> = vec![
+        ("no awsResources member at all", None, false),
+        (
+            "an awsResources structure carrying no member",
+            Some(json!({})),
+            false,
+        ),
+        (
+            "an empty list in every category",
+            Some(json!({
+                "vpcs": [],
+                "logGroups": [],
+                "s3Buckets": [],
+                "secretArns": [],
+                "lambdaFunctionArns": [],
+                "iamRoles": [],
+            })),
+            false,
+        ),
+        (
+            "one bucket and nothing else",
+            Some(json!({"s3Buckets": ["presence-bucket"]})),
+            true,
+        ),
+        (
+            "one log group and nothing else",
+            Some(json!({"logGroups": ["/sec/presence"]})),
+            true,
+        ),
+        (
+            "one secret and nothing else",
+            Some(json!({"secretArns": ["presence-token"]})),
+            true,
+        ),
+        (
+            "one function and nothing else",
+            Some(json!({"lambdaFunctionArns": ["presence-scan"]})),
+            true,
+        ),
+        (
+            "one role and nothing else",
+            Some(json!({"iamRoles": ["arn:aws:iam::000000000000:role/Presence"]})),
+            true,
+        ),
+        (
+            "one VPC and nothing else",
+            Some(json!({
+                "vpcs": [{"vpcArn": "vpc-0a1b2c3d", "subnetArns": ["subnet-0a1b2c3d4e5f6789a"]}],
+            })),
+            true,
+        ),
+        (
+            "every category at once",
+            Some(json!({
+                "logGroups": ["/sec/presence-all"],
+                "s3Buckets": ["presence-all"],
+                "secretArns": ["presence-all-Zz9"],
+                "lambdaFunctionArns": ["presence-all"],
+                "iamRoles": ["arn:aws:iam::000000000000:role/PresenceAll"],
+                "vpcs": [{"vpcArn": "vpc-0fedcba9", "subnetArns": []}],
+            })),
+            true,
+        ),
+    ];
+
+    for (case, supplied, holds) in rows {
+        let mut request = json!({"name": format!("presence-{case}")});
+        if let Some(supplied) = supplied {
+            request["awsResources"] = supplied;
+        }
+        let created = create_in(&router, "us-east-1", &request, case).await;
+        assert_member_reported(&created, holds, "the CreateAgentSpace echo", case);
+        let id = member(&created, "agentSpaceId")
+            .unwrap_or_else(|| panic!("case {case:?}: no agentSpaceId: {created}"));
+
+        // BOTH record lists of the batch read report the stored record, so both carry
+        // the member exactly as the create echoed it.
+        for list in ["agentSpaces", "agentInstances"] {
+            let read = read_back(&router, &id, list, case).await;
+            assert_member_reported(&read, holds, list, case);
+            assert_eq!(
+                reported_resources(&read),
+                reported_resources(&created),
+                "case {case:?}: expected {list} to report the resources the create \
+                 answered {:?}, got {:?}",
+                reported_resources(&created),
+                reported_resources(&read)
+            );
+        }
+
+        // An update that names no resources leaves the association as it stands, so its
+        // echo reports the member the same way.
+        let patched = ok(&router, "UpdateAgentSpace", &json!({"agentSpaceId": id}), case).await;
+        assert_member_reported(&patched, holds, "the UpdateAgentSpace echo", case);
+
+        // An update that names an EMPTY structure clears the association: from then on no
+        // path reports the member, whatever the space held before.
+        let cleared = ok(
+            &router,
+            "UpdateAgentSpace",
+            &json!({"agentSpaceId": id, "awsResources": {}}),
+            case,
+        )
+        .await;
+        assert_member_reported(
+            &cleared,
+            false,
+            "the echo of an update that clears the resources",
+            case,
+        );
+        for list in ["agentSpaces", "agentInstances"] {
+            let read = read_back(&router, &id, list, case).await;
+            assert_member_reported(&read, false, list, case);
         }
     }
 }

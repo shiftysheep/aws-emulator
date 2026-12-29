@@ -13,12 +13,14 @@
 //! undiscoverable, which is the fault this suite exists to catch.
 //!
 //! The rows below span what the rule generalises over rather than one recorded response: ten
-//! service codes, from a catalog of three rows to one of five; limits from 1 to 2 000 000;
-//! rows published both ways round on `Adjustable`; a row measured in `Gigabytes` beside the
-//! unitless counts; a rate class carrying a one-second window and an `AWS/Usage` call count
-//! beside rows that publish neither; and planes counted per Region, per account, per user,
+//! service codes, from a catalog of three rows to one of eight; limits from 1 to 2 000 000;
+//! rows published both ways round on `Adjustable`; rows measured in `Gigabytes` and in
+//! `Megabytes` beside the unitless counts; a rate class carrying a one-second window and an
+//! `AWS/Usage` call count beside rows that publish neither, including two rates of one class
+//! published at different allowances; and planes counted per Region, per account, per user,
 //! per user group, per configuration, per broker, per policy, per rule group, per deployment,
-//! per workflow, per step group, per image set and per import job.
+//! per cluster, per subnet group, per data store, per workflow, per step group, per image set
+//! and per import job.
 //!
 //! SOURCE for every expectation: AWS's published default-quota data for each `ServiceCode`
 //! (what `aws service-quotas list-aws-default-service-quotas --service-code <code>` reports)
@@ -173,8 +175,9 @@ const ROWS: &[Row] = &[
         "User-based subscriptions for Office Professional Plus",
         50.0,
     ),
-    // medical-imaging — the metadata plane of one image set, published as fixed, and the
-    // folder plane of one import job.
+    // medical-imaging — the metadata plane of one image set and the folder plane of one
+    // import job, both published as fixed, the metadata SIZE of a copied image set measured
+    // in megabytes, and the deletion concurrency of one data store.
     row(
         "medical-imaging",
         "L-3A735C4C",
@@ -186,6 +189,28 @@ const ROWS: &[Row] = &[
         "medical-imaging",
         "L-82EB2111",
         "Maximum number of nested folders in a DICOM import job",
+        10_000.0,
+    )
+    .fixed(),
+    row(
+        "medical-imaging",
+        "L-50CE6E80",
+        "Maximum uncompressed size of ImageSetMetadata for a CopyImageSet source or \
+         destination image set",
+        1024.0,
+    )
+    .unit("Megabytes")
+    .fixed(),
+    row(
+        "medical-imaging",
+        "L-2020885D",
+        "Maximum concurrent DeleteImageSet requests per data store",
+        100.0,
+    ),
+    row(
+        "medical-imaging",
+        "L-685AAB3A",
+        "Maximum number of files in a DICOM import job",
         10_000.0,
     ),
     // memorydb — the per-Region planes and the per-user-group plane, every one of them named
@@ -209,6 +234,24 @@ const ROWS: &[Row] = &[
         "User Groups per Region (MemoryDB)",
         200.0,
     ),
+    row(
+        "memorydb",
+        "L-A1C3C09E",
+        "Nodes per cluster (Cluster mode enabled) (MemoryDB)",
+        90.0,
+    ),
+    row(
+        "memorydb",
+        "L-63EE95F8",
+        "Subnets per subnet group (MemoryDB)",
+        20.0,
+    ),
+    row(
+        "memorydb",
+        "L-48695EA8",
+        "Parameter groups per Region (MemoryDB)",
+        300.0,
+    ),
     // mgn — the application plane, published as fixed, beside the network-migration, rule,
     // wave and source-server planes.
     row("mgn", "L-D5507441", "Max active applications", 200.0).fixed(),
@@ -224,13 +267,17 @@ const ROWS: &[Row] = &[
         "Max NSX security policy rules per network migration definition",
         2500.0,
     ),
-    row("mgn", "L-BB9C7114", "Max archived waves", 10_000.0),
+    row("mgn", "L-BB9C7114", "Max archived waves", 10_000.0).fixed(),
     row(
         "mgn",
         "L-967C958D",
         "Max Total Source Servers Per AWS Account",
         50_000.0,
-    ),
+    )
+    .fixed(),
+    row("mgn", "L-0E532B45", "Max actions per source server", 100.0).fixed(),
+    row("mgn", "L-322CA331", "Max actions per template", 100.0).fixed(),
+    row("mgn", "L-9FD6E875", "Max active waves", 200.0).fixed(),
     // migrationhuborchestrator — the whole catalog of that code: the two per-workflow planes
     // and the workflow plane itself.
     row(
@@ -249,15 +296,17 @@ const ROWS: &[Row] = &[
     // mq — the revision plane, published as fixed, the control plane's burst allowance, the
     // storage plane measured in gigabytes, and the security-group plane of one broker.
     row("mq", "L-5EF2BBC7", "Revisions per configuration", 300.0).fixed(),
-    row("mq", "L-5775772E", "API burst limit", 100.0),
+    row("mq", "L-5775772E", "API burst limit", 100.0).fixed(),
     row(
         "mq",
         "L-B0F7ED94",
         "Storage capacity per larger broker",
         200.0,
     )
-    .unit("Gigabytes"),
-    row("mq", "L-8113B3FA", "Security groups per broker", 5.0),
+    .unit("Gigabytes")
+    .fixed(),
+    row("mq", "L-8113B3FA", "Security groups per broker", 5.0).fixed(),
+    row("mq", "L-D9C3728B", "API rate limit", 15.0).fixed(),
     // neptune-graph — the per-API request-rate class, each row fixed over a one-second window
     // and metered by its own API's call count.
     row(
@@ -280,10 +329,18 @@ const ROWS: &[Row] = &[
         "neptune-graph",
         "L-ACC6671C",
         "Rate of CreateGraphSnapshot API requests",
-        25.0,
+        10.0,
     )
     .fixed()
     .rate("CreateGraphSnapshot"),
+    row(
+        "neptune-graph",
+        "L-145FBBEC",
+        "Rate of DeletePrivateGraphEndpoint API requests",
+        25.0,
+    )
+    .fixed()
+    .rate("DeletePrivateGraphEndpoint"),
     // network-firewall — the Suricata rules size, published as fixed and the largest limit
     // this suite pins, beside the inspection plane of one policy and the two sharing planes.
     row(
@@ -298,19 +355,24 @@ const ROWS: &[Row] = &[
         "L-4F6C862E",
         "TLS inspection configurations per policy",
         1.0,
-    ),
+    )
+    .fixed(),
     row(
         "network-firewall",
         "L-9B5B9EFB",
         "Number of policies that can use the same rule group",
         1000.0,
-    ),
+    )
+    .fixed(),
     row(
         "network-firewall",
         "L-00042DEC",
         "Number of firewalls that can use the same policy",
         1000.0,
-    ),
+    )
+    .fixed(),
+    row("network-firewall", "L-DBC1A782", "Resource filters", 50.0),
+    row("network-firewall", "L-801F8132", "TLS configurations", 20.0),
     // network-security-manager — the scope-expression depth, published as fixed, beside the
     // two per-deployment planes and the template plane of the account.
     row(
@@ -325,19 +387,36 @@ const ROWS: &[Row] = &[
         "L-52A995F6",
         "Policies per deployment",
         2.0,
-    ),
+    )
+    .fixed(),
     row(
         "network-security-manager",
         "L-3B39598A",
         "Scopes per deployment",
         1.0,
-    ),
+    )
+    .fixed(),
     row(
         "network-security-manager",
         "L-B9F0D15B",
         "Templates per account",
         100.0,
-    ),
+    )
+    .fixed(),
+    row(
+        "network-security-manager",
+        "L-8D39D572",
+        "Deployments per account",
+        100.0,
+    )
+    .fixed(),
+    row(
+        "network-security-manager",
+        "L-948719E3",
+        "Templates per AWS WAF policy",
+        2.0,
+    )
+    .fixed(),
     // networkinsights — one code serving both analyzers, so every row names the analyzer the
     // plane belongs to.
     row(
@@ -367,8 +446,14 @@ const ROWS: &[Row] = &[
     row(
         "networkinsights",
         "L-2AC9F231",
-        "Network Access Analyzer concurrent Analyses",
-        100.0,
+        "Network Access Analyzer Concurrent Access Scope Analyses",
+        25.0,
+    ),
+    row(
+        "networkinsights",
+        "L-44B7545B",
+        "Reachability Analyzer Analyses",
+        10_000.0,
     ),
 ];
 
@@ -418,10 +503,9 @@ async fn each_code_answers_the_quota_published_under_it() {
                  and the quota code, got {listed}"
             );
 
-            // A sentence is pinned only as one within the modelled bound: for these codes the
-            // text AWS publishes is either stated by a source (the subscription class) or
-            // worded from that class, so its wording is a choice of the catalog rather than a
-            // published fact and the suites pin the other members instead.
+            // A sentence is pinned by the suite that owns the published text
+            // (`published_sentences_license_manager_user_subscriptions_through_networkinsights.rs`);
+            // here it is pinned only as one within the modelled bound.
             let served = listed["Description"].as_str().unwrap_or_default();
             assert!(
                 served.chars().count() <= DESCRIPTION_MAX_LENGTH,
@@ -521,8 +605,8 @@ fn the_pinned_table_spans_the_class() {
 
     let units: std::collections::BTreeSet<&str> = ROWS.iter().map(|row| row.unit).collect();
     assert!(
-        units.len() == 2 && units.contains("Gigabytes"),
-        "expected a measured row beside the unitless counts, got {units:?}"
+        units.len() == 3 && units.contains("Gigabytes") && units.contains("Megabytes"),
+        "expected the measured rows beside the unitless counts, got {units:?}"
     );
 
     let metered = ROWS.iter().filter(|row| row.metric.is_some()).count();

@@ -39,13 +39,16 @@ use crate::private_ca_certificate_issuance::Emulator;
 use crate::private_ca_certificate_renewal::complete_renewals_now;
 
 /// The service principal a certificate manager asks a private CA for a certificate as.
-const ACM_PRINCIPAL: &str = "acm.amazonaws.com";
+///
+/// Visible to the suites beside this one: the attribution they read is the same column of
+/// the same report, so a second copy of these names would drift from this one.
+pub(crate) const ACM_PRINCIPAL: &str = "acm.amazonaws.com";
 
 /// The column an audit-report row states the asking service's principal in.
-const REQUESTED_BY: &str = "requestedByServicePrincipal";
+pub(crate) const REQUESTED_BY: &str = "requestedByServicePrincipal";
 
 /// The rows of the report the CA `ca_arn` has built as of now, as the JSON array it is.
-fn audit_rows(emulator: &Emulator, case: &str, ca_arn: &str) -> Vec<Value> {
+pub(crate) fn audit_rows(emulator: &Emulator, case: &str, ca_arn: &str) -> Vec<Value> {
     let state = service_state(&*emulator.engine)
         .unwrap_or_else(|| panic!("case {case:?}: the shared engine must carry the Private CA store"));
     let body = {
@@ -66,12 +69,12 @@ fn audit_rows(emulator: &Emulator, case: &str, ca_arn: &str) -> Vec<Value> {
 
 /// A serial as the ARN of a certificate spells it: an audit-report row states it in the
 /// octet-pair rendering X.509 tooling prints, which is the same number.
-fn undelimited(serial: &str) -> String {
+pub(crate) fn undelimited(serial: &str) -> String {
     serial.replace(':', "").to_ascii_lowercase()
 }
 
 /// The report row whose serial is `serial`, failing the test when the report has none.
-fn row_for<'a>(case: &str, rows: &'a [Value], serial: &str, what: &str) -> &'a Value {
+pub(crate) fn row_for<'a>(case: &str, rows: &'a [Value], serial: &str, what: &str) -> &'a Value {
     rows.iter()
         .find(|row| {
             row["serial"]
@@ -84,7 +87,7 @@ fn row_for<'a>(case: &str, rows: &'a [Value], serial: &str, what: &str) -> &'a V
 }
 
 /// A string member of a described certificate, failing the test when it is absent.
-fn reported(case: &str, detail: &Value, member: &str) -> String {
+pub(crate) fn reported(case: &str, detail: &Value, member: &str) -> String {
     detail[member]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the certificate carried no {member}: {detail}"))

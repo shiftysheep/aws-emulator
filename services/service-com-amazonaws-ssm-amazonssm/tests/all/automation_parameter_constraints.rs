@@ -18,6 +18,11 @@
 //! A start may supply several values its runbook does not admit, and the refusal names ONE
 //! parameter: the second rule under test is WHICH one — the first the request's own inputs are
 //! read in, whatever order the runbook declares its parameters in.
+//!
+//! The third rule under test is the BANDS a declaration may state — `minChars`/`maxChars` over
+//! each value's length and `minItems`/`maxItems` over how many values there may be: a value
+//! outside one of them is refused naming the bound that was broken, the bound itself and the
+//! length or count supplied against it, and a value inside the band is served.
 
 use serde_json::{json, Value};
 
@@ -256,6 +261,189 @@ async fn a_parameter_value_the_runbook_does_not_admit_is_refused() {
                 error_code(&response),
                 error_message(&response)
             ),
+            (
+                400,
+                "InvalidAutomationExecutionParametersException".to_string(),
+                refused.clone()
+            ),
+            "case {case:?}: expected the refusal {refused:?}, got {status} with {response}"
+        );
+    }
+}
+
+/// RULE: a value supplied for a parameter whose declaration BOUNDS it is held to that bound,
+/// and the refusal states WHICH bound was broken, the bound itself and what was supplied
+/// against it — the characters of one value for `minChars`/`maxChars` and the number of values
+/// for `minItems`/`maxItems` — while a value inside the band is served.
+///
+/// The rows differ along what the rule generalises over: which of the four bounds the
+/// declaration states, which side of the band the value falls on, the declared type the band
+/// belongs to (one value, a list of them), the bounds themselves, and the length or count
+/// supplied — including each published bound exactly and one step past it.
+#[tokio::test]
+async fn a_parameter_value_outside_a_declared_bound_is_refused_by_that_bound() {
+    let router = router();
+
+    // (case, what the runbook declares, what the start supplies, the refusal — `None` for a
+    //  value the band admits)
+    let rows: Vec<(&str, Value, Value, Option<String>)> = vec![
+        (
+            "one character under a two-character floor",
+            json!({"Label": {"type": "String", "minChars": 2, "maxChars": 5}}),
+            json!({"Label": ["c"]}),
+            Some(r#"Parameter "Label" values requires at least 2 characters, got 1."#.to_string()),
+        ),
+        (
+            "one character over the five-character ceiling of the same band",
+            json!({"Label": {"type": "String", "minChars": 2, "maxChars": 5}}),
+            json!({"Label": ["dddddd"]}),
+            Some(r#"Parameter "Label" values requires at most 5 characters, got 6."#.to_string()),
+        ),
+        (
+            "a value AT the floor of that band",
+            json!({"Label": {"type": "String", "minChars": 2, "maxChars": 5}}),
+            json!({"Label": ["ab"]}),
+            None,
+        ),
+        (
+            "a value AT its ceiling",
+            json!({"Label": {"type": "String", "minChars": 2, "maxChars": 5}}),
+            json!({"Label": ["abcde"]}),
+            None,
+        ),
+        (
+            // Another parameter, another band and another gap below it: the sentence states
+            // the document's own bound and the length that was sent, whatever either is.
+            "four characters under a seven-character floor",
+            json!({"Comment": {"type": "String", "minChars": 7}}),
+            json!({"Comment": ["abc"]}),
+            Some(
+                r#"Parameter "Comment" values requires at least 7 characters, got 3."#.to_string(),
+            ),
+        ),
+        (
+            // One character short of a larger floor: the bound and the measurement are the
+            // document's and the request's, whatever their size.
+            "one character under a ten-character floor",
+            json!({"Comment": {"type": "String", "minChars": 10}}),
+            json!({"Comment": ["123456789"]}),
+            Some(
+                r#"Parameter "Comment" values requires at least 10 characters, got 9."#.to_string(),
+            ),
+        ),
+        (
+            // The characters a value is measured in are its CHARACTERS, not its bytes: a
+            // three-character value of a multi-byte script is three.
+            "a three-character value of a multi-byte script under a four-character floor",
+            json!({"Comment": {"type": "String", "minChars": 4}}),
+            json!({"Comment": ["αβγ"]}),
+            Some(
+                r#"Parameter "Comment" values requires at least 4 characters, got 3."#.to_string(),
+            ),
+        ),
+        (
+            // The band bounds EACH value of a list, so the first value outside it decides the
+            // refusal — the second element here.
+            "a list whose second value is over the ceiling each of them is held to",
+            json!({"Tags": {"type": "StringList", "maxChars": 3}}),
+            json!({"Tags": ["ok", "far-too-long"]}),
+            Some(r#"Parameter "Tags" values requires at most 3 characters, got 12."#.to_string()),
+        ),
+        (
+            "one value under a two-item floor",
+            json!({"Zones": {"type": "StringList", "minItems": 2, "maxItems": 3}}),
+            json!({"Zones": ["us-west-2a"]}),
+            Some(r#"Parameter "Zones" requires at least 2 items, got 1."#.to_string()),
+        ),
+        (
+            "four values over the three-item ceiling of the same band",
+            json!({"Zones": {"type": "StringList", "minItems": 2, "maxItems": 3}}),
+            json!({"Zones": ["a", "b", "c", "d"]}),
+            Some(r#"Parameter "Zones" requires at most 3 items, got 4."#.to_string()),
+        ),
+        (
+            "values AT the floor of that band",
+            json!({"Zones": {"type": "StringList", "minItems": 2, "maxItems": 3}}),
+            json!({"Zones": ["a", "b"]}),
+            None,
+        ),
+        (
+            "values AT its ceiling",
+            json!({"Zones": {"type": "StringList", "minItems": 2, "maxItems": 3}}),
+            json!({"Zones": ["a", "b", "c"]}),
+            None,
+        ),
+        (
+            // A list of MAPS is bounded by the same count, since the values supplied for a
+            // parameter of a list type are that list's own elements.
+            "one mapping under a two-item floor on a list of mappings",
+            json!({"Rows": {"type": "MapList", "minItems": 2}}),
+            json!({"Rows": [r#"{"k":"v"}"#]}),
+            Some(r#"Parameter "Rows" requires at least 2 items, got 1."#.to_string()),
+        ),
+        (
+            "one mapping over a one-item ceiling on the same list",
+            json!({"Rows": {"type": "MapList", "maxItems": 1}}),
+            json!({"Rows": [r#"{"k":"v"}"#, r#"{"other":"value"}"#]}),
+            Some(r#"Parameter "Rows" requires at most 1 items, got 2."#.to_string()),
+        ),
+        (
+            // The COUNT is read before the lengths: a list that carries the wrong number of
+            // values is refused on that count whatever those values are.
+            "too few values that are also too short",
+            json!({"Zones": {"type": "StringList", "minItems": 3, "minChars": 4}}),
+            json!({"Zones": ["ab"]}),
+            Some(r#"Parameter "Zones" requires at least 3 items, got 1."#.to_string()),
+        ),
+    ];
+
+    for (case, declared, supplied, refused) in rows {
+        let name = document_name("Bound", case);
+        let (created, body) = call(
+            &router,
+            "CreateDocument",
+            &json!({
+                "Name": name,
+                "DocumentType": "Automation",
+                "Content": runbook_with(declared).to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(
+            created, 200,
+            "case {case:?}: the runbook must be created first, got {created} with {body}"
+        );
+        let (status, response) = call(
+            &router,
+            "StartAutomationExecution",
+            &json!({"DocumentName": name, "Parameters": supplied.clone()}),
+        )
+        .await;
+
+        let Some(refused) = refused else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the start to be served, got {status} with {response}"
+            );
+            // The start that was served really started an execution, with the values it was
+            // given: read it back through the front door rather than trusting the answer.
+            let id = response["AutomationExecutionId"].as_str().unwrap_or_default();
+            let (read, execution) = call(
+                &router,
+                "GetAutomationExecution",
+                &json!({"AutomationExecutionId": id}),
+            )
+            .await;
+            assert_eq!(
+                (read, &execution["AutomationExecution"]["Parameters"]),
+                (200, &supplied),
+                "case {case:?}: expected the execution to be readable with the values supplied, \
+                 got {read} with {execution}"
+            );
+            continue;
+        };
+        assert_eq!(
+            (status, error_code(&response), error_message(&response)),
             (
                 400,
                 "InvalidAutomationExecutionParametersException".to_string(),

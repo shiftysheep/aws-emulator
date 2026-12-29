@@ -95,6 +95,13 @@ impl Emulator {
                 Arc::clone(&engine),
             ),
         );
+        // The key an artifact store declares is a key of the KMS service, and the objects
+        // the store holds are encrypted under it, so without KMS mounted there is no key
+        // for an artifact's encryption — or for the decision about opening it — to come
+        // from.
+        router.register_service(
+            service_com_amazonaws_kms_trentservice::EmulatedService::new(Arc::clone(&engine)),
+        );
         Self { router }
     }
 
@@ -159,6 +166,59 @@ impl Emulator {
         let response = self.router.dispatch(request).await;
         let (parts, body) = response.into_parts();
         (parts.status.as_u16(), body.to_vec())
+    }
+
+    /// One Amazon S3 request as `access_key_id`, answering the status and the response
+    /// HEADERS — which is where S3 reports the server-side encryption an object carries.
+    async fn head_as(&self, access_key_id: &str, path: &str) -> (u16, http::HeaderMap) {
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/s3/aws4_request, \
+             SignedHeaders=host, Signature=00"
+        );
+        let request = http::Request::builder()
+            .method("HEAD")
+            .uri(format!("https://s3.{REGION}.amazonaws.com{path}"))
+            .header("host", format!("s3.{REGION}.amazonaws.com"))
+            .header("authorization", authorization)
+            .body(bytes::Bytes::new())
+            .expect("a valid request");
+        let response = self.router.dispatch(request).await;
+        let (parts, _) = response.into_parts();
+        (parts.status.as_u16(), parts.headers)
+    }
+
+    /// Call one KMS operation that must succeed.
+    ///
+    /// KMS speaks `awsJson1_1` under the `TrentService` target prefix
+    /// (`smithy_query query="service_info"` of the KMS model -> `service: TrentService`,
+    /// `protocols: [awsJson1_1]`).
+    async fn kms(&self, operation: &str, body: &Value) -> Value {
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential={ACCOUNT_KEY_ID}/20260101/{REGION}/kms/aws4_request, \
+             SignedHeaders=host, Signature=00"
+        );
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!("https://kms.{REGION}.amazonaws.com/"))
+            .header("host", format!("kms.{REGION}.amazonaws.com"))
+            .header("authorization", authorization)
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("TrentService.{operation}"))
+            .body(bytes::Bytes::from(body.to_string()))
+            .expect("a valid request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let body = response.into_body();
+        let parsed: Value = if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body).unwrap_or(Value::Null)
+        };
+        assert_eq!(
+            status, 200,
+            "{operation}: expected HTTP 200, got {status} with {parsed}"
+        );
+        parsed
     }
 
     /// Create a versioned bucket — what a CodePipeline source and artifact bucket is.
@@ -582,6 +642,190 @@ async fn a_job_workers_credentials_reach_its_artifacts_and_nothing_else_of_the_s
             "case {key:?}: the object must be there for a credential the scope does not \
              bound, got {status} with {}",
             String::from_utf8_lossy(&served)
+        );
+    }
+}
+
+/// The header S3 reports an object's server-side encryption algorithm in.
+const SSE_HEADER: &str = "x-amz-server-side-encryption";
+
+/// The header S3 reports the KMS key an object is encrypted under in.
+const SSE_KEY_HEADER: &str = "x-amz-server-side-encryption-aws-kms-key-id";
+
+/// The `ServerSideEncryption` value an object encrypted under a KMS key carries
+/// (`smithy_query query="shape" shape="ServerSideEncryption"` of the S3 model ->
+/// `AES256`, `aws:kms`, `aws:kms:dsse`, `AES256-HMAC-SHA256`).
+const SSE_KMS: &str = "aws:kms";
+
+/// The bytes the client's source object carries in the suite below, which are the bytes the
+/// artifact the source action produces from it carries.
+const PAYLOAD: &[u8] = b"the bytes the worker must be able to open";
+
+/// Which FORM of key reference a declaration names the artifact store's key by.
+///
+/// The catalog is `EncryptionKey$id`'s own: "the ID used to identify the key. For an Amazon
+/// Web Services KMS key, you can use the key ID, the key ARN, or the alias ARN"
+/// (`smithy_query query="shape" shape="EncryptionKey"`). Every one of them names the SAME
+/// key, which is the point of the rule under test.
+#[derive(Debug, Clone, Copy)]
+enum KeyReference {
+    /// `arn:aws:kms:<region>:<account>:key/<key-id>` — the key itself.
+    KeyArn,
+    /// The bare key id.
+    KeyId,
+    /// `arn:aws:kms:<region>:<account>:alias/<name>` — THE RECORDED CASE.
+    AliasArn,
+}
+
+/// One KMS key with an alias on it, in every spelling a declaration may name it by.
+struct Key {
+    key_arn: String,
+    key_id: String,
+    alias_arn: String,
+}
+
+impl Key {
+    /// How a declaration naming this key by `reference` spells it.
+    fn spelled(&self, reference: KeyReference) -> &str {
+        match reference {
+            KeyReference::KeyArn => &self.key_arn,
+            KeyReference::KeyId => &self.key_id,
+            KeyReference::AliasArn => &self.alias_arn,
+        }
+    }
+}
+
+/// Create a customer managed key with the alias `alias_name` on it, and answer every
+/// spelling of it, each read back from KMS rather than built here.
+async fn customer_managed_key(emulator: &Emulator, alias_name: &str) -> Key {
+    let created = emulator
+        .kms("CreateKey", &json!({"Description": "a pipeline artifact store"}))
+        .await;
+    let metadata = &created["KeyMetadata"];
+    let key_arn = metadata["Arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a created key reports its ARN, got {created}"))
+        .to_string();
+    let key_id = metadata["KeyId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a created key reports its id, got {created}"))
+        .to_string();
+    emulator
+        .kms(
+            "CreateAlias",
+            &json!({"AliasName": alias_name, "TargetKeyId": key_id}),
+        )
+        .await;
+    let listed = emulator.kms("ListAliases", &json!({"KeyId": key_id})).await;
+    let alias_arn = listed["Aliases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|alias| alias["AliasName"] == json!(alias_name))
+        .and_then(|alias| alias["AliasArn"].as_str())
+        .unwrap_or_else(|| panic!("the alias {alias_name} reports its ARN, got {listed}"))
+        .to_string();
+    Key {
+        key_arn,
+        key_id,
+        alias_arn,
+    }
+}
+
+/// RULE: the KMS grant on the artifact-store session CodePipeline hands a job worker names
+/// the KEY the store's artifacts are encrypted under — the key the declaration's reference
+/// resolves to — so the worker opens its input artifact whichever form
+/// (`EncryptionKey$id`: key id, key ARN, alias ARN) that declaration named the key by.
+///
+/// The rows differ along that form, which is what the rule generalises over; the alias ARN is
+/// the recorded case and the other two are the remaining forms the member documents.
+#[tokio::test]
+async fn a_job_workers_credentials_open_an_artifact_however_the_store_names_its_key() {
+    let rows = [
+        ("the key ARN", KeyReference::KeyArn),
+        ("the key id", KeyReference::KeyId),
+        ("the alias ARN", KeyReference::AliasArn),
+    ];
+    for (case, reference) in rows {
+        let emulator = Emulator::new();
+        emulator.bucket(STORE).await;
+        emulator.put_object(STORE, SOURCE_KEY, PAYLOAD).await;
+        let key = customer_managed_key(&emulator, "alias/pipeline-artifacts").await;
+
+        let action_type = emulator.register("KeyFormWorker").await;
+        let mut body = pipeline("keyed", &action_type);
+        body["pipeline"]["artifactStore"]["encryptionKey"] =
+            json!({"id": key.spelled(reference), "type": "KMS"});
+        emulator.ok("CreatePipeline", &body).await;
+        let job = emulator.poll_until_job(&action_type).await;
+        let data = &job["data"];
+        let access_key_id = data["artifactCredentials"]["accessKeyId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the job carries credentials, got {job}"))
+            .to_string();
+        let input_key = data["inputArtifacts"][0]["location"]["s3Location"]["objectKey"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the job names its input artifact, got {job}"))
+            .to_string();
+
+        // The artifact really is encrypted under the one key all three forms name, so the
+        // read below is a read THROUGH that key and not of an unencrypted object.
+        let (status, headers) = emulator
+            .head_as(ACCOUNT_KEY_ID, &format!("/{STORE}/{input_key}"))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the input artifact must be in the store, got {status}"
+        );
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        };
+        assert_eq!(
+            (header(SSE_HEADER), header(SSE_KEY_HEADER)),
+            (Some(SSE_KMS.to_string()), Some(key.key_arn.clone())),
+            "case {case:?}: the artifact is encrypted under the key the reference resolves \
+             to, got {headers:?}"
+        );
+
+        // And the credentials the job was handed open it: the worker's own read of its input
+        // artifact is served, with the bytes the source action produced it from.
+        let (status, served) = emulator
+            .s3_as(&access_key_id, "GET", &format!("/{STORE}/{input_key}"), b"")
+            .await;
+        assert_eq!(
+            status,
+            200,
+            "case {case:?}: the job's credentials must open the artifact they were vended \
+             for, got {status} with {}",
+            String::from_utf8_lossy(&served)
+        );
+        assert_eq!(
+            served,
+            PAYLOAD,
+            "case {case:?}: expected the artifact's bytes, got {:?}",
+            String::from_utf8_lossy(&served)
+        );
+
+        // The scope is still a scope: the same credentials reach no other object of the
+        // store, whatever the key the artifacts are encrypted under.
+        let principal = emulator.principal_of(&access_key_id).await;
+        let (status, body) = emulator
+            .s3_as(&access_key_id, "GET", &format!("/{STORE}/{SOURCE_KEY}"), b"")
+            .await;
+        let document = String::from_utf8_lossy(&body).to_string();
+        assert_eq!(
+            (status, element(&document, "Code").as_str()),
+            (ACCESS_DENIED_STATUS, ACCESS_DENIED),
+            "case {case:?}: the client's own source object stays outside the scope, got \
+             {status} with {document}"
+        );
+        assert_eq!(
+            element(&document, "Message"),
+            no_session_policy_allows(&principal, "s3:GetObject", &object_arn(SOURCE_KEY)),
+            "case {case:?}: expected the session-policy refusal, got {document}"
         );
     }
 }

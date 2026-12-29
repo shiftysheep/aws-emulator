@@ -28,24 +28,24 @@ fn id_format_invalid_message_matches_the_constant_form() {
     );
 }
 
-/// RULE: a public key `Id` drawn as the UUID the kinds keyed OUTSIDE this service's entity mint
-/// carry their identifier in is written in a form THIS SERVICE issues another kind's identifier
-/// in — the form is fully specified, so it says which mint wrote the value — and a public key's
-/// own identifier is written in neither that form nor any other mint's, so no key could ever have
-/// answered to it and a route addressed by a public key `Id` reports the identifier it cannot
-/// READ. The form settles it ALONE: whether this account happens to hold a record of such a kind
-/// under the value is no part of what the route reads.
+/// RULE: a route addressed by a public key `Id` reads which NAMESPACE of the mint a public key's
+/// own identifiers are issued from the value CLAIMS, and nothing else — so a value drawn as the
+/// UUID the kinds keyed OUTSIDE that mint carry their identifier in claims no namespace of it,
+/// which is nothing a route could read against a public key, and the value is carried through to
+/// the key store: the key the account holds none under is the key reported ABSENT. An identifier
+/// of another resource kind is still an identifier, so it names that kind's record and no public
+/// key, which is a lookup that MISSES rather than an identifier the route cannot read.
 ///
 /// The rows span what the rule generalises over — the PROVENANCE of the UUID (one a key group of
 /// this account really holds, the id of a cache policy AWS publishes to every account, which this
 /// account holds no record of, and values of that form nobody was ever issued) and its BODY (both
 /// extremes of the hex alphabet and a mixed one) — beside the two controls either side of the
 /// boundary: a value written exactly as another kind
-/// of the ENTITY mint has its identifier issued, which is the identifier the route cannot read for
-/// its own reason, and a value written as a public key's own identifier is issued, which is the key
-/// the store answers for and reports ABSENT.
+/// of the ENTITY mint has its identifier issued, which CLAIMS a namespace a public key does not own
+/// and so is the identifier the route cannot read, and a value written as a public key's own
+/// identifier is issued, which is the key the store answers for and reports ABSENT.
 #[test]
-fn a_public_key_route_reads_a_uuid_as_another_mints_identifier() {
+fn a_public_key_route_resolves_a_uuid_of_the_other_mint_against_the_key_store() {
     /// The sentence the one code carries for a key the account holds none of, written out
     /// rather than read off the producer: the WORDING is what these rows are held to.
     const ABSENT_KEY: &str = "The specified CloudFront public key does not exist.";
@@ -87,27 +87,27 @@ fn a_public_key_route_reads_a_uuid_as_another_mints_identifier() {
             "a key group id this account really holds, of the mint a public key is not drawn from"
                 .to_string(),
             held_group_id.clone(),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "the id of a cache policy AWS publishes".to_string(),
             published_policy_id.to_string(),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "a UUID of zeros, never issued".to_string(),
             "00000000-0000-0000-0000-000000000000".to_string(),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "a UUID of the alphabet's other extreme, never issued".to_string(),
             "ffffffff-ffff-ffff-ffff-ffffffffffff".to_string(),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "a mixed UUID, never issued".to_string(),
             "3f2504e0-4f89-41d3-9a0c-0305e82c3301".to_string(),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "another kind's entity identifier, the form the rule stops at".to_string(),
@@ -131,7 +131,8 @@ fn a_public_key_route_reads_a_uuid_as_another_mints_identifier() {
     }
     // Every UUID row really is of that form, so the table drives the rule and not a value that
     // merely looks like one — the held group's id included, which is of that form too and earns
-    // the same sentence as the rows naming nothing, since the form alone decides it.
+    // the same sentence as the rows naming nothing, since what another kind's records hold is no
+    // part of what a public key route reads.
     for (case, id, _) in &rows {
         if id.contains('-') {
             assert!(
@@ -287,17 +288,17 @@ fn an_id_predicate_admits_only_the_shape_its_mint_renders() {
 /// DeletePublicKey",model_path="services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/\
 /// smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json")`), so one code and one
 /// status cover two conditions and the MESSAGE separates them. This kind is issued its
-/// identifiers under a namespace letter of its OWN over a body of the issued width, so the FORM
-/// the submitted value is written in settles whether a public key could ever have answered to
-/// it, and it settles it ALONE: the identifier the route reports it cannot READ is the answer to
-/// a value written in a form this service issues ANOTHER kind's identifier in — another kind's
-/// namespace letter, this kind's own letter over a body of any other width, or the UUID the kinds
-/// keyed OUTSIDE that letter mint carry their identifier in, whether or not this account holds a
+/// identifiers under a namespace letter of its OWN over a body of the issued width, so the
+/// NAMESPACE the submitted value CLAIMS within that letter mint settles whether a public key could
+/// ever have answered to it, and it settles it ALONE: the identifier the route reports it cannot
+/// READ is the answer to a value written under another kind's namespace letter, or under this
+/// kind's own letter over a body of any other width, whether or not this account holds a
 /// record of such a kind under it. EVERY other value is carried
 /// through to the store, where the key the account holds none under is the key reported ABSENT: a
-/// value written outside the identifier alphabet and outside that UUID form, or under a letter no
-/// kind of this service issues an identifier under, since neither is written as an identifier of
-/// another kind at all, and these routes resolve a value
+/// value written outside the identifier alphabet, one written under a letter no
+/// kind of this service issues an identifier under, and one drawn as the UUID the kinds keyed
+/// OUTSIDE that letter mint carry their identifier in, since none of those claims a namespace of
+/// the mint a public key is issued from, and these routes resolve a value
 /// in the PUBLIC KEY namespace and nowhere else. Both sentences are fixed text, so
 /// neither echoes the submitted value.
 ///
@@ -357,9 +358,9 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
             state.allocate_field_level_encryption_config_id(),
         ),
     ];
-    // A kind keyed OUTSIDE the letter mint: a key group's id is a UUID, a form fully specified
-    // enough to say which mint wrote it — so a public key route reads such a value as an
-    // identifier issued for one of those kinds and reports the identifier it cannot read, whether
+    // A kind keyed OUTSIDE the letter mint: a key group's id is a UUID, which claims no namespace
+    // of the mint a public key is issued from — so a public key route reads nothing in it against
+    // a key, carries it through to the key store and reports the key that is ABSENT, whether
     // or not this account holds a group under it. The row
     // below holds one, so the case says that the record of another kind does not change the
     // sentence.
@@ -450,12 +451,12 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
         (
             "a key group id this account really holds, drawn as a UUID".to_string(),
             held_group_id.clone(),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "a UUID of that same form this account holds no record under".to_string(),
             unheld_uuid,
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
     ];
     rows.extend(crossed.into_iter().map(|(kind, id)| {

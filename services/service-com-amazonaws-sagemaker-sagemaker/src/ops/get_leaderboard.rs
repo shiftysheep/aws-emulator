@@ -166,7 +166,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // use ListTags" (`GetLeaderboardResponse$Tags`), so the tag set the leaderboard
             // holds is reported by the tag path and not here.
             tags: None,
-            creation_time: Some(::aws_smithy_types::DateTime::from(leaderboard.creation_time)),
+            // The ONE reading of a stored instant into a modelled timestamp in this service,
+            // so this member carries the instant at the resolution the wire renders a
+            // timestamp at rather than at whatever resolution the host clock was read with.
+            creation_time: Some(crate::state::timestamp(leaderboard.creation_time)),
         })
     }
 }

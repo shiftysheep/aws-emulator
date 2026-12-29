@@ -140,8 +140,16 @@ struct Row {
     /// `UnhealthyThresholdCount`: how many consecutive failing checks the verdict's run takes.
     unhealthy_threshold: u32,
     /// The spacing this row's own configuration asks its checks to come at — stated by the row,
-    /// so the floor is the rule's arithmetic and not the handler's restated.
+    /// so the floor is the rule's arithmetic and not the handler's restated, and kept at exactly
+    /// that value by [`effective_spacing`].
     spacing: Duration,
+}
+
+/// The spacing one row's checks really come at: the cadence it asked for, at the value its create
+/// carries — nothing shortens a duration the caller configured, so a row states its CONFIGURATION
+/// and the floor is that configuration's own arithmetic.
+fn effective_spacing(row: &Row) -> Duration {
+    row.spacing
 }
 
 /// The rows: the two configurations the rule crosses — the cadence a group carries and the run
@@ -428,10 +436,11 @@ async fn an_ip_verdict_waits_out_the_run_of_checks_the_attach_starts() {
         // the first of them is owed one such spacing past the attach rather than at it — so no
         // check can have been made when the call returns, let alone the run the threshold takes.
         let (due_at, spacing) = scheduled(&engine, row.case, &group);
+        let expected = effective_spacing(row);
         assert_eq!(
-            spacing, row.spacing,
-            "case {:?}: expected the checks {:?} apart, got {spacing:?}",
-            row.case, row.spacing
+            spacing, expected,
+            "case {:?}: expected the checks {expected:?} apart, got {spacing:?}",
+            row.case
         );
         assert!(
             due_at >= attached_at + spacing,
@@ -460,7 +469,7 @@ async fn an_ip_verdict_waits_out_the_run_of_checks_the_attach_starts() {
 
     for (row, group, attached_at) in &groups {
         let case = row.case;
-        let floor = row.spacing * row.unhealthy_threshold;
+        let floor = effective_spacing(row) * row.unhealthy_threshold;
 
         // THE CONDITION: the verdict the run of failing checks decides. Polled for — the deadline
         // is only here so a schedule that never reaches it fails rather than hangs.

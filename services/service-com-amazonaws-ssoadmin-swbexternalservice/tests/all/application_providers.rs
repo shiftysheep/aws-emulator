@@ -12,7 +12,8 @@
 //! CATALOGUE'S OWN order (the order of a service-published catalogue is the service's
 //! data, not something this read imposes), every entry carrying the `DisplayData` the
 //! record holds (`DisplayName`, `Description` and the `IconUrl` of the entry's own icon
-//! asset, reported for every entry on the endpoint this emulator is published on) and a
+//! asset, reported for every entry on the static asset host the published catalogue addresses
+//! its icons on) and a
 //! `ResourceServerConfig` exactly when the entry
 //! publishes access scopes. The enumeration
 //! is PAGED: a response carries at most the effective page size — the caller's
@@ -405,8 +406,8 @@ pub(crate) fn assert_display_data(
          {description:?}"
     );
 
-    // `IconUrl` is the icon of the entry's OWN asset, addressed for EVERY entry on the endpoint
-    // this emulator is published on, which serves that icon.
+    // `IconUrl` is the icon of the entry's OWN asset, addressed for EVERY entry on the static
+    // asset host the published catalogue addresses its icons on.
     // `application_provider_published_icons.rs` owns the suite that states this rule.
     let icon_url = display_data["IconUrl"]
         .as_str()
@@ -734,4 +735,99 @@ async fn listing_providers_changes_nothing() {
         first, after,
         "a read must not change what a later caller sees"
     );
+}
+
+/// RULE — the enumeration publishes the catalogue's whole published SET, so a client that
+/// pages it to exhaustion reaches EVERY entry and can then look one up by name: the
+/// pre-integrated `catalog/<Name>` SAML applications the catalogue publishes AFTER the entries
+/// it publishes first are reported by the enumeration and resolved by
+/// `DescribeApplicationProvider`, exactly like the Amazon Web Services managed providers, and
+/// none of them is confined to the first page of the enumeration.
+///
+/// The rows are positions a client picks an entry by — the first entry, the last entry, and
+/// every tenth entry in between, taken from the catalogue itself so an entry added to it is
+/// covered without editing this test — beside named entries the recorded cases do not cite
+/// (`catalog/Zuora`, `catalog/Mimecast`, `catalog/4me`), plus the counts that make the rule
+/// observable: as many entries reported as the catalogue holds, and pre-integrated
+/// applications beyond the first page.
+#[tokio::test]
+async fn every_published_provider_is_reachable_by_paging_and_by_name() {
+    let router = router();
+    let (listed, pages) = enumerate(&router, Some(MAX_RESULTS_MAX), "the largest page").await;
+    let reported = arns(&listed);
+    assert_eq!(
+        reported,
+        expected_arns(),
+        "paging to exhaustion must reach every entry of the published catalogue, got {} of {}",
+        reported.len(),
+        state::BUILT_IN_APPLICATION_PROVIDERS.len()
+    );
+    assert!(
+        pages > 1,
+        "the catalogue must span more than one page of {MAX_RESULTS_MAX} for this rule to be \
+         observable, got {pages} page(s)"
+    );
+
+    // Pre-integrated SAML applications are published BEYOND the first page: a client that
+    // stopped at the first page would otherwise have seen the whole catalogue.
+    let beyond_the_first_page: Vec<&String> = reported
+        .iter()
+        .skip(MAX_RESULTS_MAX as usize)
+        .filter(|arn| arn.contains(":applicationProvider/catalog/"))
+        .collect();
+    assert!(
+        beyond_the_first_page.len() > 1,
+        "the catalogue must publish pre-integrated applications past its first page, got \
+         {beyond_the_first_page:?}"
+    );
+
+    // Each position a client reads an entry from resolves to THAT entry by name.
+    let catalog = state::BUILT_IN_APPLICATION_PROVIDERS;
+    let last = catalog.len() - 1;
+    let positions: Vec<usize> = (0..catalog.len())
+        .step_by(10)
+        .chain(std::iter::once(last))
+        .collect();
+    let named = ["catalog/Zuora", "catalog/Mimecast", "catalog/4me"];
+    let by_name: Vec<usize> = named
+        .iter()
+        .map(|id| {
+            catalog
+                .iter()
+                .position(|provider| provider.id == *id)
+                .unwrap_or_else(|| panic!("case {id:?}: the catalogue must publish {id}"))
+        })
+        .collect();
+
+    for index in positions.into_iter().chain(by_name) {
+        let provider = &catalog[index];
+        let case = format!("position {index} ({})", provider.id);
+        let arn = format!("arn:aws:sso::aws:applicationProvider/{}", provider.id);
+        assert!(
+            reported.contains(&arn),
+            "case {case:?}: the enumeration must report {arn}"
+        );
+        let (status, described) = call(
+            &router,
+            "DescribeApplicationProvider",
+            &json!({ "ApplicationProviderArn": arn }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeApplicationProvider expected 200, got {status} {described}"
+        );
+        assert_eq!(
+            described["ApplicationProviderArn"].as_str(),
+            Some(arn.as_str()),
+            "case {case:?}: expected the ARN asked for, got {described}"
+        );
+        assert_eq!(
+            described["FederationProtocol"].as_str(),
+            Some(provider.federation_protocol),
+            "case {case:?}: expected FederationProtocol {:?}, got {described}",
+            provider.federation_protocol
+        );
+        assert_display_data(&described["DisplayData"], provider);
+    }
 }

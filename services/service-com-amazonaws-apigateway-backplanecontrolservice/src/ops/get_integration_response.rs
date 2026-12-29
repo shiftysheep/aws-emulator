@@ -192,13 +192,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resource(&input.rest_api_id, &input.resource_id)
             .map_err(|message| not_found(&message))?;
         // An integration response hangs off the INTEGRATION of the method keyed by the verb
-        // in the URI, so the refusal names the FIRST link of that address which does not
-        // resolve: the verb naming no method of the resource is reported as the method, a
-        // method standing with an empty slot as the integration, and only once the
+        // in the URI, and this read needs that integration to be there, so the refusal names
+        // the record it could not produce: the integration, whether the method stands with an
+        // empty slot or the verb names no method of the resource at all. Only once the
         // integration stands is the caller's own key, the status code, the thing reported
         // (`crate::state::integration_address`).
         let integration = resource
-            .method(&input.http_method)
+            .method_of_an_integration(&input.http_method)
             .map_err(|message| not_found(&message))?
             .integration()
             .map_err(|message| not_found(&message))?;

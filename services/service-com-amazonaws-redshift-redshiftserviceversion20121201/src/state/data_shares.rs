@@ -112,22 +112,40 @@ pub const CONSUMER_IDENTIFIER_INVALID: &str = "The consumer identifier isn't val
 /// (`DataShare$ManagedBy`).
 pub const CONSUMER_IDENTIFIER_KEYWORDS: [&str; 1] = ["ADX"];
 
+/// Whether `value` is an Amazon Web Services account id: the one form such an id
+/// takes, [`super::ACCOUNT_ID_DIGITS`] decimal digits.
+fn is_account_id(value: &str) -> bool {
+    value.len() == super::ACCOUNT_ID_DIGITS && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// Whether `value` names a data consumer at all.
 ///
 /// The forms a consumer is named by, from
 /// `smithy_query(query="doc", shape="AuthorizeDataShareMessage",
 /// member="ConsumerIdentifier")` — "an Amazon Web Services account ID or a
-/// keyword, such as ADX" — plus the namespace ARN a consumer is named by where
-/// the authorization is for one namespace rather than a whole account, written in
-/// either of the two spellings the model admits (see
-/// [`is_provisioned_namespace_arn`]). A value that is none of those names no
-/// consumer this authorization could be recorded against.
+/// keyword, such as ADX" — plus:
+///
+/// * the namespace ARN a consumer is named by where the authorization is for one
+///   namespace rather than a whole account, written in either of the two
+///   spellings the model admits (see [`is_provisioned_namespace_arn`]);
+/// * the Glue Data Catalog of an account, which is how this service names a
+///   consumer that reaches a datashare through its catalog rather than through a
+///   namespace of its own ([`DATA_CATALOG_CONSUMER_PREFIX`]) — the same
+///   name its own reads report such an association's
+///   `DataShareAssociation$ConsumerIdentifier` under, so a consumer this service
+///   reports is a consumer its writes accept.
+///
+/// A value that is none of those names no consumer this authorization could be
+/// recorded against.
 pub fn is_valid_consumer_identifier(value: &str) -> bool {
     if CONSUMER_IDENTIFIER_KEYWORDS.contains(&value) {
         return true;
     }
-    if value.len() == super::ACCOUNT_ID_DIGITS && value.bytes().all(|byte| byte.is_ascii_digit()) {
+    if is_account_id(value) {
         return true;
+    }
+    if let Some(account) = value.strip_prefix(DATA_CATALOG_CONSUMER_PREFIX) {
+        return is_account_id(account);
     }
     is_provisioned_namespace_arn(value)
         || super::serverless::serverless_namespace_token(value).is_some()

@@ -160,9 +160,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request rather than an empty page. Both are the shared rule in `state`, which
         // every list operation reads its cursor through under its own tag, against the
         // secret the store answering this read authenticates its own cursors with.
-        // `maxResults` is modelled range(1, 100), so the boundary validator has already
-        // refused anything outside it by the time this runs.
-        let page_size = input.max_results.unwrap_or(state::DEFAULT_PAGE_SIZE) as usize;
+        // The page size is the shared reading in `state` too, which every list operation
+        // of this service takes its `maxResults` through: a request naming none is
+        // answered the largest page the member can ask for, and a value outside the
+        // member's modelled range has already been refused by the boundary validator.
+        let page_size = state::page_size(input.max_results);
 
         let mut guard = store.lock();
         // `PageTokenKey` is `Copy`, so the key comes off the store before the records it

@@ -24,6 +24,12 @@
 //! unchanged, and every such row would spend its whole budget and be caught instead. No row
 //! asserts how long anything took, because that is the host's business.
 //!
+//! What each row DOES need of the host is room to reach its first attempt before the world
+//! moves on, so that room is generous rather than tight: the function is invoked once before
+//! the rows, so no row pays the building of its execution environment inside its own window
+//! ([`Chain::invoked`]), and every window is several times the span a warm hand-over takes,
+//! with the retrier's budget wider still than the window.
+//!
 //! The rows differ along what the rule generalises over: the interval a retrier declares
 //! (one second, two), the `BackoffRate` that scales it (the documented default, a doubling
 //! one), how far ahead of the first attempt the world moves (two seconds, three), how many
@@ -118,32 +124,37 @@ struct Row {
 
 /// The rows. The spans are seconds rather than minutes because what each one needs is an
 /// interval the attempts are really spread over; the budgets around them are generous.
+///
+/// `moves_on_after` is the room the host has to reach a row's FIRST attempt while the world
+/// is still unmoved, so it is several seconds rather than the fraction of one a warm
+/// hand-over takes, and every retrier's `MaxAttempts` spans more than the window that
+/// follows it.
 const ROWS: &[Row] = &[
     Row {
-        case: "an interval of one second, with the world moving on two seconds in",
+        case: "an interval of one second, with the world moving on four seconds in",
         label: "one-second-interval",
         interval_seconds: 1,
         backoff_rate: 1.0,
         max_attempts: 10,
-        moves_on_after: 2,
+        moves_on_after: 4,
         inside_the_budget: true,
     },
     Row {
-        case: "an interval of two seconds, with the world moving on three seconds in",
+        case: "an interval of two seconds, with the world moving on five seconds in",
         label: "two-second-interval",
         interval_seconds: 2,
         backoff_rate: 1.0,
         max_attempts: 10,
-        moves_on_after: 3,
+        moves_on_after: 5,
         inside_the_budget: true,
     },
     Row {
-        case: "a doubling interval, with the world moving on three seconds in",
+        case: "a doubling interval, with the world moving on five seconds in",
         label: "doubling-interval",
         interval_seconds: 1,
         backoff_rate: 2.0,
         max_attempts: 10,
-        moves_on_after: 3,
+        moves_on_after: 5,
         inside_the_budget: true,
     },
     Row {
@@ -199,6 +210,19 @@ async fn a_retry_interval_holds_the_next_attempt_until_it_has_run_out() {
     let chain = Chain::new();
     let function_arn = chain
         .given_function_of("ready-when", READY_WHEN_SOURCE, Some(FUNCTION_TIMEOUT))
+        .await;
+    // One invocation BEFORE the rows, so the execution environment the attempts below run in
+    // is already standing: an invocation that finds none pays for one to be built — the
+    // package expanded, the interpreter started, the handler's module imported — and a row
+    // that paid that inside its own window would be a row decided by how loaded the host is
+    // ([`Chain::invoked`]). The world this warm-up names has already moved on, so it reports
+    // done and leaves nothing behind for the rows.
+    chain
+        .invoked(
+            "the warm-up before the rows",
+            "ready-when",
+            &json!({ "ready_at": 0, "label": "warm-up" }),
+        )
         .await;
 
     for (index, row) in ROWS.iter().enumerate() {

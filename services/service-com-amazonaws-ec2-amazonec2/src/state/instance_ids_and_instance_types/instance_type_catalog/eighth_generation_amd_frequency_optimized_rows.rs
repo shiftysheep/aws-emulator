@@ -18,10 +18,11 @@
 //! to the 60,000 Mbps and 240,000 IOPS of the whole host, and the sizes below the `6xlarge`
 //! burst into the [`FREQUENCY_OPTIMIZED_BURST_MBPS`] and [`FREQUENCY_OPTIMIZED_BURST_IOPS`] the
 //! plain family's rows name instead. Those volumes are attached to EBS hardware of the type's
-//! own rather than out of the pool shared with its interfaces, so every virtualized size reports
-//! the `dedicated` kind of limit, in the steps "Instance volume limits" publishes for the family
-//! — 32 volumes up to the `6xlarge`, then 64 and 128 — while the half-host bare metal size
-//! reports its own 39 and the whole-host one the 79 its host shares between every device.
+//! own rather than out of the pool shared with its interfaces, so EVERY size reports
+//! the `dedicated` kind of limit — a bare metal size included, the kind being a fact of that
+//! hardware rather than of the hypervisor such a size has none of — in the steps "Instance volume
+//! limits" publishes for the family: 32 volumes up to the `6xlarge`, then 64 and 128, while the
+//! half-host bare metal size reports its own 39 and the whole-host one the 79 of a whole host.
 //!
 //! The network figures are the family's own published "Network performance" column: 1.5625
 //! Gigabit per vCPU of a size that holds a dedicated share of the host's 150, and the 25 Gigabit
@@ -276,9 +277,9 @@ pub(super) static EIGHTH_GENERATION_AMD_FREQUENCY_OPTIMIZED_INSTANCE_TYPE_FACTS:
             FREQUENCY_OPTIMIZED_HOST_MBPS,
             FREQUENCY_OPTIMIZED_HOST_IOPS,
         )
-        // A whole host's volumes come out of the larger pool it shares between every device,
-        // there being no hypervisor passing anything else through to draw on it.
-        .ebs_attachments(79)
+        // A whole host's volumes are attached to the same EBS hardware of its own that every
+        // other size of this host publishes, so its limit is of the `dedicated` kind too.
+        .dedicated_ebs_attachments(79)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .network("150 Gigabit")

@@ -189,17 +189,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // A lineage entity that is still the SOURCE of an association is REFUSED rather
-        // than released, exactly as the other lineage-entity deletes refuse one (an
-        // `AssociationEntityArn` names an experiment too): deleting it would leave the
-        // graph recording an edge out of an entity no reader can describe. The caller
-        // clears the condition itself with `DeleteAssociation`, so this too is the 400
-        // `ValidationException` and the store is left untouched.
-        if store.is_association_source(&arn) {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::ENTITY_WITH_ASSOCIATIONS,
-            ));
-        }
+        // An Experiments entity is released whatever lineage edges start at it: the
+        // referential-integrity refusal belongs to the ML Lineage entities an
+        // `AssociationEntityArn` also names (an artifact, an action, a context), whose deletes
+        // SageMaker refuses while an association the account holds starts at them, while an
+        // experiment's own documented precondition is the one above — its trials deleted
+        // first. RECORDED: a trial component auto-tracked for a run, joined to the model
+        // artifact that run produced, is deleted with 200 while that edge still stands, so an
+        // edge out of an Experiments entity is no bar to its delete.
 
         // No trial belongs to the experiment any more, so the record itself is all there is
         // to release: the name is free for another create from here on, and every reader of

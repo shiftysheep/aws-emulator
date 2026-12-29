@@ -314,7 +314,12 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryServedApi<Eng> {
             // one that resolves to no principal of this account is refused ahead of every
             // operation, whichever form the request arrived in
             // ([`super::credential_admission`]).
-            if let Some(refused) = super::credential_admission::refusal(&*self.engine, req, ctx) {
+            if let Some(refused) = super::credential_admission::refusal(
+                &*self.engine,
+                req,
+                ctx,
+                svc.definition().identity().signing_name(),
+            ) {
                 return refused;
             }
             // And the QUEUE it addresses, on the same footing and for the same reason: a

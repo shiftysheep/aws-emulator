@@ -107,7 +107,20 @@ const RECORDS: &[Record] = &[
         apply_type: APPLY_TYPE_STATIC,
         data_type: "integer",
         allowed_values: "1-2147483647",
-        value: None,
+        value: Some("30"),
+    },
+    // The second setting of that same layer, which the published list carries with its states
+    // and the one it runs at and with NO sentence of its own — so the row reports an empty
+    // Description beside a published value, the opposite pairing from the ANSI switches above.
+    Record {
+        family: "aurora-postgresql15",
+        name: "apg_write_forward.consistency_mode",
+        description: "",
+        source: PARAMETER_SOURCE_SYSTEM,
+        apply_type: APPLY_TYPE_STATIC,
+        data_type: "string",
+        allowed_values: "off,eventual,session,global",
+        value: Some("session"),
     },
     Record {
         family: "aurora-postgresql16",
@@ -184,6 +197,24 @@ const CARRIED: &[(&str, &str, &str, bool)] = &[
         "the same entry on Amazon RDS for PostgreSQL",
         "postgres15",
         "apg_write_forward.connect_timeout",
+        false,
+    ),
+    (
+        "the forwarding layer's read consistency, on the build that runs that layer",
+        "aurora-postgresql13",
+        "apg_write_forward.consistency_mode",
+        true,
+    ),
+    (
+        "the same entry on Amazon RDS for PostgreSQL",
+        "postgres15",
+        "apg_write_forward.consistency_mode",
+        false,
+    ),
+    (
+        "the same entry on the MySQL-compatible vocabulary",
+        "aurora-mysql8.0",
+        "apg_write_forward.consistency_mode",
         false,
     ),
     (

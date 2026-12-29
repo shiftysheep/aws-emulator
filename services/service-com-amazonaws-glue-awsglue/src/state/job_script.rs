@@ -120,11 +120,16 @@ pub const MAX_JOB_SCRIPT_BYTES: usize = 1024 * 1024;
 ///
 /// CHOSEN, not an AWS duration: `Timeout` is "the maximum time that a job run can consume
 /// resources before it is terminated and enters TIMEOUT status" and is stated in minutes, as
-/// long as seven days — so this is the span this emulator gives a script, and the job's own
-/// `Timeout` is clamped DOWN to it before it bounds anything ([`job_script_budget`]). Because
-/// the shortest `Timeout` the model admits is one minute (`Timeout`'s `@range(min: 1)`), this
-/// ceiling is what binds every run today, and a script that runs past it is reported in the
-/// state `Job$Timeout` documents for a run that was terminated for taking too long.
+/// long as seven days — so this is the span this emulator gives a SCRIPT, and the job's own
+/// `Timeout` is clamped DOWN to it before it bounds anything ([`job_script_budget`]).
+///
+/// It is ABOVE the shortest `Timeout` the model admits (one minute, `Timeout`'s
+/// `@range(min: 1)`), which is what leaves a run's own `Timeout` as the bound that terminates
+/// it: a ceiling below that minimum would stop every script before any job's own timeout could
+/// run out, so no run could ever be terminated by the bound `JobRun$Timeout` documents. A
+/// script this ceiling stops is a script this emulator gave up running, which is why the RUN it
+/// belongs to is not brought to rest on it but on its own timeout
+/// ([`JobRunEntry::record_execution`]).
 ///
 /// It is generous beside the waits a job script asks for while a client polls the run through
 /// its lifecycle — a script that waits for work to settle before it publishes is ordinary Glue
@@ -139,7 +144,7 @@ pub const MAX_JOB_SCRIPT_BYTES: usize = 1024 * 1024;
 /// rest in is the same on an idle host and on a loaded one, and the host's own speed is not
 /// what decides whether a script was terminated. What the run may take of THIS host is bounded
 /// beside it ([`JOB_SCRIPT_HOST_CEILING`]).
-pub const JOB_SCRIPT_RUN_CEILING: Duration = Duration::from_secs(40);
+pub const JOB_SCRIPT_RUN_CEILING: Duration = Duration::from_secs(300);
 
 /// How far ONE reading of a job script run's clock moves it.
 ///
@@ -164,8 +169,7 @@ pub const JOB_SCRIPT_CLOCK_TICK: Duration = Duration::from_nanos(100);
 /// It is generous beside the span the engine's phases take in the run's own time
 /// ([`INIT_PHASE_LIMIT`] standing the execution environment up, then
 /// [`JOB_SCRIPT_RUN_CEILING`] of script) — the waits a script asks for really pass, so that
-/// span is host time as well, this host may need several times as long of its own for the same
-/// work when it is loaded, and a script that FINISHED must be reported on what it came to
+/// span is host time as well, and a script that FINISHED must be reported on what it came to
 /// rather than on the host's load — and it is many times the host time the whole step budget
 /// spends ([`MAX_JOB_SCRIPT_STEPS`]), so a script that computes without end is still answered
 /// by that budget rather than by this ceiling.
@@ -175,11 +179,12 @@ pub const JOB_SCRIPT_CLOCK_TICK: Duration = Duration::from_nanos(100);
 /// never as one terminated for taking too long — nothing of the script's own span ran out.
 pub const JOB_SCRIPT_HOST_CEILING: Duration = INIT_PHASE_LIMIT
     .saturating_add(JOB_SCRIPT_RUN_CEILING)
-    .saturating_mul(HOST_CEILING_OVER_THE_ENGINE_SPAN);
+    .saturating_add(HOST_SLOWNESS_MARGIN);
 
-/// How many times the engine's own spans the host ceiling allows for
-/// ([`JOB_SCRIPT_HOST_CEILING`]).
-const HOST_CEILING_OVER_THE_ENGINE_SPAN: u32 = 3;
+/// What the host ceiling allows a loaded host OVER the run's own span
+/// ([`JOB_SCRIPT_HOST_CEILING`]): the waits a script asks for pass in host time too, so the
+/// ceiling is that span plus the margin rather than a multiple of it.
+const HOST_SLOWNESS_MARGIN: Duration = Duration::from_secs(60);
 
 /// How long the task that performs ONE execution waits for the thread that execution runs on.
 ///

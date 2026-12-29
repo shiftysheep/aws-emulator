@@ -72,6 +72,10 @@ base64 = "0.22"
 # (`tests/all/acm_certificate_eligibility_and_in_use_by.rs`) — the arrangement this crate's
 # harness already uses for the Amazon EC2 facts a health check reads.
 service-com-amazonaws-acm-certificatemanager = { path = "../service-com-amazonaws-acm-certificatemanager" }
+# The OTHER service that holds certificates a Classic listener may present: a server
+# certificate uploaded to Identity and Access Management, which `SSLCertificateId` names by
+# that service's own ARN (`tests/all/server_certificate_is_held_by_its_owner.rs`).
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { path = "../service-com-amazonaws-iam-awsidentitymanagementv20100508" }
 # Declares one module per `tests/all/<name>.rs` from `tests/all/main.rs`, so a new suite is a
 # new file and nothing lists it.
 automod = { workspace = true }

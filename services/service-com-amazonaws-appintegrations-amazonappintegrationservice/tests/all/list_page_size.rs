@@ -263,18 +263,62 @@ async fn every_listing_takes_its_page_size_from_the_same_max_results_conversion(
     }
 }
 
-/// RULE: the default the shared conversion falls back to is ONE page size, so a listing
-/// holding more records than it caps a page at reports exactly that many and a cursor —
-/// whichever listing it is. Driven through two of the operations that used to carry
-/// their own copy of the conversion.
+/// RULE: the default the shared conversion falls back to is ONE page size — the maximum
+/// the modelled `MaxResults` range allows — for every listing of this service, so a
+/// request carrying no `MaxResults` gets that many records whatever the resource, every
+/// record where the listing holds fewer, and a cursor exactly while records are left
+/// over. The table's rows are all six listings: the five whose store this case fills one
+/// record past the default, and the data integration association listing, which this
+/// service lets hold a single record at most ("You cannot create a DataIntegration
+/// association for a DataIntegration that has been previously associated").
 #[tokio::test]
-async fn a_listing_with_no_max_results_stops_at_the_shared_default_page_size() {
+async fn every_listing_with_no_max_results_stops_at_the_shared_default_page_size() {
     let emulator = Emulator::new();
+    let kms_key = emulator.create_kms_key(REGION).await;
     let stored = DEFAULT_PAGE_SIZE + 1;
+
+    let mut applications = Vec::new();
+    let mut data_integrations = Vec::new();
     for index in 0..stored {
-        create_application(&emulator, &format!("default-app-{index:03}")).await;
+        applications.push(create_application(&emulator, &format!("default-app-{index:03}")).await);
         create_event_integration(&emulator, &format!("default-integration-{index:03}")).await;
+        let feed_name = format!("default-feed-{index:03}");
+        data_integrations.push(create_data_integration(&emulator, &kms_key, &feed_name).await);
     }
+    let (application_id, application_arn) = applications[0].clone();
+
+    // The two association kinds this API publishes no create for come into being on the
+    // client's side, so the harness puts them in the store the router serves from.
+    let client_ids: Vec<String> = (0..stored).map(|index| format!("client-{index:03}")).collect();
+    emulator.seed_application_associations(&application_id, &application_arn, &client_ids);
+    let event_associations: Vec<SeededEventIntegrationAssociation> = client_ids
+        .iter()
+        .map(|client_id| {
+            (
+                Some(client_id.clone()),
+                Some(format!("rule-{client_id}")),
+                BTreeMap::new(),
+            )
+        })
+        .collect();
+    emulator.seed_event_integration_associations("default-integration-000", &event_associations);
+
+    let associated = emulator
+        .send(
+            "POST",
+            &format!(
+                "/dataIntegrations/{}/associations",
+                encode_label(&data_integrations[0])
+            ),
+            REGION,
+            Some(json!({ "ClientId": "default-client" })),
+        )
+        .await;
+    assert_eq!(
+        associated.status, 200,
+        "CreateDataIntegrationAssociation must succeed so that listing has a record, got {} / {}",
+        associated.status, associated.body
+    );
 
     for listing in [
         Listing {
@@ -289,18 +333,49 @@ async fn a_listing_with_no_max_results_stops_at_the_shared_default_page_size() {
             member: "EventIntegrations",
             stored,
         },
+        Listing {
+            operation: "ListDataIntegrations",
+            path: "/dataIntegrations".to_string(),
+            member: "DataIntegrations",
+            stored,
+        },
+        Listing {
+            operation: "ListApplicationAssociations",
+            path: format!("/applications/{}/associations", encode_label(&application_id)),
+            member: "ApplicationAssociations",
+            stored,
+        },
+        Listing {
+            operation: "ListEventIntegrationAssociations",
+            path: "/eventIntegrations/default-integration-000/associations".to_string(),
+            member: "EventIntegrationAssociations",
+            stored,
+        },
+        Listing {
+            operation: "ListDataIntegrationAssociations",
+            path: format!(
+                "/dataIntegrations/{}/associations",
+                encode_label(&data_integrations[0])
+            ),
+            member: "DataIntegrationAssociations",
+            stored: 1,
+        },
     ] {
+        let expected = DEFAULT_PAGE_SIZE.min(listing.stored);
         let (reported, carried_token) = first_page(&emulator, &listing, None).await;
         assert_eq!(
-            reported, DEFAULT_PAGE_SIZE,
-            "case {}: expected a page of the default {DEFAULT_PAGE_SIZE} of the {stored} stored, \
-             got {reported}",
-            listing.operation
+            reported, expected,
+            "case {}: expected a page of {expected} of the {} stored with no maxResults asked \
+             for, got {reported}",
+            listing.operation, listing.stored
         );
-        assert!(
+        assert_eq!(
             carried_token,
-            "case {}: expected a NextToken while a record is left over, got none",
-            listing.operation
+            listing.stored > expected,
+            "case {}: expected a NextToken only while records are left over ({} stored, \
+             {expected} reported), got {carried_token}",
+            listing.operation,
+            listing.stored
         );
     }
 }

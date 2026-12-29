@@ -7,7 +7,8 @@
 //! other way of naming that query nor the shape it was asked in may accompany it —
 //! which is what [`crate::search_text_query_id_conflicting_members`] covers. EVERY
 //! other member of `SearchTextRequest` keeps the meaning its own documentation gives
-//! it: the page it resumes (`SearchTextRequest$NextToken`), the countries results
+//! it: the page it resumes (`SearchTextRequest$NextToken`), the limit on the results
+//! one call returns (`SearchTextRequest$MaxResults`), the countries results
 //! must be in (`SearchTextFilter$IncludeCountries`), the extra per-result values it
 //! asks for (`SearchTextRequest$AdditionalFeatures`), the language results are
 //! rendered in, the political view they are attributed under, the tier the call is
@@ -94,13 +95,16 @@ pub(crate) fn country(item: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// Every member `SearchTextRequest` declares that an id ADMITS beside it, as
-/// `smithy_query` (query=shape, shape=SearchTextRequest) lists them:
-/// `Filter.IncludeCountries`, `AdditionalFeatures`, `Language`, `PoliticalView`,
-/// `IntendedUse`, `TravelMode` and `Key`.
+/// Every member `SearchTextRequest` declares that an id ADMITS beside it and that
+/// selects or renders the places of the answer, as `smithy_query` (query=shape,
+/// shape=SearchTextRequest) lists them: `Filter.IncludeCountries`,
+/// `AdditionalFeatures`, `Language`, `PoliticalView`, `IntendedUse`, `TravelMode` and
+/// `Key`. `MaxResults`, the other member an id admits, cuts the answer to a page
+/// rather than changing which places it holds, so the page-size table in
+/// [`crate::search_text_query_id_conflicting_members`] covers it.
 ///
 /// The members an id does not admit beside it — `QueryText`, the other way of naming
-/// the query, the page size and the bias position — are covered by
+/// the query, and the bias position — are covered by
 /// [`crate::search_text_query_id_conflicting_members`], which also covers the
 /// members of the search-area group an id DOES admit; `Key` is bound
 /// to the query string (`@httpQuery("key")`) and carries authorization rather than
@@ -358,12 +362,12 @@ const SUGGEST: &str = "/v2/suggest";
 /// ([`crate::search_text_resumed_query_kind`]) — names no page of the resumed query
 /// and is refused, whichever page of that other query it names.
 ///
-/// A resuming request names no page size of its own — `MaxResults` is one of the
-/// members an id does not admit beside it
-/// ([`crate::search_text_query_id_conflicting_members`]) — so the answer it is
-/// served is bounded by the documented default of 20, and a resumed query the
-/// catalog answers with fewer places than that is served whole, with no cursor to
-/// carry on from.
+/// A resuming request that names no page size of its own is served the documented
+/// default of 20 — `MaxResults` is a member an id ADMITS beside it, and the size it
+/// names is the size its page is cut to
+/// ([`crate::search_text_query_id_conflicting_members`]) — so a resumed query the
+/// catalog answers with fewer places than that default is served whole, with no
+/// cursor to carry on from.
 ///
 /// The rows differ along the page of the foreign query the refused token names (the
 /// first, and the one after it).
@@ -389,7 +393,7 @@ async fn a_token_another_query_issued_names_no_page_of_a_resumed_query() {
         .term;
 
     // The whole answer of the resumed query: it is served inside the documented
-    // default page, because a resuming request names no size of its own.
+    // default page, because the request names no size of its own.
     let whole = emulator
         .post_ok("whole-answer", SEARCH_TEXT, &json!({"QueryId": query_id}))
         .await;

@@ -89,24 +89,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// `InvalidRuleContentSha256Exception`'s message for a conditional update whose
-/// `existingRuleContentSha256` is not the signature of the content currently stored.
-///
-/// The signature is a PRECONDITION the caller states about what it read: the sentence
-/// the model documents for the shape, then the read that reports the signature of THIS
-/// resource (`GetApprovalRuleTemplate` for a template). It carries NO value of the
-/// request — the signature the caller supplied is one it already holds, and the one the
-/// store holds is not disclosed: a caller that wants it calls the read the sentence
-/// names.
-///
-/// Worded here rather than in `crate::state` because the sentence names the operation
-/// that reports the signature of this resource, so it is one operation's text rather
-/// than one shared by every operation raising the code — the sibling
-/// `UpdatePullRequestApprovalRuleContent` names the pull request's read, which is the
-/// form this one follows.
-const RULE_CONTENT_SHA256_MISMATCH_MESSAGE: &str =
-    "The SHA-256 hash signature for the rule content is not valid. You can retrieve the \
-     signature for this template by using GetApprovalRuleTemplate.";
+/// The read that reports the SHA-256 signature of a template's rule content, as the API
+/// names it: the operation `existingRuleContentSha256` itself documents for this resource,
+/// and the one the refusal below tells a caller holding a stale digest to call.
+const READ_REPORTING_THE_SIGNATURE: &str = "GetApprovalRuleTemplate";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -277,7 +263,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     UpdateApprovalRuleTemplateContentErrorModeled::InvalidRuleContentSha256Exception(
                         InvalidRuleContentSha256Exception {
-                            message: Some(RULE_CONTENT_SHA256_MISMATCH_MESSAGE.to_string()),
+                            // The one sentence this service words a failed content-signature
+                            // precondition in
+                            // ([`crate::state::rule_content_sha256_mismatch_message`]): the
+                            // hash the CALLER supplied, quoted back, and the read that reports
+                            // the one this template holds.
+                            message: Some(
+                                crate::state::rule_content_sha256_mismatch_message(
+                                    supplied,
+                                    READ_REPORTING_THE_SIGNATURE,
+                                ),
+                            ),
                         },
                     )
                     .into(),

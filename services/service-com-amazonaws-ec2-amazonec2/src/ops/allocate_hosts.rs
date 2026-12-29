@@ -221,9 +221,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.availability_zone_id.as_deref(),
         ) {
             (Some(_), Some(_)) => {
-                return Err(Scaffolded::invalid_parameter_combination(
-                    "Either availabilityZone or availabilityZoneId may be specified, not both",
-                ));
+                // Named twice: refused in the ONE sentence this crate words that pair's
+                // refusal with (`crate::state::availability_zone_named_twice`).
+                return Err(crate::state::availability_zone_named_twice());
             }
             (None, None) => {
                 return Err(Scaffolded::missing_parameter(

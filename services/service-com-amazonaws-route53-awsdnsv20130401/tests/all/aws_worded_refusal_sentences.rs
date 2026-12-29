@@ -284,7 +284,7 @@ async fn a_configuration_that_does_not_hold_together_is_refused_in_route_53s_own
         },
         ConfigRow {
             case: "an HTTP_STR_MATCH check with no SearchString",
-            config: "<Type>HTTP_STR_MATCH</Type><IPAddress>192.0.2.80</IPAddress>",
+            config: "<Type>HTTP_STR_MATCH</Type><IPAddress>8.8.8.80</IPAddress>",
             message: "String match health checks must have a search string specified.",
         },
         ConfigRow {

@@ -171,3 +171,320 @@ fn action_refusal(
         ),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use ::serde_json::json;
+    use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::ops::types::Role;
+    use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
+
+    use super::*;
+
+    /// The rule and the target id the deliveries below are made for, which together name the
+    /// SESSION the invocation role is acted as through — the identity a refusal is about.
+    const RULE: &str = "ecs-launch";
+    const TARGET_ID: &str = "task";
+
+    /// The role the targets below name, and the two roles a run of the revision HANDS Amazon
+    /// ECS: the task role its containers assume and the execution role its agent acts as.
+    const INVOCATION_ROLE: &str = "events-ecs-invoke";
+    const TASK_ROLE: &str = "ecs-task";
+    const EXECUTION_ROLE: &str = "ecs-task-execution";
+
+    /// The Region the estate below lives in, and the cluster a run places its task in.
+    const REGION: &str = "eu-west-2";
+    const CLUSTER: &str = "batch";
+
+    /// The two actions one delivery to an Amazon ECS task target performs, and the condition keys
+    /// Amazon ECS and IAM publish for them — spelled out here rather than read from the module
+    /// under test, so a row answers the question AWS's own documents are written against.
+    const RUN_TASK: &str = "ecs:RunTask";
+    const PASS_ROLE: &str = "iam:PassRole";
+    const CLUSTER_KEY: &str = "ecs:cluster";
+    const PASSED_TO_SERVICE: &str = "iam:PassedToService";
+
+    /// The service principal Amazon ECS assumes a task's roles as, which is the service a run
+    /// hands them to.
+    const TASKS_SERVICE: &str = "ecs-tasks.amazonaws.com";
+
+    /// The ARN IAM holds the role `name` under.
+    fn role_arn(name: &str) -> String {
+        format!("arn:aws:iam::{}:role/{name}", account_id())
+    }
+
+    /// The ARN of the cluster `name`, as Amazon ECS publishes one.
+    fn cluster_arn(name: &str) -> String {
+        format!("arn:aws:ecs:{REGION}:{}:cluster/{name}", account_id())
+    }
+
+    /// The ARN of one REVISION of the family `family`, which is the resource the run's own
+    /// `ecs:RunTask` is performed on.
+    fn revision_arn(family: &str, revision: u32) -> String {
+        format!(
+            "arn:aws:ecs:{REGION}:{}:task-definition/{family}:{revision}",
+            account_id()
+        )
+    }
+
+    /// The ARN naming EVERY revision of the family `family`, the form a grant for a family is
+    /// written on.
+    fn every_revision_arn(family: &str) -> String {
+        format!(
+            "arn:aws:ecs:{REGION}:{}:task-definition/{family}:*",
+            account_id()
+        )
+    }
+
+    /// A document granting `ecs:RunTask` on `resource`, scoped to the cluster `cluster` by the
+    /// condition key Amazon ECS publishes for that action.
+    fn run_grant(resource: &str, cluster: &str) -> String {
+        json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Action": RUN_TASK,
+                "Resource": resource,
+                "Condition": { "ArnEquals": { CLUSTER_KEY: cluster } },
+            }],
+        })
+        .to_string()
+    }
+
+    /// A document granting the hand-over of `resource` to the service a run hands a task's
+    /// roles to.
+    fn pass_grant(resource: &str) -> String {
+        json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Action": PASS_ROLE,
+                "Resource": resource,
+                "Condition": { "StringLike": { PASSED_TO_SERVICE: TASKS_SERVICE } },
+            }],
+        })
+        .to_string()
+    }
+
+    /// A document DENYING the hand-over of `resource` outright, whatever another grants.
+    fn pass_deny(resource: &str) -> String {
+        json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "Action": PASS_ROLE,
+                "Resource": resource,
+            }],
+        })
+        .to_string()
+    }
+
+    /// The IAM store the invocation role is held in, carrying `documents` as its inline
+    /// policies — the records `CreateRole` and `PutRolePolicy` leave behind.
+    fn given_invocation_role(documents: &[String]) -> IamState {
+        let mut iam = IamState::default();
+        let key = iam_store::name_key(INVOCATION_ROLE);
+        iam.roles.insert(
+            key.clone(),
+            Role {
+                path: "/".to_string(),
+                role_name: INVOCATION_ROLE.to_string(),
+                role_id: "AROAEVENTSECSINVOKE00".to_string(),
+                arn: role_arn(INVOCATION_ROLE),
+                create_date: ::aws_smithy_types::DateTime::from_secs(0),
+                assume_role_policy_document: None,
+                description: None,
+                max_session_duration: None,
+                max_signin_session_duration: None,
+                permissions_boundary: None,
+                tags: None,
+                role_last_used: None,
+                source_role_template: None,
+            },
+        );
+        for (index, document) in documents.iter().enumerate() {
+            let name = format!("invoke-{index}");
+            iam.role_inline_policies
+                .entry(key.clone())
+                .or_default()
+                .insert(
+                    iam_store::name_key(&name),
+                    iam_store::InlinePolicy {
+                        policy_name: name,
+                        policy_document: document.clone(),
+                    },
+                );
+        }
+        iam
+    }
+
+    /// The delivery a row's decision is asked about.
+    ///
+    /// Both gates below supply the action they decide and the resource they decide it on
+    /// themselves, so what the attempt is read for is the rule and the target id — the pair that
+    /// spells the SESSION the invocation role is acted as through, which is the identity the
+    /// refusal names. Its own `action`/`resource` members decide nothing here.
+    fn attempt() -> DeliveryAttempt<'static> {
+        DeliveryAttempt {
+            rule: RULE,
+            target_id: TARGET_ID,
+            action: RUN_TASK,
+            resource: "",
+        }
+    }
+
+    /// The sentence AWS refuses an unauthorized call with, written out here rather than read
+    /// back from the code under test: the session the invocation role is acted as through, the
+    /// action, the resource it was taken on, and the clause naming what withheld the grant.
+    fn refused(action: &str, resource: &str, reason: &str) -> String {
+        format!(
+            "User: arn:aws:sts::{}:assumed-role/{INVOCATION_ROLE}/AWSEvents_{RULE}_{TARGET_ID} \
+             is not authorized to perform: {action} on resource: {resource} {reason}",
+            account_id()
+        )
+    }
+
+    /// The closing clause of a refusal nothing granted, which is IAM's implicit deny, and the one
+    /// a document states outright.
+    fn nothing_allows(action: &str) -> String {
+        format!("because no identity-based policy allows the {action} action")
+    }
+    const EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
+
+    /// The code every refusal of this service for want of a permission carries, as the delivery's
+    /// own dead-letter attribute spells it.
+    const NO_PERMISSIONS_CODE: &str = "NO_PERMISSIONS";
+
+    /// RULE: running a task HANDS Amazon ECS EVERY role that task assumes — the task role its
+    /// containers assume and then the execution role its agent acts as — so the invocation needs
+    /// `iam:PassRole` on each of them, and a run whose role may hand over only some of them is
+    /// refused naming the FIRST one the documents withhold, in the order the run hands them over.
+    ///
+    /// The same rule is driven end to end by the wire suites
+    /// `tests/all/ecs_target_handed_role_provenance.rs` (which roles a run hands over, and the
+    /// order the refusal names them in) and `tests/all/ecs_target_pass_role_gate.rs` (how the
+    /// grant may be written); what this asks is the decision ITSELF, at the layer that owns it and
+    /// with no estate to stand up — over a hand-over list the delivery composes, including the
+    /// empty one — so a change to this gate is answered here before any cluster, revision or
+    /// network exists. The rows differ in how many roles the run hands over and in which of them
+    /// the documents name.
+    #[test]
+    fn the_refusal_names_the_first_handed_role_the_documents_withhold() {
+        let task_role = role_arn(TASK_ROLE);
+        let execution_role = role_arn(EXECUTION_ROLE);
+        let run = run_grant(&every_revision_arn("work"), &cluster_arn(CLUSTER));
+
+        // One row: the documents in force on the invocation role, the roles the run hands over,
+        // and the refusal the gate answers — `None` when the hand-over is permitted.
+        struct Row {
+            case: &'static str,
+            documents: Vec<String>,
+            passed: Vec<String>,
+            refusal: Option<String>,
+        }
+        let rows = vec![
+            Row {
+                case: "a role carrying no document at all",
+                documents: Vec::new(),
+                passed: vec![execution_role.clone()],
+                refusal: Some(refused(PASS_ROLE, &execution_role, &nothing_allows(PASS_ROLE))),
+            },
+            Row {
+                case: "a role granted the run and not the hand-over",
+                documents: vec![run.clone()],
+                passed: vec![execution_role.clone()],
+                refusal: Some(refused(PASS_ROLE, &execution_role, &nothing_allows(PASS_ROLE))),
+            },
+            Row {
+                case: "a role granted the hand-over of the role the run passes",
+                documents: vec![run.clone(), pass_grant(&execution_role)],
+                passed: vec![execution_role.clone()],
+                refusal: None,
+            },
+            Row {
+                case: "two roles handed over, only the first of them granted",
+                documents: vec![run.clone(), pass_grant(&task_role)],
+                passed: vec![task_role.clone(), execution_role.clone()],
+                refusal: Some(refused(PASS_ROLE, &execution_role, &nothing_allows(PASS_ROLE))),
+            },
+            Row {
+                case: "two roles handed over, only the second of them granted",
+                documents: vec![run.clone(), pass_grant(&execution_role)],
+                passed: vec![task_role.clone(), execution_role.clone()],
+                refusal: Some(refused(PASS_ROLE, &task_role, &nothing_allows(PASS_ROLE))),
+            },
+            Row {
+                case: "two roles handed over, both of them granted",
+                documents: vec![
+                    run.clone(),
+                    pass_grant(&task_role),
+                    pass_grant(&execution_role),
+                ],
+                passed: vec![task_role.clone(), execution_role.clone()],
+                refusal: None,
+            },
+            Row {
+                case: "a hand-over granted by one document and denied outright by another",
+                documents: vec![
+                    run.clone(),
+                    pass_grant(&execution_role),
+                    pass_deny(&execution_role),
+                ],
+                passed: vec![execution_role.clone()],
+                refusal: Some(refused(PASS_ROLE, &execution_role, EXPLICIT_DENY)),
+            },
+            Row {
+                case: "a run that hands no role over at all",
+                documents: Vec::new(),
+                passed: Vec::new(),
+                refusal: None,
+            },
+        ];
+
+        for row in &rows {
+            let case = row.case;
+            let iam = given_invocation_role(&row.documents);
+            let attempt = attempt();
+            let actual =
+                passed_roles_refusal(&role_arn(INVOCATION_ROLE), &attempt, &row.passed, &iam);
+            let expected = row
+                .refusal
+                .as_ref()
+                .map(|message| (NO_PERMISSIONS_CODE.to_string(), message.clone()));
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the emulator refuses only what it can SHOW, so a `RoleArn` the account's IAM holds
+    /// no role for is evidence of nothing and bars neither half of the invocation — neither the
+    /// run nor the hand-over, which is the convention this module's header states and which the
+    /// wire suites, whose targets all name a role the account holds, do not reach.
+    ///
+    /// This is about the GATE alone: whether a role can be assumed for the invoking rule at all
+    /// is asked once before any call is made ([`super::role_assumption`]), which is where a
+    /// `RoleArn` naming no role of the account is answered.
+    #[test]
+    fn a_role_the_store_does_not_hold_bars_nothing() {
+        let unheld = role_arn("nobody-created-this");
+        let revision = revision_arn("work", 7);
+        let cluster = cluster_arn(CLUSTER);
+        let iam = given_invocation_role(&[]);
+        let attempt = attempt();
+
+        let run = run_task_refusal(&unheld, &attempt, &revision, &cluster, &iam);
+        assert_eq!(
+            run, None,
+            "case {:?}: expected the run to be barred by nothing, got {run:?}",
+            "an unheld role making the run"
+        );
+        let handed = vec![role_arn(EXECUTION_ROLE)];
+        let pass = passed_roles_refusal(&unheld, &attempt, &handed, &iam);
+        assert_eq!(
+            pass, None,
+            "case {:?}: expected the hand-over to be barred by nothing, got {pass:?}",
+            "an unheld role handing a role over"
+        );
+    }
+}

@@ -311,7 +311,7 @@ async fn a_create_that_names_no_bucket_is_refused_in_this_services_own_words() {
 }
 
 #[tokio::test]
-async fn a_name_refusal_echoes_the_request_path_it_answers() {
+async fn a_name_refusal_echoes_the_resource_path_it_answers_about() {
     let store = ObjectStore::start();
     let longest = *ACCESS_POINT_NAME_LEN.end();
     // The bound the MODEL states for the member the name arrives in
@@ -319,12 +319,11 @@ async fn a_name_refusal_echoes_the_request_path_it_answers() {
     let modelled_longest = 255;
 
     // One row per refusal that carries a `URI` member, per stage it comes from:
-    // a segment LONGER than the wire can carry as a name, which this service
-    // cannot read as a resource name at all — so the refusal echoes the request
-    // target as received; and a name it did read but will not accept — one the
-    // wire cannot address, one an access point may not be given, on the create
-    // route and on a sub-resource route — so the refusal echoes the resource path
-    // that name addresses.
+    // a segment LONGER than the wire can carry as a name, and a name it did read
+    // but will not accept — one the wire cannot address, one an access point may
+    // not be given, on the create route and on a sub-resource route. Each echoes
+    // the resource path that name addresses under the service root, because what
+    // the caller has to change is the resource it named.
     //
     // The expected member is spelled per row rather than derived, so the form is
     // stated here rather than recomputed from the code under test.
@@ -335,7 +334,7 @@ async fn a_name_refusal_echoes_the_request_path_it_answers() {
             format!("/v20180820/accesspoint/{}", "a".repeat(longest + 1)),
             INVALID_URI_CODE,
             INVALID_URI_MESSAGE,
-            format!("/v20180820/accesspoint/{}", "a".repeat(longest + 1)),
+            format!("accesspoint/{}", "a".repeat(longest + 1)),
         ),
         (
             "a name far past the addressable length, on the read",
@@ -343,7 +342,7 @@ async fn a_name_refusal_echoes_the_request_path_it_answers() {
             format!("/v20180820/accesspoint/{}", "b".repeat(longest * 3)),
             INVALID_URI_CODE,
             INVALID_URI_MESSAGE,
-            format!("/v20180820/accesspoint/{}", "b".repeat(longest * 3)),
+            format!("accesspoint/{}", "b".repeat(longest * 3)),
         ),
         (
             "a name at the modelled maximum, on the create",
@@ -351,7 +350,7 @@ async fn a_name_refusal_echoes_the_request_path_it_answers() {
             format!("/v20180820/accesspoint/{}", "c".repeat(modelled_longest)),
             INVALID_URI_CODE,
             INVALID_URI_MESSAGE,
-            format!("/v20180820/accesspoint/{}", "c".repeat(modelled_longest)),
+            format!("accesspoint/{}", "c".repeat(modelled_longest)),
         ),
         (
             "a name past the modelled maximum, on the create",
@@ -362,7 +361,7 @@ async fn a_name_refusal_echoes_the_request_path_it_answers() {
             ),
             INVALID_URI_CODE,
             INVALID_URI_MESSAGE,
-            format!("/v20180820/accesspoint/{}", "d".repeat(modelled_longest + 1)),
+            format!("accesspoint/{}", "d".repeat(modelled_longest + 1)),
         ),
         (
             "a name past the modelled maximum, on a sub-resource",
@@ -373,7 +372,7 @@ async fn a_name_refusal_echoes_the_request_path_it_answers() {
             ),
             INVALID_URI_CODE,
             INVALID_URI_MESSAGE,
-            format!("/v20180820/accesspoint/{}/policy", "e".repeat(modelled_longest + 1)),
+            format!("accesspoint/{}/policy", "e".repeat(modelled_longest + 1)),
         ),
         (
             "an upper-case name, on the create",
@@ -449,11 +448,10 @@ async fn a_name_refusal_echoes_the_request_path_it_answers() {
         );
     }
 
-    // The two readings side by side on the SAME route and the same sub-resource,
-    // so what differs between them is only which reading refused the segment: a
-    // name too long for the path to carry leaves the request target to fix, and a
-    // name the path carried and the service then refused leaves the resource the
-    // caller named.
+    // The two readings side by side on the SAME route and the same sub-resource:
+    // a name too long for the path to carry and a name the path carried and the
+    // service then refused leave the caller the same thing to change, the
+    // resource it named.
     for (uri, expected) in [
         (
             "/v20180820/accesspoint/reports.ap/policy".to_string(),
@@ -461,7 +459,7 @@ async fn a_name_refusal_echoes_the_request_path_it_answers() {
         ),
         (
             format!("/v20180820/accesspoint/{}/policy", "f".repeat(longest + 1)),
-            format!("/v20180820/accesspoint/{}/policy", "f".repeat(longest + 1)),
+            format!("accesspoint/{}/policy", "f".repeat(longest + 1)),
         ),
     ] {
         let resource_named = store

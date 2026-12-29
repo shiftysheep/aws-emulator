@@ -468,11 +468,12 @@ fn document(entries: &[(String, String)], path: &str) -> Option<Value> {
 }
 
 /// The paths the archive of `case` must carry, built from what the fixture created rather
-/// than from what the archive holds. The archive holds ONE directory, named after the bot
-/// the definition was taken from, and the manifest and the definition files sit inside it.
+/// than from what the archive holds. The manifest describes the archive and sits at its ROOT;
+/// beside it the archive holds one directory, named after the bot the definition was taken
+/// from, and the definition files sit inside that.
 fn expected_paths(fixture: &Fixture, case: &Case) -> Vec<String> {
     let root = &fixture.bot_name;
-    let mut paths = vec![format!("{root}/{}", state::EXPORT_ARCHIVE_MANIFEST)];
+    let mut paths = vec![state::EXPORT_ARCHIVE_MANIFEST.to_string()];
     if case.with_bot_definition {
         paths.push(format!("{root}/{}", state::BOT_DEFINITION_FILE));
     }
@@ -538,8 +539,7 @@ async fn an_export_archive_is_assembled_from_the_stored_definition_it_names() {
         );
 
         // The MANIFEST states what the archive holds and the format it was asked for.
-        let manifest_path = format!("{}/{}", fixture.bot_name, state::EXPORT_ARCHIVE_MANIFEST);
-        let manifest = document(&entries, &manifest_path)
+        let manifest = document(&entries, state::EXPORT_ARCHIVE_MANIFEST)
             .unwrap_or_else(|| panic!("case {name:?}: the archive must carry a manifest"));
         let metadata = member(&manifest, state::EXPORT_ARCHIVE_MANIFEST_MEMBER);
         assert_eq!(

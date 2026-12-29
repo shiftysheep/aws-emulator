@@ -5,8 +5,9 @@
 //!
 //! A policy is AWS's, not the caller's: nothing in this model creates, updates or
 //! deletes one, so the catalog is seeded when the store is first touched and this
-//! handler only reads it — `@readonly`, and unlike `ListApprovalTeams` it has no
-//! clock-owed change to materialise, because no catalog entry changes with time.
+//! handler only reads it — `@readonly`, and one of the catalog reads [`crate::state`]
+//! names as the exception to the clock rule it states once ("The clock, and who
+//! materialises it"), so it materialises nothing.
 //!
 //! `NextToken` is this listing's own: it names this listing and the ARN of the last
 //! policy the previous page returned, so the next page is every catalog entry ordered

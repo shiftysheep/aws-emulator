@@ -200,7 +200,7 @@ async fn the_checkers_the_configuration_names_are_the_only_ones_that_can_report_
             &router,
             &format!("last-failure-regions-{}", regions.len()),
             &format!(
-                "<Type>HTTP</Type><IPAddress>192.0.2.83</IPAddress><Port>80</Port>\
+                "<Type>HTTP</Type><IPAddress>8.8.8.83</IPAddress><Port>80</Port>\
                  <Regions>{spelled}</Regions>"
             ),
         )

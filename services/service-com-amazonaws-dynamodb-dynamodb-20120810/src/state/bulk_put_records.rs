@@ -51,14 +51,48 @@ pub struct ConditionCheckFailure {
     pub existing: Option<Item>,
 }
 
+/// The unit the bulk put BYTES of one written item are metered in.
+///
+/// Recorded behavior: a run over rows that are each well under a kilobyte meters a kilobyte
+/// for each of them, on the table and on every index the row reached — so what a bulk put
+/// charges per item is the item's size ROUNDED UP to this unit rather than the bytes it
+/// stored. It is the unit a write of an item is metered in throughout this service, read as
+/// bytes rather than as throughput ([`WRITE_UNIT_BYTES`]: "one write capacity unit covers a
+/// write of up to 1 KB").
+const BULK_PUT_METERED_UNIT_BYTES: i64 = WRITE_UNIT_BYTES;
+
+/// What one written item's `size` comes to in metered bulk put bytes: the next whole unit at
+/// or above it ([`BULK_PUT_METERED_UNIT_BYTES`]), and nothing at all for an item of no bytes.
+fn metered_bulk_put_bytes(size: i64) -> i64 {
+    let units = size
+        .max(0)
+        .saturating_add(BULK_PUT_METERED_UNIT_BYTES - 1)
+        / BULK_PUT_METERED_UNIT_BYTES;
+    units.saturating_mul(BULK_PUT_METERED_UNIT_BYTES)
+}
+
 /// What applying one bulk put's records came to.
 #[derive(Debug, Clone, Default)]
 pub struct AppliedBulkPut {
     /// How many records LANDED in the table.
     pub written_item_count: i64,
-    /// The item bytes those writes added to the table, which is what the operation meters as
-    /// its bulk put bytes (`BulkOperationUsage$BulkPutBytes`).
+    /// What those writes METERED on the table itself, which is what the operation reports as
+    /// its bulk put bytes (`BulkOperationUsage$BulkPutBytes` and `$Table`): each written
+    /// item's size rounded up to the unit a bulk put charges in
+    /// ([`metered_bulk_put_bytes`]).
     pub stored_bytes: i64,
+    /// What they metered on each GLOBAL secondary index of the table, keyed by index name —
+    /// "the bulk put bytes used on each global secondary index affected by the operation,
+    /// keyed by index name" (`BulkOperationUsage$GlobalSecondaryIndexes`).
+    ///
+    /// An index holds an entry for a written item only where the item carries every attribute
+    /// of that index's key schema ([`index_covers`]), and the entry it holds is the item
+    /// narrowed to what the index projects ([`index_projected_size`]) — metered in the same
+    /// unit — so a record that omits an index key adds nothing to that index, and an index is
+    /// named here only where the operation really wrote into it.
+    pub global_index_bytes: BTreeMap<String, i64>,
+    /// The same, per LOCAL secondary index (`$LocalSecondaryIndexes`).
+    pub local_index_bytes: BTreeMap<String, i64>,
     /// How many records failed to parse or validate, the ONE tally that moves a run off
     /// `COMPLETED` (`BulkOperationDescription$FailedItemCount`).
     pub failed_item_count: i64,
@@ -124,6 +158,18 @@ impl ComAmazonawsDynamodbDynamodb20120810State {
                 applied.failed(location, ITEM_SIZE_EXCEEDED_MESSAGE.to_string());
                 continue;
             }
+            // The SECONDARY-INDEX key attributes the item carries, held to what the table
+            // declared them as — the same check every other write path makes before it stores
+            // an item ([`Table::check_index_keys`]): "if you specify any attributes that are
+            // part of an index key, then the data types for those attributes must match those
+            // of the schema in the table's attribute definition" (the `PutItem$Item` doc). An
+            // item that mistypes one could not be held by the index it names, so the record is
+            // one the operation could not VALIDATE; one that simply omits the key is sparse
+            // rather than invalid and is written as it stands.
+            if let Err(defect) = table.check_index_keys(&item) {
+                applied.failed(location, defect.message().to_string());
+                continue;
+            }
             if let Some(condition) = condition {
                 // The state the condition speaks about: the item this write would replace,
                 // read at the moment this record is applied.
@@ -142,15 +188,65 @@ impl ComAmazonawsDynamodbDynamodb20120810State {
                     }
                 }
             }
+            applied.metered(table, &item);
             self.put_item(region, name, now, key, item)?;
             applied.written_item_count = applied.written_item_count.saturating_add(1);
-            applied.stored_bytes = applied.stored_bytes.saturating_add(size);
+            applied.stored_bytes = applied
+                .stored_bytes
+                .saturating_add(metered_bulk_put_bytes(size));
         }
         Ok(applied)
     }
 }
 
 impl AppliedBulkPut {
+    /// Meter what ONE written item adds to the table's indexes: the entry each index holds for
+    /// it, for every index that holds one ([`Self::global_index_bytes`]).
+    ///
+    /// Metered where the write is made, against the table the record is applied to, so the
+    /// figures the operation reports are the writes it really made rather than a count of the
+    /// indexes the table declares.
+    fn metered(&mut self, table: &Table, item: &Item) {
+        for index in &table.global_secondary_indexes {
+            Self::meter_index(
+                &mut self.global_index_bytes,
+                &index.name,
+                &index.key_schema,
+                &index.projection,
+                &table.key_schema,
+                item,
+            );
+        }
+        for index in &table.local_secondary_indexes {
+            Self::meter_index(
+                &mut self.local_index_bytes,
+                &index.name,
+                &index.key_schema,
+                &index.projection,
+                &table.key_schema,
+                item,
+            );
+        }
+    }
+
+    /// Add what one index holds for `item` to `metered`, where that index holds an entry for
+    /// it at all — the one rule both index kinds are metered by.
+    fn meter_index(
+        metered: &mut BTreeMap<String, i64>,
+        name: &str,
+        key_schema: &[KeySchemaElement],
+        projection: &Projection,
+        table_key_schema: &[KeySchemaElement],
+        item: &Item,
+    ) {
+        if !index_covers(key_schema, item) {
+            return;
+        }
+        let bytes = index_projected_size(key_schema, projection, item, table_key_schema);
+        let held = metered.entry(name.to_string()).or_insert(0);
+        *held = held.saturating_add(metered_bulk_put_bytes(bytes));
+    }
+
     /// Count one record that failed to parse or validate, and keep WHY where this task still
     /// has room for a reason — counted through the one site a per-record error of a staged
     /// source is counted at, so the figure reported and the records explained cannot disagree.

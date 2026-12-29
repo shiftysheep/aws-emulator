@@ -153,22 +153,25 @@ pub fn registry_socket_address(engine: &Arc<engine::InMemoryEngine>, region: &st
         .unwrap_or_else(|| panic!("the registry of {region} must be served on a socket"))
 }
 
-/// RULE: the authority a repository is published at is an ADDRESS this emulator answers that
-/// registry's registry API at — a `host:port` of the interface the core binds its listeners on —
-/// with no scheme and no path. `Repository$repositoryUri` is "The URI for the repository. You can
-/// use this URI for container image `push` and `pull` operations", so the authority a client
-/// splits out of it is DIALLED, and only an address of this process is one a client on this
-/// machine opens a connection to. A registry DNS name of AWS's layout
-/// (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format is
-/// `https://aws_account_id.dkr.ecr.region.amazonaws.com`") is therefore never published, in any
-/// zone: the zone AWS serves resolves at genuine Amazon ECR, which would send the next push out
-/// of the emulated environment with the credential its `docker login` was issued with, and such a
-/// name under any other zone resolves nowhere at all. That name is SERVED beside the published
-/// address, for a client pointed at that spelling by hand.
+/// RULE: the authority a repository is published at is the registry's own documented host — the
+/// owning account's registry id, the fixed `dkr` and `ecr` labels and the registry's Region, as
+/// `AuthorizationData$proxyEndpoint` documents the registry URL format
+/// (`https://aws_account_id.dkr.ecr.region.amazonaws.com`) — written over an address this emulator
+/// answers that registry's registry API at, with no scheme and no path.
+/// `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
+/// image `push` and `pull` operations", so the authority a client splits out of it is both READ —
+/// the labels say which account's and which Region's registry holds the repository, which is what
+/// a client authenticating with an ECR authorization token or naming the reference in a task
+/// definition needs — and DIALLED, which is why those labels stand over the ZONE of an address
+/// this emulator answers at and carry that address's own PORT. The zone AWS serves its own
+/// registries in is never published: a name there resolves at genuine Amazon ECR, which would send
+/// the next push out of the emulated environment with the credential its `docker login` was issued
+/// with. The socket's own bare `host:port` is SERVED beside the published name, for a client
+/// pointed at that spelling by hand.
 ///
 /// Asserted here, once, because every suite that reads a published repository URI reads the
-/// same authority out of it. WHICH registry holds the repository is said by the registry that
-/// address SERVES ([`registry_region_served_at`]) — one socket per registry —
+/// same authority out of it. WHICH registry holds the repository is said by those labels and by
+/// the registry that address SERVES ([`registry_region_served_at`]) — one socket per registry —
 /// and is reported beside the value by the members modelled for that identity,
 /// `Repository$registryId` and `Repository$repositoryArn`, which is what the suites reading
 /// those assert.
@@ -191,21 +194,36 @@ pub fn assert_published_registry_authority(case: &str, authority: &str) {
              {authority:?}"
         );
     }
-    // An address of this emulator, read by the workspace's one reading of that question: a port
-    // the core assigned a listener and a host of the interface those listeners are bound on.
-    assert!(
-        ecr::state::authority_names_a_bound_socket(authority),
-        "case {case:?}: a published authority is a `host:port` of the interface this emulator \
-         binds its listeners on, which is the address a client of this machine reaches, got \
+    // The LABELS a client reads off the value, by this service's one reading of a registry host:
+    // the owning account's registry id, the fixed `dkr` and `ecr` labels and the Region of the
+    // registry holding the repository.
+    let parts = ecr::state::registry_host_parts(authority).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: a published authority carries the owning account's registry id, the \
+             fixed `dkr` and `ecr` labels, the Region and the zone it is served in, got \
+             {authority:?}"
+        )
+    });
+    assert_eq!(
+        parts.registry_id,
+        ecr::state::registry_id(),
+        "case {case:?}: a published authority names the account this emulator serves, got \
          {authority:?}"
     );
-    // And it is an ADDRESS rather than a registry DNS name: nothing a client of this machine
-    // resolves answers a `<registryId>.dkr.ecr.<region>.<zone>` host, so publishing one would
-    // hand every push and pull a target it cannot connect to.
+    // And it is an ADDRESS of this emulator as well: those labels stand over a zone that resolves
+    // to the interface the core binds its listeners on (the workspace's one reading of that
+    // question, which admits every name RFC 6761 reserves under the loopback zone), and the
+    // address carries the port the core assigned the socket serving that registry.
     assert!(
-        ecr::state::registry_host_parts(authority).is_none(),
-        "case {case:?}: a published authority is an address this emulator answers at, not a \
-         registry DNS name nothing on this machine resolves, got {authority:?}"
+        service_common::data_plane_addressing::names_the_loopback_interface(host),
+        "case {case:?}: a published authority stands over a zone that resolves to the interface \
+         this emulator binds its listeners on, got {authority:?}"
+    );
+    assert!(
+        service_common::data_plane_addressing::addressed_port(Some(authority))
+            .is_some_and(|port| (1..=i32::from(u16::MAX)).contains(&port)),
+        "case {case:?}: a published authority carries the port of the socket serving its \
+         registry, got {authority:?}"
     );
 }
 

@@ -13,10 +13,14 @@
 
 use super::*;
 // The shapes the renderings of the multi-item members walk — one `BatchGetItem`
-// `RequestItems` entry ([`rendered_batch_get_request_items`]) and the write requests of a
-// `BatchWriteItem` map ([`rendered_batch_write_request_items`]);
+// `RequestItems` entry ([`rendered_batch_get_request_items`]), the write requests of a
+// `BatchWriteItem` map ([`rendered_batch_write_request_items`]) and the actions of either
+// transaction ([`rendered_transact_get_items`], [`rendered_transact_write_items`]);
 // `super` reaches only the shapes it names itself.
-use crate::ops::types::{KeysAndAttributes, ParameterizedStatement, WriteRequest};
+use crate::ops::types::{
+    ConditionCheck, Delete, Get, KeysAndAttributes, ParameterizedStatement, Put, TransactGetItem,
+    TransactWriteItem, Update, WriteRequest,
+};
 
 /// How many put-or-delete operations one `BatchWriteItem` may carry: "up to 25 item
 /// put or delete operations" (the `BatchWriteItem` doc), which is also the length the
@@ -217,28 +221,6 @@ pub fn batch_table_key_clause(quoted_map: Option<&str>) -> String {
 /// empty residue.
 pub const MIN_BATCH_WRITE_REQUESTS: usize = 1;
 
-/// The whole requirement set the write-request list one table was given must satisfy, as a
-/// clause about the MAP states it.
-///
-/// The bound 1..25 is declared on the map's VALUE shape (`smithy_query(query="shape",
-/// shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")` gives a value of
-/// `WriteRequests`, itself `@length{min:1,max:25}`), and a list OUTSIDE it — past the maximum
-/// or empty alike — is reported at the MAP member carrying the value shape's WHOLE declared
-/// set, rather than at the entry whose own list broke it, because the bound is a fact of the
-/// map's value shape: `Map value must satisfy constraint: [ … ]`, the sibling of the
-/// `Map keys must satisfy constraint: [ … ]` a key that names no table earns
-/// ([`batch_table_key`]). The sentence around the set is the tree's one rendering of it
-/// (`service_common::validation_message::map_value_set_requirement`) and the requirements
-/// inside it are this service's own phrases ([`max_length_requirement`],
-/// [`min_length_requirement`]), stated maximum first, which is the order every constraint set
-/// this service states lists its bounds in.
-fn write_requests_requirement_set() -> String {
-    ::service_common::validation_message::map_value_set_requirement(&[
-        max_length_requirement(MAX_BATCH_WRITE_REQUESTS),
-        min_length_requirement(MIN_BATCH_WRITE_REQUESTS),
-    ])
-}
-
 /// The member path a clause about what ONE TABLE was given names, built from the key the
 /// request held it under.
 ///
@@ -304,23 +286,24 @@ pub fn empty_batch_get_keys_clause(key: &str) -> String {
 /// (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`).
 ///
-/// A value the map holds OUTSIDE that bound — a list PAST the maximum and a list carrying NO
-/// WRITE at all alike — is a violation of the MAP MEMBER, because the bound is declared on
-/// the map's VALUE SHAPE rather than on any member of the entry that carried it, so it is
-/// reported there: the lowerCamel path the request validator builds
-/// ([`REQUEST_ITEMS_MEMBER_PATH`]), the map the request sent quoted in the object rendering a
-/// refused structure value is quoted in ([`rendered_batch_write_request_items`]), and the
-/// value shape's WHOLE declared requirement set ([`write_requests_requirement_set`]) inside
-/// AWS's `Map value must satisfy constraint: [ … ]` sentence, maximum end first. ONE clause,
-/// however many of the map's entries broke the bound and whichever end each of them left, so
-/// no order of a hash map's entries decides what the envelope counts.
+/// A list the map holds OUTSIDE that bound — PAST the maximum and carrying NO WRITE at all
+/// alike — is reported AT THE ENTRY THAT CARRIED IT and echoes nothing: the path the request
+/// validator builds down to that entry's collection ([`request_items_entry_path`] — the map as
+/// the model spells it on the wire, the caller's own key, and the `member` segment, exactly as
+/// the batched READ's nested key list is named) and the ONE end of the bound that list left.
+/// A collection is the offending value, so the valueless `Value at '<path>'` form states it
+/// rather than a rendering of the writes the entry carried: a clause about the list a caller
+/// sent cannot grow with that list.
 ///
-/// The clause a constraint on a structure NESTED inside one of those values earns is the other
-/// form — the path down to it, the key included, as the batched READ's own key list is named
-/// ([`write_requests_member_path`]) — which is a different violation of a different shape, and
-/// so is the clause the layer that reads an EMPTY list off the body states for the precedence
-/// it answers for ([`empty_write_request_list_clause`]), which is the refusal of a request the
-/// validating walk stopped before this bound could be applied at all.
+/// ONE CLAUSE PER ENTRY outside the bound, in the order the entries' keys sort in, so the
+/// envelope counts what the request broke and no order of a hash map's entries decides what it
+/// states. The same clause the layer that reads an EMPTY list off the body states for the
+/// precedence it answers for ([`empty_write_request_list_clause`]), so one bound on one shape
+/// reads alike whichever layer answered.
+///
+/// The map's own KEYS are the other half of that member, and a key naming no table IS reported
+/// at the map with the submitted map quoted ([`batch_table_key_clause`]): the key set is a fact
+/// of the map rather than of one entry, and a map key is a scalar the clause can state.
 ///
 /// The ceiling on the OPERATIONS, "up to 25 item put or delete operations" counted across
 /// every table the request grouped them under, is the CALL's own quota rather than a bound
@@ -338,33 +321,33 @@ pub fn empty_batch_get_keys_clause(key: &str) -> String {
 /// map's own shape declares. The batched READ states the generic clause for the same absence
 /// of its own map, so the two are worded apart rather than together.
 ///
-/// WHY THE CLAUSE QUOTES THE MAP. The bound on the write REQUESTS is the handler's
-/// to apply — the validating walk ahead of it length-checks the map's ENTRIES, which is a
-/// different count — and the handler has the request in hand, so that clause states the value
-/// it refused. A clause the walk raises about the same member (a map past the entry count the
-/// model gives it) reaches `Service::override_refusal` with the walk's own summary of the
-/// collection rather than the collection, so there is nothing there to render from and that
-/// clause states the member and the bound alone (see "Which form a constraint clause takes" in
-/// `src/service.rs`).
+/// WHY THE HANDLER STATES IT. The bound on the write REQUESTS is the handler's to apply — the
+/// validating walk ahead of it length-checks the map's ENTRIES, which is a different count —
+/// and the handler has the request in hand, so it knows which of the map's keys carried the
+/// list outside the bound. A clause the walk raises about the same member (a map past the entry
+/// count the model gives it) reaches `Service::override_refusal` with the walk's own summary of
+/// the collection rather than the collection, so that clause states the member and the bound
+/// alone (see "Which form a constraint clause takes" in `src/service.rs`).
 pub fn batch_write_requests_outside_bound(
     request_items: &HashMap<String, Vec<WriteRequest>>,
     requested: usize,
 ) -> Option<RequestError> {
-    // A value the map holds outside the bound its VALUE SHAPE declares — past the maximum or
-    // carrying no write at all — is a violation of the MAP MEMBER, so it is reported there:
-    // the lowerCamel path the request validator builds, the map the request sent quoted in the
-    // object rendering a refused structure value is quoted in, and the value shape's WHOLE
-    // declared requirement set. One clause, whichever end of the bound was left and however
-    // many entries left it.
-    if request_items
-        .values()
-        .any(|requests| !write_requests_inside_the_bound(requests.len()))
-    {
-        return Some(invalid_member(
-            REQUEST_ITEMS_MEMBER_PATH,
-            Some(&rendered_batch_write_request_items(request_items)),
-            &write_requests_requirement_set(),
-        ));
+    // Every entry whose list is outside the bound its shape declares, each stated at the path
+    // down to that entry's collection and by the end of the bound that list left. The keys are
+    // taken in sort order so one submitted map is always refused by one message, whatever order
+    // a hash map hands its entries over in.
+    let mut outside: Vec<(&String, usize)> = request_items
+        .iter()
+        .map(|(key, requests)| (key, requests.len()))
+        .filter(|(_, held)| !write_requests_inside_the_bound(*held))
+        .collect();
+    outside.sort_by_key(|(key, _)| *key);
+    let clauses: Vec<String> = outside
+        .into_iter()
+        .map(|(key, held)| write_request_list_clause(key, held))
+        .collect();
+    if let Some(stated) = validation_message(clauses) {
+        return Some(RequestError::Validation(stated));
     }
     // A request that asks for no write at all, which only a map carrying no entry reaches
     // here: the parameter this operation requires itself carries nothing.
@@ -381,10 +364,26 @@ pub fn batch_write_requests_outside_bound(
 
 /// Whether a write-request list of `requests` of them is inside the bound the map's value
 /// shape declares, which is the one reading of that bound: `@length{min:1,max:25}` on
-/// `WriteRequests` ([`write_requests_requirement_set`] states the same two ends as the
-/// requirement a clause about it carries).
+/// `WriteRequests` ([`write_request_list_clause`] states the end a list outside it left).
 fn write_requests_inside_the_bound(requests: usize) -> bool {
     (MIN_BATCH_WRITE_REQUESTS..=MAX_BATCH_WRITE_REQUESTS).contains(&requests)
+}
+
+/// The clause the write-request list held under `key` earns for holding `held` writes, which
+/// is outside the bound its shape declares: the path down to that entry's collection, nothing
+/// echoed, and the ONE end of the bound the list left.
+///
+/// A list of no writes states the minimum, exactly as the layer that reads an empty list off
+/// the body states it ([`empty_write_request_list_clause`]); a longer one states the maximum.
+fn write_request_list_clause(key: &str, held: usize) -> String {
+    if held < MIN_BATCH_WRITE_REQUESTS {
+        return empty_write_request_list_clause(key);
+    }
+    constraint_clause(
+        &request_items_entry_path(key),
+        None,
+        &max_length_requirement(MAX_BATCH_WRITE_REQUESTS),
+    )
 }
 
 /// Which entries of a `BatchWriteItem` `RequestItems` map are APPLIED, given every entry
@@ -931,6 +930,245 @@ fn push_rendered_text(out: &mut BoundedText, field: &str, value: Option<&str>) {
     }
 }
 
+/// A transactional READ's `TransactItems` list as the refusal of that member quotes it.
+///
+/// The same OBJECT rendering [`rendered_batch_write_request_items`] states a refused
+/// structure value in, over the actions this operation carries —
+/// `[TransactGetItem(get=Get(key={<attribute>=AttributeValue(…)}, tableName=<table>,
+/// projectionExpression=null, expressionAttributeNames=null, workloadProfileName=null))]`.
+/// Every value in it comes from the request; the field names and their order are the model's
+/// own (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactGetItem")` gives
+/// `Get`, and `com.amazonaws.dynamodb#Get` gives `Key TableName ProjectionExpression
+/// ExpressionAttributeNames`), with the workload-profile field the service's own request
+/// object carries beside them ([`TRAILING_REQUEST_FIELDS`]) and a member the request left out
+/// rendered as the unset field it is.
+///
+/// Bounded exactly as those renderings are: every byte goes through one [`BoundedText`], so
+/// what the clause quotes is clamped before it is produced rather than clipped afterwards.
+pub fn rendered_transact_get_items(items: &[TransactGetItem]) -> String {
+    let mut out = BoundedText::default();
+    out.push("[");
+    for (at, item) in items.iter().enumerate() {
+        if !out.has_room() {
+            break;
+        }
+        if at > 0 {
+            out.push(", ");
+        }
+        out.push("TransactGetItem(get=");
+        push_get(&mut out, &item.get);
+        out.push(")");
+    }
+    out.push("]");
+    out.into_text()
+}
+
+/// A transactional WRITE's `TransactItems` list in that same rendering: each element over the
+/// four actions the model declares for it, in its order
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactWriteItem")` gives
+/// `ConditionCheck Put Delete Update`), the one the element states rendered and the other
+/// three as the unset fields they are.
+pub fn rendered_transact_write_items(items: &[TransactWriteItem]) -> String {
+    let mut out = BoundedText::default();
+    out.push("[");
+    for (at, item) in items.iter().enumerate() {
+        if !out.has_room() {
+            break;
+        }
+        if at > 0 {
+            out.push(", ");
+        }
+        out.push("TransactWriteItem(conditionCheck=");
+        push_condition_check(&mut out, item.condition_check.as_ref());
+        out.push(", put=");
+        push_put(&mut out, item.put.as_ref());
+        out.push(", delete=");
+        push_delete(&mut out, item.delete.as_ref());
+        out.push(", update=");
+        push_update(&mut out, item.update.as_ref());
+        out.push(")");
+    }
+    out.push("]");
+    out.into_text()
+}
+
+/// One `Get` of that rendering: its members in the order the model declares them.
+fn push_get(out: &mut BoundedText, get: &Get) {
+    out.push("Get(key=");
+    push_coral_item(out, &get.key);
+    push_rendered_text(out, "tableName", Some(&get.table_name));
+    push_rendered_text(
+        out,
+        "projectionExpression",
+        get.projection_expression.as_deref(),
+    );
+    push_rendered_name_map(
+        out,
+        "expressionAttributeNames",
+        get.expression_attribute_names.as_ref(),
+    );
+    out.push(", ");
+    out.push(TRAILING_REQUEST_FIELDS);
+    out.push(")");
+}
+
+/// One `ConditionCheck` action, or the unset field for an element that states another.
+fn push_condition_check(out: &mut BoundedText, check: Option<&ConditionCheck>) {
+    let Some(check) = check else {
+        out.push(NULL_FIELD);
+        return;
+    };
+    out.push("ConditionCheck(key=");
+    push_coral_item(out, &check.key);
+    push_rendered_text(out, "tableName", Some(&check.table_name));
+    push_rendered_text(
+        out,
+        "conditionExpression",
+        Some(&check.condition_expression),
+    );
+    push_action_expression_members(
+        out,
+        check.expression_attribute_names.as_ref(),
+        check.expression_attribute_values.as_ref(),
+        check.return_values_on_condition_check_failure.as_deref(),
+    );
+    out.push(")");
+}
+
+/// One `Put` action, or the unset field for an element that states another.
+fn push_put(out: &mut BoundedText, put: Option<&Put>) {
+    let Some(put) = put else {
+        out.push(NULL_FIELD);
+        return;
+    };
+    out.push("Put(item=");
+    push_coral_item(out, &put.item);
+    push_rendered_text(out, "tableName", Some(&put.table_name));
+    push_rendered_text(out, "conditionExpression", put.condition_expression.as_deref());
+    push_action_expression_members(
+        out,
+        put.expression_attribute_names.as_ref(),
+        put.expression_attribute_values.as_ref(),
+        put.return_values_on_condition_check_failure.as_deref(),
+    );
+    out.push(")");
+}
+
+/// One `Delete` action, or the unset field for an element that states another.
+fn push_delete(out: &mut BoundedText, delete: Option<&Delete>) {
+    let Some(delete) = delete else {
+        out.push(NULL_FIELD);
+        return;
+    };
+    out.push("Delete(key=");
+    push_coral_item(out, &delete.key);
+    push_rendered_text(out, "tableName", Some(&delete.table_name));
+    push_rendered_text(
+        out,
+        "conditionExpression",
+        delete.condition_expression.as_deref(),
+    );
+    push_action_expression_members(
+        out,
+        delete.expression_attribute_names.as_ref(),
+        delete.expression_attribute_values.as_ref(),
+        delete.return_values_on_condition_check_failure.as_deref(),
+    );
+    out.push(")");
+}
+
+/// One `Update` action, or the unset field for an element that states another — the one
+/// action whose own expression stands between the key it addresses and the table it names,
+/// as the model declares it (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#Update")` gives `Key UpdateExpression TableName …`).
+fn push_update(out: &mut BoundedText, update: Option<&Update>) {
+    let Some(update) = update else {
+        out.push(NULL_FIELD);
+        return;
+    };
+    out.push("Update(key=");
+    push_coral_item(out, &update.key);
+    push_rendered_text(out, "updateExpression", Some(&update.update_expression));
+    push_rendered_text(out, "tableName", Some(&update.table_name));
+    push_rendered_text(
+        out,
+        "conditionExpression",
+        update.condition_expression.as_deref(),
+    );
+    push_action_expression_members(
+        out,
+        update.expression_attribute_names.as_ref(),
+        update.expression_attribute_values.as_ref(),
+        update.return_values_on_condition_check_failure.as_deref(),
+    );
+    out.push(")");
+}
+
+/// The members every action of a transactional write carries after the condition it states:
+/// its two substitution tables, the report it asks for on a failed condition, and the
+/// workload-profile field the service's own request objects carry
+/// ([`TRAILING_REQUEST_FIELDS`]).
+fn push_action_expression_members(
+    out: &mut BoundedText,
+    names: Option<&HashMap<String, String>>,
+    values: Option<&Item>,
+    returns: Option<&str>,
+) {
+    push_rendered_name_map(out, "expressionAttributeNames", names);
+    push_rendered_value_map(out, "expressionAttributeValues", values);
+    push_rendered_text(out, "returnValuesOnConditionCheckFailure", returns);
+    out.push(", ");
+    out.push(TRAILING_REQUEST_FIELDS);
+}
+
+/// One field carrying a map of substitution NAMES: the braced form a map takes, its entries
+/// in name order for the reason every other map of this rendering is written in name order,
+/// and the unset field for a member the request left out.
+fn push_rendered_name_map(
+    out: &mut BoundedText,
+    field: &str,
+    names: Option<&HashMap<String, String>>,
+) {
+    out.push(", ");
+    out.push(field);
+    out.push("=");
+    let Some(names) = names else {
+        out.push(NULL_FIELD);
+        return;
+    };
+    out.push("{");
+    for (at, (token, name)) in names
+        .iter()
+        .collect::<BTreeMap<_, _>>()
+        .into_iter()
+        .enumerate()
+    {
+        if !out.has_room() {
+            break;
+        }
+        if at > 0 {
+            out.push(", ");
+        }
+        out.push(token);
+        out.push("=");
+        out.push(name);
+    }
+    out.push("}");
+}
+
+/// One field carrying a map of attribute VALUES, each in the attribute-value frame every
+/// value of this rendering is written in, and the unset field for a member the request left
+/// out.
+fn push_rendered_value_map(out: &mut BoundedText, field: &str, values: Option<&Item>) {
+    out.push(", ");
+    out.push(field);
+    out.push("=");
+    match values {
+        Some(values) => push_coral_item(out, values),
+        None => out.push(NULL_FIELD),
+    }
+}
+
 /// A `BatchGetItem`'s `RequestItems` map as the request carried it: the JSON rendering of
 /// that member, which is the value a refusal of one of its KEYS quotes
 /// ([`batch_table_key`]).
@@ -1152,6 +1390,54 @@ impl Substitutions<'_> {
 /// (`crate::state`'s enveloped-members rule), so this changes nothing for them.
 pub fn refused_in_element(error: RequestError) -> RequestError {
     stated_outside_the_envelope(error)
+}
+
+/// The documented value rules one element of a BATCH WRITE carries is held to, stated in the
+/// FORM that surface states a clause in.
+///
+/// Every RULE is the one any value a write carries is held to, stated by the one owner of it
+/// ([`check_written_value_as`]) — the nesting depth, the collection ceiling, the numeric
+/// domain and the set rules, over the item a put stores and the key a delete addresses alike.
+/// What is this surface's own is the FORM, in the two ways this service already lets a surface
+/// differ:
+///
+/// * the clause is stated ON ITS OWN, outside the `<N> validation error(s) detected: `
+///   envelope, because the value is a member of the `RequestItems` entry that carried it
+///   rather than of the request the validator was handed — the rule every refusal about an
+///   element of a multi-item request follows ([`refused_in_element`]);
+/// * the clause that INTRODUCES a rejected text names a text only where the request carried
+///   one ([`naming_only_a_text_the_request_carried`]): the separator introduces the text
+///   behind it, so an `N` whose text has no characters at all ends the sentence at its fixed
+///   half here, while the item API's own reads and writes name the nothing behind the
+///   separator. A text that spells something is named behind the separator on every surface.
+///
+/// THE one owner of that form for this surface, so the item a put stores and the key a delete
+/// addresses cannot state one value rule two ways.
+pub fn check_batch_written_value(name: &str, value: &AttributeValue) -> Result<(), RequestError> {
+    stated_as_a_batch_write_states_it(check_written_value_as(
+        name,
+        value,
+        DuplicateCollectionForm::Bare,
+    ))
+}
+
+/// The canonicalizing walk a BATCH WRITE's item goes through before it lands, with whatever it
+/// refuses stated in the FORM that surface states a clause in.
+///
+/// The walk states the same value rules [`check_batch_written_value`] holds a value to, so what
+/// it refuses is worded through the same owner: the item is canonicalized a second time when the
+/// write is applied, and neither pass may word one value rule differently from the admission
+/// that preceded it.
+pub fn canonicalize_batch_written_item(item: &mut Item) -> Result<(), RequestError> {
+    stated_as_a_batch_write_states_it(canonicalize_item_as(item, DuplicateCollectionForm::Bare))
+}
+
+/// What a batch write refused, in the two ways this surface's form is its own: the clause on its
+/// own, and a rejected text named only where the request carried one.
+fn stated_as_a_batch_write_states_it(outcome: Result<(), RequestError>) -> Result<(), RequestError> {
+    outcome
+        .map_err(refused_in_element)
+        .map_err(naming_only_a_text_the_request_carried)
 }
 
 /// One refusal, stated outside the `<N> validation error(s) detected: ` envelope.

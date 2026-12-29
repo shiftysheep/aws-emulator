@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The three input rules the MODEL cannot express but the SERVICE enforces, over the
-//! wire.
+//! The input rules the MODEL cannot express but the SERVICE enforces, over the wire.
+//!
+//! The last suite holds the create path to the WHOLE set of them — the census
+//! `codestar::state` enumerates once, which a handler is read against — and the suites
+//! before it take three of those rules in depth:
 //!
 //! * `Resource` must name a resource of a type CodeStar Notifications supports. The
 //!   modelled pattern (`NotificationRuleResource`:
@@ -1071,4 +1074,155 @@ async fn no_listed_target_carries_a_target_type_outside_the_documented_set() {
         vec![(registered, "SNS".to_string())],
         "the registry reports the published subscription and nothing else, got {reported:?}"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// The census: the WHOLE set of unmodelled rules the create path applies, one row each.
+// ---------------------------------------------------------------------------------------
+
+/// The service's text for a target that did not carry one of its two members: fixed text
+/// either side of ONE slot, the member the target is missing, written out here rather than
+/// taken from the service so the wording is asserted and not merely echoed.
+fn incomplete_target_message(member: &str) -> String {
+    format!("Target.{member} is required for every target")
+}
+
+/// A `Tags` map of `count` ordinary keys — none of them reserved — so a row that is about
+/// the COUNT breaks that rule and no other.
+fn census_tags(count: usize) -> Value {
+    Value::Object(
+        (0..count)
+            .map(|index| (format!("census-key-{index}"), json!("v")))
+            .collect(),
+    )
+}
+
+/// One row of the census table: the case, the members it overwrites on a well-formed
+/// request so that exactly one rule is broken, the modelled error code that rule is
+/// answered with, and the whole text the service states for it.
+type CensusRow = (&'static str, Value, &'static str, String);
+
+/// RULE: a path applies every rule of this service that the MODEL cannot express and that
+/// bears on its own input — the census `crate::state` enumerates once — before it stores
+/// anything, and answers each of those conditions with the modelled error class the service
+/// declares for it and the one text declared beside that class.
+///
+/// One row per entry of that census which `CreateNotificationRule`'s input carries, so the
+/// set this suite drives IS the set the handler's own header names: the supported resource
+/// type, the published event types, the published target types, a target's two members
+/// (neither of them `@required`, so one row for each), and the two conditions a supplied
+/// tag map is held to (a key the service keeps for itself, and more tags than one rule
+/// holds — the bound read off the constant rather than restated). The rows differ in the
+/// member that carries the offending value, in the modelled error class the refusal belongs
+/// to (three classes across the table) and in whether the condition is about a value, a
+/// missing member or a count.
+///
+/// Each row is a well-formed request in every other respect, so only the rule it is about
+/// can refuse it; and each is checked to have stored NOTHING — no rule for the resource it
+/// named, and the rule name it asked for still free, which a create that got as far as
+/// claiming the name would have taken.
+#[tokio::test]
+async fn every_unmodelled_rule_the_create_path_applies_refuses_before_anything_is_stored() {
+    let emulator = Emulator::new();
+    // An id outside the catalog `ListEventTypes` reports, and a target type outside the
+    // three the documentation publishes.
+    const UNPUBLISHED_EVENT_TYPE: &str = "codecommit-repository-sailing-ships";
+    const UNPUBLISHED_TYPE: &str = "Email";
+    const RESERVED_KEY: &str = "aws:census";
+
+    let rows: Vec<CensusRow> = vec![
+        (
+            "a Resource of a type this service does not support",
+            json!({ "Resource": "arn:aws:sns:us-east-1:123456789012:a-topic" }),
+            "ValidationException",
+            UNSUPPORTED_RESOURCE.to_string(),
+        ),
+        (
+            "an EventTypeIds entry the service does not publish",
+            json!({ "EventTypeIds": [KNOWN_EVENT_TYPE, UNPUBLISHED_EVENT_TYPE] }),
+            "ValidationException",
+            unresolvable_event_type(UNPUBLISHED_EVENT_TYPE),
+        ),
+        (
+            "a Targets entry carrying a target type the service does not publish",
+            json!({ "Targets": [target(UNPUBLISHED_TYPE, &target_address("SNS", "census-type"))] }),
+            "ValidationException",
+            unpublished_target_type(UNPUBLISHED_TYPE),
+        ),
+        (
+            "a Targets entry carrying no TargetAddress",
+            json!({ "Targets": [{ "TargetType": "SNS" }] }),
+            "ConfigurationException",
+            incomplete_target_message("TargetAddress"),
+        ),
+        (
+            "a Targets entry carrying no TargetType",
+            json!({ "Targets": [{ "TargetAddress": target_address("SNS", "census-member") }] }),
+            "ConfigurationException",
+            incomplete_target_message("TargetType"),
+        ),
+        (
+            "a Tags map naming a key the service keeps for itself",
+            json!({ "Tags": { "aws:census": "nope", "team": "dev" } }),
+            "ValidationException",
+            crate::tag_resource::reserved_message(&[RESERVED_KEY]),
+        ),
+        (
+            "a Tags map holding more tags than one rule holds",
+            json!({ "Tags": census_tags(codestar::state::MAX_TAGS_PER_RULE + 1) }),
+            "LimitExceededException",
+            crate::tag_resource::over_tag_limit_message(),
+        ),
+    ];
+
+    for (index, (case, patch, code, expected)) in rows.iter().enumerate() {
+        let name = format!("census-{index}");
+        let resource = format!("arn:aws:codecommit:us-east-1:123456789012:CensusRepo{index}");
+        let mut request = targeted_body(
+            &name,
+            &resource,
+            json!([target("SNS", &target_address("SNS", &format!("census-{index}")))]),
+        );
+        for (member, value) in patch
+            .as_object()
+            .expect("each row overwrites members of the well-formed request")
+        {
+            request[member.as_str()] = value.clone();
+        }
+
+        let (status, answered) = emulator.post("/createNotificationRule", &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} with {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            *code,
+            "case {case:?}: expected {code}, got {answered}"
+        );
+        let stated = message(&answered);
+        assert_eq!(
+            &stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+
+        assert_eq!(
+            rules_for(&emulator, &resource).await,
+            0,
+            "case {case:?}: a refused create must store nothing"
+        );
+        // The name the refused request asked for is still free, so the create got nowhere
+        // near claiming it.
+        let created = emulator
+            .ok(
+                case,
+                "/createNotificationRule",
+                &targeted_body(&name, &resource, json!([])),
+            )
+            .await;
+        assert!(
+            !string(&created, "Arn").is_empty(),
+            "case {case:?}: the refused create must leave the rule name free, got {created}"
+        );
+    }
 }

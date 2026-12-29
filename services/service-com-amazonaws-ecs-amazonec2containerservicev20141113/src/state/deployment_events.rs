@@ -120,6 +120,13 @@ pub const HOOK_EVENT_LIFECYCLE_STAGE: &str = "lifecycleStage";
 /// ([`super::lifecycle_hook_runs`]).
 pub const HOOK_EVENT_SERVICE_DEPLOYMENT_ARN: &str = "serviceDeploymentArn";
 
+/// The member naming the SERVICE the hook's deployment belongs to — the ARN
+/// `DescribeServices` addresses it by, and the one a client scopes its hook rule to when it
+/// watches the releases of one service rather than of a whole cluster. The hook's own
+/// invocation event carries the same member for the same reason
+/// ([`super::lifecycle_hook_runs`]).
+pub const HOOK_EVENT_SERVICE_ARN: &str = "serviceArn";
+
 /// The member naming the CLUSTER the service being deployed runs in — the member every event
 /// this service publishes about a service carries
 /// ([`super::service_action_events`]), so a rule scoped to the cluster a client owns selects
@@ -364,8 +371,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             ::serde_json::Value::String(reason.to_string()),
         );
         // And, for a hook's own move, WHICH hook moved, where it holds the rollout, and which
-        // rollout that is.
+        // rollout, service and cluster that is: a hook event is acted on by calling
+        // `ContinueServiceDeployment`, so every resource that call and a rule selecting the
+        // hook name is in the `detail` rather than only in the envelope's `resources`.
         if let Some(hook) = hook {
+            detail.insert(
+                HOOK_EVENT_SERVICE_ARN.to_string(),
+                ::serde_json::Value::String(service_arn.to_string()),
+            );
             detail.insert(
                 HOOK_EVENT_HOOK_ID.to_string(),
                 ::serde_json::Value::String(hook.hook_id.to_string()),

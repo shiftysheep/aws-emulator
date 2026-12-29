@@ -519,11 +519,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "An identifier that you provide to ensure the idempotency of the request ... Up to
         // 64 characters are allowed": a token longer than the bound THIS member publishes is
-        // refused before any task is placed
-        // ([`crate::state::member_length_violation`], the one rule every member whose length
-        // its own operation publishes is held by).
-        if let Some(message) = crate::state::member_length_violation(
-            crate::state::CLIENT_TOKEN_MEMBER,
+        // refused before any task is placed, in the sentence this API states that bound in
+        // ([`crate::state::client_token_length_violation`]).
+        if let Some(message) = crate::state::client_token_length_violation(
             input.client_token.as_deref(),
             crate::state::MAX_RUN_TASK_CLIENT_TOKEN_LENGTH,
         ) {

@@ -179,7 +179,11 @@ async fn listed_children(router: &MultiServiceRouter, parent_id: &str) -> Vec<St
 /// Read exactly as a convergence-gated client reads it — the group's streams enumerated, then each
 /// stream's events paginated to the end — so what this suite compares across reads is what such a
 /// client compares.
-async fn group_view(
+///
+/// `pub(crate)` because [`crate::array_group_view_only_grows_while_a_reader_watches`] compares the
+/// SAME view across the reads a client makes WHILE the array is still running: one definition of
+/// "the view a client reads" is what keeps the two suites from drifting into two readings of it.
+pub(crate) async fn group_view(
     router: &MultiServiceRouter,
     group: &str,
 ) -> BTreeMap<String, Vec<(i64, String)>> {

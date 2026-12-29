@@ -51,6 +51,11 @@
 //!   the interface count that index would also have exceeded.
 //! * `AttachmentLimitExceeded` (400) — the attach would take the instance past the network
 //!   interfaces its instance type can hold, which a device index outside that range does too.
+//! * `InvalidParameterValue` (400) — an `EnaQueueCount` that is no queue set at all (not a
+//!   power of two), that is above what one interface of the named network card may be given, or
+//!   that the card has no queues left for across the interfaces already attached to it
+//!   ([`crate::state::validate_ena_queue_count`] and
+//!   [`crate::state::ena_queue_pool_per_card`]).
 //! * `DryRunOperation` (412) — a request that would have succeeded, with `DryRun` set.
 //!
 //! ## Shape of an operation
@@ -365,23 +370,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The number of ENA queues to be created with the instance"
-        // (`AttachNetworkInterfaceRequest$EnaQueueCount`): a card hands ONE interface at most
-        // the queues it publishes for one ("the maximum number of the ENA queues for each
-        // interface", `NetworkCardInfo$MaximumEnaQueueCountPerInterface`), so an attachment
-        // asking for more than that is refused rather than made with a count the card cannot
-        // serve. Read off the card the request names on the instance's own TYPE, so the ceiling
-        // this refusal states is the one `DescribeInstanceTypes` publishes; a card that
-        // publishes none has no ceiling to hold the request to.
+        // (`AttachNetworkInterfaceRequest$EnaQueueCount`): a count of hardware queues, so it is
+        // held to what the CARD the request names publishes about its queues — a power of two, no
+        // more than one interface of that card may be given, and no more than the card still
+        // holds. The first two are the ONE check of a requested count
+        // ([`state::validate_ena_queue_count`], which the launch path and the attachment's modify
+        // ask too, so the three cannot hold a count to different bounds), read here in the order
+        // an ATTACHMENT write reports the two in: what the count IS first, so a count that is no
+        // queue set at all is reported for its shape even where it passes the card's ceiling too.
+        // The pool is asked after them, where the interfaces the card already holds are known.
+        //
+        // The card hands its queues OUT of a pool ("the maximum number of the ENA queues",
+        // `NetworkCardInfo$MaximumEnaQueueCount`): every interface attached to it holds the count
+        // its attachment was made with, or the queues the card gives one by default, so an
+        // attachment that would take the card past its total is refused until an interface is
+        // detached and gives its queues back. A card that publishes no total has no pool to
+        // exhaust.
         if let Some(requested_queues) = input.ena_queue_count {
-            if let Some(maximum) =
-                state::ena_queue_limit_per_interface(&instance_type, network_card_index)
-            {
-                if requested_queues > maximum {
-                    return Err(state::ena_queue_count_exceeds_maximum(
-                        network_card_index,
-                        maximum,
-                    ));
-                }
+            state::validate_ena_queue_count(
+                &instance_type,
+                network_card_index,
+                requested_queues,
+                state::EnaQueueCountReading::CountShape,
+            )?;
+        }
+        if let Some(pool) = state::ena_queue_pool_per_card(&instance_type, network_card_index) {
+            let taken = input
+                .ena_queue_count
+                .or_else(|| state::card_default_ena_queue_count(&instance_type, network_card_index))
+                .unwrap_or_default();
+            let held = store.ena_queues_held_on_network_card(
+                instance_id,
+                &instance_type,
+                network_card_index,
+            );
+            if held.saturating_add(taken) > pool {
+                return Err(state::ena_queue_pool_exhausted(network_card_index, pool));
             }
         }
 

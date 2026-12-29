@@ -1399,6 +1399,13 @@ pub(crate) const POSTGRES_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSp
         "",
         "Enable or disable cluster cache management for the cluster.",
     ),
+    // The write-forwarding layer publishes a SETTING PER PROPERTY of the connections it opens
+    // under this namespace, and each of them runs at the value that layer is configured with
+    // until a caller changes it: the seconds it waits to establish one
+    // ([`SERVICE_SUPPLIED_CLUSTER_PARAMETERS`] reports the pair under the source the value
+    // comes from), and the read consistency a forwarded session is served at. Both are
+    // published with the value the layer pins, exactly as the MySQL-compatible spelling of the
+    // same facility publishes its own pair ([`MYSQL_CLUSTER_PARAMETERS`]).
     parameter(
         // The connect timeout of the forwarding layer the SERVICE runs around the engine, so
         // the value a report carries for it comes from that system rather than from the
@@ -1407,11 +1414,28 @@ pub(crate) const POSTGRES_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSp
         crate::state::APPLY_TYPE_STATIC,
         "integer",
         "1-2147483647",
-        "",
+        // The seconds the layer waits for a forwarding connection to the writer, as the
+        // published cluster-level list pins it.
+        "30",
         true,
         "",
         "The max time to wait for establishing write forwarding connections to the primary \
          before giving up",
+    ),
+    parameter(
+        // How consistent a read a session whose writes are forwarded sees: the layer settles
+        // it rather than the engine's own build, so this entry too is reported under the
+        // source that layer's values carry ([`SERVICE_SUPPLIED_CLUSTER_PARAMETERS`]). The
+        // published record states the states the setting takes, the one it runs at, and NO
+        // sentence for the entry at all, so no text of this emulator's own is reported for it.
+        "apg_write_forward.consistency_mode",
+        crate::state::APPLY_TYPE_STATIC,
+        "string",
+        "off,eventual,session,global",
+        "session",
+        true,
+        "",
+        "",
     ),
     parameter(
         // How long the cluster's write-ahead log may go without a segment switch: the log is
@@ -2031,14 +2055,15 @@ const SERVERLESS_V1_CLUSTER_PARAMETERS: [&str; 1] = ["aws_default_lambda_role"];
 ///
 /// The rule is about the FACILITY and not about one engine, so every engine's spelling of it
 /// is an entry: both the names the MySQL-compatible release lines publish the pair under
-/// ([`MYSQL_CLUSTER_PARAMETERS`]) and the name the Aurora PostgreSQL build publishes the
-/// forwarding layer's connect timeout under ([`POSTGRES_CLUSTER_PARAMETERS`]).
+/// ([`MYSQL_CLUSTER_PARAMETERS`]) and the names the Aurora PostgreSQL build publishes the
+/// forwarding layer's own namespace under ([`POSTGRES_CLUSTER_PARAMETERS`]).
 ///
 /// Source: recorded behaviour of the cluster-level defaults of a MySQL-compatible family and
 /// of an Aurora PostgreSQL one, which report these entries under `system` and every other
 /// entry of their catalogs under `engine-default`.
-const SERVICE_SUPPLIED_CLUSTER_PARAMETERS: [&str; 5] = [
+const SERVICE_SUPPLIED_CLUSTER_PARAMETERS: [&str; 6] = [
     "apg_write_forward.connect_timeout",
+    "apg_write_forward.consistency_mode",
     "aurora_fwd_master_idle_timeout",
     "aurora_fwd_master_max_connections_pct",
     "aurora_fwd_writer_idle_timeout",

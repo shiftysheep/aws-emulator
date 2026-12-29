@@ -185,6 +185,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // An identifier spelled as a project ARN is READ before the project is looked up: an
+        // ARN whose REGION FIELD places the project at an endpoint this service does not serve
+        // names no project any request to this endpoint can address, which is a request to fix
+        // rather than a resource that may appear or may have gone. RECORDED per operation, the
+        // way every one of this service's own ARN sentences is: this read reports such an ARN as
+        // one that is not valid for the service region, while the write and the delete of the
+        // same record report the family's own sentence for every ARN of another endpoint
+        // (`crate::ops::put_project_data_retention_storage`).
+        if crate::state::project_arn_names_another_region(&input.project_identifier, &region) {
+            return Err(
+                GetProjectDataRetentionStorageErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::state::ARN_INVALID_FOR_SERVICE_REGION.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The rest of that read: an ARN of an account or a partition this endpoint does not
+        // serve names no project here either, and is refused with the sentence the family
+        // answers for an ARN it could not use.
+        if crate::state::project_arn_names_another_endpoint(&input.project_identifier, &region) {
+            return Err(
+                GetProjectDataRetentionStorageErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::PROVIDED_ARN_INVALID.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "Returns ResourceNotFoundException when the project does not exist, is not owned by
         // the calling account, or has no configuration": one error class and one status for
         // the three, but not one missing resource — so the project is resolved FIRST, and only

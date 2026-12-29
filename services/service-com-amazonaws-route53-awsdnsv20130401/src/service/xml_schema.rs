@@ -15,7 +15,7 @@
 //! classifies a failure by its shape (re-serialize the document, or re-prompt for
 //! a field) takes the wrong branch when a body-schema rejection arrives in it.
 //!
-//! Four schema rules are held to here, and the frame is the same for all of them
+//! Five schema rules are held to here, and the frame is the same for all of them
 //! ([`frame`]). Three are FACETS of the type an element is declared with: the value
 //! SET an element is enumerated over (`cvc-enumeration-valid`), the LENGTH bounds of
 //! its type (`cvc-minLength-valid` and `cvc-maxLength-valid`) and its type's PATTERN
@@ -29,7 +29,11 @@
 //! of an element: how many children it admits, so a document carrying one child too
 //! many is content the model has no place for
 //! (`cvc-complex-type.2.4.d`), exactly as an element the schema does not declare at
-//! all is (`cvc-complex-type.2.4.a`).
+//! all is (`cvc-complex-type.2.4.a`). The fifth is the DATATYPE of an element whose type is
+//! a UNION of several member types: a value is read as an instance of that type before any
+//! facet applies, so a value NO member type admits is no value of the union at all
+//! (`cvc-datatype-valid.1.2.3`), and the refusal names the union type rather than the facet
+//! of any one member of it.
 //!
 //! The position is why the check lives here rather than in an operation's
 //! handler: a handler is given the deserialized input, which no longer knows how
@@ -53,7 +57,9 @@
 //! holds the containers whose CONTENT the schema requires at least one child
 //! element in, and [`BOUNDED_CONTAINERS`] the content models that bound their
 //! children — the two ends of a collection's own bound, which a document breaks by
-//! carrying no child or one too many rather than a wrong value. An element the
+//! carrying no child or one too many rather than a wrong value.
+//! [`UNION_TYPED_ELEMENTS`] holds the elements declared with a union type, each with the
+//! values its member types admit together. An element the
 //! catalogs do not name is judged by the parameter validation in front of the
 //! handler, in its own envelope.
 
@@ -247,10 +253,11 @@ const RESETTABLE_ELEMENT_NAME_PATTERN: &str =
 /// read off that member
 /// (`smithy_query(query="shape",shape="ResourceDescription,TrafficPolicyComment,\
 /// CidrLocationNameDefaultNotAllowed,Nonce,SigningKeyName,SigningKeyStatus,\
-/// HealthCheckNonce,\
+/// HealthCheckNonce,CollectionName,CidrNonce,\
 /// TrafficPolicyName,TrafficPolicyDocument,DNSName,ResourceId,Cidr,HostedZoneConfig,\
 /// CidrCollectionChange,UpdateHostedZoneCommentRequest,CreateHostedZoneRequest,\
-/// CreateKeySigningKeyRequest,CreateTrafficPolicyRequest,\
+/// CreateKeySigningKeyRequest,CreateTrafficPolicyRequest,CreateCidrCollectionRequest,\
+/// CreateReusableDelegationSetRequest,\
 /// CreateTrafficPolicyVersionRequest,UpdateTrafficPolicyCommentRequest")`), keyed by
 /// the request document the element belongs to and the element as that document
 /// spells it. A `@length` minimum of zero bounds nothing, so it is no facet and is
@@ -416,6 +423,44 @@ const FACETED_ELEMENTS: &[FacetedElement] = &[
         pattern: None,
     },
     FacetedElement {
+        request: "CreateCidrCollectionRequest",
+        element: "Name",
+        schema_type: "CollectionName",
+        min_length: Some(1),
+        max_length: Some(64),
+        pattern: Some(r"^[0-9A-Za-z_\-]+$"),
+    },
+    // The reference a collection is created under is held to the LENGTH bounds of its type
+    // here and to that type's PATTERN by the parameter validation in front of the handler,
+    // in that validation's own envelope — which is the catalog's rule about which elements
+    // it holds (see the note above): the facets a schema type states are not all enforced
+    // in the same place, and each row states the ones this service's own refusals show the
+    // PARSE answering.
+    FacetedElement {
+        request: "CreateCidrCollectionRequest",
+        element: "CallerReference",
+        schema_type: "CidrNonce",
+        min_length: Some(1),
+        max_length: Some(64),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateReusableDelegationSetRequest",
+        element: "CallerReference",
+        schema_type: "Nonce",
+        min_length: Some(1),
+        max_length: Some(128),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateReusableDelegationSetRequest",
+        element: "HostedZoneId",
+        schema_type: "ResourceId",
+        min_length: None,
+        max_length: Some(32),
+        pattern: None,
+    },
+    FacetedElement {
         request: "ChangeCidrCollectionRequest",
         element: "LocationName",
         schema_type: "CidrLocationNameDefaultNotAllowed",
@@ -545,6 +590,72 @@ impl FacetedElement {
     }
 }
 
+/// One element of the request schema declared with a UNION type: a type admitting the
+/// values of several member types TOGETHER, so a value is judged against the union itself
+/// rather than against a facet of any one member of it.
+struct UnionTypedElement {
+    /// The root element of the request document the element belongs to, as
+    /// [`FacetedElement::request`] names it.
+    request: &'static str,
+    /// The element as the request body spells it, at any depth of that document.
+    element: &'static str,
+    /// The union type the element is declared with, which the violation names.
+    schema_type: &'static str,
+    /// The values the union's member types admit TOGETHER, as the one expression the
+    /// model declares for that type: a model states such a type as an alternation whose
+    /// branches each state one member type's own whole-value form, so asking the
+    /// expression is asking every member type at once.
+    members: &'static str,
+}
+
+/// Every element of this service's request bodies whose type is a union of several member
+/// types.
+///
+/// `HealthCheckConfig$IPAddress` is the IPv4 or IPv6 address of the endpoint a health check
+/// probes (`smithy_query(query="doc",shape="HealthCheckConfig",member="IPAddress")`), and
+/// the expression the model declares for the type it targets alternates a whole-value IPv4
+/// form with a whole-value IPv6 one, each anchored on its own inside the pair around the
+/// lot (`smithy_query(query="shape",shape="IPAddress")`) — the two member types of the
+/// union, stated as one expression. A value neither admits is no value of the type at all
+/// rather than one breaking a facet of it, which is why this is a rule of its own; and the
+/// `@length` bounds the member declares state no facet of a union, because a value too long
+/// to be either form is outside both already.
+///
+/// The address arrives in the body of both the create and the update. The same shape is
+/// targeted by members carried OUTSIDE a body as well (`TestDNSAnswer$ResolverIP` and its
+/// `EDNS0ClientSubnetIP`, both query parameters), which no document carries and no schema
+/// validates — the rule the note on [`FACETED_ELEMENTS`] states.
+const UNION_TYPED_ELEMENTS: &[UnionTypedElement] = &[
+    UnionTypedElement {
+        request: "CreateHealthCheckRequest",
+        element: "IPAddress",
+        schema_type: "IPAddress",
+        members: super::IP_ADDRESS_PATTERN,
+    },
+    UnionTypedElement {
+        request: "UpdateHealthCheckRequest",
+        element: "IPAddress",
+        schema_type: "IPAddress",
+        members: super::IP_ADDRESS_PATTERN,
+    },
+];
+
+impl UnionTypedElement {
+    /// The violation `value` earns at this element, worded as a schema validator states a
+    /// value that is no instance of a union type at all, or `None` when one of the union's
+    /// member types admits it.
+    fn violated_by(&self, value: &str) -> Option<String> {
+        if service_common::unapplied_patterns::modelled_pattern_admits(self.members, value) {
+            return None;
+        }
+        let schema_type = self.schema_type;
+        Some(format!(
+            "cvc-datatype-valid.1.2.3: '{value}' is not a valid value of union type \
+             '{schema_type}'."
+        ))
+    }
+}
+
 /// One element of the request schema whose CONTENT MODEL admits only a bounded
 /// number of children, so a document can carry one child too many of an element
 /// every single value of which the schema accepts.
@@ -666,6 +777,7 @@ pub fn violation_in(body: &str) -> Option<String> {
     // nothing per element.
     let mut faceted: Option<&'static FacetedElement> = None;
     let mut enumerated: Option<&'static EnumeratedElement> = None;
+    let mut union_typed: Option<&'static UnionTypedElement> = None;
     // The container the reader is inside that the schema requires content in, with the
     // byte offset its own start tag OPENS at, held until a child element of it is read:
     // what is left when its end tag arrives is an empty container, which is the incomplete
@@ -715,6 +827,11 @@ pub fn violation_in(body: &str) -> Option<String> {
                             INCOMPLETE_ELEMENTS.iter().find_map(|row| {
                                 (row.request.as_bytes() == name).then_some(row.request)
                             })
+                        })
+                        .or_else(|| {
+                            UNION_TYPED_ELEMENTS.iter().find_map(|row| {
+                                (row.request.as_bytes() == name).then_some(row.request)
+                            })
                         });
                 }
                 // An element inside the container is the content the schema asks for, so
@@ -738,6 +855,11 @@ pub fn violation_in(body: &str) -> Option<String> {
                 enumerated = ENUMERATED_ELEMENTS
                     .iter()
                     .find(|enumerated| enumerated.element.as_bytes() == name);
+                union_typed = request.and_then(|request| {
+                    UNION_TYPED_ELEMENTS
+                        .iter()
+                        .find(|row| row.request == request && row.element.as_bytes() == name)
+                });
                 continue;
             }
             Ok(Event::Text(text)) => text
@@ -780,6 +902,7 @@ pub fn violation_in(body: &str) -> Option<String> {
                 }
                 faceted = None;
                 enumerated = None;
+                union_typed = None;
                 continue;
             }
             // An element spelled with no content at all (`<member/>`) carries no value
@@ -817,7 +940,7 @@ pub fn violation_in(body: &str) -> Option<String> {
             Ok(Event::Eof) | Err(_) => return None,
             _ => continue,
         };
-        let Some(violated) = facet_violated_by(faceted, enumerated, &value) else {
+        let Some(violated) = facet_violated_by(faceted, enumerated, union_typed, &value) else {
             continue;
         };
         let ends_at = usize::try_from(reader.buffer_position()).ok()?;
@@ -825,16 +948,22 @@ pub fn violation_in(body: &str) -> Option<String> {
     }
 }
 
-/// The facet `value` breaks at the element the reader is inside, or `None` when
-/// neither catalog names that element or the value satisfies every facet of it.
+/// The schema rule `value` breaks at the element the reader is inside, or `None` when
+/// no catalog names that element or the value satisfies every rule of it.
 ///
-/// The length and pattern facets are asked first and the enumeration last, which
-/// is the order a schema validator checks them in.
+/// A value is read as an instance of its element's TYPE before any facet of that type
+/// applies, so an element declared with a union is asked first; then the length and
+/// pattern facets, and the enumeration last, which is the order a schema validator checks
+/// them in.
 fn facet_violated_by(
     faceted: Option<&'static FacetedElement>,
     enumerated: Option<&'static EnumeratedElement>,
+    union_typed: Option<&'static UnionTypedElement>,
     value: &str,
 ) -> Option<String> {
+    if let Some(violated) = union_typed.and_then(|union_typed| union_typed.violated_by(value)) {
+        return Some(violated);
+    }
     if let Some(violated) = faceted.and_then(|faceted| faceted.violated_by(value)) {
         return Some(violated);
     }
@@ -1546,5 +1675,144 @@ mod tests {
                 "case {request:?}: a container carrying its child must be accepted"
             );
         }
+    }
+
+    /// An element declared with a UNION type is judged against the type as a whole: a value
+    /// one of its member types admits is parsed, and one neither admits is refused as no
+    /// value of the union, naming the value and the union type rather than any member's
+    /// facet.
+    ///
+    /// The rows span what the rule generalises over: both request documents that carry the
+    /// element (the create, where it sits inside the configuration structure, and the
+    /// update, where it is a child of the request), both member types of the union, and how
+    /// a value misses them (an octet past the greatest an IPv4 address has, too few and too
+    /// many octets, a name, and an IPv6 group too long).
+    #[test]
+    fn a_value_no_member_type_of_a_union_admits_is_refused_as_a_datatype_violation() {
+        for accepted in [
+            "8.8.8.8",
+            "203.0.113.255",
+            "2600:1f14:85a3::abcd:1:2345",
+            "2600:1f14::1",
+            "::ffff:8.8.8.8",
+        ] {
+            assert_eq!(
+                violation_in(&health_check_config_with("IPAddress", accepted)),
+                None,
+                "case {accepted:?}: a value a member type of the union admits must be parsed"
+            );
+            assert_eq!(
+                violation_in(&document("UpdateHealthCheckRequest", "IPAddress", accepted)),
+                None,
+                "case {accepted:?}: the same value is admitted in an update's own document"
+            );
+        }
+        for refused in [
+            "192.0.2.256",
+            "8.8.8",
+            "8.8.8.8.8",
+            "not-an-address",
+            "2600:1f14:85a3::abcde:1:2345",
+        ] {
+            let expected = format!(
+                "cvc-datatype-valid.1.2.3: '{refused}' is not a valid value of union type \
+                 'IPAddress'."
+            );
+            for body in [
+                health_check_config_with("IPAddress", refused),
+                document("UpdateHealthCheckRequest", "IPAddress", refused),
+            ] {
+                let violation = violation_in(&body)
+                    .unwrap_or_else(|| panic!("case {refused:?}: the value must be refused"));
+                assert!(
+                    violation.starts_with("Invalid XML ;") && violation.contains(&expected),
+                    "case {refused:?}: expected the parse failure to state {expected:?}, got \
+                     {violation:?}"
+                );
+            }
+        }
+    }
+
+    /// The length and pattern facets the catalog states for the elements of the two CIDR
+    /// collection and delegation set creates: a value at a bound is parsed and one past it
+    /// is refused, naming the schema type that element is declared with.
+    #[test]
+    fn the_creates_of_a_collection_and_a_delegation_set_are_held_to_their_types() {
+        // (case, request, element, schema type, the bound)
+        let rows: &[(&str, &str, &str, &str, usize)] = &[
+            (
+                "a collection's name",
+                "CreateCidrCollectionRequest",
+                "Name",
+                "CollectionName",
+                64,
+            ),
+            (
+                "the reference a collection is created under",
+                "CreateCidrCollectionRequest",
+                "CallerReference",
+                "CidrNonce",
+                64,
+            ),
+            (
+                "the reference a delegation set is created under",
+                "CreateReusableDelegationSetRequest",
+                "CallerReference",
+                "Nonce",
+                128,
+            ),
+            (
+                "the zone a delegation set is created for",
+                "CreateReusableDelegationSetRequest",
+                "HostedZoneId",
+                "ResourceId",
+                32,
+            ),
+        ];
+        for (case, request, element, schema_type, bound) in rows {
+            assert_eq!(
+                violation_in(&document(request, element, &"n".repeat(*bound))),
+                None,
+                "case {case:?}: a value at the bound must be accepted"
+            );
+            let value = "n".repeat(bound + 1);
+            let violation = violation_in(&document(request, element, &value))
+                .unwrap_or_else(|| panic!("case {case:?}: a value past the bound is refused"));
+            let expected = format!(
+                "cvc-maxLength-valid: Value '{value}' with length = '{}' is not facet-valid \
+                 with respect to maxLength '{bound}' for type '{schema_type}'.",
+                bound + 1
+            );
+            assert!(
+                violation.starts_with("Invalid XML ;") && violation.contains(&expected),
+                "case {case:?}: expected the parse failure to state {expected:?}, got \
+                 {violation:?}"
+            );
+        }
+        // The collection's name is held to its type's PATTERN as well, while the reference
+        // beside it is held to its type's pattern by the parameter validation instead — so a
+        // reference of characters that pattern does not admit is no parse failure at all.
+        let violation = violation_in(&document(
+            "CreateCidrCollectionRequest",
+            "Name",
+            "edge.a",
+        ))
+        .expect("a name outside the type's pattern must be refused");
+        assert!(
+            violation.contains(
+                "cvc-pattern-valid: Value 'edge.a' is not facet-valid with respect to pattern \
+                 '[0-9A-Za-z_\\-]+' for type 'CollectionName'."
+            ),
+            "expected the pattern facet of the collection's name, got {violation:?}"
+        );
+        assert_eq!(
+            violation_in(&document(
+                "CreateCidrCollectionRequest",
+                "CallerReference",
+                "réf-1",
+            )),
+            None,
+            "the reference's own pattern is the parameter validation's to answer"
+        );
     }
 }

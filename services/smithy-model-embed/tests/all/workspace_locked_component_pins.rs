@@ -782,6 +782,44 @@ fn exact_pin_reports(component: &Pinned, declared: &[Declared]) -> Vec<String> {
         .collect()
 }
 
+/// The requirements no locked copy satisfies out of `declared`: the package is in the lock,
+/// but every release the lock holds for it falls outside the range the manifest states.
+///
+/// This is the other half of what a resolve under `--locked` needs. Carrying a package of the
+/// right NAME is not enough: a requirement no locked release satisfies has to be resolved
+/// afresh, which rewrites the lock, which `--locked` refuses — so every target of the
+/// workspace stops before anything compiles and the report names the lock rather than the
+/// manifest that moved.
+///
+/// Conservative by construction, as the readers it is built on are: a declaration stating no
+/// requirement (a path dependency, an inheritance from the root) and one stating a form
+/// [`floor`] does not recognise are skipped, and a package the lock carries no copy of at all
+/// is left to [`unlocked_reports`], which names that case better.
+fn unsatisfied_reports(
+    locked: &BTreeMap<String, BTreeSet<String>>,
+    declared: &[Declared],
+) -> Vec<String> {
+    let mut reports: Vec<String> = declared
+        .iter()
+        .filter_map(|dependency| {
+            let requirement = dependency.requirement.as_deref()?;
+            floor(requirement)?;
+            let versions = locked.get(&dependency.locked_name)?;
+            if versions.iter().any(|version| admits(requirement, version)) {
+                return None;
+            }
+            Some(format!(
+                "case {}: expected a locked copy of {:?} inside the requirement {requirement:?} \
+                 that manifest states, got {versions:?}",
+                dependency.manifest, dependency.locked_name
+            ))
+        })
+        .collect();
+    reports.sort();
+    reports.dedup();
+    reports
+}
+
 #[test]
 fn every_dependency_a_manifest_declares_is_carried_by_the_committed_lock() {
     let (locked, declared) = committed();
@@ -791,6 +829,143 @@ fn every_dependency_a_manifest_declares_is_carried_by_the_committed_lock() {
         "expected the committed lock to cover every declared dependency, got {} that it does \
          not: {reports:#?}",
         reports.len()
+    );
+}
+
+#[test]
+fn every_declared_requirement_is_satisfied_by_a_release_the_committed_lock_holds() {
+    let (locked, declared) = committed();
+    // Not vacuous: the requirements are the rows of this table, so there have to be many, and
+    // they have to span the forms a manifest states one in — the caret forms a resolve may
+    // walk forward, and the exact and ranged forms it may not.
+    let read: Vec<&Declared> = declared
+        .iter()
+        .filter(|dependency| {
+            dependency
+                .requirement
+                .as_deref()
+                .and_then(floor)
+                .is_some_and(|_| locked.contains_key(&dependency.locked_name))
+        })
+        .collect();
+    assert!(
+        read.len() > 100,
+        "expected the workspace's manifests to state requirements against locked packages, read \
+         {} of them",
+        read.len()
+    );
+    for (form, count) in [
+        (
+            "an exact requirement",
+            read.iter()
+                .filter(|dependency| {
+                    dependency
+                        .requirement
+                        .as_deref()
+                        .is_some_and(|requirement| requirement.starts_with('='))
+                })
+                .count(),
+        ),
+        (
+            "a requirement stating a ceiling of its own",
+            read.iter()
+                .filter(|dependency| {
+                    dependency
+                        .requirement
+                        .as_deref()
+                        .is_some_and(|requirement| requirement.contains('<'))
+                })
+                .count(),
+        ),
+        (
+            "a caret requirement naming a major release alone",
+            read.iter()
+                .filter(|dependency| {
+                    dependency
+                        .requirement
+                        .as_deref()
+                        .is_some_and(|requirement| !requirement.contains('.'))
+                })
+                .count(),
+        ),
+        (
+            "a caret requirement naming a patch release",
+            read.iter()
+                .filter(|dependency| {
+                    dependency.requirement.as_deref().is_some_and(|requirement| {
+                        requirement.split('.').count() == 3 && !requirement.starts_with('=')
+                    })
+                })
+                .count(),
+        ),
+    ] {
+        assert!(
+            count > 0,
+            "case {form}: expected the requirement table to hold a row with it, got {count} of {}",
+            read.len()
+        );
+    }
+
+    let reports = unsatisfied_reports(&locked, &declared);
+    assert!(
+        reports.is_empty(),
+        "expected every requirement the manifests state to be satisfied by a release the \
+         committed lock holds, got {} that is not: {reports:#?}",
+        reports.len()
+    );
+}
+
+#[test]
+fn the_reader_reports_a_requirement_no_locked_release_satisfies() {
+    // A lock holding one copy of a package, two copies of another, and a release written in a
+    // form no bound here places.
+    let lock = "\
+[[package]]\nname = \"engine\"\nversion = \"0.41.0\"\n\n\
+[[package]]\nname = \"codec\"\nversion = \"0.62.2\"\n\n\
+[[package]]\nname = \"codec\"\nversion = \"0.65.2\"\n\n\
+[[package]]\nname = \"guest\"\nversion = \"0.4.1\"\n";
+    let locked = locked_packages(lock);
+    let declared = |requirement: Option<&str>, name: &str| Declared {
+        key: name.to_string(),
+        locked_name: name.to_string(),
+        manifest: "services/sample/Cargo.toml".to_string(),
+        requirement: requirement.map(str::to_string),
+        subtable: false,
+    };
+    // Each row names what the lock holds for that package, so the case is the requirement
+    // form: a satisfied one passes, one outside every locked release is reported, one of the
+    // several copies satisfying it is enough, and a declaration with no readable requirement
+    // or against a package the lock carries at all is left to the rules that name it better.
+    for (requirement, name, reported) in [
+        (Some("0.41"), "engine", false),
+        (Some("=0.41.0"), "engine", false),
+        (Some("0.41.1"), "engine", true),
+        (Some("=0.41.1"), "engine", true),
+        (Some("0.42"), "engine", true),
+        (Some("1"), "engine", true),
+        (Some("0.65"), "codec", false),
+        (Some("0.62.2"), "codec", false),
+        (Some("0.63"), "codec", true),
+        (Some(">=0.3, <0.5"), "guest", false),
+        (Some(">=0.5, <0.6"), "guest", true),
+        (Some("*"), "engine", false),
+        (None, "engine", false),
+        (Some("9"), "absent", false),
+    ] {
+        let reports = unsatisfied_reports(&locked, &[declared(requirement, name)]);
+        assert_eq!(
+            !reports.is_empty(),
+            reported,
+            "case {requirement:?} against {name:?}: expected reported={reported}, got {reports:#?}"
+        );
+    }
+    assert!(
+        unsatisfied_reports(&locked, &[declared(Some("0.42"), "engine")])
+            .iter()
+            .any(|report| report.contains("services/sample/Cargo.toml")
+                && report.contains("0.41.0")),
+        "expected the report to name the manifest and the releases the lock holds, got {:?}",
+        unsatisfied_reports(&locked, &[declared(Some("0.42"), "engine")])
     );
 }
 

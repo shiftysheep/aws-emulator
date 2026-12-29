@@ -146,7 +146,9 @@ async fn every_published_studio_address_is_rooted_at_the_endpoint_this_request_r
     ];
 
     let domain_path = state::studio_domain_path(&domain_id);
-    let space_path = format!("{domain_path}/space/{SPACE}");
+    // A space is reached through its domain, so its address is the domain's own with the
+    // space named in the query (`state::studio_space_url`).
+    let space_path = format!("{domain_path}?spaceName={SPACE}");
     for row in &rows {
         let case = row.case;
         let authority = row.authority.map_or_else(|| served.clone(), str::to_string);

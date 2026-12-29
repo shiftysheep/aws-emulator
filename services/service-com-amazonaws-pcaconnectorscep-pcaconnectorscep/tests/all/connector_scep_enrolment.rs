@@ -318,7 +318,8 @@ impl Device {
         let public_key_der = public_key_der.as_ref().to_vec();
         let subject =
             Name::from_str(&format!("CN={common_name}")).expect("the device's own subject");
-        let certificate = self_signed_certificate(&key_pair, &public_key_der, &subject);
+        let certificate =
+            self_signed_certificate(&key_pair, &public_key_der, &subject, DEVICE_SERIAL);
         Self {
             key_pair,
             private_key_pkcs8: private_key_pkcs8.as_ref().to_vec(),
@@ -402,12 +403,16 @@ fn signature_of(key_pair: &RsaKeyPair, message: &[u8]) -> Vec<u8> {
     signature
 }
 
+/// The serial number a device's own self-signed certificate carries.
+const DEVICE_SERIAL: &[u8] = &[0x2a];
+
 /// The self-signed certificate a device signs its `pkiMessage` with, which is also the public
 /// key the answer comes back encrypted to (RFC 8894 section 2.3).
 fn self_signed_certificate(
     key_pair: &RsaKeyPair,
     public_key_der: &[u8],
     subject: &Name,
+    serial: &[u8],
 ) -> Certificate {
     let algorithm = AlgorithmIdentifier {
         oid: ID_SHA256_WITH_RSA,
@@ -415,7 +420,7 @@ fn self_signed_certificate(
     };
     let tbs_certificate = TbsCertificate {
         version: x509_cert::Version::V3,
-        serial_number: SerialNumber::new(&[0x2a]).expect("a serial number"),
+        serial_number: SerialNumber::new(serial).expect("a serial number"),
         signature: algorithm.clone(),
         issuer: subject.clone(),
         validity: Validity::from_now(Duration::from_secs(60 * 60 * 24))
@@ -481,6 +486,66 @@ fn pki_message_signed_by(
     transaction_id: &str,
     content_encryption: ContentEncryption,
 ) -> Enrolment {
+    let enclosed = [device.certificate.clone()];
+    pki_message_signed(
+        Signing {
+            signed_by,
+            named: &device.certificate,
+            enclosed: &enclosed,
+        },
+        recipient,
+        certification_request,
+        message_type,
+        transaction_id,
+        content_encryption,
+    )
+}
+
+/// The same message, enclosing `enclosed` as its whole certificates SET — a device sending
+/// its own certificate beside another one it holds — with the signer still naming the
+/// device's own by issuer and serial number.
+fn pki_message_enclosing(
+    device: &Device,
+    enclosed: &[Certificate],
+    recipient: &Certificate,
+    certification_request: &[u8],
+    transaction_id: &str,
+    content_encryption: ContentEncryption,
+) -> Enrolment {
+    pki_message_signed(
+        Signing {
+            signed_by: device,
+            named: &device.certificate,
+            enclosed,
+        },
+        recipient,
+        certification_request,
+        MESSAGE_TYPE_PKCS_REQ,
+        transaction_id,
+        content_encryption,
+    )
+}
+
+/// Who signed one `pkiMessage`, which certificate its `SignerInfo` names as the signer's, and
+/// the certificates the `SignedData` carries.
+struct Signing<'a> {
+    /// The key that signed the message.
+    signed_by: &'a Device,
+    /// The certificate the `SignerInfo` NAMES, by issuer and serial number.
+    named: &'a Certificate,
+    /// The certificates the message encloses, which DER carries as a SET.
+    enclosed: &'a [Certificate],
+}
+
+/// The `pkiMessage` `signing` describes.
+fn pki_message_signed(
+    signing: Signing<'_>,
+    recipient: &Certificate,
+    certification_request: &[u8],
+    message_type: &str,
+    transaction_id: &str,
+    content_encryption: ContentEncryption,
+) -> Enrolment {
     let enveloped = enveloped_for(recipient, certification_request, content_encryption);
     let sender_nonce = random_bytes(16);
     let attributes = SetOfVec::try_from(vec![
@@ -491,7 +556,9 @@ fn pki_message_signed_by(
         attribute(ID_SCEP_SENDER_NONCE, octets(&sender_nonce)),
     ])
     .expect("the signed attributes");
-    let signature = signed_by.sign(&attributes.to_der().expect("the attributes encode"));
+    let signature = signing
+        .signed_by
+        .sign(&attributes.to_der().expect("the attributes encode"));
     let signed = SignedData {
         version: CmsVersion::V1,
         digest_algorithms: SetOfVec::try_from(vec![digest_algorithm()]).expect("one digest"),
@@ -502,18 +569,21 @@ fn pki_message_signed_by(
             ),
         },
         certificates: Some(CertificateSet(
-            SetOfVec::try_from(vec![CertificateChoices::Certificate(
-                device.certificate.clone(),
-            )])
-            .expect("the device's certificate"),
+            SetOfVec::try_from(
+                signing
+                    .enclosed
+                    .iter()
+                    .cloned()
+                    .map(CertificateChoices::Certificate)
+                    .collect::<Vec<CertificateChoices>>(),
+            )
+            .expect("the certificates the device enclosed"),
         )),
         crls: None,
         signer_infos: SignerInfos(
             SetOfVec::try_from(vec![SignerInfo {
                 version: CmsVersion::V1,
-                sid: SignerIdentifier::IssuerAndSerialNumber(issuer_and_serial(
-                    &device.certificate,
-                )),
+                sid: SignerIdentifier::IssuerAndSerialNumber(issuer_and_serial(signing.named)),
                 digest_alg: digest_algorithm(),
                 signed_attrs: Some(attributes),
                 signature_algorithm: AlgorithmIdentifier {
@@ -729,29 +799,8 @@ fn certificates_in_envelope(
     device: &Device,
     case: &str,
 ) -> (Vec<Certificate>, ObjectIdentifier) {
-    let content_info = ContentInfo::from_der(enveloped)
-        .unwrap_or_else(|error| panic!("case {case:?}: the envelope is a ContentInfo: {error}"));
-    assert_eq!(
-        content_info.content_type, ID_ENVELOPED_DATA,
-        "case {case:?}: the enclosed content is a pkcsPKIEnvelope"
-    );
-    let envelope = EnvelopedData::from_der(
-        &content_info
-            .content
-            .to_der()
-            .unwrap_or_else(|error| panic!("case {case:?}: the envelope encodes: {error}")),
-    )
-    .unwrap_or_else(|error| panic!("case {case:?}: the envelope is EnvelopedData: {error}"));
-    let transported = envelope
-        .recip_infos
-        .0
-        .as_slice()
-        .iter()
-        .find_map(|recipient| match recipient {
-            RecipientInfo::Ktri(transported) => Some(transported),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("case {case:?}: the answer names a key-transport recipient"));
+    let envelope = enveloped_data(enveloped, case);
+    let transported = key_transport_recipient(&envelope, case);
     let key = device.open_transported_key(transported.enc_key.as_bytes());
     let content = &envelope.encrypted_content;
     let (cipher, _length) = ContentEncryption::of(&content.content_enc_alg.oid)
@@ -805,6 +854,42 @@ fn certificates_in_envelope(
         })
         .unwrap_or_default();
     (certificates, content.content_enc_alg.oid)
+}
+
+/// The `pkcsPKIEnvelope` `enveloped` carries: the `EnvelopedData` inside a CMS `ContentInfo`
+/// of that type.
+fn enveloped_data(enveloped: &[u8], case: &str) -> EnvelopedData {
+    let content_info = ContentInfo::from_der(enveloped)
+        .unwrap_or_else(|error| panic!("case {case:?}: the envelope is a ContentInfo: {error}"));
+    assert_eq!(
+        content_info.content_type, ID_ENVELOPED_DATA,
+        "case {case:?}: the enclosed content is a pkcsPKIEnvelope"
+    );
+    EnvelopedData::from_der(
+        &content_info
+            .content
+            .to_der()
+            .unwrap_or_else(|error| panic!("case {case:?}: the envelope encodes: {error}")),
+    )
+    .unwrap_or_else(|error| panic!("case {case:?}: the envelope is EnvelopedData: {error}"))
+}
+
+/// The key-transport recipient `envelope` addresses: whose public key the
+/// content-encryption key was transported to, and the transported key itself.
+fn key_transport_recipient<'a>(
+    envelope: &'a EnvelopedData,
+    case: &str,
+) -> &'a KeyTransRecipientInfo {
+    envelope
+        .recip_infos
+        .0
+        .as_slice()
+        .iter()
+        .find_map(|recipient| match recipient {
+            RecipientInfo::Ktri(transported) => Some(transported),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("case {case:?}: the answer names a key-transport recipient"))
 }
 
 /// The `SignedData` a CMS `ContentInfo` of that type encloses.
@@ -1756,4 +1841,260 @@ async fn an_answer_is_sealed_under_a_content_encryption_algorithm_get_ca_caps_ad
                 .collect::<Vec<String>>()
         );
     }
+}
+
+/// The serial number every other certificate this suite encloses beside a device's own
+/// carries.
+const OTHER_SERIAL: &[u8] = &[0x01];
+
+/// Another certificate a device encloses in its `SignedData` beside its own: its own fresh key
+/// pair and the subject `CN=<common_name>`.
+///
+/// The LENGTH of that common name is what decides where the SET's own ordering puts the
+/// certificate: DER orders the members of a SET OF by their encodings as octet strings (X.690
+/// section 11.6), a certificate carries its subject as both its issuer and its subject, and
+/// the length octets of the encoding come before anything either name reaches — so a
+/// certificate of a shorter name is ordered before one of a longer name whatever either
+/// carries further in.
+fn enclosed_certificate(common_name: &str) -> Certificate {
+    let key_pair = RsaKeyPair::generate(KeySize::Rsa2048).expect("generate the other key");
+    let public_key_der: PublicKeyX509Der =
+        AsDer::as_der(key_pair.public_key()).expect("SubjectPublicKeyInfo of the key");
+    let subject = Name::from_str(&format!("CN={common_name}")).expect("the other subject");
+    self_signed_certificate(&key_pair, public_key_der.as_ref(), &subject, OTHER_SERIAL)
+}
+
+/// Where the `SignedData` in `der` carries the certificate of `device`, and how many
+/// certificates it carries at all — the positions the DER ordering of the SET gave them, not
+/// the order they were written in.
+fn enclosed_position(der: &[u8], device: &Device, case: &str) -> (usize, usize) {
+    let enclosed: Vec<Certificate> = signed_data(der, case)
+        .certificates
+        .as_ref()
+        .map(|set| {
+            set.0
+                .as_slice()
+                .iter()
+                .filter_map(|choice| match choice {
+                    CertificateChoices::Certificate(certificate) => Some(certificate.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let position = enclosed
+        .iter()
+        .position(|certificate| {
+            certificate.tbs_certificate.subject.to_string() == device.subject.to_string()
+        })
+        .unwrap_or_else(|| panic!("case {case:?}: the device encloses its own certificate"));
+    (position, enclosed.len())
+}
+
+/// Whose public key the `pkcsPKIEnvelope` of the answer in `der` transported its
+/// content-encryption key to, as the answer names it: the issuer and the serial number of the
+/// certificate its `RecipientIdentifier` states.
+fn answer_recipient(der: &[u8], case: &str) -> (String, String) {
+    let signed = signed_data(der, case);
+    let content = signed
+        .encap_content_info
+        .econtent
+        .as_ref()
+        .unwrap_or_else(|| panic!("case {case:?}: a SUCCESS encloses a pkcsPKIEnvelope"));
+    let enveloped = OctetString::from_der(
+        &content
+            .to_der()
+            .unwrap_or_else(|error| panic!("case {case:?}: enclosed content: {error}")),
+    )
+    .unwrap_or_else(|error| panic!("case {case:?}: enclosed OCTET STRING: {error}"))
+    .into_bytes();
+    let envelope = enveloped_data(&enveloped, case);
+    let transported = key_transport_recipient(&envelope, case);
+    match &transported.rid {
+        RecipientIdentifier::IssuerAndSerialNumber(named) => (
+            named.issuer.to_string(),
+            hex::encode(named.serial_number.as_bytes()),
+        ),
+        other => panic!(
+            "case {case:?}: expected the answer to name its recipient by issuer and serial \
+             number, got {other:?}"
+        ),
+    }
+}
+
+/// How this suite names one certificate: the issuer and the serial number a `SignerInfo` or a
+/// `RecipientIdentifier` states it by.
+fn named_by(certificate: &Certificate) -> (String, String) {
+    (
+        certificate.tbs_certificate.issuer.to_string(),
+        hex::encode(certificate.tbs_certificate.serial_number.as_bytes()),
+    )
+}
+
+/// One row of the enclosed-certificates table: what a device carried in its `SignedData`
+/// certificates SET beside its own certificate.
+#[derive(Debug)]
+struct EnclosedCertificatesRow {
+    name: &'static str,
+    /// The device's own subject.
+    common_name: &'static str,
+    /// The common names of the other certificates the device enclosed. A name SHORTER than
+    /// the device's own makes a certificate the SET orders before the device's, a LONGER one
+    /// makes one it orders after it (see [`enclosed_certificate`]).
+    others: &'static [&'static str],
+    /// Where the SET's own ordering leaves the device's own certificate, which the case
+    /// asserts before it asserts anything about the answer: a row whose device sits anywhere
+    /// but first is a message a reading by position answers wrongly.
+    position: usize,
+    content_encryption: ContentEncryption,
+    transport: Transport,
+    transaction_id: &'static str,
+}
+
+/// The table: a device enclosing its certificate alone, one it encloses a certificate the SET
+/// orders before its own with, one it encloses a certificate the SET orders after its own
+/// with, and one it encloses both — so the SET carries one, two and three certificates, and
+/// its own ordering leaves the device's own certificate first, last and in the middle — over
+/// both content-encryption algorithms and both forms of the request.
+fn enclosed_certificates_rows() -> Vec<EnclosedCertificatesRow> {
+    vec![
+        EnclosedCertificatesRow {
+            name: "its own certificate alone",
+            common_name: "scep-device-one",
+            others: &[],
+            position: 0,
+            content_encryption: ContentEncryption::Aes256Cbc,
+            transport: Transport::Post,
+            transaction_id: "enclosing-one",
+        },
+        EnclosedCertificatesRow {
+            name: "a certificate the SET orders before its own",
+            common_name: "scep-device-two",
+            others: &["ot"],
+            position: 1,
+            content_encryption: ContentEncryption::Aes128Cbc,
+            transport: Transport::Post,
+            transaction_id: "enclosing-two",
+        },
+        EnclosedCertificatesRow {
+            name: "a certificate the SET orders after its own",
+            common_name: "scep-device-six",
+            others: &["scep-other-bbbbbbbbbbbbbbbb"],
+            position: 0,
+            content_encryption: ContentEncryption::Aes256Cbc,
+            transport: Transport::Get,
+            transaction_id: "enclosing-three",
+        },
+        EnclosedCertificatesRow {
+            name: "a certificate on either side of its own",
+            common_name: "scep-device-ten",
+            others: &["cc", "scep-other-dddddddddddddddd"],
+            position: 1,
+            content_encryption: ContentEncryption::Aes128Cbc,
+            transport: Transport::Get,
+            transaction_id: "enclosing-four",
+        },
+    ]
+}
+
+/// The `pkcsPKIEnvelope` of an answer is sealed to the certificate the request's own SIGNER
+/// named, whatever position the request's certificates SET put that certificate in.
+///
+/// A `SignedData` carries its certificates as a SET, which DER orders by their encodings
+/// (X.690 section 11.6) rather than by whose certificate is whose, so the sender's own
+/// certificate is the one its `SignerInfo` identifies — by issuer and serial number — and not
+/// the one the ordering happened to put first. A device that encloses a second certificate
+/// beside its own still holds the private key of ONE of them, so an answer addressed to the
+/// other one is an issued certificate it cannot read: the enrolment would report SUCCESS for a
+/// result the device never receives.
+#[tokio::test]
+async fn an_answer_is_sealed_to_the_certificate_the_signer_names_whatever_the_sets_order() {
+    let region = "us-west-1";
+    let emulator = Emulator::new();
+    let (ca_arn, ca_certificate) = emulator
+        .active_private_ca(region, "scep-recipient-root")
+        .await;
+    let authority_certificate = certificate_of_pem(&ca_certificate, "the fixture");
+    let (connector_arn, endpoint) = emulator.active_connector(region, &ca_arn).await;
+    let password = emulator.challenge_password(region, &connector_arn).await;
+
+    // How many rows really did send a SET whose ordering puts another certificate first:
+    // those are the ones a reading by position answers wrongly.
+    let mut others_first = 0_usize;
+    for row in enclosed_certificates_rows() {
+        let case = row.name;
+        let device = Device::new(row.common_name);
+        let mut enclosed = vec![device.certificate.clone()];
+        for common_name in row.others {
+            enclosed.push(enclosed_certificate(common_name));
+        }
+        let enrolment = pki_message_enclosing(
+            &device,
+            &enclosed,
+            &authority_certificate,
+            &device.certification_request(Some(&password)),
+            row.transaction_id,
+            row.content_encryption,
+        );
+        let (position, enclosed_count) = enclosed_position(&enrolment.der, &device, case);
+        assert_eq!(
+            (position, enclosed_count),
+            (row.position, 1 + row.others.len()),
+            "case {case:?}: expected the device's own certificate at position {} of {} in the \
+             SET the message carries, got position {position} of {enclosed_count}",
+            row.position,
+            1 + row.others.len()
+        );
+        if position != 0 {
+            others_first += 1;
+        }
+
+        let answer = send(&emulator, &endpoint, &enrolment, row.transport).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected 200 from an authenticated enrolment, got {} / {:?}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        // Whose key the answer was transported to, before the device tries to open it: an
+        // answer addressed elsewhere is one this device cannot read at all.
+        assert_eq!(
+            answer_recipient(&answer.body, case),
+            named_by(&device.certificate),
+            "case {case:?}: expected the answer sealed to the certificate the signer named, \
+             which the SET of {enclosed_count} put at position {position}, got the certificate \
+             named {:?} among the enclosed {:?}",
+            answer_recipient(&answer.body, case),
+            enclosed.iter().map(named_by).collect::<Vec<(String, String)>>()
+        );
+
+        // And the device really does open it with its own private key, and finds the
+        // certificate the private CA issued for it inside.
+        let cert_rep = read_cert_rep(&answer.body, &device, &authority_certificate, case);
+        assert_eq!(
+            cert_rep.pki_status, PKI_STATUS_SUCCESS,
+            "case {case:?}: expected a CertRep reporting SUCCESS, got {:?} / {:?}",
+            cert_rep.pki_status, cert_rep.fail_info
+        );
+        assert!(
+            cert_rep.certificates.iter().any(|certificate| {
+                certificate.tbs_certificate.subject.to_string() == device.subject.to_string()
+            }),
+            "case {case:?}: expected the device to open the answer and find the certificate \
+             issued for {:?}, got {:?}",
+            device.subject.to_string(),
+            cert_rep
+                .certificates
+                .iter()
+                .map(|certificate| certificate.tbs_certificate.subject.to_string())
+                .collect::<Vec<String>>()
+        );
+    }
+
+    assert!(
+        others_first > 0,
+        "the table has to send at least one message whose certificates SET orders another \
+         certificate before the device's own, since that is the message a reading by position \
+         answers wrongly, got none"
+    );
 }

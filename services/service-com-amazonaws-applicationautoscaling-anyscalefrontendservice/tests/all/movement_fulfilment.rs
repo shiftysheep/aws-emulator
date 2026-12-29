@@ -12,15 +12,18 @@
 //! with an `EndTime` and the settled message ("Change successfully fulfilled by ecs.") — once
 //! the owning service HOLDS the scaling property at the capacity it set.
 //!
-//! What is realised is that PROPERTY, and nothing downstream of it. `ecs:service:DesiredCount` is
-//! "The task count of an ECS service", which is `Service$desiredCount`, so the change has landed
-//! once the ECS service's own record carries the count the movement set. Placing the tasks that
-//! count asks for is the owning service's own work on a capacity already in effect, reported by
-//! its `Service$runningCount` and `$pendingCount` and its event stream — not by this ledger. So a
-//! cluster with NO container instance, where the EC2 launch type has nowhere to put a task,
-//! settles its movement exactly as a cluster with capacity does and runs none of the tasks while
-//! it does: that is what the `runs_tasks` rows assert, the same terminal record on either estate
-//! with only the owning service's own counters telling them apart.
+//! What is realised is that PROPERTY and the WORK it asks the owning service for.
+//! `ecs:service:DesiredCount` is "The task count of an ECS service", which is
+//! `Service$desiredCount`, so the change is on its way once the ECS service's own record carries
+//! the count the movement set, and it has landed once that service is no longer short of the
+//! instantiations the count asks for — counted off its own `Service$runningCount` and
+//! `$pendingCount`. A cluster with NO container instance, where the EC2 launch type has nowhere to
+//! put a task, is therefore short of that work for as long as this service waits on it, and
+//! settles its movement when the bound on that wait runs out: the `runs_tasks` rows assert the same
+//! terminal record on either estate, with only the owning service's own counters telling them
+//! apart. Which record a reader gets WHILE the work is outstanding is the rule the suite
+//! `unfulfilled_work_activity.rs` pins, and this suite's own waits are bounded past that bound so
+//! they read the outcome either estate ends at.
 //!
 //! And a record that settled STAYS as it settled when the work can be placed: a container instance
 //! registering into the cluster afterwards, and the scheduler then placing the tasks the count
@@ -59,6 +62,7 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_applicationautoscaling_anyscalefrontendservice::state::capacity_fulfilment::OWNER_WORK_WAIT;
 use service_com_amazonaws_applicationautoscaling_anyscalefrontendservice::state::ACTIVITY_FULFILMENT;
 
 use crate::emulator::{describes_the_trigger, resource_id_for, Emulator};
@@ -69,11 +73,12 @@ const IN_PROGRESS: &str = "InProgress";
 const SUCCESSFUL: &str = "Successful";
 
 /// How long a case waits before a movement the owning service has taken on must have settled:
-/// the span this service gives a movement, plus generous room for the owning service to place
-/// or stop the tasks the new count asks for and for the requests that read it. Nothing in the
-/// emulator sleeps for it.
+/// the span this service gives a movement, the bound it puts on its wait for that service to put
+/// the capacity to WORK (`unfulfilled_work_activity.rs` is the suite that pins that wait), and
+/// generous room on top for the owning service to place or stop the tasks the new count asks for
+/// and for the requests that read it. Nothing in the emulator sleeps for it.
 fn settling_wait() -> Duration {
-    ACTIVITY_FULFILMENT + Duration::from_secs(20)
+    ACTIVITY_FULFILMENT + OWNER_WORK_WAIT + Duration::from_secs(45)
 }
 
 /// How long a case WATCHES a status it expects to HOLD: twice the span this service gives a
@@ -239,8 +244,9 @@ fn assert_fulfilled(activity: &Value, noun: &str, capacity: i64, namespace: &str
 }
 
 /// Assert the outcome a movement to `capacity` earns, and answer the record it last read: the
-/// owning service holds the property at that capacity, so the movement settles — whatever that
-/// service has since managed to place for it.
+/// owning service holds the property at that capacity, so the movement settles — once that service
+/// is no longer short of the work the capacity asks for, or once the bound this service puts on
+/// its wait for that work runs out, whichever the estate reaches first.
 ///
 /// The wait is a CONDITION over a bounded poll rather than a reading of the clock: it returns the
 /// instant the record is terminal and fails on what it last read, then watches the outcome HOLD
@@ -319,7 +325,8 @@ const MOVEMENT_CATALOG: &[MovementRow] = &[
     },
     // The estate of the recorded scenario: a cluster with no container instance, where the
     // EC2 launch type has nowhere to run a task. Amazon ECS takes the count on all the same, so
-    // the capacity is in effect and the movement ends — with none of its tasks running.
+    // the movement waits on the work that count asks for and ends when the bound on that wait
+    // runs out — with none of its tasks running.
     MovementRow {
         case: "a scale in an ECS cluster with no container instance",
         dimension: ECS_DIMENSION,

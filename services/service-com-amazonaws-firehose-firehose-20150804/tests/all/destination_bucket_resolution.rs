@@ -137,7 +137,15 @@ fn member_cases() -> Vec<MemberCase> {
             update_member: "IcebergDestinationUpdate",
             // `IcebergDestinationUpdate` carries a whole `S3Configuration`, not an update,
             // so here the bucket travels in a REQUIRED member of a replaced configuration.
-            update: |arn| json!({ "S3Configuration": { "RoleARN": ROLE_ARN, "BucketARN": arn } }),
+            // The append-only delivery the create asked for is re-stated with it: an update
+            // of such a destination carries that setting forward (`AppendOnly`), so leaving
+            // it out would be asking to take it away.
+            update: |arn| {
+                json!({
+                    "AppendOnly": true,
+                    "S3Configuration": { "RoleARN": ROLE_ARN, "BucketARN": arn },
+                })
+            },
             bucket_path: "IcebergDestinationDescription/S3DestinationDescription/BucketARN",
         },
     ]

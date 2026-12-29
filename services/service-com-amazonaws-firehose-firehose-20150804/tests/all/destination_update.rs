@@ -354,9 +354,13 @@ fn merge_cases() -> Vec<MergeCase> {
             }),
             update_member: "IcebergDestinationUpdate",
             // `IcebergDestinationUpdate` carries a whole `S3Configuration`, not an update,
-            // so a supplied one replaces what the destination held.
+            // so a supplied one replaces what the destination held. `AppendOnly` is stated
+            // as it stands: the setting is settled at create and an update of a destination
+            // delivering append-only that does not state it in force is refused outright
+            // (the `iceberg_append_only` suite pins that rule).
             update: json!({
-                "AppendOnly": false,
+                "AppendOnly": true,
+                "TableCreationConfiguration": { "Enabled": false },
                 "S3Configuration": {
                     "RoleARN": ROLE_ARN,
                     "BucketARN": BUCKET_ARN,
@@ -365,10 +369,11 @@ fn merge_cases() -> Vec<MergeCase> {
             }),
             description_member: "IcebergDestinationDescription",
             changed: vec![
-                ("AppendOnly", json!(false)),
+                ("TableCreationConfiguration/Enabled", json!(false)),
                 ("S3DestinationDescription/Prefix", json!("iceberg/")),
             ],
             retained: vec![
+                ("AppendOnly", json!(true)),
                 (
                     "CatalogConfiguration/CatalogARN",
                     json!("arn:aws:glue:us-west-2:000000000000:catalog"),

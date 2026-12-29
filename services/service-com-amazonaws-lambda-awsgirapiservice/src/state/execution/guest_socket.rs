@@ -23,7 +23,9 @@
 //!   publishes in its own resolver configuration ([`super::environment_resolver`]), a NAME
 //!   SERVER a public hosted zone of this
 //!   account is delegated to, which the service that published that delegation answers for in
-//!   process ([`::service_common::authoritative_dns`]), or the API ENDPOINT of this emulator
+//!   process ([`::service_common::authoritative_dns`]), a server of the MACHINE the run's
+//!   program is itself inside, which the service owning that machine answers for
+//!   ([`::service_common::guest_machine_listeners`]), or the API ENDPOINT of this emulator
 //!   itself ([`super::guest_service_endpoint`]), which is what a client library the deployment
 //!   package SHIPS dials once it has resolved a service's endpoint host — and a connection to
 //!   any of them is a
@@ -614,6 +616,14 @@ pub struct Reachable<'a> {
     /// ([`::service_common::authoritative_dns::Querier`]). `None` for a run with no seam into
     /// this emulator, which sits in no Region of it.
     pub region: Option<&'a str>,
+    /// The servers the MACHINE this run's program is INSIDE is listening with
+    /// ([`::service_common::guest_machine_listeners`]): what accepts a connection the program
+    /// opens to an address of its own machine, which never leaves that machine. `None` for a run
+    /// inside no such machine — every run of a function, which is inside an execution
+    /// environment rather than a machine with servers of its own.
+    pub listening: Option<
+        &'a ::std::sync::Arc<dyn ::service_common::guest_machine_listeners::MachineListeners>,
+    >,
 }
 
 /// Written by hand rather than derived: the registers inside carry no useful `Debug`, and what is
@@ -627,6 +637,7 @@ impl ::std::fmt::Debug for Reachable<'_> {
             .field("inside", &self.inside.is_some())
             .field("api", &self.api.is_some())
             .field("region", &self.region)
+            .field("listening", &self.listening.is_some())
             .finish()
     }
 }
@@ -786,7 +797,13 @@ impl Sockets {
                 })?;
                 (authority, wire, None, false)
             }
-            None => match dns_connection(reach, &host, port, runtime) {
+            None => match dns_connection(reach, &host, port, runtime)
+                // ... and a server of the program's OWN MACHINE, for a run that is inside one:
+                // a connection to an address of that machine never leaves it, so what answers
+                // is whatever of the machine is listening on the port
+                // ([`machine_listener_connection`]).
+                .or_else(|| machine_listener_connection(reach, &host, port, runtime).map(Ok))
+            {
                 Some(answered) => {
                     let (authority, wire, answering) = answered?;
                     (authority, wire, Some(answering), false)
@@ -1334,6 +1351,47 @@ fn dns_connection(
             )))
         }
     }
+}
+
+/// The connection a program opens to a port OF ITS OWN MACHINE runs on: the client end of a pipe
+/// whose other end the server that machine is listening with answers on
+/// ([`::service_common::guest_machine_listeners::carry_connection`]).
+///
+/// `None` when this run is inside no machine of this emulator, when the address is not one of
+/// that machine's own, or when nothing of it is listening on the port — each of which leaves the
+/// connection to be answered the way a host answers one with nothing there, which for a port of
+/// the machine itself is a refusal.
+///
+/// A connection to one's own machine is decided by that machine alone: the packets never leave
+/// it, so no route, no security group and nothing of the network between machines is asked. The
+/// server's end is answered on a task of its own, stopped when the connection is dropped — which
+/// closing it and the run's own release both do ([`Sockets::release`], [`Connection::drop`]) —
+/// so nothing of it outlives the run.
+fn machine_listener_connection(
+    reach: Reachable<'_>,
+    host: &str,
+    port: u16,
+    runtime: &Handle,
+) -> Option<ServedConnection> {
+    let listeners = reach.listening?;
+    if !listeners.listening(host, port) {
+        return None;
+    }
+    let (client_end, server_end) = ::tokio::io::duplex(
+        ::service_common::guest_machine_listeners::CONNECTION_BUFFER_BYTES,
+    );
+    let answering = ::std::sync::Arc::clone(listeners);
+    let addressed = host.to_string();
+    let serving = runtime.spawn(async move {
+        ::service_common::guest_machine_listeners::carry_connection(
+            answering,
+            addressed,
+            port,
+            Box::new(server_end),
+        )
+        .await;
+    });
+    Some((format!("{host}:{port}"), Box::new(client_end), serving))
 }
 
 /// Whether the resolver the EXECUTION ENVIRONMENT publishes answers at `address`:`port` for

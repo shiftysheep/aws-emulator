@@ -942,9 +942,9 @@ pub(super) const LONG_PREFIX_LIST_ID_DIGITS: usize = 17;
 
 /// The smallest identifier a DERIVED long-form id carries.
 ///
-/// A prefix list the ACCOUNT creates is numbered from one
+/// A prefix list the ACCOUNT creates is allotted its identifier out of this store's own run
 /// ([`ComAmazonawsEc2Amazonec2State::next_id`]), so a derived identifier is held above
-/// anything that counter can reach — the same separation the AMI mint keeps — and no
+/// anything that run can reach — the same separation the AMI mint keeps — and no
 /// published list can come to carry the id of a list a caller created.
 const FIRST_DERIVED_PREFIX_LIST_IDENTIFIER: u64 = 1 << 56;
 

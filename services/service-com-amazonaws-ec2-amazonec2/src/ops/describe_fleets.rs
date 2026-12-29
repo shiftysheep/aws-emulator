@@ -188,6 +188,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let named_ids: ::std::collections::BTreeSet<&str> =
             named.iter().map(String::as_str).collect();
 
+        // A page size over a selection the request already bounds names two different answers:
+        // a request that NAMES the fleets it wants is not walking a collection, so EC2 refuses
+        // the pair rather than serving one of them and ignoring the other — a page of one of
+        // the fleets a caller asked for, with a token for the rest, reads as "these are the
+        // fleets you named" and the ones left out read as deleted. This read's recorded
+        // refusal is the `Parameter: … and Parameter: … can not be specified together.`
+        // sentence ([`crate::state::parameters_may_not_be_specified_together`]), which names
+        // the id list by the SINGULAR name the wire spells it with (`FleetIds` is sent as
+        // `FleetId.N`) and the page size by its own.
+        if !named.is_empty() && input.max_results.is_some() {
+            return Err(crate::state::parameters_may_not_be_specified_together(
+                "FleetId",
+                "MaxResults",
+            ));
+        }
+
         // The model declares no `@range` on `MaxResults`, so the only bound on the page size
         // is the largest page this operation serves: a value above it is served as that page
         // with a `NextToken` for the rest (the clamp below). A page of NONE is not a page, so

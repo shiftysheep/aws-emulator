@@ -80,7 +80,9 @@ const SESSION_SECONDS: i32 = 3600;
 
 /// An emulator holding S3 beside the two services a decision about a credential reads from:
 /// IAM (the principal and its identity-based documents) and STS (the session a credential was
-/// minted for).
+/// minted for), and AWS Organizations, which owns the organization the account belongs to —
+/// the fact the two organization condition keys are answered from
+/// ([`Emulator::created_organization`]).
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
     /// The ONE shared engine every service above was built from, kept so a case can move this
@@ -124,6 +126,16 @@ impl Emulator {
         );
         router.register_service(
             service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        // AWS Organizations owns whether this account belongs to an organization and which one,
+        // which is what the two organization condition keys are answered from. A mount records
+        // no membership — belonging to one is what a REQUEST records — so every row of every
+        // suite built on this harness runs against a standalone account until one sends
+        // `CreateOrganization` ([`Emulator::created_organization`]).
+        router.register_service(
+            service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(
                 Arc::clone(&engine),
             ),
         );
@@ -218,7 +230,54 @@ impl Emulator {
         )
     }
 
-    /// Create [`BUCKET`] and write [`KEY`] into it, as the account's own credential.
+    /// The id of an organization this account MANAGES, created by sending AWS Organizations'
+    /// own `CreateOrganization` over the wire — so the membership the gate reads is the record
+    /// that service persisted and `organizations:DescribeOrganization` reports, not a value
+    /// written into its store from here.
+    ///
+    /// `pub(crate)`: a suite about the organization condition keys drives the membership
+    /// through this one helper rather than standing up a second control plane.
+    pub(crate) async fn created_organization(&self) -> String {
+        let host = format!("organizations.{REGION}.amazonaws.com");
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!("https://{host}/"))
+            .header("host", host.clone())
+            .header("content-type", "application/x-amz-json-1.1")
+            .header(
+                "x-amz-target",
+                "AWSOrganizationsV20161128.CreateOrganization",
+            )
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential={ACCOUNT_KEY}/20260101/{REGION}/organizations/\
+                     aws4_request, SignedHeaders=host, Signature=0000"
+                ),
+            )
+            .body(bytes::Bytes::from_static(b"{}"))
+            .expect("a well-formed JSON 1.1 request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let body = String::from_utf8_lossy(response.body()).to_string();
+        assert_eq!(
+            status, 200,
+            "case \"the organization the account belongs to\": a standalone account may create \
+             one, got {status} with {body}"
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&body).expect("the control plane answers JSON");
+        parsed["Organization"]["Id"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case \"the organization the account belongs to\": expected the created \
+                     organization's id, got {parsed}"
+                )
+            })
+            .to_string()
+    }
+
     async fn seeded_bucket(&self) {
         let created = self.s3(ACCOUNT_KEY, "PUT", &format!("/{BUCKET}"), b"").await;
         assert_eq!(

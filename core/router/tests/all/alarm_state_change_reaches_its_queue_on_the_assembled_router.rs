@@ -15,11 +15,10 @@
 //! grant a queue target needs ("for Lambda functions, Amazon SNS topics and Amazon SQS
 //! queues, EventBridge relies on resource-based policies").
 //!
-//! [`crate::elb_alarm_transition_reaches_its_rule_queue`] pins that rule over the whole
-//! assembled emulator already, and the crate-local suites of
-//! `service-com-amazonaws-cloudwatch-graniteserviceversion20100801` pin it over three
-//! services mounted alone. All of them turn request authentication OFF and call CloudWatch
-//! over its `awsJson1_0` wire, so none of them can see the two axes this suite adds:
+//! The crate-local suites of `service-com-amazonaws-cloudwatch-graniteserviceversion20100801`
+//! pin that rule over three services mounted alone. They turn request authentication OFF and
+//! call CloudWatch over its `awsJson1_0` wire, so none of them can see the two axes this suite
+//! adds:
 //!
 //! * **The signatures are verified.** Every call below is signed with the keys this process
 //!   publishes once authentication is on — and so is the publication CloudWatch makes

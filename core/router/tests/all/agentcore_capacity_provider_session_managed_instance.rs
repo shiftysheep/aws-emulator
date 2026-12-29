@@ -14,8 +14,10 @@
 //! `bedrock-agentcore:runtime-session-id` = the session's id, reported as managed by the
 //! AgentCore service principal, and the host the deployed agent reports as the machine it is
 //! running on is that instance's own `privateDnsName`. A later invocation of the SAME session
-//! runs on the instance it already has, and a runtime bound to no capacity provider launches
-//! none at all.
+//! runs on the instance it already has AND reaches the agent process that first invocation
+//! started there — a runtime session being sticky for as long as it lives, so what the agent
+//! left in that process's memory is what the next call of the session finds — and a runtime
+//! bound to no capacity provider launches none at all.
 //!
 //! RULE (2): such an instance is a MANAGED resource of the account — `Operator.HiddenByDefault`
 //! — so a `DescribeInstances` that did not ask for managed resources lists none of them, and
@@ -95,15 +97,20 @@ const DEADLINE: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(25);
 
 /// The deployed agent: it reports the host it is running on, which is the machine the session
-/// is served by.
+/// is served by, and counts the invocations the PROCESS it runs in has served, which is what
+/// tells one process from a fresh one.
 const AGENT_SOURCE: &str = r#"
-"""A probe agent that reports the host of the machine it runs on."""
+"""A probe agent that reports its host and what its own process has served."""
 
 import socket
 
+_served = 0
+
 
 def answer(payload, context):
-    return {"host": socket.gethostname()}
+    global _served
+    _served += 1
+    return {"host": socket.gethostname(), "served": _served}
 "#;
 
 /// The whole emulator over one engine, exactly as the binary assembles it.
@@ -727,6 +734,12 @@ async fn a_capacity_provider_backed_session_runs_on_one_hidden_managed_instance(
 
         let answered = invoke(&router, case, &runtime, row.session).await;
         let reported_host = answered["host"].as_str().unwrap_or_default().to_string();
+        let first_served = answered["served"].as_i64().unwrap_or_default();
+        assert_eq!(
+            first_served, 1,
+            "case {case:?}: expected the session's first invocation to be the first its process \
+             served, got {answered}"
+        );
         let instance_id = one_managed_instance(&router, case, &provider_id).await;
         assert!(
             well_formed_instance_id(&instance_id),
@@ -790,13 +803,22 @@ async fn a_capacity_provider_backed_session_runs_on_one_hidden_managed_instance(
              {plain:?}"
         );
 
-        // A second invocation of the SAME session runs on the instance it already has.
+        // A second invocation of the SAME session runs on the instance it already has, and
+        // reaches the PROCESS that instance is already running the agent in: the session is
+        // sticky, so the count that process keeps advances instead of starting over.
         let again = invoke(&router, case, &runtime, row.session).await;
         assert_eq!(
             again["host"].as_str().unwrap_or_default(),
             instance.private_dns_name,
             "case {case:?}: expected the second invocation on the same host {:?}, got {again}",
             instance.private_dns_name
+        );
+        assert_eq!(
+            again["served"].as_i64().unwrap_or_default(),
+            first_served + 1,
+            "case {case:?}: expected the second invocation to reach the process the first one \
+             started, which has then served {} invocations, got {again}",
+            first_served + 1
         );
         let held = tagged_instances(&router, case, &provider_id, true).await;
         assert_eq!(

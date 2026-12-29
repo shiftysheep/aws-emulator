@@ -12,8 +12,8 @@
 //! that way was decided by nobody, so it reports no reviewer and no decision comment and
 //! nothing has updated it — but it IS accepted, so the access it asked for is materialised
 //! with it — and no FURTHER decision
-//! is taken on it — a reject is refused because a decision is taken once, and the accept it
-//! already carries is a repeat of that resolution, answered with the stored record: the whole
+//! is taken on it — a decision is taken once, so both the accept it already carries and the
+//! opposite reject are refused: the whole
 //! already-resolved arm of the request's state machine, which only this rule makes reachable.
 //!
 //! The rows differ along what the rule generalises over: which relationship the asker has to
@@ -611,8 +611,8 @@ async fn a_request_resolved_when_it_was_made_takes_no_further_decision() {
     // Both decisions, each on a request of its own, so neither answer is given out of what
     // the other left behind: the rows differ along which decision is taken and whether it
     // carries a comment. This request was resolved ACCEPTED when it was made, so NEITHER
-    // decision has one left to take on it: the accept asked for again is refused with its
-    // fixed sentence, and the reject naming the status the record carries now.
+    // decision has one left to take: each is refused in its own wording — the accept's is
+    // fixed text, the reject's names the status the record carries now — and neither writes.
     let rows: Vec<(&str, &str, Option<&str>)> = vec![
         (
             "the accept the ask itself resolved, asked for again",
@@ -623,14 +623,6 @@ async fn a_request_resolved_when_it_was_made_takes_no_further_decision() {
     ];
 
     for (label, decision, comment) in rows {
-        // Neither decision has one left to take on an ACCEPTED request, so each is refused
-        // in its own wording: the accept's is fixed text, the reject's names the status the
-        // record carries now.
-        let refusal = if decision == "accept" {
-            SUBSCRIPTION_ALREADY_DECIDED_MESSAGE.to_string()
-        } else {
-            cannot_reject_message(SUBSCRIPTION_REQUEST_STATUS_ACCEPTED)
-        };
         let (dz, _engine) = Emulator::with_engine();
         let catalog = catalog(&dz, &format!("owner-ask-{decision}"), "DecidedType").await;
         let created = ask_as(
@@ -691,7 +683,12 @@ async fn a_request_resolved_when_it_was_made_takes_no_further_decision() {
                 comment.map(|comment| json!({ "decisionComment": comment })),
             )
             .await;
-        // Each is refused, in its own wording, and writes nothing.
+        // Each is refused in its own wording, and neither writes.
+        let refusal = if decision == "accept" {
+            SUBSCRIPTION_ALREADY_DECIDED_MESSAGE.to_string()
+        } else {
+            cannot_reject_message(SUBSCRIPTION_REQUEST_STATUS_ACCEPTED)
+        };
         assert_eq!(
             (
                 answered.status,

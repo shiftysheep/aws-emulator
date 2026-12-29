@@ -111,42 +111,37 @@ pub fn cannot_delete_running_crawler(name: &str) -> String {
 /// already running, returns a `CrawlerRunningException`" (the operation's own
 /// documentation).
 ///
-/// RECORDED template: the start states the CONDITION it found — that a crawl of the crawler
-/// is already under way — around the crawler it was asked to start, so a client fanning
-/// starts out over many crawlers reads WHICH one the refusal is about. The fixed text is
-/// "Crawler with name " and " has already started", with no terminal period; the single
-/// variable part is the request's `Name`, echoed exactly as sent, as the other calls on the
-/// crawl echo it ([`crawl_crawler_not_found`], [`crawler_not_running`]).
+/// RECORDED constant, and the WHOLE message: the start states the run state it found — that a
+/// crawl of the crawler is already under way — and echoes back nothing of the request, not even
+/// the `Name` it was asked to start. A call on the crawl words the RUN STATE it found and not
+/// the resource it found it on, so the one sentence answers for every crawler, exactly as the
+/// schedule surface's own refusals do ([`SCHEDULER_ALREADY_STOPPED`], [`NO_SCHEDULE_FOUND`]).
+/// The sentence carries a terminal period, where the crawl surface's MISS
+/// ([`crawl_crawler_not_found`]) carries none.
 ///
-/// It is the START's own sentence and not [`crawler_running`]'s: each operation words the
-/// refusal a crawl in progress earns itself, which is why the DELETE's runs the requested
-/// name straight into its own fixed text ([`cannot_delete_running_crawler`]) where this one
-/// states that the crawl has already started.
-pub fn crawler_already_running(name: &str) -> String {
-    format!("Crawler with name {name} has already started")
-}
+/// It is the START's own sentence and neither [`crawler_running`]'s, the refusal a WRITE to the
+/// crawler's definition earns, nor the DELETE's ([`cannot_delete_running_crawler`]), whose
+/// recorded sentence runs the requested name into its own fixed text: each operation words the
+/// refusal a crawl in progress earns itself.
+pub const CRAWLER_ALREADY_RUNNING: &str = "Crawler is already running.";
 
 /// `StopCrawler` for a crawler that has no crawl under way: "if the specified crawler is
 /// running, stops the crawl", so a crawler sitting in the state with no run in it
 /// ([`super::CRAWLER_STATE_READY`]) has no crawl for the call to stop.
 ///
-/// RECORDED wording: the stop states
-/// the run state it found — no crawl under way — naming the crawler by the `Name` the request
-/// carried, with no terminal period.
-pub fn crawler_not_running(name: &str) -> String {
-    format!("Crawler with name {name} is not running")
-}
+/// RECORDED constant, and the WHOLE message: like the start's refusal above, the stop states
+/// the run state it found — no crawl under way — as fixed text carrying no part of the
+/// request, so the crawler the call was addressed with does not appear in it.
+pub const CRAWLER_NOT_RUNNING: &str = "Crawler is not running.";
 
 /// `StopCrawler` for a crawler whose crawl has ALREADY been asked to stop and has not
 /// finished ([`super::CRAWLER_STATE_STOPPING`]): the stop it asks for is already under way,
 /// which is the operation's own modelled `CrawlerStoppingException`.
 ///
 /// NOT recorded itself; worded as the SAME operation's recorded refusal above words this
-/// family ([`crawler_not_running`]) — the run state the call found the crawler in, naming the
-/// crawler by the `Name` the request carried, with no terminal period.
-pub fn crawler_stopping(name: &str) -> String {
-    format!("Crawler with name {name} is stopping")
-}
+/// family ([`CRAWLER_NOT_RUNNING`]) — the run state the call found the crawler in, as fixed
+/// text carrying no part of the request.
+pub const CRAWLER_STOPPING: &str = "Crawler is stopping.";
 
 
 /// A request to suspend the schedule of a crawler that has NO schedule at all — one
@@ -1603,12 +1598,11 @@ pub fn auto_scaling_unsupported_for_worker_type(worker_type: &str) -> String {
 /// `StartJobUpgradeAnalysis` giving consent) for an `AnalysisId` the job it names holds no
 /// analysis under — including an analysis another job holds, which is no analysis of this one.
 ///
-/// NOT recorded: what is pinned is the behaviour — 400 with `EntityNotFoundException`, the
-/// modelled miss ("a specified entity does not exist") — and the sentence names the analysis
-/// asked for and the job it was looked for under, both echoed from the request.
-pub fn job_upgrade_analysis_not_found(job_name: &str, analysis_id: &str) -> String {
-    format!("Job {job_name} has no upgrade analysis with id {analysis_id}")
-}
+/// RECORDED constant, and the WHOLE message: the service states that the pairing of an analysis
+/// id and a job name resolves to nothing, and names NEITHER of them — so the refusal a client
+/// matches does not depend on what was asked, and the service discloses nothing about which job
+/// holds the analysis the caller named. There is no terminal period.
+pub const JOB_UPGRADE_ANALYSIS_NOT_FOUND: &str = "AnalysisId for job name is not found";
 
 /// A `StartJobUpgradeAnalysis` that states an `UpgradeConsent` and no `AnalysisId`.
 ///
@@ -1622,17 +1616,22 @@ pub fn job_upgrade_analysis_not_found(job_name: &str, analysis_id: &str) -> Stri
 pub const UPGRADE_CONSENT_REQUIRES_ANALYSIS_ID: &str =
     "AnalysisId is required when UpgradeConsent is provided.";
 
-/// A `StartJobUpgradeAnalysis` naming an analysis that is not waiting for a decision.
+/// A `StartJobUpgradeAnalysis` recording a consent against an analysis that is not awaiting one.
 ///
 /// "Resumes an analysis that is waiting for upgrade consent", whose `AnalysisId` "must be in
 /// WAITING_FOR_CONSENT status" (`StartJobUpgradeAnalysisRequest$AnalysisId`): an analysis in
 /// any other status — one still observing the job, one whose upgrade is already under way, one
 /// that has ended — is one such a request could not be validated against.
 ///
-/// NOT recorded: what is pinned is the behaviour — 400 in the error the operation models for a
-/// value that could not be validated — and the sentence is the requirement the member states.
-pub const UPGRADE_ANALYSIS_NOT_WAITING_FOR_CONSENT: &str =
-    "The analysis must be in WAITING_FOR_CONSENT status.";
+/// RECORDED template: fixed text around TWO variable parts — the analysis the request named and
+/// the status that analysis is in, read off the stored record — so the refusal says WHICH
+/// analysis was refused and what status blocked it.
+pub fn upgrade_consent_not_awaited(analysis_id: &str, status: &str) -> String {
+    format!(
+        "Cannot record upgrade consent for analysis {analysis_id}: it is not awaiting consent \
+         (current status: {status})."
+    )
+}
 
 /// A `StartJobUpgradeAnalysis` that names an `AnalysisId` and states no decision for it.
 ///
@@ -1886,6 +1885,32 @@ pub fn database_not_found(name: &str) -> String {
     format!("Database {} not found.", super::fold_name(name))
 }
 
+/// Any Data Catalog operation whose `FunctionName` names no user-defined function of the
+/// database the request resolved (`GetUserDefinedFunction`, `UpdateUserDefinedFunction`,
+/// `DeleteUserDefinedFunction`).
+///
+/// Not recorded: what is pinned is the behaviour — 400 with the operation's modelled
+/// `EntityNotFoundException` — and the sentence states the function the request addressed,
+/// which is what tells a client WHICH of the names it sent was not found. Worded as the
+/// database miss beside it is ([`database_not_found`]), the two being the same kind of miss of
+/// the same catalog.
+pub fn function_not_found(name: &str) -> String {
+    format!("Function {name} not found.")
+}
+
+/// `CreateUserDefinedFunction` for a `FunctionInput$FunctionName` the database already holds a
+/// function under: the create is refused with its modelled `AlreadyExistsException` and
+/// nothing is written, so the function the first create stored stays as it was.
+pub fn function_already_exists(name: &str) -> String {
+    format!("Function {name} already exists.")
+}
+
+/// `CreateUserDefinedFunction` whose `FunctionInput` carries no `FunctionName`: the name is
+/// what every later call addresses a function by, so a definition without one names no
+/// function at all and nothing is stored for it.
+pub const FUNCTION_NAME_REQUIRED: &str =
+    "FunctionInput.FunctionName is required to create a user-defined function.";
+
 /// `CreateDatabase` for a `DatabaseInput$Name` already taken. Recorded constant: the
 /// requested name is deliberately withheld. `UpdateDatabase` never reaches it, because a
 /// submitted name that differs from the database being updated is refused as a rename
@@ -1929,6 +1954,36 @@ pub fn insufficient_lake_formation_describe(database_name: &str) -> String {
 /// its own, because which RESOURCE a refusal names is the operation's to decide.
 pub fn insufficient_lake_formation_describe_table(table_name: &str) -> String {
     insufficient_lake_formation_describe(table_name)
+}
+
+/// A crawler written to read its data with Lake Formation's own credentials over a location
+/// Lake Formation grants its `Role` no access to ([`super::crawl_data_location_refusal`]),
+/// refused rather than stored in a configuration whose crawl could reach nothing.
+///
+/// RECORDED template, and the sentence this service words an insufficient Lake Formation
+/// permission with ([`insufficient_lake_formation_describe`]): the fixed text is "Insufficient
+/// Lake Formation permission(s): Required " and the permission the call needs, and the one
+/// variable part is the resource it is required on — here the Amazon S3 location the crawler
+/// targets, named as the request named it. The permission is the one that reaches the data
+/// under a registered location, in the display form the recorded sentence names `Describe` in.
+pub fn insufficient_lake_formation_data_location(location: &str) -> String {
+    format!(
+        "Insufficient Lake Formation permission(s): Required Data Location Access on {location}"
+    )
+}
+
+/// A crawler write naming more Amazon S3 locations than one such decision resolves
+/// ([`super::MAX_CHECKED_DATA_LOCATIONS`]).
+///
+/// This service's own sentence for a request whose size is past what it resolves, worded like
+/// the other ceilings a crawler write states: how many the request named and how many are
+/// resolved.
+pub fn too_many_crawl_data_locations(named: usize) -> String {
+    format!(
+        "Targets name {named} Amazon S3 locations, more than the {} this crawler write \
+         resolves against Lake Formation",
+        super::MAX_CHECKED_DATA_LOCATIONS
+    )
 }
 
 /// A data quality evaluation configuration registered over a TABLE its `Role` holds no Lake
@@ -2940,6 +2995,17 @@ pub fn registry_is_being_deleted(name: &str) -> String {
     format!("Registry {name} is already being deleted.")
 }
 
+/// A `DeleteSchema` addressing a schema set whose own delete has already been accepted and
+/// whose removal the clock has not yet made due: the write it asks for is the one already under
+/// way, which is what its modelled `ConcurrentModificationException` describes — the position a
+/// registry's second delete is in ([`registry_is_being_deleted`]).
+///
+/// Not recorded: what is pinned is the behaviour — 400 with that modelled error — and the
+/// sentence states the schema set the request resolved to and nothing else.
+pub fn schema_is_being_deleted(name: &str) -> String {
+    format!("Schema {name} is already being deleted.")
+}
+
 /// The schema READ (`GetSchema`) for a `SchemaId` whose registry this endpoint holds
 /// none of: the registry is resolved before the schema set, so the refusal reports the
 /// container that is missing rather than the schema inside it
@@ -3936,34 +4002,18 @@ pub fn execution_window_out_of_order() -> String {
 }
 
 /// An address the reads of the anomaly-detection model can resolve no MODEL RESULT at: a
-/// `StatisticId` the addressed profile holds no datapoint of, and — for
-/// `GetDataQualityModelResult`, whose address is the result of one statistic and which needs
-/// both of its ids to name one — every part of that address, the `ProfileId` included, plus a
-/// model whose training has produced nothing yet.
+/// `StatisticId` the addressed profile holds no datapoint of, a `ProfileId` no statistics run
+/// of this account minted, and — for `GetDataQualityModelResult`, whose address is the result
+/// of one statistic and which needs both of its ids to name one — every part of that address,
+/// plus a model whose training has produced nothing yet.
 ///
 /// RECORDED constant, and the whole message: the model reads state that the result was not
 /// found and echo back neither the profile nor the statistic the request addressed, so one
-/// wording answers every address that resolves to no model result. A `ProfileId` no run of
-/// this account minted is a different class on the read whose address is the PROFILE itself
-/// ([`data_quality_model_profile_not_found`]). The refusal is the operations' modelled
-/// `EntityNotFoundException`.
+/// wording answers every address that resolves to no model result. The refusal is the
+/// operations' modelled `EntityNotFoundException`. A missing profile is a different class only
+/// on the annotation WRITE, which names the profile it could not resolve
+/// ([`data_quality_profile_not_found`]).
 pub const DATA_QUALITY_MODEL_RESULT_NOT_FOUND: &str = "Unable to find Model Result";
-
-/// The read of a profile's model training status (`GetDataQualityModel`) for a `ProfileId` no
-/// statistics run of this account minted — a well-formed id, since a value outside the mint's
-/// grammar is the malformed request [`invalid_data_quality_profile_id`] answers.
-///
-/// RECORDED template: the fixed text states that no data profile was found and its one
-/// variable part is the `ProfileId` the request itself sent, which is the whole address of a
-/// profile and the member this read is addressed by — so the refusal names the profile that is
-/// missing. It is a DIFFERENT class from the model-result miss
-/// ([`DATA_QUALITY_MODEL_RESULT_NOT_FOUND`]) the same operation answers for a statistic the
-/// profile holds no datapoint of, because an id the service never handed out is permanent
-/// where a model result that is not there yet is not, and both carry the same modelled
-/// `EntityNotFoundException`, so the message is all a caller has to tell them apart by.
-pub fn data_quality_model_profile_not_found(profile_id: &str) -> String {
-    format!("No data profile found with profileId {profile_id}")
-}
 
 /// `PutDataQualityProfileAnnotation` for a `ProfileId` no statistics run of this account
 /// minted.

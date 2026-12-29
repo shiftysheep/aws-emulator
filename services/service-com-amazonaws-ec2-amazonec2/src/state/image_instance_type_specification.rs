@@ -40,7 +40,9 @@ use crate::ops::types::{
 };
 use crate::scaffolded::Scaffolded;
 
-use super::{ComAmazonawsEc2Amazonec2State, echoed_resource_id, invalid_parameter_value};
+use super::{
+    ComAmazonawsEc2Amazonec2State, INVALID_PARAMETER, echoed_resource_id, invalid_parameter_value,
+};
 
 /// How the entries a request sends for the SUPPORTED list are named back to the caller: the
 /// path the request-parameter layer of this service already names that member by — the
@@ -92,25 +94,89 @@ pub const INSTANCE_TYPE_ENTRY_CONSECUTIVE_WILDCARDS: &str = "**";
 /// of ASCII characters, so a reading of it cannot drift from the published pattern the refusal
 /// quotes.
 pub fn instance_type_entry_is_well_formed(entry: &str) -> bool {
-    let length = entry.chars().count();
-    (MIN_INSTANCE_TYPE_ENTRY_CHARS..=MAX_INSTANCE_TYPE_ENTRY_CHARS).contains(&length)
+    instance_type_entry_length_is_admitted(entry)
         && entry.chars().all(|character| {
             character.is_ascii_alphanumeric()
                 || matches!(character, '_' | '.' | '-' | INSTANCE_TYPE_ENTRY_WILDCARD)
         })
 }
 
-/// Refuse an instance type entry outside the form its member publishes: HTTP 400
-/// `InvalidParameterValue`, naming the entry at fault, the parameter it arrived under and both
-/// published constraints — the length bounds and the pattern — so a caller is told the whole
-/// form rather than the first clause the value missed.
+/// Whether `entry` carries a number of characters an instance type entry takes: between
+/// [`MIN_INSTANCE_TYPE_ENTRY_CHARS`] and [`MAX_INSTANCE_TYPE_ENTRY_CHARS`] of them.
+///
+/// The LENGTH half of the form above, asked on its own because EC2 words that half of the rule
+/// in ONE sentence of its own ([`instance_type_name_length_message`]), whichever end of the
+/// bound an entry falls outside: the upper bound is the one the model declares, so the
+/// boundary's walk refuses a longer entry before a handler runs and answers the same sentence,
+/// while the lower bound the member documents is left to the reader below (the model's own
+/// `@length` admits an empty entry).
+pub fn instance_type_entry_length_is_admitted(entry: &str) -> bool {
+    let length = entry.chars().count();
+    (MIN_INSTANCE_TYPE_ENTRY_CHARS..=MAX_INSTANCE_TYPE_ENTRY_CHARS).contains(&length)
+}
+
+/// Whether the member the constraint walk reports at `path` is one ENTRY of an AMI's instance
+/// type specification — of either list, pathed through its 1-based position.
+///
+/// The LIST's own path is not one of them: a list given more entries than its own `@length`
+/// admits is a different rule, and keeps its own answer.
+pub fn is_image_instance_type_entry(path: &str) -> bool {
+    [
+        SUPPORTED_INSTANCE_TYPES_PARAMETER,
+        UNSUPPORTED_INSTANCE_TYPES_PARAMETER,
+    ]
+    .iter()
+    .any(|list| path.starts_with(&format!("{list}.")))
+}
+
+/// How EC2 states an instance type name outside the length an entry takes: `Invalid instance
+/// type name length. Ensure each instance type name is between <min> and <max> characters.`
+///
+/// The sentence states the RULE rather than the value, so nothing of the request is echoed into
+/// it, and `maximum` is the bound the member's own `@length` publishes — read off the violation
+/// where the boundary words this refusal, so a member with another bound is refused with its
+/// own.
+pub fn instance_type_name_length_message(maximum: usize) -> String {
+    format!(
+        "Invalid instance type name length. Ensure each instance type name is between \
+         {MIN_INSTANCE_TYPE_ENTRY_CHARS} and {maximum} characters."
+    )
+}
+
+/// Refuse an instance type entry whose LENGTH is outside what the member takes: HTTP 400
+/// [`INVALID_PARAMETER`] — the code EC2 answers for this parameter rather than the
+/// model-constraint code the framework's walk would report — with the sentence above.
+///
+/// The one definition of that refusal, so the entry a handler reads and the entry the boundary's
+/// walk refuses carry one code and one wording.
+pub fn invalid_instance_type_name_length<E>(maximum: usize) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        instance_type_name_length_message(maximum),
+    )
+}
+
+/// Refuse an instance type entry whose characters fall outside the form its member publishes:
+/// HTTP 400 [`INVALID_PARAMETER`] — the code EC2 answers for this parameter, which the recorded
+/// refusal of an entry outside the published pattern carries — naming the entry at fault, the
+/// parameter it arrived under and the form it has to take, so a caller is told which form the
+/// value has to satisfy.
+///
+/// The LENGTH half of that form is refused on its own, in the sentence EC2 words for it
+/// ([`invalid_instance_type_name_length`]), so this answers the entries whose characters are at
+/// fault.
 pub fn invalid_instance_type_entry<E>(parameter: &str, entry: &str) -> Scaffolded<E> {
-    invalid_parameter_value(format!(
-        "Invalid value '{entry}' for {parameter}. Each entry must be \
-         {MIN_INSTANCE_TYPE_ENTRY_CHARS}-{MAX_INSTANCE_TYPE_ENTRY_CHARS} characters and match \
-         the pattern {INSTANCE_TYPE_ENTRY_PATTERN}",
-        entry = echoed_resource_id(entry),
-    ))
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        format!(
+            "Invalid value '{entry}' for {parameter}. Each entry must be \
+             {MIN_INSTANCE_TYPE_ENTRY_CHARS}-{MAX_INSTANCE_TYPE_ENTRY_CHARS} characters and \
+             match the pattern {INSTANCE_TYPE_ENTRY_PATTERN}",
+            entry = echoed_resource_id(entry),
+        ),
+    )
 }
 
 /// Refuse an instance type entry carrying two wildcards in a row: HTTP 400
@@ -168,6 +234,17 @@ pub fn requested_instance_type_specification<E>(
         (UNSUPPORTED_INSTANCE_TYPES_PARAMETER, unsupported),
     ] {
         for entry in entries {
+            // The LENGTH of the entry first, because EC2 words that half of the form in one
+            // sentence of its own at either end of the bound — the one the boundary's walk
+            // answers for an entry past the `@length` the model declares
+            // ([`invalid_instance_type_name_length`]), so a caller reads one code and one
+            // wording whichever side of dispatch measured the entry. Every other way an entry
+            // can fall outside the form keeps the clause that states the whole form.
+            if !instance_type_entry_length_is_admitted(entry) {
+                return Err(invalid_instance_type_name_length(
+                    MAX_INSTANCE_TYPE_ENTRY_CHARS,
+                ));
+            }
             if !instance_type_entry_is_well_formed(entry) {
                 return Err(invalid_instance_type_entry(parameter, entry));
             }

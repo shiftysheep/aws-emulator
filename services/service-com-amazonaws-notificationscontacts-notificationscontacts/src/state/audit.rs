@@ -31,10 +31,16 @@ pub const AUDIT_TARGET: &str = "emulator::audit";
 ///
 /// Also what a record carries for a handler that returned without naming an outcome,
 /// because the only paths that do are the refusals: an ATTEMPTED change is recorded like
-/// any other, so a refused call is attributable too. What holds that premise up is that
-/// a handler cannot word a server error of this service without attributing it — every
-/// one of them is worded by [`AuditedCall::store_unavailable`] or
+/// any other, so a refused call is attributable too. What holds that premise up is that a
+/// STATE-CHANGING handler of this service — the class of call this module is about, and
+/// the only class that opens a record — cannot word a server error without attributing
+/// it: every one of theirs is worded by [`AuditedCall::store_unavailable`] or
 /// [`AuditedCall::failed_to_serve`], each of which names its own outcome.
+///
+/// A handler that only REPORTS is outside that scope, and is not an omission from it: it
+/// opens no record at all, so the server error it answers is worded by
+/// [`crate::state::store_unavailable`] instead, with the same sentence and no outcome —
+/// there being no attempted change to attribute.
 pub const OUTCOME_REFUSED: &str = "refused";
 
 /// The outcome of a call that could not reach this service's store at all.
@@ -116,6 +122,9 @@ impl AuditedCall {
 
     /// The modelled server error for a call that could not reach this service's store at
     /// all, worded `why` and attributed [`OUTCOME_UNAVAILABLE`].
+    ///
+    /// Only a state-changing call has a record to attribute it on; a reporting call words
+    /// the same error through [`crate::state::store_unavailable`].
     pub fn store_unavailable(&mut self, why: &str) -> InternalServerException {
         self.ended(OUTCOME_UNAVAILABLE);
         InternalServerException {

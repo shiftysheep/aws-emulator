@@ -41,7 +41,7 @@ use crate::access_point_lifecycle::{
 
 use service_com_amazonaws_s3control_awss3controlservicev20180820::state::ACCESS_POINT_NAME_LEN;
 
-use crate::unparsable_uri_echo::Reading;
+use crate::unparsable_uri_echo::echoed;
 
 /// The keys `GetAccessPoint$Endpoints` reports, and the address each one names:
 /// the endpoint variants S3 publishes for an access point, every one of them at
@@ -353,10 +353,10 @@ async fn every_entry_of_a_listing_carries_what_a_read_of_it_carries() {
 }
 
 /// What a name outside the rules is answered with: the error code a client
-/// branches on, the message beside it, and which reading of the path segment
-/// refused it — which is what decides the path the refusal echoes
-/// (`crate::unparsable_uri_echo`). `None` means the name is served.
-type NameRefusal = Option<(&'static str, &'static str, Reading)>;
+/// branches on and the message beside it. Every such refusal echoes the resource
+/// path the name addresses (`crate::unparsable_uri_echo`). `None` means the name
+/// is served.
+type NameRefusal = Option<(&'static str, &'static str)>;
 
 #[tokio::test]
 async fn the_two_rules_an_access_point_name_is_held_to_are_refused_apart() {
@@ -367,21 +367,10 @@ async fn the_two_rules_an_access_point_name_is_held_to_are_refused_apart() {
     // The rules split across the stages that read the name: parsing the path
     // reads the name as part of the host it addresses, within the length a name
     // may have, and the parsed name is then held to the name's own rules.
-    const TOO_LONG: NameRefusal = Some((
-        "InvalidURI",
-        "Couldn't parse the specified URI.",
-        Reading::Length,
-    ));
-    const UNPARSEABLE: NameRefusal = Some((
-        "InvalidURI",
-        "Couldn't parse the specified URI.",
-        Reading::Form,
-    ));
-    const INVALID_NAME: NameRefusal = Some((
-        "InvalidRequest",
-        "Your Amazon S3 AccessPoint name is invalid",
-        Reading::Form,
-    ));
+    const TOO_LONG: NameRefusal = Some(("InvalidURI", "Couldn't parse the specified URI."));
+    const UNPARSEABLE: NameRefusal = Some(("InvalidURI", "Couldn't parse the specified URI."));
+    const INVALID_NAME: NameRefusal =
+        Some(("InvalidRequest", "Your Amazon S3 AccessPoint name is invalid"));
 
     // Each published length bound, one past each of them, and one row per rule.
     let rows: Vec<(&str, String, NameRefusal)> = vec![
@@ -414,7 +403,7 @@ async fn the_two_rules_an_access_point_name_is_held_to_are_refused_apart() {
         );
         emulator.provision_bucket(case, "reports");
         let path = format!("/v20180820/accesspoint/{name}");
-        let Some((code, message, reading)) = refusal else {
+        let Some((code, message)) = refusal else {
             let created = emulator.call("PUT", &path, ACCOUNT, &body).await;
             assert_eq!(
                 created.status, 200,
@@ -453,11 +442,9 @@ async fn the_two_rules_an_access_point_name_is_held_to_are_refused_apart() {
                 "case {case:?} on {route}: expected the fixed message, got body {}",
                 refused.body
             );
-            // The `URI` member echoes the path the reading that refused the name
-            // leaves the caller to change: the request path as received where the
-            // segment was too long to be read as a name at all, the resource path
-            // under the service root where the name was read and then refused.
-            let named = reading.echoed(&uri);
+            // The `URI` member echoes the resource path the name addresses under
+            // the service root, whichever reading of the segment refused it.
+            let named = echoed(&uri);
             assert_eq!(
                 refused.text("URI").as_deref(),
                 Some(named.as_str()),

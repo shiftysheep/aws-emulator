@@ -208,11 +208,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         if let Some(privacy) = &input.privacy {
-            if !CHANNEL_PRIVACY_VALUES.contains(&privacy.as_str()) {
-                return Err(bad_request(format!(
-                    "Privacy must be one of {CHANNEL_PRIVACY_VALUES:?}; got {privacy:?}"
-                )));
-            }
             // Listing the private channels of an app instance is an ADMINISTRATOR's
             // action: the caller has to be one of the identities the Chime SDK Identity
             // service promoted over this app instance.
@@ -241,15 +236,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         }
-        // `MaxResults` is modelled `range 1..50`; an omitted page size takes that
-        // maximum, so a caller that asks for no size still gets a bounded page.
-        let requested = input.max_results.unwrap_or(MAX_RESULTS_MAX);
-        if !(1..=MAX_RESULTS_MAX).contains(&requested) {
-            return Err(bad_request(format!(
-                "MaxResults must be between 1 and {MAX_RESULTS_MAX}; got {requested}"
-            )));
-        }
-        let page_size = usize::try_from(requested).unwrap_or(0);
+        // How many rows this page holds is the one page-size reading every paginated
+        // listing of this service shares ([`crate::state::page_size`]).
+        let page_size = crate::state::page_size(input.max_results);
 
         let store = state.lock();
         let token_key = store.page_token_key();
@@ -300,9 +289,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
-const MAX_RESULTS_MAX: i32 = 50;
 
 /// Refuse a request whose `AppInstanceArn` names a scope this service cannot serve, with the
 /// error class, `Code` and sentence that refusal owes

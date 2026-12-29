@@ -2678,6 +2678,17 @@ pub struct ComAmazonawsCloudformationCloudformationState {
     /// receives a provider's answer publish the request that answer owes. `None` until a
     /// stack operation has provisioned something, which is before any answer can arrive.
     pub provisioning_reach: Option<provider_driver::ProvisioningReach>,
+    /// How many carrier tasks of this process are carrying each Region's stacks on right now
+    /// (see [`stack_progress`]).
+    ///
+    /// Not a record of anything a client created, and nothing any read reports: a count this
+    /// service keeps of its own work, so a reporting pass can tell a Region nothing is carrying
+    /// from one that is already being carried and re-arm only the first
+    /// ([`stack_progress::carry_region_again`]). It is held HERE, beside the stacks the tasks
+    /// carry, rather than in a static of the process, because the thing it has to be per is the
+    /// STORE: one process may hold several engines — a test host mounts one per case — and a
+    /// task carrying one engine's Region says nothing about another's.
+    pub carried_regions: BTreeMap<String, usize>,
 }
 
 impl ComAmazonawsCloudformationCloudformationState {

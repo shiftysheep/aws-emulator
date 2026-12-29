@@ -7,14 +7,19 @@
 //! or the table's ARN ("You can also provide the Amazon Resource Name (ARN) of the table in
 //! this parameter", `CreateBackup$TableName`, which targets `TableArn` with `@length` 1..1024
 //! per `smithy_query(query="operation", operation="CreateBackup")`) — so a value no spelling
-//! of it can be is refused by EVERY rule it broke, one clause each inside the envelope that
-//! counts them, at the lowerCamel path the request validator builds (`tableName`) with the
-//! submitted value quoted. Which rules those are follows from the two spellings:
+//! of it can be is refused at the lowerCamel path the request validator builds (`tableName`)
+//! with the submitted value quoted, by the rules of that form it broke in the form's own order
+//! — the length bounds, then the characters. HOW MANY of them one refusal states follows the
+//! layer that answered: a value the MEMBER's own bound turns down is refused ahead of the
+//! handler, where each member contributes ONE violation, so the empty value states the floor
+//! and nothing of the expression it is also outside of; a value that bound admits reaches the
+//! operation's own resolution of the name, which states every rule of the form the value broke
+//! (`tests/all/table_name_form_clause_count_by_operation.rs` drives that half per operation).
+//! Which rules those are follows from the two spellings:
 //!
 //! * no spelling reaches below the 3 characters a table name must have, nor spells a bare name
 //!   with a character outside `[a-zA-Z0-9_.-]`, so a value below the floor or outside the
-//!   pattern is refused by those rules — by BOTH at once where it breaks both, which the empty
-//!   value does;
+//!   pattern is refused by those rules;
 //! * the longest value the member can carry is an ARN, so a value past a length is refused by
 //!   the 1024 characters the member itself declares, while the 255 characters a table NAME may
 //!   carry is diagnosed once the value has been read as a name.
@@ -80,7 +85,7 @@ fn naming(mut request: Value, name: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_name_outside_the_form_is_refused_by_every_rule_it_broke() {
+async fn a_name_outside_the_form_is_refused_by_the_rules_its_layer_states() {
     let router = emulator();
     let at_the_name_ceiling = "b".repeat(255);
     let past_the_name_ceiling = "b".repeat(256);
@@ -91,12 +96,9 @@ async fn a_name_outside_the_form_is_refused_by_every_rule_it_broke() {
     let names: Vec<(&str, &str, Vec<String>)> = vec![
         (
             "no name at all: below the floor AND outside the pattern, which admits no empty \
-             value",
+             value, and refused ahead of the handler by the floor alone",
             "",
-            vec![
-                clause("", &below_the_floor()),
-                clause("", &outside_the_pattern()),
-            ],
+            vec![clause("", &below_the_floor())],
         ),
         (
             "one character below the floor",
@@ -106,11 +108,11 @@ async fn a_name_outside_the_form_is_refused_by_every_rule_it_broke() {
         (
             "below the floor and outside the pattern at once",
             "a!",
-            // Both readers of the form state its rules in the FORM's order — the length
-            // bounds, then the characters: a value the MEMBER's own bound admits reaches the
-            // operation's own resolution of the name, and the empty value above is below that
-            // bound, so the validating walk raises it; neither reader states the expression
-            // first.
+            // A value the MEMBER's own bound ADMITS reaches the operation's own resolution of
+            // the name, which states every rule of the form the value broke, in the FORM's
+            // order — the length bounds, then the characters. The empty value above is below
+            // that bound, so the validating walk raises it and that refusal states the first
+            // rule alone; neither layer states the expression first.
             vec![
                 clause("a!", &below_the_floor()),
                 clause("a!", &outside_the_pattern()),

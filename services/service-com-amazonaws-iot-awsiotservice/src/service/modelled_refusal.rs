@@ -133,7 +133,16 @@ fn stated_refusal<Op: Operation>(
             svc.definition().protocol(),
             req,
         );
-    if refusing.is_empty() {
+    // The values this service's validator refuses for a CLASS its published expression merely
+    // generalises, which no reading of the walk's own violations can recover
+    // ([`super::applied_patterns`]): they are stated in the same envelope, beside the
+    // violations the walk did find, so a request breaking one of each is ONE counted refusal
+    // with a clause for each.
+    let outside = super::applied_patterns::violations_outside_the_applied_class::<Op>(
+        svc.definition().protocol(),
+        req,
+    );
+    if refusing.is_empty() && outside.is_empty() {
         return None;
     }
     // A clause states the value the request carried. Two things the framework's walk stored
@@ -167,6 +176,8 @@ fn stated_refusal<Op: Operation>(
             quoted
         })
         .collect();
+    let violations =
+        super::applied_patterns::stated_together(Op::INPUT_SCHEMA, violations, outside);
     // The LIST a clause stated AT a collection member quotes is the value that member held,
     // which no violation carries: it is read off the request those violations were found in,
     // and only for a refusal that HAS such a clause — a constraint reported at an element —
@@ -215,6 +226,10 @@ macro_rules! serve {
 /// Serve `$operation` behind the SHARED wrapper that restores a value the framework's walk
 /// elided, under the wording [`super::validation`] already gives every classic-surface
 /// refusal: one `crate::ops::<module>::<Operation>` per line.
+///
+/// The operation itself is served behind one more layer, the innermost of the three: the CLASS
+/// this service's validator holds a member to where the published expression describes a wider
+/// set ([`super::applied_patterns`]), asked of a request the wrapper in front of it admitted.
 macro_rules! serve_quoting_the_whole_value {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
@@ -225,8 +240,15 @@ macro_rules! serve_quoting_the_whole_value {
                         ::over_restoring_elided_values_keeping_withheld::<
                             crate::ops::$module::$operation<Eng>,
                         >(::std::boxed::Box::new(
-                            crate::ops::$module::$operation::new(
-                                ::std::sync::Arc::clone($engine),
+                            super::applied_patterns::ApplyingTheDeclaredClass::over::<
+                                crate::ops::$module::$operation<Eng>,
+                            >(
+                                ::std::boxed::Box::new(
+                                    crate::ops::$module::$operation::new(
+                                        ::std::sync::Arc::clone($engine),
+                                    ),
+                                ),
+                                super::INVALID_REQUEST_EXCEPTION,
                             ),
                         )),
                 ),
@@ -236,7 +258,8 @@ macro_rules! serve_quoting_the_whole_value {
 }
 
 /// The same wrapper under this service's OWN per-value ceiling [`MAX_QUOTED_VALUE`], for the
-/// operations binding a member the model admits above the shared one.
+/// operations binding a member the model admits above the shared one — over the same innermost
+/// layer.
 macro_rules! serve_quoting_a_large_value {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
@@ -248,8 +271,15 @@ macro_rules! serve_quoting_a_large_value {
                             MAX_QUOTED_VALUE,
                             crate::ops::$module::$operation<Eng>,
                         >(::std::boxed::Box::new(
-                            crate::ops::$module::$operation::new(
-                                ::std::sync::Arc::clone($engine),
+                            super::applied_patterns::ApplyingTheDeclaredClass::over::<
+                                crate::ops::$module::$operation<Eng>,
+                            >(
+                                ::std::boxed::Box::new(
+                                    crate::ops::$module::$operation::new(
+                                        ::std::sync::Arc::clone($engine),
+                                    ),
+                                ),
+                                super::INVALID_REQUEST_EXCEPTION,
                             ),
                         )),
                 ),

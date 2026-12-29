@@ -166,9 +166,11 @@ fn refused() -> Vec<Refused> {
             message: "Condition NoSuchCondition is not defined.",
         },
         Refused {
+            // A SELECTION is not a declaration: the function that could not resolve the
+            // condition is what the refusal names, unlike the `Condition` member above.
             case: "an Fn::If naming a condition the template does not declare",
             template: r#"{"Resources":{"Topic":{"Type":"AWS::SNS::Topic"}},"Outputs":{"X":{"Value":{"Fn::If":["NoSuchCondition","yes","no"]}}}}"#,
-            message: "Condition NoSuchCondition is not defined.",
+            message: "Template error: unresolved condition dependency NoSuchCondition in Fn::If",
         },
         Refused {
             // "DependsOn: String | List of String": the attribute names RESOURCES, so a

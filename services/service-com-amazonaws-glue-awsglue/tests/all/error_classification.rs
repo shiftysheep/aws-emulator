@@ -115,6 +115,18 @@ pub(crate) async fn refused(
     body
 }
 
+/// Whether a refusal's `sentence` echoes the `name` the request addressed back.
+///
+/// One copy, shared by every suite that holds a fixed sentence to carrying no part of the
+/// request (`tests/all/crawler_run_refusal_wording.rs`,
+/// `tests/all/refusal_wording_is_the_services_own.rs`). A name of one or two characters can
+/// sit inside an English word by chance, so only a name long enough to be unmistakable is
+/// looked for; the short rows are held to the sentence itself, which is the same statement in
+/// a stronger form.
+pub(crate) fn carries_nothing_of(sentence: &str, name: &str) -> bool {
+    name.chars().count() <= 2 || !sentence.contains(name)
+}
+
 // ---------------------------------------------------------------------------
 // A conditional trigger naming one job twice
 // ---------------------------------------------------------------------------

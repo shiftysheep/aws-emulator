@@ -200,7 +200,10 @@ async fn acm_certificate_defect(
 /// name is the last segment of the ARN's resource field: IAM writes a server certificate's
 /// resource as `server-certificate/<path>/<name>`, where the path is optional. IAM is a
 /// partition-global service, so the read is addressed to the Region the request arrived in.
-async fn iam_server_certificate_is_absent(ctx: &OperationContext<'_>, arn: &str) -> bool {
+///
+/// Public because the CLASSIC surface resolves the same member against the same service, and
+/// a server certificate the account holds or does not hold is one fact rather than two.
+pub async fn iam_server_certificate_is_absent(ctx: &OperationContext<'_>, arn: &str) -> bool {
     let Some(name) = ::service_common::arn::resource(arn)
         .and_then(|resource| resource.rsplit(['/', ':']).next())
         .filter(|name| !name.is_empty())

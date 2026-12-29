@@ -173,15 +173,12 @@ pub(crate) fn tagging_absence_message(arn: &str) -> String {
 
 /// The `EntityAlreadyExistsException` message IAM refuses a SECOND registration of a URL the
 /// account already holds a provider for with: its fixed text around the `Url` the request
-/// carried, remediation clause included.
+/// carried, and nothing else.
 ///
 /// Spelled out as a literal rather than read from the crate, so a drift in the sentence the
 /// handler builds is what this suite notices.
 pub(crate) fn duplicate_url_message(url: &str) -> String {
-    format!(
-        "An OIDC provider with the URL {url} already exists. Review the existing providers \
-         and resolve the duplicate before trying again."
-    )
+    format!("Provider with url {url} already exists.")
 }
 
 /// The ISSUER form of a URL: the URL with its `https://` scheme removed, which is what a

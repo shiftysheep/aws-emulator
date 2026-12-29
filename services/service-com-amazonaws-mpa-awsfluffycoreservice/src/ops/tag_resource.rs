@@ -238,15 +238,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // Unlike a create, this operation declares the `TooManyTagsException` (400) the
             // model gives exactly this condition, so the ceiling is reported with it,
-            // naming the resource the request addressed.
+            // naming the resource the request addressed. The count comes off the request,
+            // so the sentence is held to the bound its own `Message` member declares by the
+            // one helper every message built from a request value goes through
+            // (`crate::state::bounded_message`).
             Some(crate::state::TagWriteBreach::PastResourceCeiling(merged)) => {
                 return Err(TagResourceErrorModeled::TooManyTagsException(TooManyTagsException {
-                    message: format!(
+                    message: crate::state::bounded_message(format!(
                         "The request would leave {merged} tags on the resource, more than the \
                          maximum of {} tags allowed per resource. Remove some tags, and try \
                          again.",
                         crate::state::MAX_TAGS_PER_RESOURCE
-                    ),
+                    )),
                     resource_name: Some(input.resource_arn.clone()),
                 })
                 .into());

@@ -348,6 +348,54 @@ impl Provisioner {
             Self::GlueTableOptimizer => {
                 delete_glue_table_optimizer(ctx, region, resource).await
             }
+            // The AWS Glue resources addressed by a NAME or a minted identifier, which is this
+            // resource's physical id.
+            Self::GlueClassifier => {
+                delete_glue_classifier(ctx, region, physical_resource_id).await
+            }
+            Self::GlueConnectionType => {
+                delete_glue_connection_type(ctx, region, resource).await
+            }
+            Self::GlueRegistry => {
+                delete_glue_registry(ctx, region, physical_resource_id).await
+            }
+            Self::GlueSchema => delete_glue_schema(ctx, region, physical_resource_id).await,
+            Self::GlueSchemaVersion => {
+                delete_glue_schema_version(ctx, region, physical_resource_id).await
+            }
+            Self::GlueDataQualityRuleset => {
+                delete_glue_data_quality_ruleset(ctx, region, physical_resource_id).await
+            }
+            Self::GlueCustomEntityType => {
+                delete_glue_custom_entity_type(ctx, region, physical_resource_id).await
+            }
+            Self::GlueIntegrationResourceProperty => {
+                delete_glue_integration_resource_property(ctx, region, physical_resource_id)
+                    .await
+            }
+            Self::GlueWorkflow => {
+                delete_glue_workflow(ctx, region, physical_resource_id).await
+            }
+            Self::GlueSecurityConfiguration => {
+                delete_glue_security_configuration(ctx, region, physical_resource_id).await
+            }
+            // The AWS Glue resources addressed by SEVERAL values their own declaration carries
+            // — the catalog and the database a connection or a function lives in, the values a
+            // partition is keyed by, the version a metadata pair is on — so each delete takes
+            // the whole record rather than the id.
+            Self::GlueConnection => delete_glue_connection(ctx, region, resource).await,
+            Self::GluePartition => delete_glue_partition(ctx, region, resource).await,
+            Self::GlueUserDefinedFunction => {
+                delete_glue_user_defined_function(ctx, region, resource).await
+            }
+            Self::GlueSchemaVersionMetadata => {
+                remove_glue_schema_version_metadata(ctx, region, resource).await
+            }
+            // A catalog always carries an encryption configuration, so the resource leaving the
+            // stack returns the catalog to the one a catalog nothing encrypts carries.
+            Self::GlueDataCatalogEncryptionSettings => {
+                reset_glue_data_catalog_encryption_settings(ctx, region, resource).await
+            }
             Self::GrafanaWorkspace => {
                 delete_workspace(ctx, region, physical_resource_id).await
             }
@@ -849,6 +897,11 @@ impl Provisioner {
             Self::AcmAcmeExternalAccountBinding => {
                 delete_acme_external_account_binding(ctx, region, physical_resource_id).await
             }
+            // ...and so is a domain validation: `DeleteAcmeDomainValidation` takes that ARN and
+            // nothing else.
+            Self::AcmAcmeDomainValidation => {
+                delete_acme_domain_validation(ctx, region, physical_resource_id).await
+            }
             // The delete withdraws the validation records this provider published into the
             // hosted zones the declaration named before it deletes the certificate, so it
             // takes the whole record rather than the ARN alone.
@@ -1203,6 +1256,17 @@ impl Provisioner {
             }
             Self::BedrockFlowAlias => {
                 Box::pin(delete_bedrock_flow_alias(ctx, region, physical_resource_id)).await
+            }
+            // The delete addresses the retrieval instruction by the id Amazon Bedrock Agent
+            // minted for it, which is this resource's physical id. Boxed for the reason the
+            // arms above are.
+            Self::BedrockRetrievalInstruction => {
+                Box::pin(delete_bedrock_retrieval_instruction(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
             }
             // The delete addresses the session by the ARN the Bedrock Agent runtime minted for
             // it, which is this resource's physical id.
@@ -1682,6 +1746,18 @@ impl Provisioner {
             // this resource's physical id.
             Self::DetectiveGraph => {
                 delete_detective_graph(ctx, region, physical_resource_id).await
+            }
+            // Each Global Accelerator resource is addressed by the ARN that service minted for
+            // it, which is this resource's physical id; an accelerator is disabled before it is
+            // removed, which is what makes it deletable at all.
+            Self::GlobalAccelerator(resource_kind) => {
+                Box::pin(delete_global_accelerator_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
             }
             // A profiling group is addressed by the name it was created under, which is this
             // resource's physical id.

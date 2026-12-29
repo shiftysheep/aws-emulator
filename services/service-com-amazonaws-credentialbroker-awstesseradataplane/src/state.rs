@@ -401,6 +401,10 @@ fn canonical(values: &[String]) -> Vec<String> {
 pub struct CachedToken {
     pub access_token: String,
     pub expires_at: SystemTime,
+    /// Whom the held token represents — its own `sub` claim. A token is held together with
+    /// the identity it was obtained for, so a held token is handed to a request for that
+    /// identity and never to one for another.
+    pub subject: String,
 }
 
 /// Redacts the token rather than deriving `Debug`: `AccessToken` is `@sensitive`.
@@ -409,6 +413,7 @@ impl std::fmt::Debug for CachedToken {
         f.debug_struct("CachedToken")
             .field("access_token", &"<redacted>")
             .field("expires_at", &self.expires_at)
+            .field("subject", &self.subject)
             .finish()
     }
 }
@@ -489,10 +494,50 @@ impl ComAmazonawsCredentialbrokerAwstesseradataplaneState {
     }
 
     /// The cached token for `key`, while it is still valid at `now`.
-    pub fn cached_token(&self, key: &TokenCacheKey, now: SystemTime) -> Option<&CachedToken> {
+    ///
+    /// `obtained_for` names the identity the asking request wants a token for: a held token
+    /// stands in for a new one only when it represents that same identity, because a token
+    /// that preserves one caller's identity is no token for another's. `None` asks for
+    /// whatever is held under the key, whomever it represents.
+    pub fn cached_token(
+        &self,
+        key: &TokenCacheKey,
+        now: SystemTime,
+        obtained_for: Option<&str>,
+    ) -> Option<&CachedToken> {
         self.token_cache
             .get(key)
             .filter(|cached| cached.is_valid_at(now))
+            .filter(|cached| obtained_for.is_none_or(|subject| cached.subject == subject))
+    }
+
+    /// The stored user token of the credential provider `credential_provider_arn` at `now`:
+    /// the consent session of THAT provider whose flow an end user completed and whose token
+    /// has not expired.
+    ///
+    /// This is the subject token a delegated grant exchanges, and the condition the model
+    /// states for its absence — "no stored user token is available to exchange for the
+    /// requested target. The end user must complete the consent flow for this provider before
+    /// a token can be issued on their behalf".
+    ///
+    /// Where several sessions of one provider hold a valid token, the one obtained most
+    /// recently answers — the token with the most life left, since a provider's tokens all
+    /// last as long as each other — and two holding tokens that expire at the same instant are
+    /// ordered by their own `sessionUri`, so which one answers never depends on iteration
+    /// order.
+    pub fn stored_user_token(
+        &self,
+        credential_provider_arn: &str,
+        now: SystemTime,
+    ) -> Option<&OAuthSession> {
+        self.sessions
+            .values()
+            .filter(|session| {
+                session.credential_provider_arn == credential_provider_arn
+                    && session.state == SessionState::Completed
+                    && session.valid_token_at(now).is_some()
+            })
+            .max_by_key(|session| (session.expires_at, &session.session_uri))
     }
 
     /// Hold `token` for `key`, replacing whatever was held for it.
@@ -571,8 +616,9 @@ pub fn fresh_session_handle(sequence: u64) -> String {
 pub struct TokenGrant<'a> {
     /// The `GrantType` the token was obtained with.
     pub grant_type: &'a str,
-    /// Whom the token represents: the consent session for a token an end user granted, and the
-    /// provider itself for a token that represents the workload.
+    /// Whom the token represents: the consent session for a token an end user granted, the
+    /// identity the exchanged subject token names for a token obtained on an end user's
+    /// behalf, and the provider itself for a token that represents the workload.
     pub subject: &'a str,
     pub scopes: &'a [String],
     pub audiences: &'a [String],
@@ -614,7 +660,7 @@ pub fn mint_access_token(
             .unwrap_or_else(|| provider.arn.clone())
             .into(),
     );
-    claims.insert("sub".to_string(), grant.subject.to_string().into());
+    claims.insert(SUBJECT_CLAIM.to_string(), grant.subject.to_string().into());
     claims.insert(
         "aud".to_string(),
         if grant.audiences.is_empty() {
@@ -659,6 +705,22 @@ pub fn mint_access_token(
             ::serde_json::Value::Object(claims).to_string().as_bytes()
         )
     )
+}
+
+/// The claim naming whom a token represents — "the principal that is the subject of the JWT"
+/// (RFC 7519 §4.1.2). It is what a token states about the identity it was obtained for, so it
+/// is both what [`mint_access_token`] writes and what [`token_subject`] reads back.
+pub const SUBJECT_CLAIM: &str = "sub";
+
+/// Whom the token `access_token` represents: the subject its own claim set names.
+///
+/// A token the broker HOLDS was minted by [`mint_access_token`], so it is read back through
+/// the workspace's one reader of a token of a service's own minting — the unsecured form this
+/// service mints is exactly what that reader admits. `None` where the value is no token of
+/// this emulator's, or states no subject: there is then no identity in it to preserve.
+pub fn token_subject(access_token: &str) -> Option<String> {
+    let token = ::service_common::jwt::read_unsecured(access_token).ok()?;
+    token.claim_str(SUBJECT_CLAIM).map(str::to_string)
 }
 
 /// The `alg` of an unsecured JWS, which carries no signature (RFC 7515 §6).
@@ -747,12 +809,50 @@ pub fn session_state_conflict_message(session_uri: &str, state: SessionState) ->
 /// The `reason` of a conflict about a consent session.
 pub const SESSION_STATE_CONFLICT: &str = "SESSION_STATE_CONFLICT";
 
+/// The `AccessDeniedException` `reason` for a delegated grant with no stored user token to
+/// exchange, as `AccessDeniedReason` names it.
+pub const SUBJECT_TOKEN_MISSING: &str = "SUBJECT_TOKEN_MISSING";
+
+/// How a delegated grant with nothing to exchange is refused, in the wording the model states
+/// for that condition: no stored user token is available, and the end user has to complete the
+/// provider's consent flow before a token can be issued on their behalf.
+///
+/// The provider the request named is what the sentence is about, so its ARN is the variable
+/// part; the `reason` beside it ([`SUBJECT_TOKEN_MISSING`]) is what a client branches on.
+pub fn subject_token_missing_message(credential_provider_arn: &str) -> String {
+    format!(
+        "No stored user token is available to exchange for credential provider \
+         {credential_provider_arn}. The end user must complete the consent flow for this \
+         provider before a token can be issued on their behalf."
+    )
+}
+
 /// The `ValidationException` `reason` for a grant the provider does not allow.
 pub const GRANT_TYPE_NOT_ALLOWED: &str = "GRANT_TYPE_NOT_ALLOWED";
 /// The `ValidationException` `reason` for a session-binding URL the provider does not allow.
 pub const SESSION_BINDING_URL_NOT_ALLOWED: &str = "SESSION_BINDING_URL_NOT_ALLOWED";
 /// The `ValidationException` `reason` for a member the request had to carry and did not.
 pub const MISSING_REQUIRED_FIELD: &str = "MISSING_REQUIRED_FIELD";
+/// The `ValidationException` `reason` for a provider's secret reference that leads to no
+/// readable credential — the value the model documents for exactly that condition.
+pub const INVALID_SECRET_REFERENCE: &str = "INVALID_SECRET_REFERENCE";
+
+/// How a provider's secret reference that leads to no readable credential is refused: the
+/// provider whose configuration carries the reference, the secret it names, and `stated` — the
+/// condition that reference failed on, as [`provider_registry::ApiKeyUnreadable`] states it.
+///
+/// Every variable part is read from the provider's own record and from the answer the service
+/// holding the secret gave, so the sentence tells the caller which reference to correct.
+pub fn invalid_secret_reference_message(
+    credential_provider_arn: &str,
+    secret_arn: &str,
+    stated: &str,
+) -> String {
+    format!(
+        "The API key of credential provider {credential_provider_arn} cannot be read from the \
+         AWS Secrets Manager secret {secret_arn}: {stated}."
+    )
+}
 
 /// How a grant the provider does not allow is refused: `GetOAuthToken` documents that "the
 /// grant type you name must be one the provider allows" and that requesting another "is

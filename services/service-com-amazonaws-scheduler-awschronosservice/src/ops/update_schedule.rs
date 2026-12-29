@@ -507,12 +507,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // as it does on a create: what is stored stays the effective configuration.
         crate::state::fill_server_defaults(record);
         let arn = record.arn.clone();
+        // WHO the invocations of the schedule as it now stands are made as: a session of the
+        // execution role it now names, held while this request is being served for the reason
+        // a create holds one (`crate::state::target_role_session`).
+        let execution_role = record.target.role_arn.clone();
 
         // The update may have re-expressed, re-pointed, enabled or disabled the
         // schedule, so the clock is armed again here and reads the definition the
         // schedule now carries. The store's guard is released first — arming takes
         // the same lock.
         drop(store);
+        crate::state::hold_target_role_session(
+            &*self.engine,
+            ctx.credential_store(),
+            &execution_role,
+        );
         crate::state::drive_invocation_clock(&self.engine, ctx.callback());
 
         Ok(UpdateScheduleOutput { schedule_arn: arn })

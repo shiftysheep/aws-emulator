@@ -52,6 +52,18 @@
 //! port announces a relay at a port nothing here accepts on, which is the failure this module
 //! exists to avoid.
 //!
+//! What that address is SPELLED as is this module's own too, because the client that dials a
+//! relay URI is an ICE agent speaking the TURN protocol and not the HTTP caller that read the
+//! answer: a loopback ADDRESS LITERAL is announced under the name RFC 6761 reserves for that
+//! interface ([`::service_common::data_plane_addressing::announced_dialable_authority`], the
+//! tree's one reading of that question). The two are spellings of one interface, every resolver
+//! answers that name with it, and two of the three offered transports are `turns:` — dialled
+//! over TLS with the URI's host presented as the name the relay's certificate is validated
+//! against (RFC 7065 section 3.2), which an address literal cannot be (RFC 6066 section 3). Every
+//! other address is announced exactly as resolved: a name an operator serves this emulator under
+//! is already a name, and a literal of another interface is the one spelling of that interface a
+//! client off this machine can reach.
+//!
 //! It is the emulator's OWN FRONT DOOR that is named, not the socket this service opens for
 //! a channel's peers ([`super::wss_endpoint`]): that one serves one protocol to a peer
 //! holding the channel's own endpoint, while the address a relay is dialled at is simply
@@ -102,7 +114,10 @@ const RELAY_TRANSPORTS: [(&str, &str); 3] = [("turn", "udp"), ("turns", "udp"), 
 ///   ([`::service_common::data_plane_addressing::authority_names_a_bound_socket`]): an
 ///   authority naming no host, a port no socket can hold, or the host a process served on no
 ///   port reports for itself names no socket here, so the configured address stands instead of
-///   a relay nothing answers at.
+///   a relay nothing answers at;
+/// * the SPELLING a client that dials with its own wire protocol can both resolve and present
+///   ([`announced_relay_authority`]), because the holder of a relay URI is an ICE agent and not
+///   an HTTP caller.
 #[must_use]
 pub fn relay_authority(parts: &::http::request::Parts, served_base: &str) -> String {
     use ::service_common::data_plane_addressing as addressing;
@@ -111,7 +126,31 @@ pub fn relay_authority(parts: &::http::request::Parts, served_base: &str) -> Str
         published_front_door_port(served_base),
     )
     .filter(|authority| addressing::authority_names_a_bound_socket(authority))
+    .map(|authority| announced_relay_authority(&authority))
     .unwrap_or_else(configured_authority)
+}
+
+/// `authority` in the spelling the client that DIALS the relay can use: the tree's one reading
+/// of how an address is announced to a client speaking its own wire protocol
+/// ([`::service_common::data_plane_addressing::announced_dialable_authority`]) — the same socket,
+/// with a loopback ADDRESS LITERAL spelled as the name RFC 6761 reserves for that interface, the
+/// port that socket answers on kept, and no label prefixed to the host.
+///
+/// The holder of `IceServer$Uris` is an ICE agent, not the HTTP caller that read the answer: two
+/// of the three offered transports are `turns:`, which RFC 7065 section 3.2 has the client dial
+/// over TLS using the URI's host as the name it presents and validates the relay's certificate
+/// against — and an address literal is no such name (RFC 6066 section 3 admits none in a
+/// `server_name`). So the literal and the reserved name are two spellings of one interface, of
+/// which only the name is usable by every client handed this answer, which is why the sibling
+/// planes dialled by a client of their own announce the same spelling
+/// (`service-com-amazonaws-ivsrealtime-amazoninteractivevideoservicerealtime`'s
+/// `state::stage_endpoints`, the WHIP and RTMP addresses an encoder dials).
+///
+/// An address that is NOT a loopback literal is announced exactly as it was resolved: a name an
+/// operator serves this emulator under is already a name, and a literal of another interface is
+/// the one spelling of that interface a client off this machine can reach.
+fn announced_relay_authority(authority: &str) -> String {
+    ::service_common::data_plane_addressing::announced_dialable_authority(authority)
 }
 
 /// The port THIS PROCESS IS SERVED ON: the one the core bound for the data plane and PUBLISHED
@@ -231,9 +270,11 @@ fn configured_authority() -> String {
         address if address.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
         address => address,
     };
-    ::service_common::data_plane_addressing::host_port_authority(
-        &dialable.to_string(),
-        ::emulator_server::data_port_from_env(),
+    announced_relay_authority(
+        &::service_common::data_plane_addressing::host_port_authority(
+            &dialable.to_string(),
+            ::emulator_server::data_port_from_env(),
+        ),
     )
 }
 
@@ -280,9 +321,10 @@ mod tests {
     /// The rule: the relay authority is the address this emulator ANNOUNCES for its front door
     /// — the emulator's own endpoint THIS request reached, port and all, where this process
     /// answers on the host it names; else the front door the core published post-bind; else the
-    /// address it is configured to serve on — and a port is always named, because a client dials
-    /// one: the port the address STATES, else the port this process is served on, else the one
-    /// `https` implies.
+    /// address it is configured to serve on — in the spelling the ICE agent that DIALS it can
+    /// use, so a loopback address literal is announced under the name reserved for that
+    /// interface, and a port is always named, because a client dials one: the port the address
+    /// STATES, else the port this process is served on, else the one `https` implies.
     ///
     /// The rows differ along the addressing the request carries (none at all, the served
     /// endpoint itself, another port of this emulator, a loopback name, a bracketed IPv6
@@ -304,14 +346,14 @@ mod tests {
                 addressed: None,
                 forwarded: None,
                 base: "https://127.0.0.1:9443",
-                expected: "127.0.0.1:9443".to_string(),
+                expected: "localhost:9443".to_string(),
             },
             Row {
                 case: "the served endpoint itself, which the client is already talking to",
                 addressed: Some("127.0.0.1:9443"),
                 forwarded: None,
                 base: "https://127.0.0.1:9443",
-                expected: "127.0.0.1:9443".to_string(),
+                expected: "localhost:9443".to_string(),
             },
             Row {
                 case: "another port of this emulator the caller reached it at is announced \
@@ -319,7 +361,7 @@ mod tests {
                 addressed: Some("127.0.0.1:35713"),
                 forwarded: None,
                 base: "https://127.0.0.1:9443",
-                expected: "127.0.0.1:35713".to_string(),
+                expected: "localhost:35713".to_string(),
             },
             Row {
                 case: "a loopback name the client reached this emulator at",
@@ -329,18 +371,19 @@ mod tests {
                 expected: "localhost:18443".to_string(),
             },
             Row {
-                case: "a bracketed IPv6 addressing, kept in the form the client dialled",
+                case: "a bracketed IPv6 addressing, announced as the name that interface is \
+                       reserved under",
                 addressed: Some("[::1]:9443"),
                 forwarded: None,
                 base: "https://127.0.0.1:9443",
-                expected: "[::1]:9443".to_string(),
+                expected: "localhost:9443".to_string(),
             },
             Row {
                 case: "a served IPv6 endpoint reached over the other family's loopback",
                 addressed: Some("127.0.0.1:9443"),
                 forwarded: None,
                 base: "https://[::1]:9443",
-                expected: "127.0.0.1:9443".to_string(),
+                expected: "localhost:9443".to_string(),
             },
             Row {
                 case: "an addressing naming no port takes the port this process is served on",
@@ -354,7 +397,7 @@ mod tests {
                 addressed: Some("127.0.0.1:9443"),
                 forwarded: Some("127.0.0.1:18443"),
                 base: "https://127.0.0.1:9443",
-                expected: "127.0.0.1:18443".to_string(),
+                expected: "localhost:18443".to_string(),
             },
             Row {
                 case: "a front end stating a host this process does not answer on: the served \
@@ -362,14 +405,14 @@ mod tests {
                 addressed: Some("127.0.0.1:9443"),
                 forwarded: Some("203.0.113.9:443"),
                 base: "https://127.0.0.1:9443",
-                expected: "127.0.0.1:9443".to_string(),
+                expected: "localhost:9443".to_string(),
             },
             Row {
                 case: "an addressing this process does not answer on: the served endpoint",
                 addressed: Some("198.51.100.7:18443"),
                 forwarded: None,
                 base: "https://127.0.0.1:9443",
-                expected: "127.0.0.1:9443".to_string(),
+                expected: "localhost:9443".to_string(),
             },
             Row {
                 case: "a host naming a service is no endpoint of this process: the served \
@@ -377,7 +420,7 @@ mod tests {
                 addressed: Some("kinesisvideo.us-east-1.amazonaws.com"),
                 forwarded: None,
                 base: "https://127.0.0.1:35713",
-                expected: "127.0.0.1:35713".to_string(),
+                expected: "localhost:35713".to_string(),
             },
             Row {
                 case: "a served base naming no port, addressed at none either: the https port",
@@ -391,7 +434,7 @@ mod tests {
                 addressed: None,
                 forwarded: None,
                 base: "https://127.0.0.1:9443/",
-                expected: "127.0.0.1:9443".to_string(),
+                expected: "localhost:9443".to_string(),
             },
             Row {
                 case: "served on no port at all and addressed at none: the configured address",
@@ -406,7 +449,7 @@ mod tests {
                 addressed: Some("127.0.0.1:18443"),
                 forwarded: None,
                 base: "https://127.0.0.1:70000",
-                expected: "127.0.0.1:18443".to_string(),
+                expected: "localhost:18443".to_string(),
             },
         ];
         for Row {
@@ -432,6 +475,19 @@ mod tests {
                 ::service_common::data_plane_addressing::authority_names_a_bound_socket(&resolved),
                 "case {case:?}: the relay authority must name a socket of the interface this \
                  emulator is bound on, got {resolved:?}"
+            );
+            // The SPELLING an ICE agent can both resolve and present: a loopback interface is
+            // named, never written as an address literal, because two of the three offered
+            // transports are dialled over TLS with this host as the name presented.
+            let announced_host = ::service_common::data_plane_addressing::host_only(&resolved);
+            assert!(
+                !announced_host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<IpAddr>()
+                    .is_ok_and(|address| address.is_loopback()),
+                "case {case:?}: a loopback interface must be announced by the name reserved for \
+                 it, not as an address literal, got {resolved:?}"
             );
             // A PORT is always named, and it is never the one `https` merely implies while
             // this process is served on a port of its own.
@@ -471,28 +527,28 @@ mod tests {
                 addressed: Some("front-door.example.net:9443"),
                 forwarded: None,
                 base: "https://127.0.0.1:9443",
-                expected: "127.0.0.1:9443".to_string(),
+                expected: "localhost:9443".to_string(),
             },
             Row {
                 case: "one of AWS's own hosts, which names where AWS answers",
                 addressed: Some("kinesisvideo.us-east-1.amazonaws.com"),
                 forwarded: None,
                 base: "https://127.0.0.1:9443",
-                expected: "127.0.0.1:9443".to_string(),
+                expected: "localhost:9443".to_string(),
             },
             Row {
                 case: "one of AWS's own hosts carrying the front-door port this caller dialled",
                 addressed: Some("kinesisvideo.us-east-1.amazonaws.com:18443"),
                 forwarded: None,
                 base: "https://127.0.0.1:9443",
-                expected: "127.0.0.1:18443".to_string(),
+                expected: "localhost:18443".to_string(),
             },
             Row {
                 case: "a request carrying no addressing at all",
                 addressed: None,
                 forwarded: None,
                 base: "https://127.0.0.1:9443",
-                expected: "127.0.0.1:9443".to_string(),
+                expected: "localhost:9443".to_string(),
             },
         ];
         for Row {
@@ -510,15 +566,21 @@ mod tests {
                 "case {case:?}: expected the relay authority {expected:?}, got {resolved:?}"
             );
             // The HOST is the front door's in every row: a host no listener of this process
-            // answers on is never announced, whatever the request stated.
+            // answers on is never announced, whatever the request stated — in the spelling an
+            // ICE agent can present, so the front door's own loopback literal is announced as
+            // the name reserved for that interface.
             let announced_host = ::service_common::data_plane_addressing::host_only(&resolved);
             let served_host = ::service_common::data_plane_addressing::host_only(
                 ::service_common::data_plane_addressing::url_authority(base),
             );
+            let published_host = ::service_common::data_plane_addressing::host_only(
+                &announced_relay_authority(served_host),
+            )
+            .to_string();
             assert_eq!(
-                announced_host, served_host,
+                announced_host, published_host,
                 "case {case:?}: the relay authority must name the host the core published \
-                 ({served_host:?}), got {resolved:?}"
+                 ({published_host:?}), got {resolved:?}"
             );
             assert!(
                 !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&resolved),
@@ -530,17 +592,20 @@ mod tests {
 
     /// RULE, on the one reading that is not the request's: a process served on no port that a
     /// request DID reach at one of this emulator's own endpoints announces that endpoint, not
-    /// the host nothing resolves that such a process reports as its base.
+    /// the host nothing resolves that such a process reports as its base — spelled as the name
+    /// its interface is reserved under.
     #[test]
     fn an_unserved_process_announces_the_endpoint_the_request_reached_it_at() {
         // The rows are the addressings a client of such a process can carry: this emulator's
-        // own literal, its loopback name, and a bracketed IPv6 literal.
+        // own literal, its loopback name, and a bracketed IPv6 literal. All three name the one
+        // loopback interface, so all three are announced under its reserved name.
         for addressed in ["127.0.0.1:21443", "localhost:21443", "[::1]:21443"] {
             let parts = request_parts(Some(addressed), None);
             let resolved = relay_authority(&parts, ::smithy_server_runtime::UNSERVED_URL_BASE);
             assert_eq!(
-                resolved, addressed,
-                "case {addressed:?}: expected the relay authority {addressed:?}, got {resolved:?}"
+                resolved, "localhost:21443",
+                "case {addressed:?}: expected the relay authority to name the port this request \
+                 reached, got {resolved:?}"
             );
             assert!(
                 !resolved.contains("invalid"),
@@ -567,10 +632,11 @@ mod tests {
             for stated in ["", ":9463", ":31001", ":45037", &format!(":{served}")] {
                 let addressed = format!("127.0.0.1{stated}");
                 // A stated port is the client's own address and is kept; a call that states
-                // none is completed with the port this process is served on.
+                // none is completed with the port this process is served on. The host is the
+                // loopback interface either way, announced under its reserved name.
                 let expected = match stated.is_empty() {
-                    true => format!("127.0.0.1:{served}"),
-                    false => addressed.clone(),
+                    true => format!("localhost:{served}"),
+                    false => format!("localhost{stated}"),
                 };
                 for by_a_front_end in [false, true] {
                     let parts = match by_a_front_end {

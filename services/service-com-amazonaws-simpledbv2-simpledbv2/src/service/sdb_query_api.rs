@@ -285,18 +285,35 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
                 return Err(envelope::no_such_version(version));
             }
         }
+        if let Some(served) = ServedAction::of(action) {
+            return self.dispatch(served, parameters, now, request_id);
+        }
+        match UNSERVED_ACTIONS.iter().find(|known| **known == action) {
+            Some(unserved) => Err(envelope::not_implemented(unserved)),
+            None => Err(envelope::invalid_action(action)),
+        }
+    }
+
+    /// The handler that answers one action this surface serves.
+    ///
+    /// Exhaustive over [`ServedAction`], so a row added to [`SERVED_DISPATCH`] is served
+    /// only once this match names the handler for it: what the catalogue publishes as
+    /// served and what the dispatch answers are the same set by construction.
+    fn dispatch(
+        &self,
+        action: ServedAction,
+        parameters: &QueryParameters,
+        now: SystemTime,
+        request_id: &str,
+    ) -> Result<RtResponse, QueryApiError> {
         match action {
-            "CreateDomain" => self.create_domain(parameters, request_id),
-            "DeleteDomain" => self.delete_domain(parameters, request_id),
-            "ListDomains" => self.list_domains(parameters, request_id),
-            "DomainMetadata" => self.domain_metadata(parameters, request_id),
-            "PutAttributes" => self.put_attributes(parameters, now, request_id),
-            "GetAttributes" => self.get_attributes(parameters, request_id),
-            "DeleteAttributes" => self.delete_attributes(parameters, now, request_id),
-            unserved if UNSERVED_ACTIONS.contains(&unserved) => {
-                Err(envelope::not_implemented(unserved))
-            }
-            unknown => Err(envelope::invalid_action(unknown)),
+            ServedAction::CreateDomain => self.create_domain(parameters, request_id),
+            ServedAction::DeleteAttributes => self.delete_attributes(parameters, now, request_id),
+            ServedAction::DeleteDomain => self.delete_domain(parameters, request_id),
+            ServedAction::DomainMetadata => self.domain_metadata(parameters, request_id),
+            ServedAction::GetAttributes => self.get_attributes(parameters, request_id),
+            ServedAction::ListDomains => self.list_domains(parameters, request_id),
+            ServedAction::PutAttributes => self.put_attributes(parameters, now, request_id),
         }
     }
 
@@ -418,16 +435,68 @@ fn audit(ctx: &OperationContext<'_>, action: &str, outcome: &str) {
     );
 }
 
+/// One action this surface serves, naming the handler that answers it.
+///
+/// The name a request calls it by is paired with it in [`SERVED_DISPATCH`] and nowhere
+/// else, and the dispatch ([`SimpleDbQueryApi::dispatch`]) is exhaustive over this enum: a
+/// served action therefore has exactly one spelling, which is the one the claim
+/// ([`addresses_query_api`]) and the audit record ([`audit`]) read it by too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServedAction {
+    CreateDomain,
+    DeleteAttributes,
+    DeleteDomain,
+    DomainMetadata,
+    GetAttributes,
+    ListDomains,
+    PutAttributes,
+}
+
+impl ServedAction {
+    /// The served action `action` names, or `None` when this surface serves no such action.
+    fn of(action: &str) -> Option<Self> {
+        SERVED_DISPATCH
+            .iter()
+            .find(|(name, _)| *name == action)
+            .map(|(_, served)| *served)
+    }
+}
+
+/// The actions this surface serves, each paired with the handler that answers it: the ONE
+/// place a served action's name is written.
+///
+/// Both the dispatch and the published catalogue ([`SERVED_ACTIONS`]) are read off this
+/// table, so an action cannot be served by one and unknown to the other — the drift that
+/// would leave a request naming only that action unclaimed and its audit line anonymous.
+/// Ordered by name, which is the order [`SERVED_ACTIONS`] publishes.
+const SERVED_DISPATCH: &[(&str, ServedAction)] = &[
+    ("CreateDomain", ServedAction::CreateDomain),
+    ("DeleteAttributes", ServedAction::DeleteAttributes),
+    ("DeleteDomain", ServedAction::DeleteDomain),
+    ("DomainMetadata", ServedAction::DomainMetadata),
+    ("GetAttributes", ServedAction::GetAttributes),
+    ("ListDomains", ServedAction::ListDomains),
+    ("PutAttributes", ServedAction::PutAttributes),
+];
+
 /// The actions this surface serves, in the spelling its own handlers are named for.
 ///
-/// It is the vocabulary [`audit`] reports an action by, so a caller-supplied `Action` is
-/// never written to a log line verbatim.
-pub const SERVED_ACTIONS: &[&str] = &[
-    "CreateDomain",
-    "DeleteAttributes",
-    "DeleteDomain",
-    "DomainMetadata",
-    "GetAttributes",
-    "ListDomains",
-    "PutAttributes",
-];
+/// Read off [`SERVED_DISPATCH`], the table the dispatch answers from, so this catalogue IS
+/// the set of actions that surface serves rather than a second copy of it. It is the
+/// vocabulary [`audit`] reports an action by, so a caller-supplied `Action` is never
+/// written to a log line verbatim.
+pub const SERVED_ACTIONS: &[&str] = &SERVED_ACTION_NAMES;
+
+/// The names of [`SERVED_DISPATCH`], read off it at compile time.
+const SERVED_ACTION_NAMES: [&str; SERVED_DISPATCH.len()] = served_action_names();
+
+/// Every name [`SERVED_DISPATCH`] pairs a handler with, in the table's own order.
+const fn served_action_names() -> [&'static str; SERVED_DISPATCH.len()] {
+    let mut names = [""; SERVED_DISPATCH.len()];
+    let mut index = 0;
+    while index < names.len() {
+        names[index] = SERVED_DISPATCH[index].0;
+        index += 1;
+    }
+    names
+}

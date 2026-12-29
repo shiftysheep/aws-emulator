@@ -12,16 +12,17 @@
 //! The rule under test: a request whose `instanceProfileName` names no instance profile of
 //! this account is refused HTTP 400 `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
-//! `@httpError` 400) stating `Invalid parameter value for <member>: The provided instance
-//! profile does not exist. Please specify a different instance profile and try again.`, where
+//! `@httpError` 400) stating `The value supplied for parameter '<member>' is not valid. The
+//! provided instance profile does not exist. Please specify a different instance profile and try
+//! again.`, where
 //! `<member>` is the input member the value arrived in and the name the caller submitted is
 //! withheld — the same words from every operation that carries that member, with nothing of
-//! the store changed. That opening is the rendering this CLASS of refused parameter value is
-//! recorded in: a requirement the ACCOUNT had to satisfy before the request was written.
+//! the store changed. That opening is the rendering every refused parameter value of this
+//! service is recorded in, whichever requirement the value missed.
 //!
 //! A value the member's own modelled `@pattern` does not admit is a value this service
 //! refuses too, for a requirement of the REQUEST rather than of the account, and is recorded in
-//! the SENTENCE rendering (`The value supplied for parameter '<member>' is not valid. …`) with
+//! the same SENTENCE rendering with
 //! its own requirement; the two are read side by side in
 //! `tests/all/instance_profile_refusal_prefix.rs`.
 //!
@@ -82,7 +83,7 @@ const UPDATED_CONFIGURATION: &str = "absent-profile-update-target";
 /// the API addresses it, then the requirement that value had to satisfy. Spelled out here
 /// rather than taken from the crate, so a reworded refusal fails.
 fn expected_message(member: &str) -> String {
-    format!("Invalid parameter value for {member}: {REQUIREMENT}")
+    format!("The value supplied for parameter '{member}' is not valid. {REQUIREMENT}")
 }
 
 /// One emulator: imagebuilder and IAM on a single shared engine behind the production

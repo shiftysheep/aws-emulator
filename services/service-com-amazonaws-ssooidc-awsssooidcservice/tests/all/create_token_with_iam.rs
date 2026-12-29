@@ -392,10 +392,10 @@ async fn the_refresh_grant_rotates_a_persisted_refresh_token() {
 
 /// RULE: a grant request this operation cannot resolve to something the service issued or
 /// configured is refused with the modeled error for WHY it cannot: a grant type outside
-/// the four this API serves names no grant flow of the endpoint at all, so the REQUEST is
-/// malformed and is `InvalidRequestException` (HTTP 400), as is a member the
-/// grant needs that is missing or carries an unsupported value, and a grant that resolves
-/// to nothing — an unknown client, an
+/// the four this API serves names no grant flow of the endpoint at all and is
+/// `UnsupportedGrantTypeException` (HTTP 400), a member the grant needs that is missing
+/// or carries an unsupported value is `InvalidRequestException` (HTTP 400), and a grant
+/// that resolves to nothing — an unknown client, an
 /// unknown token, a code or assertion this service never issued, or a token issued to
 /// another client — is `InvalidGrantException`. The table varies the grant type, which
 /// member is wrong, and whether the client and the presented value are known.
@@ -414,28 +414,28 @@ async fn an_unresolvable_grant_is_refused_with_the_error_for_why() {
 
     let rows: Vec<(&str, Value, u16, &str, &str)> = vec![
         // The grant type is settled before anything else, so a request naming a
-        // grant this API does not serve is turned away as a client this endpoint
-        // cannot issue a token to, whether or not the client it names is known.
+        // grant this API does not serve is refused as the unsupported grant type it
+        // is, whether or not the client it names is known.
         (
             "the device-code grant, which this API does not serve",
             json!({"clientId": "unknown", "grantType": GRANT_TYPE_DEVICE_CODE, "deviceCode": "x"}),
-            401,
-            "InvalidClientException",
-            "invalid_client",
+            400,
+            "UnsupportedGrantTypeException",
+            "unsupported_grant_type",
         ),
         (
             "a grant type no OAuth profile of this service defines",
             json!({"clientId": holder.client_id, "grantType": "client_credentials"}),
-            401,
-            "InvalidClientException",
-            "invalid_client",
+            400,
+            "UnsupportedGrantTypeException",
+            "unsupported_grant_type",
         ),
         (
             "an empty grant type",
             json!({"clientId": holder.client_id, "grantType": ""}),
-            401,
-            "InvalidClientException",
-            "invalid_client",
+            400,
+            "UnsupportedGrantTypeException",
+            "unsupported_grant_type",
         ),
         (
             "a client this service has no OAuth grant configured for",
@@ -661,14 +661,19 @@ async fn a_token_issued_in_another_region_is_refused_with_that_regions_endpoint(
     let (client_id, client_secret) = emulator
         .registered_client(json!({"clientName": "roaming-cli"}))
         .await;
-    // Mint the pair against the OTHER region's endpoint: the device authorization is
-    // started anywhere, but the token is issued by the endpoint that answered the poll.
+    // Mint the pair against the OTHER region's endpoint: a grant is a grant only at the
+    // endpoint that minted it, so the device authorization is started AND polled there,
+    // and the pair that poll mints is issued by that endpoint.
     let (status, started) = emulator
-        .start_device_authorization(&json!({
-            "clientId": client_id,
-            "clientSecret": client_secret,
-            "startUrl": start_url(),
-        }))
+        .post(
+            "/device_authorization",
+            OTHER_REGION,
+            &json!({
+                "clientId": client_id,
+                "clientSecret": client_secret,
+                "startUrl": start_url(),
+            }),
+        )
         .await;
     assert_eq!(status, 200, "StartDeviceAuthorization answered {started}");
     emulator.approve(&text(&started, "userCode"));
@@ -805,15 +810,65 @@ async fn a_grant_past_its_lifetime_is_refused_as_expired() {
     }
 }
 
+/// Which map of the store a reclaim row's value is a key of: the two kinds of token record
+/// one grant of a registration can mint, which the reclaim has to treat alike.
+#[derive(Clone, Copy, Debug)]
+enum Record {
+    AccessToken,
+    RefreshGrant,
+}
+
+impl Record {
+    /// Whether the store still holds the record `value` names.
+    fn is_held(
+        self,
+        store: &ssooidc::ComAmazonawsSsooidcAwsssooidcserviceState,
+        value: &str,
+    ) -> bool {
+        match self {
+            Self::AccessToken => store.access_tokens.contains_key(value),
+            Self::RefreshGrant => store.refresh_tokens.contains_key(value),
+        }
+    }
+}
+
+/// Mint, over the wire, the pair a token exchange gives the registration `client_id` out of
+/// the identity-bound `subject_token`: an access token BOUND to the subject's identity and
+/// the refresh grant asked for beside it. Answers `(accessToken, refreshToken)`.
+async fn exchanged_identity_bound_pair(
+    emulator: &Emulator,
+    client_id: &str,
+    subject_token: &str,
+) -> (String, String) {
+    let (status, response) = create_token_with_iam(
+        emulator,
+        &json!({
+            "clientId": client_id,
+            "grantType": GRANT_TYPE_TOKEN_EXCHANGE,
+            "subjectToken": subject_token,
+            "requestedTokenType": TOKEN_TYPE_URI_REFRESH_TOKEN,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the exchange for registration {client_id} answered {status} {response}"
+    );
+    (text(&response, "accessToken"), text(&response, "refreshToken"))
+}
+
 /// RULE: the reclaim that follows an expired client registration takes the records OF that
-/// registration, so a token minted for an APPLICATION — which no `clientSecret`
-/// authenticates for, and which carries the identity it is bound to instead — is kept for
-/// its own lifetime, and a later read resolves the same identity the exchange answered.
+/// registration — every device authorization, access token and refresh grant whose
+/// `clientId` names it — and takes nothing else, so a token minted for an APPLICATION,
+/// which names no registration and which no `clientSecret` authenticates for, is kept for
+/// its own lifetime and a later read resolves the same identity the exchange answered.
 ///
-/// The rows span what the rule generalises over: whose token it is (a live registration's,
-/// an expired registration's, an application's), and so whether the reclaim may take it.
+/// The rows span what the rule generalises over: whose record it is (a live registration's,
+/// an expired registration's, an application's), what the record is bound to (an identity,
+/// or nothing at all) and which kind of record it is (an access token, the refresh grant
+/// minted beside it) — none of which bears on the rule but whose registration it is.
 #[tokio::test]
-async fn the_registration_reclaim_keeps_a_token_minted_for_an_application() {
+async fn the_registration_reclaim_takes_the_records_of_the_purged_registration() {
     let emulator = Emulator::new();
     let live = holder(&emulator, json!({"clientName": "live-app"})).await;
     let expiring = holder(&emulator, json!({"clientName": "expiring-app"})).await;
@@ -836,6 +891,32 @@ async fn the_registration_reclaim_keeps_a_token_minted_for_an_application() {
         )
         .access_token;
 
+    // And what a REGISTRATION's identity-bound pair is: the token exchange carries the
+    // subject token's identity over to the token it mints for the registration that asked,
+    // and mints the refresh grant beside it when that is the token type requested.
+    let (live_bound, live_bound_refresh) =
+        exchanged_identity_bound_pair(&emulator, &live.client_id, &identity_bound).await;
+    let (expiring_bound, expiring_bound_refresh) =
+        exchanged_identity_bound_pair(&emulator, &expiring.client_id, &identity_bound).await;
+    for (case, access_token) in [
+        ("a live registration", &live_bound),
+        ("an expiring registration", &expiring_bound),
+    ] {
+        let state = emulator.state();
+        let store = state.lock();
+        let token = store
+            .access_tokens
+            .get(access_token)
+            .unwrap_or_else(|| panic!("case {case:?}: the exchanged token must be persisted"));
+        assert_eq!(
+            token.identity.as_ref(),
+            Some(&bound_to),
+            "case {case:?}: expected the exchanged token to carry the subject's identity, \
+             got {:?}",
+            token.identity
+        );
+    }
+
     // The registration the clock has made spent: the records the reclaim is owed. The
     // wall clock cannot be moved, so the persisted expiry is.
     {
@@ -852,37 +933,92 @@ async fn the_registration_reclaim_keeps_a_token_minted_for_an_application() {
     let (status, response) = emulator
         .register_client(&json!({"clientName": "another-app", "clientType": "public"}))
         .await;
-    assert_eq!(
-        status, 200,
-        "RegisterClient answered {status} {response}"
-    );
+    assert_eq!(status, 200, "RegisterClient answered {status} {response}");
 
-    // `(the case, the token, whether the mint must still hold it)`.
-    let rows: Vec<(&str, &str, bool)> = vec![
+    // `(the case, which store the record lives in, the record, whether it must still be
+    // held after the reclaim)`.
+    let rows: Vec<(&str, Record, &str, bool)> = vec![
         (
-            "a token of a registration that is still live",
+            "an access token of a registration that is still live",
+            Record::AccessToken,
             live.access_token.as_str(),
             true,
         ),
         (
-            "a token of a registration whose clientSecret has expired",
+            "a refresh grant of a registration that is still live",
+            Record::RefreshGrant,
+            live.refresh_token.as_str(),
+            true,
+        ),
+        (
+            "an identity-bound access token of a registration that is still live",
+            Record::AccessToken,
+            live_bound.as_str(),
+            true,
+        ),
+        (
+            "the refresh grant minted beside that identity-bound token",
+            Record::RefreshGrant,
+            live_bound_refresh.as_str(),
+            true,
+        ),
+        (
+            "an access token of a registration whose clientSecret has expired",
+            Record::AccessToken,
             expiring.access_token.as_str(),
             false,
         ),
         (
+            "a refresh grant of a registration whose clientSecret has expired",
+            Record::RefreshGrant,
+            expiring.refresh_token.as_str(),
+            false,
+        ),
+        (
+            "an IDENTITY-BOUND access token of a registration whose clientSecret has expired",
+            Record::AccessToken,
+            expiring_bound.as_str(),
+            false,
+        ),
+        (
+            "the refresh grant minted beside that identity-bound token",
+            Record::RefreshGrant,
+            expiring_bound_refresh.as_str(),
+            false,
+        ),
+        (
             "a token minted for an application, bound to an identity",
+            Record::AccessToken,
             identity_bound.as_str(),
             true,
         ),
     ];
-    for (case, access_token, held) in rows {
-        let store = emulator.state();
-        let store = store.lock();
+    for (case, record, value, held) in rows {
+        let state = emulator.state();
+        let store = state.lock();
         assert_eq!(
-            store.access_tokens.contains_key(access_token),
+            record.is_held(&store, value),
             held,
-            "case {case:?}: expected the mint to {} hold the token after the reclaim",
+            "case {case:?}: expected the store to {} hold the {record:?} after the reclaim",
             if held { "still" } else { "no longer" }
+        );
+    }
+
+    // The registration the reclaim took is itself gone, and so is the device authorization
+    // it was run for: every record of it, not only the tokens the rows above name.
+    {
+        let state = emulator.state();
+        let store = state.lock();
+        assert!(
+            !store.clients.contains_key(&expiring.client_id),
+            "the registration whose clientSecret expired must be reclaimed"
+        );
+        assert!(
+            !store
+                .device_auths
+                .values()
+                .any(|authorization| authorization.client_id == expiring.client_id),
+            "no device authorization of the reclaimed registration may stay resident"
         );
     }
 

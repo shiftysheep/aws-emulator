@@ -4277,14 +4277,17 @@ pub fn request_is_anonymous(parts: &::http::request::Parts) -> bool {
 /// answers for ([`crate::service::sigv4`]) and a handler asks through
 /// [`request_is_anonymous`] — so no two of them can disagree about which requests speak for
 /// nobody. A header that carries only whitespace states no credential either, since there is
-/// nothing in it to resolve.
+/// nothing in it to resolve, and neither does a query field that NAMES a credential parameter
+/// without filling it ([`crate::service::query_states_a_value`]): a credential is material a
+/// signature is resolved against, so an empty one presents nothing to resolve and the request
+/// speaks for nobody however many of the fields it spells.
 pub fn presents_no_credential(authorization: Option<&str>, query: &str) -> bool {
     if authorization.is_some_and(|value| !value.trim().is_empty()) {
         return false;
     }
     !CREDENTIAL_QUERY_PARAMETERS
         .iter()
-        .any(|parameter| crate::service::query_carries(query, parameter))
+        .any(|parameter| crate::service::query_states_a_value(query, parameter))
 }
 
 /// The Region a `CreateBucket` request places its bucket in, from the
@@ -4478,5 +4481,84 @@ mod tests {
         // The note belongs to the request that recorded it: nothing is left for the next
         // decision on this thread.
         crate::state::stated_referer::remember(None);
+    }
+
+    /// RULE: a request presents a credential when it carries one with MATERIAL in it — an
+    /// `Authorization` header that is not blank, or a presigned query field filled with a
+    /// value — and speaks for nobody otherwise. Naming a credential field without filling it
+    /// states nothing to resolve, so it is no presentation of one.
+    ///
+    /// The rows differ along WHERE the credential travels (the header, each of the query
+    /// fields a presigned request can carry — [`CREDENTIAL_QUERY_PARAMETERS`]), along how it is
+    /// spelled (filled, given an empty value, spelled as a bare flag, blank), and along a query
+    /// that carries subresource flags instead, which are not credentials at all.
+    #[test]
+    fn only_a_credential_with_material_in_it_is_a_presented_credential() {
+        // (case, the Authorization header, the query string, whether the request is anonymous)
+        let mut rows: Vec<(String, Option<&str>, String, bool)> = vec![
+            (
+                "neither a header nor a query".to_string(),
+                None,
+                String::new(),
+                true,
+            ),
+            (
+                "a signed request's header".to_string(),
+                Some("AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/s3/aws4_request"),
+                String::new(),
+                false,
+            ),
+            (
+                "a header carrying only whitespace".to_string(),
+                Some("   "),
+                String::new(),
+                true,
+            ),
+            (
+                "a query of subresource flags alone".to_string(),
+                None,
+                "versioning&acl".to_string(),
+                true,
+            ),
+            (
+                "a blank header beside a filled query field".to_string(),
+                Some(""),
+                "X-Amz-Credential=AKID%2F20260101%2Fus-east-1%2Fs3%2Faws4_request".to_string(),
+                false,
+            ),
+        ];
+        for parameter in CREDENTIAL_QUERY_PARAMETERS {
+            rows.push((
+                format!("{parameter} filled with a value"),
+                None,
+                format!("{parameter}=AKIDEXAMPLE&X-Amz-Expires=900"),
+                false,
+            ));
+            rows.push((
+                format!("{parameter} given an empty value"),
+                None,
+                format!("{parameter}=&X-Amz-Expires=900"),
+                true,
+            ));
+            rows.push((
+                format!("{parameter} spelled as a bare flag"),
+                None,
+                format!("{parameter}&X-Amz-Expires=900"),
+                true,
+            ));
+            rows.push((
+                format!("{parameter} given only whitespace"),
+                None,
+                format!("{parameter}= "),
+                true,
+            ));
+        }
+        for (case, authorization, query, anonymous) in rows {
+            let actual = presents_no_credential(authorization, &query);
+            assert_eq!(
+                actual, anonymous,
+                "case {case:?} (query {query:?}): expected anonymous={anonymous}, got {actual}"
+            );
+        }
     }
 }

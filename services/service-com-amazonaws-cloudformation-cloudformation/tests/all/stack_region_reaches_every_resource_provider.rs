@@ -215,7 +215,11 @@ async fn signed(
 }
 
 /// One Amazon S3 request at `region`'s endpoint: the status, the headers and the body as text.
-async fn s3_at(
+///
+/// `pub(crate)` so the sibling suite that deploys the scheduled-ECS-task estate over the same
+/// Region span (`scheduled_ecs_task_estate_in_the_stacks_region.rs`) addresses Amazon S3
+/// through this one convention rather than spelling a signed request again.
+pub(crate) async fn s3_at(
     router: &MultiServiceRouter,
     region: &str,
     method: &str,
@@ -231,7 +235,9 @@ async fn s3_at(
 }
 
 /// One awsJson call at `region`'s endpoint of `signing_name`: the status and the parsed answer.
-async fn json_at(
+///
+/// `pub(crate)` for the reason [`s3_at`] is.
+pub(crate) async fn json_at(
     router: &MultiServiceRouter,
     region: &str,
     signing_name: &str,

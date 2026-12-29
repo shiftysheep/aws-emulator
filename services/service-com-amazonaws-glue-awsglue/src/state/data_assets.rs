@@ -533,6 +533,47 @@ pub fn asset_not_found_sentence(identifier: &str) -> String {
     format!("Asset not found: {identifier}")
 }
 
+/// The member a request of this surface names the asset it ADDRESSES by, as that request's own
+/// model publishes it: `assetIdentifier` where the asset is named beside the resource the call
+/// acts on — the attachment write and delete, the two glossary term operations and the batch
+/// read of an iterable form's items.
+///
+/// Reference data about the REQUEST MODEL, in the lowerCamel spelling this API names a
+/// parameter in, which is the spelling a refusal of the member states it under
+/// ([`asset_identifier_required_refusal`]).
+pub const ASSET_IDENTIFIER_MEMBER: &str = "assetIdentifier";
+
+/// The same member where the asset is the WHOLE address of the call — its own read, put,
+/// update and delete, each of which publishes it as `identifier`.
+pub const ASSET_OWN_IDENTIFIER_MEMBER: &str = "identifier";
+
+/// The refusal a request whose member naming the asset it addresses carries NO VALUE earns —
+/// the value of that refusal's `InvalidInputException$Message` — or `None` for a request that
+/// names an asset at all.
+///
+/// An `AssetId` is RESOLVED by this surface and not constraint-checked on the wire
+/// (`skip_validation` on every member that carries one, in `src/ops/types/`), so the member's
+/// own minimum length reaches no request and a value of no characters arrives at the handler.
+/// A member carrying no value names no asset at all: that is a property of the REQUEST rather
+/// than of anything it addresses, so the request is unservable — refused with the operation's
+/// modelled `InvalidInputException` before the asset is resolved — rather than answered as an
+/// identifier this catalog holds nothing under ([`asset_not_found_message`]), which would tell
+/// a caller that an asset it never named does not exist.
+///
+/// The sentence is the one this API states a parameter's requirement with
+/// ([`crate::service::parameter_required`]), the same one the business glossary's write and
+/// delete state for the `Identifier` they address a glossary by; its one variable part is the
+/// member, taken from the request's own model ([`ASSET_IDENTIFIER_MEMBER`],
+/// [`ASSET_OWN_IDENTIFIER_MEMBER`]).
+///
+/// One copy, shared by every operation of this surface that addresses an asset, so none of them
+/// can disagree about how a request naming no asset at all is answered.
+pub fn asset_identifier_required_refusal(member: &str, identifier: &str) -> Option<String> {
+    identifier
+        .is_empty()
+        .then(|| crate::service::parameter_required(member))
+}
+
 /// The message the catalog's business glossary surface refuses an identifier it holds no
 /// glossary TERM under with: the value of that refusal's
 /// `EntityNotFoundException$Message`.
@@ -697,6 +738,24 @@ pub fn asset_type_identifier_required_message() -> String {
 /// why the two sentences differ in the member's case.
 pub fn form_type_identifier_required_message() -> String {
     "formTypeIdentifier is required".to_string()
+}
+
+/// The message this surface refuses a request whose `AssetIdentifier` is supplied EMPTY with:
+/// the value of that refusal's `InvalidInputException$Message`.
+///
+/// An `AssetId` is `@length 1..1087` (`smithy_query shape=AssetId`), so a request supplying the
+/// member with no characters at all names no asset — a property of the REQUEST, which is why it
+/// is answered as the member's requirement rather than resolved into this surface's miss
+/// ([`asset_not_found_message`]), whose sentence would name no identifier at all.
+///
+/// RECORDED template: the member is named as the REQUEST MODEL spells it (lowercase first
+/// letter), then what is asked of it — the one sentence this service states a value-less member
+/// NAMING THE RESOURCE a call addresses with, exactly as the form type a metadata form write
+/// names ([`form_type_identifier_required_message`]) and the identifier the business glossary's
+/// write and delete address a glossary by are stated (`crate::service`'s own parameter
+/// requirement).
+pub fn asset_identifier_required_message() -> String {
+    "assetIdentifier is required".to_string()
 }
 
 /// The asset type the `PutAsset` request `input` names, or `None` where it names none.
@@ -966,12 +1025,13 @@ pub struct AssetEntry {
     /// — `PutAsset` sets `Forms` and nothing else, and the operations that TARGET an item
     /// refuse because the form is not there
     /// ([`iterable_form_not_found_message`]) — so no write has ever put an entry in this map.
-    /// It is held on the record that owns those items all the same, because it is what the two
-    /// readers of them READ: the asset's own projection ([`Self::iterable_forms_map`]) and the
-    /// batch read of the items inside one form ([`Self::iterable_form_items`]). A writer added
-    /// later therefore lights both up at once instead of each reader deciding for itself what
-    /// an asset carries. Ordered by form name, so two reads of one asset report its iterable
-    /// forms in one order.
+    /// It is held on the record that owns those items all the same, because it is what the
+    /// readers of them READ: the asset's own projection ([`Self::iterable_forms_map`]), the
+    /// batch read of the items inside one form ([`Self::iterable_form_items`]) and the
+    /// enumeration of them ([`Self::listed_iterable_form_items`]). A writer added
+    /// later therefore lights them all up at once instead of each reader deciding for itself
+    /// what an asset carries. Ordered by form name, so two reads of one asset report its
+    /// iterable forms in one order.
     pub iterable_forms: BTreeMap<String, AssetIterableForm>,
 }
 
@@ -1094,6 +1154,45 @@ impl AssetEntry {
         self.iterable_forms
             .get(iterable_form_name)
             .map(|form| &form.items)
+    }
+
+    /// The items of the iterable form `iterable_form_name` as an ENUMERATION of them reports
+    /// them: one entry per item, beside the identifier it is enumerated under — or `None`
+    /// where this asset carries no iterable form under that name, which is the same reading
+    /// of "a form on this asset" the batch read of its items takes
+    /// ([`Self::iterable_form_items`]).
+    ///
+    /// The stored items are keyed by EVERY identifier that addresses one ("each identifier can
+    /// be an item ID or item name", `BatchGetIterableFormsRequest$ItemIdentifiers`), so an item
+    /// addressable both by its id and by its name is held twice; a listing reports each ITEM
+    /// once, under the first identifier that addresses it, because what it enumerates is the
+    /// items of the form and not the identifiers they answer to. Two items are the same item
+    /// when they carry the same id and the same name; an item carrying neither is identified by
+    /// the key it is held under, so items with nothing to tell them apart are still each
+    /// enumerated.
+    ///
+    /// The order is the stored order — by identifier, as [`AssetIterableForm::items`] holds
+    /// them — so one page of an enumeration follows another deterministically, and the
+    /// identifier beside each item is the position a continuation resumes after.
+    pub fn listed_iterable_form_items(
+        &self,
+        iterable_form_name: &str,
+    ) -> Option<Vec<(&str, &IterableFormItem)>> {
+        let held = self.iterable_form_items(iterable_form_name)?;
+        let mut seen: BTreeSet<(Option<&str>, Option<&str>)> = BTreeSet::new();
+        let mut listed: Vec<(&str, &IterableFormItem)> = Vec::new();
+        for (identifier, item) in held {
+            if item.item_id.is_none() && item.item_name.is_none() {
+                // An item carrying neither identity member is told apart only by the
+                // identifier it is held under, so every such entry is enumerated.
+                listed.push((identifier.as_str(), item));
+                continue;
+            }
+            if seen.insert((item.item_id.as_deref(), item.item_name.as_deref())) {
+                listed.push((identifier.as_str(), item));
+            }
+        }
+        Some(listed)
     }
 
     /// Apply an `UpdateAsset` request to this record, as served at `now`.

@@ -1957,13 +1957,14 @@ fn logs<Eng: Send + Sync + 'static>(
 /// untag.
 ///
 /// The ARN is resolved by that service's OWN lookup for a tagging `ResourceArn`
-/// ([`owner_mq::state::ComAmazonawsMqMqState::tags_of_mut`], which every one of its tag
-/// operations goes through), so no second copy of the resolution lives here to drift from
-/// it, and an ARN of a taggable kind that service holds no resource for is that ARN's own
-/// per-resource failure carrying ITS not-found identity. An `mq` ARN naming anything else
-/// of that service addresses no tag set of its and stays [`Resolution::Unowned`], the
-/// answer every value no linked owner addresses gets, so [`crate::state`]'s own store
-/// stays its tag home.
+/// ([`owner_mq::state::ComAmazonawsMqMqState::tags_for_mutation`], which every one of its
+/// tag mutations goes through), so no second copy of the resolution lives here to drift
+/// from it, and an ARN of a taggable kind that service holds no resource for is that ARN's
+/// own per-resource failure carrying ITS refusal of the value — the not-found identity for
+/// a resource it never held, and its bad-ARN refusal for one it deleted. An `mq` ARN naming
+/// anything else of that service addresses no tag set of its and stays
+/// [`Resolution::Unowned`], the answer every value no linked owner addresses gets, so
+/// [`crate::state`]'s own store stays its tag home.
 fn mq<Eng: Send + Sync + 'static>(
     engine: &Eng,
     arn: &ParsedArn,
@@ -1978,17 +1979,31 @@ fn mq<Eng: Send + Sync + 'static>(
         return Resolution::Unowned;
     }
     let mut state = state.lock();
-    let Some(held) = state.tags_of_mut(&arn.arn) else {
-        // That service's own refusal for a tagging `ResourceArn` that addresses a taggable
-        // resource of its namespace it does not hold: the MISSING resource it is —
-        // `NotFoundException` at HTTP 404 (`smithy_query(query="operation",
-        // operation="CreateTags")` on the mq model), carrying that service's fixed
-        // sentence for the class.
-        return absent_with_status(
+    // That service's own classification of a tagging `ResourceArn` it holds no resource
+    // for, so this API reports exactly the refusal its own tag doors answer with.
+    let refusal = |unresolved| match unresolved {
+        // An ARN that service MINTED for a resource it has since deleted: its own tag
+        // mutations answer the dangling ARN as a bad request naming the value
+        // (`BadRequestException` at HTTP 400, `smithy_query(query="operation",
+        // operation="CreateTags")` on the mq model).
+        owner_mq::state::UnresolvedResourceArn::Deleted => absent(
+            "BadRequestException",
+            owner_mq::state::resource_arn_does_not_exist_message(&arn.arn),
+        ),
+        // An ARN addressing a taggable resource of its namespace it NEVER held: the
+        // MISSING resource it is — `NotFoundException` at HTTP 404, carrying that
+        // service's fixed sentence for the class.
+        owner_mq::state::UnresolvedResourceArn::NotFound => absent_with_status(
             404,
             "NotFoundException",
             owner_mq::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-        );
+        ),
+        // Filtered out above: such a value addresses no tag set of that service at all.
+        owner_mq::state::UnresolvedResourceArn::Malformed => Resolution::Unowned,
+    };
+    let held = match state.tags_for_mutation(&arn.arn) {
+        Ok(held) => held,
+        Err(unresolved) => return refusal(unresolved),
     };
     if let Some(change) = change {
         // Applied to a COPY first, so a write past either cap leaves the resource's own

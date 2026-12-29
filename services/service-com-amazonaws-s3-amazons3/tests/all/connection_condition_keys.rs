@@ -130,9 +130,12 @@ async fn a_bucket_policy_is_decided_against_the_keys_a_direct_call_carries() {
         (
             // This service does not let an UNDECIDED deny refuse: a key it does not model
             // leaves the statement undecided, and a refusal is not grounded in a clause that
-            // could not be decided (`authorization::deny_is_decided`).
+            // could not be decided (`authorization::deny_is_decided`). The organization PATHS
+            // key is one such key — this gate answers which organization the account belongs
+            // to, not where in that organization's hierarchy the account sits, so
+            // `aws:PrincipalOrgPaths` is not in its published list.
             "a key this service does not model leaves the deny undecided, which refuses nothing",
-            json!({"StringEquals": {"aws:PrincipalOrgID": "o-example"}}),
+            json!({"StringEquals": {"aws:PrincipalOrgPaths": "o-example/r-example/"}}),
             false,
         ),
     ];

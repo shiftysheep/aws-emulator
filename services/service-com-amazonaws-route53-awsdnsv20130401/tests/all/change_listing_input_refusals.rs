@@ -39,6 +39,7 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::HOSTED_ZONE_TIER_ADVAN
 use crate::hosted_zone_change_history::update_tier_ok;
 use crate::hosted_zone_records::{call, change_batch_body, create_zone_ok, router, Reply};
 use crate::refusal_message_rules::message_of;
+use crate::traffic_policy_version_not_found_wording::error_element;
 
 /// The zone every listing below reads the change history of.
 const APEX: &str = "change-listing-refusals.example.com";
@@ -319,11 +320,15 @@ async fn an_unissued_next_token_is_refused_in_the_fixed_sentence_for_the_class()
             INVALID_NEXT_TOKEN,
         );
         // The sentence is a constant, so the token a caller made up cannot appear
-        // anywhere in the body it is answered with.
+        // anywhere in the `<Error>` the service COMPOSED. What is read is that
+        // element rather than the whole document, because the envelope also
+        // carries the request id the emulator mints per call — a per-run value
+        // this assertion says nothing about, and one whose hexadecimal can
+        // happen to contain a short token.
+        let composed = error_element(&reply.body, case);
         assert!(
-            !reply.body.contains(token),
-            "case {case:?}: the refusal must not echo the token {token:?}; body {}",
-            reply.body
+            !composed.contains(token),
+            "case {case:?}: the refusal must not echo the token {token:?}; error {composed}"
         );
     }
 }

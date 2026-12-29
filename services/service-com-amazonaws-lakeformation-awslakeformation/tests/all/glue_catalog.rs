@@ -251,6 +251,27 @@ pub async fn create_table_with_input(
     );
 }
 
+/// Replace a Glue table's definition from a whole `TableInput`, asserting Glue accepted it.
+///
+/// For a suite that has to change what the catalog RECORDS for a table after a filter has been
+/// judged against it — the columns it carries, say.
+pub async fn update_table_with_input(
+    router: &MultiServiceRouter,
+    database: &str,
+    input: &Value,
+) {
+    let (status, body) = glue(
+        router,
+        "UpdateTable",
+        &json!({ "DatabaseName": database, "TableInput": input }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case update table {database}.{input:?}: expected 200, got {status} {body:?}"
+    );
+}
+
 /// Create a Glue database from a whole `DatabaseInput`, asserting Glue accepted it.
 ///
 /// For a suite that has to vary what the create sends — the Lake Formation defaults a

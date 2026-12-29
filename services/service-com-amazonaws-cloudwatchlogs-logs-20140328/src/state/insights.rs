@@ -1382,3 +1382,25 @@ pub fn trim_identifier(token: &str) -> &str {
         .trim_matches(|character| matches!(character, '"' | '\'' | '`'))
         .trim()
 }
+
+/// The TEXT one quoted literal of a query string writes: what stands between its delimiters,
+/// white space included, with nothing else taken off.
+///
+/// This is what a literal differs from an identifier in ([`trim_identifier`]): the blanks around
+/// an identifier are how the name is written down and no part of it, while every character inside
+/// a literal — a leading or trailing space among them — is text the literal states. A glob a
+/// `parse` command extracts with is such a literal, so the space it writes after its last `*` is
+/// literal text the field's own text has to carry.
+///
+/// Text that is not a quoted literal — one with no delimiter at both of its ends — is itself.
+pub fn literal_text(token: &str) -> &str {
+    let token = token.trim();
+    let mut characters = token.chars();
+    let (Some(opened), Some(closed)) = (characters.next(), characters.next_back()) else {
+        return token;
+    };
+    if opened != closed || !matches!(opened, '"' | '\'' | '`') {
+        return token;
+    }
+    &token[opened.len_utf8()..token.len() - closed.len_utf8()]
+}

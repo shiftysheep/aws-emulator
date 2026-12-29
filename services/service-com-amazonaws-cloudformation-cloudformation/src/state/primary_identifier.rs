@@ -224,6 +224,12 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // version's number or the alias's own ARN, which is a COMPOSITE identifier and is read
         // above.)
         BEDROCK_PROMPT | BEDROCK_PROMPT_VERSION => "Arn",
+        // An Amazon Bedrock RETRIEVAL INSTRUCTION, identified by the `RetrievalInstructionArn`
+        // Amazon Bedrock Agent built around the id it minted ("Ref returns the Arn") — the ARN
+        // whose last path segment is the `retrievalInstructionId` every call on one binds. Its
+        // own `Name` is only what the instruction is called, and no call of that service
+        // addresses one by it.
+        BEDROCK_RETRIEVAL_INSTRUCTION => BEDROCK_RETRIEVAL_INSTRUCTION_ARN_ATTRIBUTE,
 
         // An APPLICATION INFERENCE PROFILE, identified by the ARN Amazon Bedrock built around
         // the id it minted ("Ref returns the inference profile identifier") — one of the two

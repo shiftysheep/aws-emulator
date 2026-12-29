@@ -373,6 +373,177 @@ async fn a_published_schema_reports_every_version_it_publishes() {
     }
 }
 
+/// One entry of the catalogue and the number of versions it publishes.
+struct CountRow {
+    schema: &'static str,
+    /// The number of versions the published catalogue reports for THAT entry.
+    version_count: u64,
+}
+
+/// The rows the published-count case runs over.
+///
+/// Source: the `VersionCount` the recorded pages of the published `aws.events` catalogue
+/// report for these entries, one entry at a time — the count belongs to the ENTRY, so a
+/// row is written per entry rather than per source or per event name. The rows differ
+/// along what the rule generalises over: counts of one, two, three and four; the API-call
+/// entry of several sources and entries that are not CloudTrail-delivered at all; entries
+/// of a source whose OTHER entries are published at one version; and two sources whose
+/// namespaces share a stem one of them extends. `aws.internetmonitor@*`, `aws.acm@*` and
+/// `aws.health@AWSHealthEvent` are entries the issue did not cite.
+///
+/// Unlike [`a_published_schema_reports_every_version_it_publishes`], which reads the count
+/// the seed holds, every count here is written out, so a seed that lost one is a failure
+/// rather than a case that agrees with itself.
+fn published_count_rows() -> Vec<CountRow> {
+    vec![
+        CountRow {
+            schema: "aws.a4b@AWSAPICallviaCloudTrail",
+            version_count: 2,
+        },
+        // The same source's other CloudTrail-delivered entries are published at one
+        // version: the count is no property of the source.
+        CountRow {
+            schema: "aws.a4b@AWSConsoleActionviaCloudTrail",
+            version_count: 1,
+        },
+        CountRow {
+            schema: "aws.a4b@RoomStateChange",
+            version_count: 3,
+        },
+        CountRow {
+            schema: "aws.account-resolution-center@AWSAPICallviaCloudTrail",
+            version_count: 1,
+        },
+        CountRow {
+            schema: "aws.acm@ACMCertificateApproachingExpiration",
+            version_count: 3,
+        },
+        CountRow {
+            schema: "aws.acm-pca@AWSAPICallviaCloudTrail",
+            version_count: 2,
+        },
+        CountRow {
+            schema: "aws.acm-pca@AWSServiceEventviaCloudTrail",
+            version_count: 1,
+        },
+        CountRow {
+            schema: "aws.amplify@AWSAPICallviaCloudTrail",
+            version_count: 2,
+        },
+        CountRow {
+            schema: "aws.aoss@AWSAPICallviaCloudTrail",
+            version_count: 2,
+        },
+        CountRow {
+            schema: "aws.appflow@AWSAPICallviaCloudTrail",
+            version_count: 3,
+        },
+        CountRow {
+            schema: "aws.appflow@AWSInsightviaCloudTrail",
+            version_count: 1,
+        },
+        CountRow {
+            schema: "aws.health@AWSHealthEvent",
+            version_count: 4,
+        },
+        CountRow {
+            schema: "aws.internetmonitor@AWSAPICallviaCloudTrail",
+            version_count: 2,
+        },
+        CountRow {
+            schema: "aws.ssm-contacts@AWSAPICallviaCloudTrail",
+            version_count: 2,
+        },
+        CountRow {
+            schema: "aws.tagging@AWSAPICallviaCloudTrail",
+            version_count: 2,
+        },
+        CountRow {
+            schema: "aws.waf-regional@AWSAPICallviaCloudTrail",
+            version_count: 2,
+        },
+    ]
+}
+
+/// RULE: the number of versions the catalogue publishes is a property of the ENTRY, so
+/// `ListSchemas` reports that entry's own `VersionCount` and the store holds exactly that
+/// many versions of it — a client that enumerates or pins one of them reads it, and the
+/// version past the published count is published nowhere.
+#[tokio::test]
+async fn an_entry_reports_the_number_of_versions_the_catalogue_publishes_for_it() {
+    let emulator = Emulator::new();
+
+    for row in published_count_rows() {
+        let name = row.schema;
+        let listed = emulator
+            .call(
+                "GET",
+                &format!("{}?schemaNamePrefix={name}", catalogue_uri()),
+                None,
+            )
+            .await;
+        assert_eq!(
+            listed.status, 200,
+            "case {name:?}: expected 200 from ListSchemas, got {} {:?}",
+            listed.status, listed.body
+        );
+        let summary = summary_of(&listed, name);
+        assert_eq!(
+            summary["VersionCount"],
+            json!(row.version_count),
+            "case {name:?}: expected VersionCount {}, got {summary:?}",
+            row.version_count
+        );
+
+        // The count stands for versions the store HOLDS: every one of them is listed and
+        // readable by number, so a client that pins the newest reads it.
+        let versions = emulator
+            .call(
+                "GET",
+                &format!("{}/versions", schema_uri(AWS_MANAGED_REGISTRY, name)),
+                None,
+            )
+            .await;
+        let held: BTreeSet<String> = versions.body["SchemaVersions"]
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {name:?}: expected a SchemaVersions array, got {:?}",
+                    versions.body
+                )
+            })
+            .iter()
+            .map(|item| item["SchemaVersion"].as_str().unwrap_or_default().to_string())
+            .collect();
+        let expected: BTreeSet<String> = (1..=row.version_count)
+            .map(|version| version.to_string())
+            .collect();
+        assert_eq!(
+            held, expected,
+            "case {name:?}: the store must hold every published version, got {held:?}"
+        );
+
+        for version in [row.version_count, row.version_count + 1] {
+            let pinned = emulator
+                .call(
+                    "GET",
+                    &format!(
+                        "{}?schemaVersion={version}",
+                        schema_uri(AWS_MANAGED_REGISTRY, name)
+                    ),
+                    None,
+                )
+                .await;
+            let expected_status = if version > row.version_count { 404 } else { 200 };
+            assert_eq!(
+                pinned.status, expected_status,
+                "case {name:?} version={version}: expected {expected_status}, got {} {:?}",
+                pinned.status, pinned.body
+            );
+        }
+    }
+}
+
 /// RULE: a schema in a service-owned registry is not a customer resource and carries no
 /// ARN — the responses about one report `SchemaArn` empty and the listing summaries
 /// leave the member out — while a schema a caller created keeps the ARN its create

@@ -1976,6 +1976,12 @@ pub const AMAZON_SIDE_ASN_32_BIT: ::std::ops::RangeInclusive<i64> = 4_200_000_00
 /// 4200000000 to 4294967294 range. Default: 64512" (`CreateVpnGatewayRequest$AmazonSideAsn`,
 /// and `TransitGatewayRequestOptions$AmazonSideAsn` in the same words) — so neither can
 /// accept an ASN the other refuses.
+///
+/// An ASN outside them is refused in the request-PARAMETER layer's own sentence, CLOSED after
+/// the value and the member ([`invalid_value_for_parameter_sentence`]): the refusal states
+/// what the request sent and under which member, and nothing of the rule it failed, which is
+/// the fixed text AWS answers for this class and which the ranges above — publicly documented
+/// on the member itself — are not part of.
 pub fn private_amazon_side_asn<E>(requested: Option<i64>) -> Result<i64, Scaffolded<E>> {
     match requested {
         None => Ok(DEFAULT_AMAZON_SIDE_ASN),
@@ -1984,17 +1990,17 @@ pub fn private_amazon_side_asn<E>(requested: Option<i64>) -> Result<i64, Scaffol
         {
             Ok(asn)
         }
-        Some(asn) => Err(invalid_parameter_value(format!(
-            "Value ({asn}) for parameter amazonSideAsn is invalid. \
-             The range is {min_16} to {max_16} for 16-bit ASNs and \
-             {min_32} to {max_32} for 32-bit ASNs.",
-            min_16 = AMAZON_SIDE_ASN_16_BIT.start(),
-            max_16 = AMAZON_SIDE_ASN_16_BIT.end(),
-            min_32 = AMAZON_SIDE_ASN_32_BIT.start(),
-            max_32 = AMAZON_SIDE_ASN_32_BIT.end(),
+        Some(asn) => Err(invalid_parameter_value(invalid_value_for_parameter_sentence(
+            AMAZON_SIDE_ASN_PARAMETER,
+            &asn.to_string(),
         ))),
     }
 }
+
+/// The member an Amazon-side ASN arrives under, as the refusal of it names it: the member's
+/// wire name in lowerCamel (`CreateVpnGatewayRequest$AmazonSideAsn`,
+/// `TransitGatewayRequestOptions$AmazonSideAsn`).
+pub const AMAZON_SIDE_ASN_PARAMETER: &str = "amazonSideAsn";
 
 /// The longest IPv4 prefix a transit gateway CIDR block may have: "Must be a size /24 CIDR
 /// block or larger for IPv4" (`TransitGatewayRequestOptions$TransitGatewayCidrBlocks`) —

@@ -806,10 +806,13 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // revised since, on an earlier day than the one its version names.
         published_at: Some("2024-03-21T18:30:54Z"),
         revised_at: Some("2024-03-21T18:30:54Z"),
-        // This catalog does not hold the text AWS publishes about this lens, so its row
-        // describes it with nothing: the short form over the subject its name names would be
-        // text composed here rather than AWS's (see this module's docs).
-        description: None,
+        // The text AWS's lens catalog publishes about this lens, as the recorded response
+        // of the published library carries it: the lens's own wording, which names the
+        // context the lens is about rather than spelling the catalog's short form over the
+        // subject its `LensName` names.
+        description: Some(
+            "The Government Lens helps people understand the special context and requirements of government and how to best deliver meaningful service and policy outcomes on AWS.",
+        ),
         content_release: None,
         questions: GOVERNMENT_LENS_QUESTIONS,
     },
@@ -825,8 +828,13 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // revised since, at a time of day inside the day its version names.
         published_at: Some("2024-06-27T16:11:09Z"),
         revised_at: Some("2024-06-27T16:11:09Z"),
-        // The text AWS publishes about this lens is not among the data this catalog holds.
-        description: None,
+        // The text AWS's lens catalog publishes about this lens, as the recorded response
+        // of the published library carries it: it describes the WORKLOADS the lens is about,
+        // in AWS's own wording, rather than naming the lens or the whole subject its
+        // `LensName` names.
+        description: Some(
+            "Best practices and guidance for how to design, deploy, and manage your healthcare workloads in the AWS Cloud.",
+        ),
         content_release: None,
         questions: HEALTHCARE_LENS_QUESTIONS,
     },

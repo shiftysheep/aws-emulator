@@ -321,8 +321,8 @@ pub fn tag_violation_from(
 /// tag broke. A report the SERVICE itself words names the member its own model declares
 /// ([`CREATE_TAGS_MEMBER`]).
 ///
-/// Which of them worded a report changes the member it names, and nothing else: the report
-/// itself is the refusal's `message` either way ([`one_validation_error`]).
+/// Which of them worded a report decides the member it names AND the framing it reaches the
+/// caller in ([`carried_report`]).
 ///
 /// Source: the recorded refusal of an over-long tag key, which names the merged-tags member.
 pub const ADDED_TAGS_MEMBER: &str = "addedTags";
@@ -351,14 +351,37 @@ fn length_requirements(bound: &std::ops::RangeInclusive<usize>) -> String {
 /// One refused request as request validation states it — how many clauses, then the clause
 /// (the writes below refuse one tag at a time, so one clause is stated).
 ///
-/// The report is the refusal's `message` ITSELF, the prose it is, whichever layer worded it:
-/// the error body the protocol writes is what carries a `message` member, and a report
-/// re-serialized into a document of its own would reach a client as a `message` holding a
-/// JSON object rather than as the sentence AWS sends. Which member the report NAMES still
-/// follows the layer that worded it ([`ADDED_TAGS_MEMBER`] against [`CREATE_TAGS_MEMBER`]);
-/// how it is carried does not.
+/// The report is prose: the sentence alone, with no framing of its own. How it REACHES the
+/// caller follows the layer that worded it ([`carried_report`]).
 fn one_validation_error(clause: String) -> String {
     format!("1 validation error detected: {clause}")
+}
+
+/// Whether a report named at `member` is one the resource-tagging LAYER worded rather than
+/// one the service itself worded: that layer reports a refused tag at a member no model
+/// declares ([`ADDED_TAGS_MEMBER`], [`REMOVED_TAG_KEYS_MEMBER`]), the service at the
+/// member the model declares ([`CREATE_TAGS_MEMBER`]).
+fn worded_by_the_tagging_layer(member: &str) -> bool {
+    [ADDED_TAGS_MEMBER, REMOVED_TAG_KEYS_MEMBER].contains(&member)
+}
+
+/// A request-validation report as the layer that worded it hands it ON, which is the value
+/// of the refusal's `message` member.
+///
+/// Recorded behaviour: the resource-tagging layer in front of the ARN-addressed tagging
+/// operations does not word the report it refuses with — it passes on the report request
+/// validation produced, as the one-member document that layer renders for one
+/// ([`::service_common::tagging_refusal::validation_report_document`], the tree's one
+/// rendering of it, shared with every other service that layer fronts), and that DOCUMENT is
+/// what the refusal's `message` carries. A report the SERVICE itself worded passes through no
+/// such layer and is the `message` as the prose it is. So which layer worded a report decides
+/// both the member it names and the framing it arrives in, and the member is what tells them
+/// apart ([`worded_by_the_tagging_layer`]).
+fn carried_report(member: &str, report: String) -> String {
+    if !worded_by_the_tagging_layer(member) {
+        return report;
+    }
+    ::service_common::tagging_refusal::validation_report_document(&report)
 }
 
 /// The tags a request carried, as a validation message echoes the member's value: every
@@ -383,40 +406,51 @@ pub fn echoed_tags<'a>(tags: impl IntoIterator<Item = (&'a str, &'a str)>) -> St
 ///
 /// A violated published BOUND is stated as request validation states one — the member,
 /// its value, and the bounds that value had to satisfy, all from this request and the
-/// model — worded as the one sentence that report is ([`one_validation_error`]). The
+/// model — worded as the one sentence that report is ([`one_validation_error`]) and carried
+/// as the layer that worded it hands a report on ([`carried_report`]). The
 /// character-set and reserved-prefix rules are not
 /// modelled constraints and no validation sentence states them: each is the documented
-/// rule itself, stated bare.
+/// rule itself, stated bare, with no report to pass on.
 pub fn tag_refusal(member: &str, violation: TagViolation, tags_shown: &str) -> String {
     match violation {
-        TagViolation::KeyLength => one_validation_error(format!(
-            "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
-             Map keys must satisfy constraint: [{}]",
-            length_requirements(&TAG_KEY_LENGTH),
-        )),
-        TagViolation::ValueLength => one_validation_error(format!(
-            "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
-             Map value must satisfy constraint: [{}]",
-            length_requirements(&TAG_VALUE_LENGTH),
-        )),
+        TagViolation::KeyLength => carried_report(
+            member,
+            one_validation_error(format!(
+                "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
+                 Map keys must satisfy constraint: [{}]",
+                length_requirements(&TAG_KEY_LENGTH),
+            )),
+        ),
+        TagViolation::ValueLength => carried_report(
+            member,
+            one_validation_error(format!(
+                "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
+                 Map value must satisfy constraint: [{}]",
+                length_requirements(&TAG_VALUE_LENGTH),
+            )),
+        ),
         TagViolation::ReservedKeyPrefix => RESERVED_TAG_KEY_PREFIX_MESSAGE.to_string(),
         TagViolation::CharacterSet => TAG_CHARACTER_SET_MESSAGE.to_string(),
     }
 }
 
 /// The message the tagging layer refuses a tag KEY named for REMOVAL with when it is
-/// outside `TagKey`'s bound: the same report as [`tag_refusal`], with the key list as
-/// the value request validation echoes for a list member.
+/// outside `TagKey`'s bound: the same report as [`tag_refusal`], carried the same way
+/// ([`carried_report`]), with the key list as the value request validation echoes for a
+/// list member.
 ///
 /// `key` is interpolated as given: a key named for removal travels as a list ELEMENT,
 /// which the boundary validator does walk, so it reaches this wording already bounded by
 /// that validator's own rendering.
 pub fn tag_key_refusal(member: &str, key: &str) -> String {
-    one_validation_error(format!(
-        "Value '[{key}]' at '{member}' failed to satisfy constraint: \
-         Member must satisfy constraint: [{}]",
-        length_requirements(&TAG_KEY_LENGTH),
-    ))
+    carried_report(
+        member,
+        one_validation_error(format!(
+            "Value '[{key}]' at '{member}' failed to satisfy constraint: \
+             Member must satisfy constraint: [{}]",
+            length_requirements(&TAG_KEY_LENGTH),
+        )),
+    )
 }
 
 /// One entry of a [`validation_error`]'s list: the request field that was refused and why.
@@ -2395,6 +2429,169 @@ mod tests {
                 "case {:?}: an absent BatchSize reads back as the one value in force \
                  ({IN_FORCE}) or as nothing, got {reported:?}",
                 entry.member
+            );
+        }
+    }
+
+    /// Both published bounds of `TagKey`, in the order and the wording request validation
+    /// states them in. Source: the `TagKey` shape's `@length(min: 1, max: 128)`
+    /// (`smithy_query(query="shape",shape="TagKey")`), spelled out here rather than read off
+    /// [`length_requirements`] so the expectation is not built the way the service builds it.
+    const KEY_BOUNDS: &str = "[Member must have length less than or equal to 128, \
+                              Member must have length greater than or equal to 1]";
+
+    /// The same for `TagValue` (`@length(min: 0, max: 256)`).
+    const VALUE_BOUNDS: &str = "[Member must have length less than or equal to 256, \
+                                Member must have length greater than or equal to 0]";
+
+    /// Whether `message` is a JSON document a client parses rather than a sentence it reads.
+    fn is_a_json_document(message: &str) -> bool {
+        ::serde_json::from_str::<::serde_json::Value>(message).is_ok_and(|parsed| parsed.is_object())
+    }
+
+    /// RULE: a request-validation report the resource-tagging layer refuses a tag with
+    /// reaches the caller inside that layer's own one-member document — the report under a
+    /// single `message` key, with the apostrophes it quotes a value and a member name with
+    /// quoted on top of the JSON encoding — while a report the SERVICE worded, and every rule
+    /// no constraint expresses, is the sentence itself; the member the report names is what
+    /// says which.
+    ///
+    /// The rows span what the rule generalises over: which member the report names
+    /// (the merged tags, the keys named for removal, the model's own), which collection's
+    /// bound was broken (a map's keys, a map's values, a list's members), which rule was
+    /// broken (a published `@length`, the reserved key prefix, the documented character
+    /// set), and whether the echoed value carries the characters a JSON string cannot hold
+    /// literally — the one input that tells the document's escaping from the report's text.
+    #[test]
+    fn a_tag_report_is_carried_as_the_layer_that_worded_it_hands_one_on() {
+        // A key of exactly the two characters a JSON string must escape, and the value of
+        // the merged-tags member as a report echoes it.
+        let quoting_key = "\\\"";
+        let quoting_shown = format!("{{{quoting_key}=v}}");
+
+        // (the case, the whole message the refusal carries, the report it must hand on).
+        let rows: Vec<(&str, String, String)> = vec![
+            (
+                "a-merged-key-past-its-bound",
+                tag_refusal(ADDED_TAGS_MEMBER, TagViolation::KeyLength, "{kk=v}"),
+                format!(
+                    "1 validation error detected: Value '{{kk=v}}' at 'addedTags' failed to \
+                     satisfy constraint: Map keys must satisfy constraint: {KEY_BOUNDS}"
+                ),
+            ),
+            (
+                "a-merged-key-of-the-characters-a-json-string-escapes",
+                tag_refusal(ADDED_TAGS_MEMBER, TagViolation::KeyLength, &quoting_shown),
+                format!(
+                    "1 validation error detected: Value '{quoting_shown}' at 'addedTags' \
+                     failed to satisfy constraint: Map keys must satisfy constraint: \
+                     {KEY_BOUNDS}"
+                ),
+            ),
+            (
+                "a-merged-value-past-its-bound",
+                tag_refusal(ADDED_TAGS_MEMBER, TagViolation::ValueLength, "{env=vv}"),
+                format!(
+                    "1 validation error detected: Value '{{env=vv}}' at 'addedTags' failed \
+                     to satisfy constraint: Map value must satisfy constraint: {VALUE_BOUNDS}"
+                ),
+            ),
+            (
+                "a-key-named-for-removal-past-its-bound",
+                tag_key_refusal(REMOVED_TAG_KEYS_MEMBER, "kk"),
+                format!(
+                    "1 validation error detected: Value '[kk]' at 'removedTagKeys' failed to \
+                     satisfy constraint: Member must satisfy constraint: {KEY_BOUNDS}"
+                ),
+            ),
+            (
+                "a-key-named-for-removal-of-the-characters-a-json-string-escapes",
+                tag_key_refusal(REMOVED_TAG_KEYS_MEMBER, quoting_key),
+                format!(
+                    "1 validation error detected: Value '[{quoting_key}]' at \
+                     'removedTagKeys' failed to satisfy constraint: Member must satisfy \
+                     constraint: {KEY_BOUNDS}"
+                ),
+            ),
+            (
+                "a-created-key-past-its-bound",
+                tag_refusal(CREATE_TAGS_MEMBER, TagViolation::KeyLength, "{kk=v}"),
+                format!(
+                    "1 validation error detected: Value '{{kk=v}}' at 'tags' failed to \
+                     satisfy constraint: Map keys must satisfy constraint: {KEY_BOUNDS}"
+                ),
+            ),
+            (
+                "a-created-value-past-its-bound",
+                tag_refusal(CREATE_TAGS_MEMBER, TagViolation::ValueLength, "{env=vv}"),
+                format!(
+                    "1 validation error detected: Value '{{env=vv}}' at 'tags' failed to \
+                     satisfy constraint: Map value must satisfy constraint: {VALUE_BOUNDS}"
+                ),
+            ),
+            (
+                "a-merged-key-in-the-reserved-namespace",
+                tag_refusal(
+                    ADDED_TAGS_MEMBER,
+                    TagViolation::ReservedKeyPrefix,
+                    "{aws:owner=v}",
+                ),
+                RESERVED_TAG_KEY_PREFIX_MESSAGE.to_string(),
+            ),
+            (
+                "a-merged-key-outside-the-character-set",
+                tag_refusal(ADDED_TAGS_MEMBER, TagViolation::CharacterSet, "{env|prod=v}"),
+                TAG_CHARACTER_SET_MESSAGE.to_string(),
+            ),
+        ];
+
+        for (case, message, report) in rows {
+            // A rule no constraint expresses has no validation report to pass on, so its
+            // documented sentence is stated bare whichever member the tag arrived on.
+            let framed = report.starts_with("1 validation error detected: ")
+                && [ADDED_TAGS_MEMBER, REMOVED_TAG_KEYS_MEMBER]
+                    .iter()
+                    .any(|member| report.contains(&format!("at '{member}'")));
+            if !framed {
+                assert_eq!(
+                    message, report,
+                    "case {case:?}: expected the sentence alone, got {message:?}"
+                );
+                assert!(
+                    !is_a_json_document(&message),
+                    "case {case:?}: expected prose rather than a document, got {message:?}"
+                );
+                continue;
+            }
+            assert!(
+                message.starts_with("{\"message\": \"") && message.ends_with("\"}"),
+                "case {case:?}: expected the layer's one-member document, got {message:?}"
+            );
+            // Every apostrophe the report quotes with is quoted in turn, so splitting on
+            // that quoting leaves none behind — and a client undoes it before it parses.
+            assert!(
+                !message.split("\\'").any(|piece| piece.contains('\'')),
+                "case {case:?}: expected every apostrophe quoted, got {message:?}"
+            );
+            let undone = message.replace("\\'", "'");
+            let document: ::serde_json::Value = ::serde_json::from_str(&undone)
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: expected a JSON document ({error}), got {message:?}")
+                });
+            let members = document.as_object().unwrap_or_else(|| {
+                panic!("case {case:?}: expected a one-member document, got {message:?}")
+            });
+            assert_eq!(
+                members.len(),
+                1,
+                "case {case:?}: expected the report alone in the document, got {message:?}"
+            );
+            // That one reading hands the report back exactly as worded, so whatever the
+            // echoed value carried survives the framing.
+            assert_eq!(
+                members.get("message").and_then(::serde_json::Value::as_str),
+                Some(report.as_str()),
+                "case {case:?}: expected the report {report:?} out of {message:?}"
             );
         }
     }

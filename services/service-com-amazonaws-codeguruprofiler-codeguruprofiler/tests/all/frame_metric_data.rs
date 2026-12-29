@@ -10,16 +10,14 @@
 //!   naming any other number of them, a period that is no interval, or a period longer
 //!   than the one day `period`'s doc fixes as the maximum, is refused.
 //! * The time steps are the aggregation windows of the reported resolution, aligned to
-//!   UTC, and the series holds every window that CLOSES INSIDE the period: a step is a whole
-//!   window, and a window the period stops part-way through has not closed inside it, so the
-//!   series runs from the window the period STARTS in through the LAST window closing at or
-//!   before its end, consecutive steps are
-//!   one resolution apart and a period
-//!   whose start sits on the aligned grid holds exactly its length over the
-//!   resolution — four five-minute steps over an aligned twenty minutes, the first of them
-//!   the instant the period begins on and the last five minutes before the instant it ends
-//!   on. A
-//!   period too short for one whole window to close inside it holds no step at all. Each step
+//!   UTC, and the series holds as many of them as the period's LENGTH is made of: a step is
+//!   a whole
+//!   window, counting from the window the period STARTS in, so the
+//!   count is the period over the
+//!   resolution whether or not the period's bounds sit on the grid — four five-minute steps
+//!   over twenty minutes, the first of
+//!   them the window the period begins in. A
+//!   period shorter than one window holds the one window it begins in. Each step
 //!   is reported as the instant it begins. A step whose window holds a profile the service
 //!   has not aggregated yet is reported as an unprocessed instance instead, leaving a
 //!   missing time step.
@@ -159,29 +157,23 @@ pub(crate) fn end_times(answer: &Answer) -> Vec<i64> {
         .collect()
 }
 
-/// The time steps the period `[start, end]` is reported over at a resolution of
-/// `step_seconds`, as the epoch seconds each step BEGINS at: the aggregation windows the
-/// period TOUCHES, from the one `start` falls in through the one `end` falls in.
+/// The time steps the period `[start, end)` is reported over at a resolution of
+/// `step_seconds`, as the epoch seconds each step BEGINS at: as many aggregation windows as
+/// the period's LENGTH is made of, counting from the window `start` falls in.
 ///
 /// The rule the series' steps follow, written out once here so every suite that predicts a
-/// series reads it the same way. A step is a whole aggregation window, and a window is a
-/// step of the series when the period reaches into it at all — the window a
-/// period stops part-way through is a step, and so is the window opening exactly on an
-/// aligned end, because the period reaches its first instant — which makes the count
-/// the period over the resolution PLUS ONE for a period whose start sits on the aligned grid
-/// (five instants five minutes apart over an aligned twenty minutes, the first at `startTime`
-/// and the last at `endTime`). A period shorter than one window holds the one window it lies
-/// inside.
+/// series reads it the same way. The COUNT is the period over the resolution — the count
+/// `endTimes` documents ("if the period is one day (PT24H), and the resolution is five
+/// minutes (PT5M), then there are 288 endTimes in the list"), so an aligned twenty-minute
+/// period at `PT5M` is four instants, the first at `startTime` and the last five minutes
+/// before `endTime` — and the INSTANTS sit on the aligned grid, beginning at the window the
+/// period starts in, so a period of the same length that opens part-way through a window
+/// reports the same count beginning one window earlier. A period shorter than one window
+/// reports the one window it begins in.
 pub(crate) fn series_steps(start: i64, end: i64, step_seconds: i64) -> Vec<i64> {
     let first = start.div_euclid(step_seconds) * step_seconds;
-    let last = end.div_euclid(step_seconds) * step_seconds;
-    let mut steps = Vec::new();
-    let mut at = first;
-    while at <= last {
-        steps.push(at);
-        at += step_seconds;
-    }
-    steps
+    let count = ((end - start) / step_seconds).max(1);
+    (0..count).map(|index| first + index * step_seconds).collect()
 }
 
 /// The response's `unprocessedEndTimes`, as epoch seconds per key.
@@ -812,18 +804,17 @@ struct ResolutionCase {
 }
 
 /// The three resolutions the model's `AggregationPeriod` declares, and the request that
-/// names none. The step count is the windows of that resolution the period TOUCHES — so an
-/// aligned day holds the 288 five-minute intervals it is made of plus the one its end bound
-/// opens, the same day in 24 hourly intervals plus one, or the one daily interval it is plus
-/// the next.
+/// names none. The step count is the windows of that resolution the period COVERS — so an
+/// aligned day holds the 288 five-minute intervals it is made of, the same day in 24 hourly
+/// intervals, or the one daily interval it is.
 ///
-/// The 288 is the count the `endTimes` doc illustrates its SPACING with
+/// The 288 is the count the `endTimes` doc states
 /// (`smithy_query(query="doc", shape="BatchGetFrameMetricDataResponse", member="endTimes")`):
-/// a day over five minutes, the whole windows the period is made of. The series carries one
-/// instant more than that, because both bounds the caller named keep a position — as the
-/// served answer for
-/// an aligned twenty-minute period at `PT5M` shows with its five instants five minutes
-/// apart, the first at the requested start and the last at the requested end.
+/// a day over five minutes, the whole windows the period is made of and not one instant
+/// more — as the served answer for
+/// an aligned twenty-minute period at `PT5M` shows with its four instants five minutes
+/// apart, the first at the requested start and the last five minutes before the requested
+/// end.
 fn resolution_cases() -> Vec<ResolutionCase> {
     vec![
         ResolutionCase {
@@ -831,28 +822,28 @@ fn resolution_cases() -> Vec<ResolutionCase> {
             requested: Some("PT5M"),
             reported: "PT5M",
             step_seconds: FIVE_MINUTES,
-            steps: 289,
+            steps: 288,
         },
         ResolutionCase {
             label: "one hour",
             requested: Some("PT1H"),
             reported: "PT1H",
             step_seconds: HOUR,
-            steps: 25,
+            steps: 24,
         },
         ResolutionCase {
             label: "one day",
             requested: Some("P1D"),
             reported: "P1D",
             step_seconds: DAY,
-            steps: 2,
+            steps: 1,
         },
         ResolutionCase {
             label: "no resolution asked for",
             requested: None,
             reported: "PT5M",
             step_seconds: FIVE_MINUTES,
-            steps: 289,
+            steps: 288,
         },
     ]
 }
@@ -985,8 +976,8 @@ async fn a_step_whose_aggregation_is_not_due_is_an_unprocessed_instance() {
         String::from_utf8_lossy(&answer.body)
     );
 
-    // The steps of the series: one per five-minute window closing inside the period, from
-    // the one its start falls in through the last one closing at or before its end.
+    // The steps of the series: one per five-minute window the period reaches into, from
+    // the one its start falls in through the one its end bound falls in.
     let all_steps: Vec<i64> = series_steps(period_start, period_end, FIVE_MINUTES);
     // The data covers an instant in the window the service is still collecting into, so
     // the step holding it is that window.
@@ -1995,12 +1986,12 @@ fn span_cases() -> Vec<SpanCase> {
     ]
 }
 
-/// The series reports one step per aggregation window closing INSIDE the requested period —
-/// from the window `startTime` falls in through the last window closing at or before
-/// `endTime`, each one step past the one before it, and none at all for a period too short
-/// for one whole window to close inside it.
+/// The series reports as many aggregation windows of the reported resolution as the requested
+/// period's LENGTH is made of — beginning at the window `startTime` falls in, each one step
+/// past the one before it, and the one window it begins in for a period shorter than a
+/// window.
 #[tokio::test]
-async fn the_series_steps_through_every_window_closing_inside_the_period() {
+async fn the_series_steps_through_every_window_the_period_reaches_into() {
     let harness = Harness::new();
     let name = "frame-span";
     group_with_profile(
@@ -2036,9 +2027,8 @@ async fn the_series_steps_through_every_window_closing_inside_the_period() {
         );
 
         let times = end_times(&answer);
-        // The windows the period touches: from the one its start sits in
-        // through the one its end sits in, each reported as the instant it
-        // begins.
+        // The whole windows the period's length is made of, from the one its start sits in,
+        // each reported as the instant it begins.
         let expected: Vec<i64> = series_steps(DAY_START, end, case.step);
         assert_eq!(
             times, expected,
@@ -2062,12 +2052,12 @@ async fn the_series_steps_through_every_window_closing_inside_the_period() {
     }
 }
 
-/// The window a period ENDS PART-WAY THROUGH KEEPS a step of the series: a step is a
-/// whole aggregation window the period REACHES INTO, so an hour-long period whose end
-/// sits inside a five-minute window reports the twelve windows closing before it AND that
-/// one. Each
-/// step carries ITS own data, so the data received in the last window the period holds whole
-/// is one position of the series and the data received in the part-way window is the next.
+/// The window a period ENDS PART-WAY THROUGH is NO step of the series: the series holds as
+/// many whole windows as the period's length is made of, so an hour-long period at a
+/// five-minute resolution reports twelve steps whatever its bounds sit on, and the window its
+/// end reaches part-way into is past the last of them. Each
+/// step carries ITS own data, so the data received in the last window of the series is one
+/// position of it and the data received in the part-way window is reported nowhere.
 #[tokio::test]
 async fn the_window_the_period_ends_part_way_through_is_no_step() {
     let harness = Harness::new();
@@ -2124,18 +2114,18 @@ async fn the_window_the_period_ends_part_way_through_is_no_step() {
     let times = end_times(&answer);
     assert_eq!(
         times.len(),
-        usize::try_from(HOUR / FIVE_MINUTES).expect("twelve steps") + 1,
-        "an hour-long period closes twelve five-minute windows and reaches into the one its \
-         end sits in, so thirteen steps are reported, got {times:?}"
+        usize::try_from(HOUR / FIVE_MINUTES).expect("twelve steps"),
+        "an hour-long period is made of twelve five-minute windows, so twelve steps are \
+         reported, got {times:?}"
     );
     assert_eq!(
         times.last().copied(),
-        Some(part_window),
-        "the last step must be the window the period's end sits in, got {times:?}"
+        Some(last_closed),
+        "the last step must be the last whole window of the series, got {times:?}"
     );
     assert!(
-        times.contains(&last_closed),
-        "the last window the period holds whole is a step of its own, got {times:?}"
+        !times.contains(&part_window),
+        "the window the period ends part-way through is no step, got {times:?}"
     );
     let (_, values) = datum(&answer, 0);
     assert_eq!(
@@ -2153,25 +2143,15 @@ async fn the_window_the_period_ends_part_way_through_is_no_step() {
         &values,
         holding,
         Some(0.8),
-        "the last window the period holds whole",
+        "the last whole window of the series",
     );
-    // The profile received in the part-way window belongs to a window the period reaches
-    // into, so it scores that window's own position of the series.
-    let part_way = times
-        .iter()
-        .position(|at| *at == part_window)
-        .unwrap_or_else(|| panic!("the part-way window must be a step, got {times:?}"));
-    assert_value(
-        &values,
-        part_way,
-        Some(0.25),
-        "the window the period ends part-way through",
-    );
+    // The profile received in the part-way window belongs to a window the series does not
+    // reach, so it scores no position of it at all.
     assert!(
         values
             .iter()
             .enumerate()
-            .all(|(index, value)| index == holding || index == part_way || value.is_none()),
+            .all(|(index, value)| index == holding || value.is_none()),
         "no other step holds a profile, got {values:?}"
     );
 }

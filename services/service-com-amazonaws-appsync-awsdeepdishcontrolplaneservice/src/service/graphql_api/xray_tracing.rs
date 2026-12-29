@@ -23,7 +23,10 @@
 //!   request that is served and whose trace is not recorded;
 //! * the WORK is submitted to X-Ray as a segment document ([`segment_document`]) — the API's
 //!   own span, hanging from the caller's span where the caller named one, with one SUBSEGMENT
-//!   per field a resolver of the API resolved for the request.
+//!   per field a resolver of the API resolved for the request. The segment's own `aws.app_sync`
+//!   block names the API and the request it served, while each SUBSEGMENT's names THAT RESOLVER
+//!   — the type that declares the field, the field itself, which kind of resolver ran and the
+//!   data source it names ([`resolver_subsegment`]).
 //!
 //! An API whose flag is NOT set records nothing and names nothing: its answers carry no
 //! tracing header at all, and no segment of its requests reaches X-Ray.
@@ -311,7 +314,7 @@ pub fn segment_document(api_id: &str, traced: &Traced, served: &Served<'_>) -> S
     if let Some(caller_span) = traced.caller_span.as_deref() {
         insert(&mut document, "parent_id", json!(caller_span));
     }
-    let subsegments = resolver_subsegments(api_id, traced, served);
+    let subsegments = resolver_subsegments(traced, served);
     if !subsegments.is_empty() {
         insert(&mut document, "subsegments", Json::Array(subsegments));
     }
@@ -326,7 +329,7 @@ pub fn segment_document(api_id: &str, traced: &Traced, served: &Served<'_>) -> S
 /// resolvers it invoked. Each span covers exactly the part of the request that field took —
 /// the offset the execution began resolving it at and the span it ran for, both of which the
 /// execution already measures for the API's own field logging ([`FieldTrace`]).
-fn resolver_subsegments(api_id: &str, traced: &Traced, served: &Served<'_>) -> Vec<Json> {
+fn resolver_subsegments(traced: &Traced, served: &Served<'_>) -> Vec<Json> {
     let traces = served
         .answer
         .map(|answer| answer.traces.as_slice())
@@ -335,33 +338,34 @@ fn resolver_subsegments(api_id: &str, traced: &Traced, served: &Served<'_>) -> V
         .iter()
         .filter(|trace| trace.resolver_arn.is_some())
         .take(MAX_REPORTED_RESOLVERS)
-        .map(|trace| resolver_subsegment(api_id, traced, served, trace))
+        .map(|trace| resolver_subsegment(traced, served, trace))
         .collect()
 }
 
 /// The subsegment covering ONE resolved field.
-fn resolver_subsegment(
-    api_id: &str,
-    traced: &Traced,
-    served: &Served<'_>,
-    trace: &FieldTrace,
-) -> Json {
+fn resolver_subsegment(traced: &Traced, served: &Served<'_>, trace: &FieldTrace) -> Json {
     let began = served.started + trace.start_offset;
-    // What the API reports about the resolver this span covers, in the same service-specific
-    // block the segment's own carries: where the field sits and what resolved it.
+    // What the API reports about the RESOLVER this span covers, which the `aws.app_sync` block
+    // of a resolver subsegment carries: where the field sits (the type that declares it and the
+    // field's own name), which kind of resolver resolved it, and the data source that resolver
+    // names — the type the API's own record of that data source states, and the name it is held
+    // under. Every value is read off the resolver and data-source records the API holds, so a
+    // reader can group the span by type and field or by the backend it hit.
     let mut app_sync = json!({
-        "graphql_api_id": api_id,
-        "request_id": served.request_id,
+        "type_name": trace.parent_type,
         "field_name": trace.field_name,
-        "parent_type": trace.parent_type,
-        "resolver_arn": trace.resolver_arn,
     });
-    if let Some(operation) = served.operation_type {
-        insert(
-            &mut app_sync,
-            "operation",
-            json!(operation.to_ascii_uppercase()),
-        );
+    if let Some(kind) = trace.resolver_kind.as_deref() {
+        insert(&mut app_sync, "resolver_type", json!(kind));
+    }
+    // A resolver that names no data source — a `PIPELINE` resolver, which resolves through the
+    // functions it invokes — describes none here, and neither does one whose API no longer
+    // holds the data source it names.
+    if let Some(kind) = trace.data_source_type.as_deref() {
+        insert(&mut app_sync, "resolver_datasource_type", json!(kind));
+    }
+    if let Some(name) = trace.data_source_name.as_deref() {
+        insert(&mut app_sync, "resolver_datasource_name", json!(name));
     }
     let mut subsegment = json!({
         "id": ::service_common::xray_trace::mint_span_id(),
@@ -428,6 +432,7 @@ mod tests {
     use ::serde_json::{json, Value as Json};
 
     use super::{segment_document, Served, Traced, GRAPHQL_API_ORIGIN};
+    use crate::service::graphql_api::execution::{Answer, FieldTrace};
 
     /// A trace context as [`super::traced`] builds one, for the chain and the caller span a row
     /// states.
@@ -563,6 +568,151 @@ mod tests {
                 (Some(error), Some(throttle), Some(fault)),
                 "case {case:?}: expected the flags {:?} for {status}, got {document}",
                 json!([error, throttle, fault])
+            );
+        }
+    }
+
+    /// One resolved field as the execution hands it to the reporting: where it sits, the
+    /// resolver that resolved it, and the data source that resolver names (`None` for the
+    /// name a resolver that names none has, and `None` for the type of one whose record the
+    /// API no longer holds).
+    fn trace(
+        parent_type: &str,
+        field_name: &str,
+        resolver_kind: &str,
+        data_source: (Option<&str>, Option<&str>),
+    ) -> FieldTrace {
+        FieldTrace {
+            path: vec![json!(field_name)],
+            parent_type: parent_type.to_string(),
+            field_name: field_name.to_string(),
+            return_type: "String".to_string(),
+            resolver_arn: Some(format!(
+                "arn:aws:appsync:us-west-2:000000000000:apis/abc/types/\
+                 {parent_type}/resolvers/{field_name}"
+            )),
+            resolver_kind: Some(resolver_kind.to_string()),
+            data_source_name: data_source.0.map(str::to_string),
+            data_source_type: data_source.1.map(str::to_string),
+            start_offset: Duration::from_millis(1),
+            duration: Duration::from_millis(2),
+            error: None,
+            context: Json::Null,
+            steps: Vec::new(),
+        }
+    }
+
+    /// RULE: the `aws.app_sync` block of a RESOLVER subsegment describes that resolver — the
+    /// type that declares the field, the field's own name, which kind of resolver ran and the
+    /// data source it names — and carries nothing of the segment-level block.
+    ///
+    /// A TABLE whose rows differ along what the rule generalises over: the type declaring the
+    /// field, the kind of resolver, the type of the data source it names, and whether it names
+    /// a data source at all. Source of the values: `DataSourceType`
+    /// (`smithy_query(query="shape",shape="DataSourceType")`) and `ResolverKind`, whose two
+    /// values are the crate's own [`crate::state::UNIT_KIND`] and
+    /// [`crate::state::PIPELINE_KIND`].
+    #[test]
+    fn a_resolver_subsegment_describes_the_resolver_that_resolved_the_field() {
+        let rows: [(&str, FieldTrace, Json); 5] = [
+            (
+                "a unit resolver over a data source with no backend",
+                trace("Query", "greeting", "UNIT", (Some("local"), Some("NONE"))),
+                json!({
+                    "type_name": "Query",
+                    "field_name": "greeting",
+                    "resolver_type": "UNIT",
+                    "resolver_datasource_type": "NONE",
+                    "resolver_datasource_name": "local",
+                }),
+            ),
+            (
+                "a unit resolver over a table",
+                trace(
+                    "Query",
+                    "note",
+                    "UNIT",
+                    (Some("notes"), Some("AMAZON_DYNAMODB")),
+                ),
+                json!({
+                    "type_name": "Query",
+                    "field_name": "note",
+                    "resolver_type": "UNIT",
+                    "resolver_datasource_type": "AMAZON_DYNAMODB",
+                    "resolver_datasource_name": "notes",
+                }),
+            ),
+            (
+                "a unit resolver of another type over a function",
+                trace(
+                    "Mutation",
+                    "publish",
+                    "UNIT",
+                    (Some("publisher"), Some("AWS_LAMBDA")),
+                ),
+                json!({
+                    "type_name": "Mutation",
+                    "field_name": "publish",
+                    "resolver_type": "UNIT",
+                    "resolver_datasource_type": "AWS_LAMBDA",
+                    "resolver_datasource_name": "publisher",
+                }),
+            ),
+            (
+                "a pipeline resolver, which names no data source of its own",
+                trace("Query", "composed", "PIPELINE", (None, None)),
+                json!({
+                    "type_name": "Query",
+                    "field_name": "composed",
+                    "resolver_type": "PIPELINE",
+                }),
+            ),
+            (
+                "a resolver naming a data source the api no longer holds",
+                trace("Query", "orphaned", "UNIT", (Some("removed"), None)),
+                json!({
+                    "type_name": "Query",
+                    "field_name": "orphaned",
+                    "resolver_type": "UNIT",
+                    "resolver_datasource_name": "removed",
+                }),
+            ),
+        ];
+        let answer = Answer {
+            traces: rows.iter().map(|(_, trace, _)| trace.clone()).collect(),
+            ..Answer::default()
+        };
+        let document: Json = ::serde_json::from_str(&segment_document(
+            "abc",
+            &context("1-5759e988-bd862e3fe1be46a994272796", None, true),
+            &Served {
+                request_id: "a-request",
+                status: 200,
+                started: UNIX_EPOCH + Duration::from_secs(1_480_615_200),
+                latency: Duration::from_millis(20),
+                answer: Some(&answer),
+                operation_type: Some("Query"),
+            },
+        ))
+        .expect("the segment document is JSON");
+        let subsegments = document["subsegments"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            subsegments.len(),
+            rows.len(),
+            "expected one subsegment per resolved resolver, got {document}"
+        );
+        for ((case, trace, expected), subsegment) in rows.iter().zip(&subsegments) {
+            assert_eq!(
+                subsegment["name"].as_str(),
+                Some(format!("{}.{}", trace.parent_type, trace.field_name).as_str()),
+                "case {case:?}: the span is named for the field it resolved, got {subsegment}"
+            );
+            assert_eq!(
+                &subsegment["aws"]["app_sync"], expected,
+                "case {case:?}: expected the resolver's own block {expected}, got {subsegment}"
             );
         }
     }

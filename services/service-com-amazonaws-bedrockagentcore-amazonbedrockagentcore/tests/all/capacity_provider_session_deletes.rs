@@ -3,20 +3,20 @@
 //! What `DeleteCapacityProviderSession` answers for a session the capacity provider is NOT
 //! running, driven over this service's own wire.
 //!
-//! THE RULE: a capacity provider session comes into being when a capacity-provider-backed agent
-//! runtime is first invoked under a `runtimeSessionId`, so a delete naming a `sessionId` that
-//! provider never started addresses nothing and is refused the modelled
-//! `ResourceNotFoundException` (HTTP 404) with the sentence AWS words for one —
-//! `CapacityProviderSession not found: ` and the session id the request carried, verbatim. A
-//! delete naming a capacity provider this account does not hold is refused for the PROVIDER
-//! instead, in the sentence the component that owns capacity providers words a missing one
-//! with, because the provider is resolved before anything of the session is.
+//! THE RULE: a delete of a capacity provider session reports the resource its PATH ADDRESSED —
+//! the session — so every `DELETE /capacity-providers/{capacityProviderId}/sessions/{sessionId}`
+//! that resolves no live session is refused the modelled `ResourceNotFoundException` (HTTP 404)
+//! with the sentence AWS words for a missing session: `CapacityProviderSession not found: ` and
+//! the session id the request carried, verbatim. The provider the session was nested under is
+//! never what this refusal names, so a delete naming a capacity provider this account does not
+//! hold is answered about the session too — a provider that is not there runs no session either.
 //!
 //! The rows span what the rule generalises over: the FORM of the session id the request carries
 //! (the shortest the shape admits, a hyphenated one, one carrying underscores, and the longest
-//! the shape admits) and which of the two resources is missing. A session id a caller chose is
-//! echoed into the sentence exactly as sent, which is why each row asserts on its own id rather
-//! than on one recorded value.
+//! the shape admits) and WHICH step of the path does not resolve (a provider this account holds
+//! that is running no such session, and a provider this account does not hold at all). A session
+//! id a caller chose is echoed into the sentence exactly as sent, which is why each row asserts
+//! on its own id rather than on one recorded value.
 //!
 //! The LIVE half of the lifecycle — the managed Amazon EC2 instance a session runs on, and its
 //! termination when the session is deleted — needs that service's store beside both AgentCore
@@ -165,33 +165,63 @@ fn error_code(body: &Value) -> String {
         .to_string()
 }
 
-/// A delete naming a session the provider never started is refused for the SESSION, naming the
-/// id the request carried; one naming a provider this account does not hold is refused for the
-/// PROVIDER.
+/// A delete that resolves no live session is refused about the SESSION the path addressed,
+/// naming the id the request carried — whether the provider holds no such session or the account
+/// holds no such provider.
 #[tokio::test]
 async fn deleting_a_session_the_provider_never_started_is_refused_naming_it() {
     let router = emulator();
     let capacity_provider_id = create_capacity_provider(&router, "sessionRefusalProvider").await;
+    // A `capacityProviderId` of the right form (`CapacityProviderId` is
+    // `^[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$`, len 12..59) that was never created, so the
+    // path's first step resolves nothing.
+    let unheld_provider = "neverCreated-0a1b2c3d4e";
 
-    // (case, the `sessionId` the request carries) — every form the shape admits, so no row is
-    // the specification.
-    let sessions: Vec<(&str, String)> = vec![
-        ("the shortest id the shape admits", "a".to_string()),
+    // (case, the `capacityProviderId` the path carries, the `sessionId` the path carries) — every
+    // form of session id the shape admits, against both a provider this account holds and one it
+    // does not, so no row is the specification.
+    let rows: Vec<(&str, &str, String)> = vec![
+        (
+            "the shortest id the shape admits",
+            capacity_provider_id.as_str(),
+            "a".to_string(),
+        ),
         (
             "a hyphenated id a caller chose",
+            capacity_provider_id.as_str(),
             "sim2real-never-0123456789abcdef".to_string(),
         ),
         (
             "an id carrying underscores",
+            capacity_provider_id.as_str(),
             "session_never_started_0001".to_string(),
         ),
-        ("the longest id the shape admits", "s".repeat(100)),
+        (
+            "the longest id the shape admits",
+            capacity_provider_id.as_str(),
+            "s".repeat(100),
+        ),
+        (
+            "a provider this account does not hold",
+            unheld_provider,
+            "any-session-0001".to_string(),
+        ),
+        (
+            "a provider this account does not hold, shortest session id",
+            unheld_provider,
+            "a".to_string(),
+        ),
+        (
+            "a provider this account does not hold, longest session id",
+            unheld_provider,
+            "s".repeat(100),
+        ),
     ];
-    for (case, session_id) in sessions {
-        let (status, refused) = delete_session(&router, &capacity_provider_id, &session_id).await;
+    for (case, provider_id, session_id) in rows {
+        let (status, refused) = delete_session(&router, provider_id, &session_id).await;
         assert_eq!(
             status, 404,
-            "case {case:?}: expected HTTP 404 for a session the provider never started, got \
+            "case {case:?}: expected HTTP 404 for a path that resolves no live session, got \
              {status} with {refused}"
         );
         assert_eq!(
@@ -205,21 +235,12 @@ async fn deleting_a_session_the_provider_never_started_is_refused_naming_it() {
             "case {case:?}: expected the sentence to name the session the request carried, got \
              {refused}"
         );
+        assert!(
+            !refused["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(provider_id),
+            "case {case:?}: expected the refusal not to name the capacity provider, got {refused}"
+        );
     }
-
-    // A capacity provider this account does not hold is what the refusal is about instead: the
-    // provider is resolved before anything of the session is.
-    let unheld = "neverCreated-0a1b2c3d4e";
-    let (status, refused) = delete_session(&router, unheld, "any-session-0001").await;
-    assert_eq!(
-        status, 404,
-        "case \"a provider this account does not hold\": expected HTTP 404, got {status} with \
-         {refused}"
-    );
-    assert_eq!(
-        refused["message"].as_str().unwrap_or_default(),
-        format!("No capacity provider found with id {unheld}"),
-        "case \"a provider this account does not hold\": expected the sentence to name the \
-         provider, got {refused}"
-    );
 }

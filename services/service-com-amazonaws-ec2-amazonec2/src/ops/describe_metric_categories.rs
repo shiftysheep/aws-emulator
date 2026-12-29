@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeMetricCategories
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeMetricCategories`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeMetricCategories::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the metric categories `CreateMetricCategory` stored, narrowed by the ids and the
+//! filters the request names and paged in id order. This is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +140,272 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeMetricCategories` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeMetricCategoriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{
+            decode_page_token, encode_page_token, filter_limit_exceeded,
+            invalid_metric_category_id_not_found, invalid_pagination_token_for,
+            matches_every_filter, parameters_cannot_be_combined, require_service_state,
+            CompiledFilter, MatchBudget, MAX_FILTERS, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES,
+            MAX_FILTER_VALUE_BYTES, MAX_METRIC_CATEGORIES_PAGE_SIZE, MAX_RESOURCE_IDS,
+        };
+
+        // `ctx` carries request metadata only; this operation reads none of it — the modelled
+        // `MetricCategory` names neither a Region nor an ARN. The store is reached through
+        // the engine held on `self`.
+        let _ = ctx;
+
+        // Read in place rather than copied: the ids are only compared against, and the cap
+        // below is asked before anything proportional to them is done.
+        let requested_ids: &[String] = input.metric_category_ids.as_deref().unwrap_or_default();
+        if requested_ids.len() > MAX_RESOURCE_IDS {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "MetricCategoryIds carries {} ids, above the maximum of {MAX_RESOURCE_IDS}",
+                requested_ids.len()
+            )));
+        }
+
+        // "If you specify IDs, you can't specify MaxResults or NextToken"
+        // (`$MetricCategoryIds`): a request that NAMES the categories it wants is not walking
+        // the account's categories, so the pair names two different answers and is refused
+        // rather than one of them being picked — through the one template this service words
+        // that pair with ([`crate::state::parameters_cannot_be_combined`]), which names the id
+        // SELECTION first and the paging parameter second.
+        if !requested_ids.is_empty() {
+            if input.max_results.is_some() {
+                return Err(parameters_cannot_be_combined(
+                    "MetricCategoryIds",
+                    "MaxResults",
+                ));
+            }
+            if input.next_token.is_some() {
+                return Err(parameters_cannot_be_combined(
+                    "MetricCategoryIds",
+                    "NextToken",
+                ));
+            }
+        }
+
+        // Matching cost is filters x values x held values x stored categories, and the model
+        // bounds none of those (`FilterList` and `Filter$Values` carry no `@length`), so the
+        // request-controlled factors are capped here, before any work proportional to them is
+        // done — and their PRODUCT is charged to ONE [`MatchBudget`] below, which is the bound
+        // the per-factor caps cannot give.
+        let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
+        if filters.len() > MAX_FILTERS {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "The request carries {} filters, above the maximum of {MAX_FILTERS}",
+                filters.len()
+            )));
+        }
+
+        // A filter name this operation does not answer is refused whether or not any category
+        // of the account would have matched it, so an unsupported filter can never read as
+        // "no results".
+        let mut selectors: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
+        for filter in filters {
+            let name = filter.name.as_deref().unwrap_or_default();
+            if !is_documented_filter(name) {
+                return Err(Scaffolded::invalid_parameter_value(format!(
+                    "The filter '{name}' is invalid"
+                )));
+            }
+            let values: &[String] = filter.values.as_deref().unwrap_or_default();
+            if values.len() > MAX_FILTER_VALUES {
+                return Err(filter_limit_exceeded());
+            }
+            // A capped NUMBER of comparisons is not capped WORK: the matcher's cost is the
+            // product of the pattern's length and the value's, so each value's size is
+            // bounded too, before any matching runs under the lock.
+            if let Some(oversize) = values
+                .iter()
+                .find(|value| value.len() > MAX_FILTER_VALUE_BYTES)
+            {
+                return Err(Scaffolded::invalid_parameter_value(format!(
+                    "A value of the filter '{name}' carries {} bytes, above the maximum of \
+                     {MAX_FILTER_VALUE_BYTES}",
+                    oversize.len()
+                )));
+            }
+            selectors.push(CompiledFilter::new(name.to_string(), values.to_vec()));
+        }
+
+        // "The token returned from a previous paginated request" (`$NextToken`) — a token
+        // this service did not mint is refused rather than read as an id, and it is refused
+        // before the store is read, so whether a bogus token is caught never depends on what
+        // the store holds.
+        let start_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => {
+                Some(decode_page_token(token).ok_or_else(|| invalid_pagination_token_for(token))?)
+            }
+        };
+
+        let state = require_service_state(&*self.engine)?;
+        let store = state.lock();
+
+        // "The IDs of the metric categories" (`$MetricCategoryIds`): an id that names no
+        // category of the account is an error, not an absent row.
+        for metric_category_id in requested_ids {
+            if !store.metric_categories.contains_key(metric_category_id) {
+                return Err(invalid_metric_category_id_not_found(metric_category_id));
+            }
+        }
+
+        // DryRun sits AFTER every parameter has been validated and every named id resolved:
+        // the flag asks whether the request WOULD have succeeded, so one that would have been
+        // refused is refused with that reason instead.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        // Every comparison is charged to ONE budget, so the PRODUCT of stored categories,
+        // request filters, values, held values and value length is bounded however the caller
+        // combines them — which is also what bounds how long this holds the state lock. This
+        // loop only READS: a metric category AWS hands back is ready, so the clock owes it no
+        // transition for a read to materialise.
+        let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
+        let mut selected: Vec<&MetricCategory> = Vec::new();
+        for (metric_category_id, category) in &store.metric_categories {
+            if budget.exhausted() {
+                break;
+            }
+            // The id narrowing is read off the stored key, so a category the request did not
+            // name costs no comparison at all.
+            if !requested_ids.is_empty()
+                && !requested_ids
+                    .iter()
+                    .any(|id| id == metric_category_id.as_str())
+            {
+                continue;
+            }
+            if matches_every_filter(&selectors, &mut budget, &|name| {
+                filter_values(category, name)
+            }) {
+                selected.push(category);
+            }
+        }
+        // A spent budget means the answer is INCOMPLETE, which is not something to report as
+        // a result: the request asked for more filtering than one call will do, and is told
+        // so rather than given a silently truncated page.
+        if budget.exhausted() {
+            return Err(Scaffolded::request_limit_exceeded(format!(
+                "The request's filters would take more than {MAX_FILTER_MATCH_STEPS} \
+                 comparisons to evaluate; narrow them or page with MaxResults"
+            )));
+        }
+
+        // Page in `MetricCategoryId` order, which the cursor below names a position in. The
+        // store is an ordered map keyed by that id, so its iteration order already satisfies
+        // this sort; doing it here establishes the invariant the cursor depends on at the
+        // point of use.
+        selected.sort_by(|left, right| left.metric_category_id.cmp(&right.metric_category_id));
+
+        let from = match start_at.as_deref() {
+            None => 0,
+            Some(cursor) => selected.partition_point(|category| {
+                category.metric_category_id.as_deref().unwrap_or_default() < cursor
+            }),
+        };
+        let page = selected.get(from..).unwrap_or_default();
+
+        // "The maximum number of items to return for this request" (`$MaxResults`): a request
+        // that names none gets the largest page this operation can be asked for, so the
+        // `NextToken` path behaves the same whether or not a page size was asked for. The
+        // modelled `range 5..100` has already refused a size outside it; the clamp is applied
+        // anyway, so a page of zero — which would mint a token for a page that carried
+        // nothing and leave a paging client in a loop that never advances — stays unreachable
+        // however the request is read.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeMetricCategories"))
+        // A request that NAMES its categories is not paging at all — "if you specify IDs, you
+        // can't specify MaxResults or NextToken" (`$MetricCategoryIds`) — so every category it
+        // named is reported and no token is minted: a token a caller could never send back
+        // (the pair above is refused) would hide the categories the request did name.
+        let limit = if requested_ids.is_empty() {
+            input
+                .max_results
+                .and_then(|max_results| usize::try_from(max_results).ok())
+                .unwrap_or(MAX_METRIC_CATEGORIES_PAGE_SIZE)
+                .clamp(1, MAX_METRIC_CATEGORIES_PAGE_SIZE)
+        } else {
+            page.len()
+        };
+
+        // "This value is null when there are no more items to return" (`$NextToken`): a token
+        // only when a category follows this page.
+        let next_token = page
+            .get(limit)
+            .and_then(|category| category.metric_category_id.as_deref())
+            .map(encode_page_token);
+
+        Ok(DescribeMetricCategoriesOutput {
+            // Present even when it holds nothing: an account with no metric category is an
+            // answer, and `metricCategorySet` is the member that carries it. The stored
+            // records themselves, so every member the create set is reported as it was
+            // stored rather than rebuilt here.
+            metric_categories: Some(
+                page.iter()
+                    .take(limit)
+                    .map(|category| (*category).clone())
+                    .collect(),
+            ),
+            next_token,
+        })
+    }
+}
+
+/// The filter names this operation documents, from `DescribeMetricCategoriesRequest$Filters`:
+///
+/// ```text
+/// smithy_query(query="doc",shape="DescribeMetricCategoriesRequest",member="Filters",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
+/// ```
+///
+/// "`metric-name` - The name of a metric in the metric category", beside the tag filter family
+/// every EC2 describe of a taggable resource answers whether or not its own `Filters` member
+/// enumerates it — a metric category carries tags (`MetricCategory$Tags`) — which the crate's
+/// one resolver ([`crate::state::is_tag_filter_name`]) accepts and reads. Every entry must be
+/// answered by [`filter_values`].
+const METRIC_CATEGORY_FILTERS: [&str; 1] = ["metric-name"];
+
+/// Is `name` a filter this operation answers? "Filter names are case-sensitive"
+/// (`Filter$Name`), so the comparison is exact — and the tag filter family is resolved by the
+/// crate's one resolver, where a `tag:` prefix with no key names no tag and so is as
+/// undocumented as any other misspelling.
+fn is_documented_filter(name: &str) -> bool {
+    crate::state::is_tag_filter_name(name) || METRIC_CATEGORY_FILTERS.contains(&name)
+}
+
+/// The values the EC2 filter `name` compares against this metric category, as
+/// [`crate::state::matches_every_filter`] — the ONE AND/OR evaluator every filtered describe
+/// of this crate delegates to — asks for them.
+///
+/// `metric-name` names "a metric in the metric category", so it compares against EVERY name
+/// the category holds and selects the category when any one of them matches. A filter naming
+/// an attribute this record carries no value for compares against NO values, so it selects
+/// nothing. `name` is a name [`is_documented_filter`] resolved.
+fn filter_values<'a>(
+    category: &'a MetricCategory,
+    name: &str,
+) -> Vec<::std::borrow::Cow<'a, str>> {
+    use ::std::borrow::Cow;
+
+    // The tag filter family, read off the category's own tags by the crate's one reader of
+    // it, so every describe that answers it reads a tag list the same way.
+    if let Some(values) =
+        crate::state::tag_filter_values(name, category.tags.as_deref().unwrap_or_default())
+    {
+        return values;
+    }
+
+    match name {
+        "metric-name" => category
+            .metrics
+            .iter()
+            .flatten()
+            .map(|metric| Cow::Borrowed(metric.as_str()))
+            .collect(),
+        // Unreachable: `is_documented_filter` has already refused every other name. An
+        // undefined name compares against nothing, so it could never widen a result even if
+        // that check were bypassed.
+        _ => Vec::new(),
     }
 }

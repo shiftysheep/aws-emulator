@@ -149,8 +149,9 @@ const DEFAULT_MAX_RESULTS: usize = 500;
 /// still listed once the control plane has deleted it. Either way every control before
 /// the resume point has already been reported and none from it on has been, so the pages
 /// keep walking the whole set without repeats or omissions — which is the reason the
-/// cursor names an item at all ([`encode_cursor`]). A cursor that sorts past every
-/// remaining control resumes at the end of the listing, which is an empty final page.
+/// cursor names an item at all ([`crate::state::listing_page_token`]). A cursor that
+/// sorts past every remaining control resumes at the end of the listing, which is an
+/// empty final page.
 fn resume_offset(controls: &[crate::state::RoutingControl], resume_at: &str) -> usize {
     controls.partition_point(|control| control.routing_control_arn.as_str() < resume_at)
 }

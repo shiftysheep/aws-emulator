@@ -335,11 +335,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // across it.
         may_hold_another(&state.lock(), &region, &input.load_balancer_name)?;
 
-        // The socket a client may reach this load balancer at, and the name minted beside it.
-        // `DNSName` is "the DNS name of the load balancer" — the one address a Classic client is
-        // ever handed — so what the modelled member carries NAMES this load balancer and leads
-        // to that socket: the minted name ahead of the socket's own port, with the name itself
-        // kept beside it for the resolvers of this emulator and for `CanonicalHostedZoneName`
+        // The name this load balancer publishes and the socket this emulator serves it at.
+        // `DNSName` is "the DNS name of the load balancer" — a host NAME, which is what a client
+        // handed it resolves, dials and points an alias target at — so what the modelled member
+        // carries is the name minted for this load balancer, with no port of any socket in it
         // ([`crate::state::LoadBalancerEndpoint`]). A create this request goes on to refuse
         // drops the socket again with the record that holds it.
         let endpoint = crate::state::open_load_balancer_endpoint(
@@ -355,12 +354,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Read again under the lock the insert itself holds: another create may have taken the
         // name, or the region's last slot, while this one's socket was being opened.
         may_hold_another(&guard, &region, &input.load_balancer_name)?;
-        // What this load balancer PUBLISHES as its `DNSName`, and the name kept beside it, both
-        // settled above, so every reader reports the one address and the one name for this load
-        // balancer. What is published is what the store KEPT — the record already held under this
-        // (region, name) is the one every published value comes from — so a caller is never told
-        // an address that was withdrawn again.
-        let (dns_name, published_host) =
+        // What this load balancer PUBLISHES as its `DNSName`, settled above, so every reader
+        // reports the one name for this load balancer. What is published is what the store
+        // KEPT — the record already held under this (region, name) is the one every published
+        // value comes from — so a caller is never told a name that was withdrawn again.
+        let published_name =
             guard.remember_endpoint(&region, &input.load_balancer_name, endpoint);
         // The default health check targets the instance port of the first listener.
         let health_check = crate::state::HealthCheckConfig::default_for_instance_port(
@@ -371,8 +369,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut record = crate::state::LoadBalancer {
             name: input.load_balancer_name.clone(),
             canonical_hosted_zone_name_id: crate::state::hosted_zone_id(&region),
-            dns_name: dns_name.clone(),
-            published_host,
+            dns_name: published_name.clone(),
+            published_host: published_name.clone(),
             scheme,
             created_time: ::std::time::SystemTime::now(),
             listeners,
@@ -448,7 +446,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         Ok(CreateLoadBalancerOutput {
-            dns_name: Some(dns_name),
+            dns_name: Some(published_name),
         })
     }
 }
@@ -567,6 +565,14 @@ fn rejected(rejection: crate::state::ListenerRejection) -> CreateLoadBalancerErr
             },
         )
         .into(),
+        // A secure listener naming no certificate is a VALUE this service cannot accept
+        // either — the member that names the certificate carries none — so it answers under
+        // the same code every such value answers under.
+        crate::state::ListenerRejection::SecureListenerWithoutCertificate => {
+            crate::scaffolded::Scaffolded::validation_error(
+                crate::state::secure_listener_certificate_message(),
+            )
+        }
     }
 }
 

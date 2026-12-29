@@ -15,27 +15,24 @@
 //!   [`MAX_PERIOD`], which `period`'s own doc fixes at one day.
 //! * The time steps are the aggregation windows of the reported resolution, aligned to
 //!   UTC the way every aggregated profile of this service is, so each step is exactly one
-//!   aggregated profile's window, and a window is a step when the period REACHES INTO it:
-//!   the series runs from the window the period STARTS in through the window its `endTime`
-//!   falls in,
-//!   consecutive steps are one resolution apart and a period whose start sits on the aligned
-//!   grid reports its length over the resolution plus one instants, the first at its
-//!   `startTime` and the last at its `endTime` ([`time_steps`]). Each step is reported
-//!   as the instant it BEGINS, so the series' first instant is the one the period starts
-//!   in and its last is the bound the caller asked about. A
+//!   aggregated profile's window, and the series holds as many of them as the period's
+//!   LENGTH is made of, counting from the window the period STARTS in:
+//!   consecutive steps are one resolution apart and a period of `n` whole resolutions
+//!   reports exactly `n` instants, the first at the window its
+//!   `startTime` sits in ([`time_steps`]). Each
+//!   step is reported as the instant it BEGINS, so the series' first instant is the one the
+//!   period starts in. A
 //!   step whose window holds a posted profile the service has not collected into an
 //!   aggregated profile yet cannot be reported on, so it is reported as an UNPROCESSED
 //!   instance instead and leaves "a missing time step in the list of end times", as
 //!   `unprocessedEndTimes` documents.
 //!
-//!   The `endTimes` doc illustrates the SPACING with a count: "if
+//!   The `endTimes` doc fixes that COUNT: "if
 //!   the `period` is one day (`PT24H`), and the `resolution` is five minutes (`PT5M`), then
 //!   there are 288 `endTimes` in the list that are each five minutes appart" — a day over
-//!   five minutes, the whole windows the period is made of, each one resolution apart. The
-//!   series itself carries one instant more than that, because both bounds the caller named
-//!   keep a position: an aligned twenty-minute period at `PT5M` is five
-//!   instants five minutes apart, the FIRST equal to the requested `startTime` and the last
-//!   equal to the requested `endTime`. The first
+//!   five minutes, the whole windows the period is made of, and
+//!   not one instant more: an aligned twenty-minute period at `PT5M` is four
+//!   instants five minutes apart, the FIRST equal to the requested `startTime`. The first
 //!   instant being `startTime` also settles what the instants ARE: were they the instants
 //!   each window ENDS at, the first would be one resolution past `startTime`.
 //! * A frame metric's value for a step is the metric's own definition applied to the
@@ -328,24 +325,20 @@ fn reported_resolution(
     }
 }
 
-/// The time steps of the series, as (step start, step END), ascending: the
-/// `resolution_seconds`-long aggregation windows, aligned to UTC, that the requested period
-/// TOUCHES — from the window its START falls in through the window its END bound falls in,
-/// both included.
+/// The time steps of the series, as (step start, step END), ascending: as many
+/// `resolution_seconds`-long aggregation windows, aligned to UTC, as the requested period's
+/// LENGTH holds, counting from the window its START falls in.
 ///
-/// A step is a whole aggregation window, and a window is a step of the series when the
-/// period reaches into it at all: the window a period stops part-way through is a step, and
-/// so is the window that opens exactly on an aligned end, because the period reaches its
-/// first instant. Consecutive steps are one resolution apart, so a period whose start sits
-/// on the aligned grid reports its length over the resolution PLUS ONE instants — the
-/// boundary at its `startTime` through the boundary at its `endTime`, both ends included.
-/// So an aligned twenty-minute period at a five-minute resolution reports five instants five
-/// minutes apart, the first equal to the requested `startTime` and the last equal to the
-/// requested `endTime`. A
-/// client reads the series positionally, `endTimes[i]` labelling the value at position `i`,
-/// and plots the bound it asked for, so the step the period's end falls in keeps a position
-/// of its own even when no profile has been collected into it yet; a period shorter than one
-/// window still reports the one window it lies inside.
+/// The count is what the `endTimes` doc fixes: "if the period is one day (PT24H), and the
+/// resolution is five minutes (PT5M), then there are 288 endTimes in the list that are each
+/// five minutes appart" — a day over five minutes, the whole windows the period's length is
+/// made of, and not one instant more. So an aligned twenty-minute period at a five-minute
+/// resolution reports four instants five minutes apart, the first equal to the requested
+/// `startTime`; a period of the same length that opens part-way through a window reports the
+/// same four, beginning at the window its start sits in, because the LENGTH is what the count
+/// comes from and the grid is what the instants sit on. A period shorter than one window
+/// still reports the one window it begins in, which is the one window there is anything to
+/// report for.
 ///
 /// A step is REPORTED as the instant it begins, so the series' first instant is the one
 /// the period starts in and a step's value is the data of the window that instant opens
@@ -359,10 +352,7 @@ fn reported_resolution(
 ///
 /// The walk is bounded TWICE over, so no pair of instants can make it run on: by the
 /// number of windows the longest period this operation reports over covers at this
-/// resolution ([`MAX_PERIOD`] over the step length, plus the one a period whose start sits
-/// part-way through a window reaches into, which every period this operation reports over
-/// fits inside),
-/// and
+/// resolution ([`MAX_PERIOD`] over the step length), and
 /// by progress — a step that cannot be advanced past, at the end of representable time,
 /// ends the walk instead of repeating itself.
 fn time_steps(start: DateTime, end: DateTime, resolution_seconds: i64) -> Vec<(DateTime, DateTime)> {
@@ -372,21 +362,22 @@ fn time_steps(start: DateTime, end: DateTime, resolution_seconds: i64) -> Vec<(D
     let step_seconds = u64::try_from(resolution_seconds).unwrap_or(1);
     let first_start = crate::state::aggregation_window_start(start, resolution_seconds);
     // The windows the longest period this operation reports over covers, which is the
-    // most steps any series of it can hold: its length over the step, the one more a
-    // period opening part-way through a window reaches into, and the one its end bound
-    // falls in.
+    // most steps any series of it can hold.
     let max_steps = usize::try_from(MAX_PERIOD.as_secs() / step_seconds)
         .unwrap_or(usize::MAX)
-        .saturating_add(2)
         .max(1);
-    let end_key = crate::state::instant_key(crate::state::aggregation_window_start(
-        end,
-        resolution_seconds,
-    ));
+    // The whole windows the period's LENGTH is made of, measured in the exact unit a window
+    // and a period are both stated in, and at least the one window the period begins in.
+    let resolution_nanos = i128::from(resolution_seconds) * 1_000_000_000;
+    let length_nanos =
+        crate::state::epoch_nanos(end).saturating_sub(crate::state::epoch_nanos(start));
+    let steps_of_the_period = usize::try_from((length_nanos / resolution_nanos).max(1))
+        .unwrap_or(usize::MAX)
+        .min(max_steps);
 
     let mut steps: Vec<(DateTime, DateTime)> = Vec::new();
     let mut step_start = first_start;
-    while steps.len() < max_steps {
+    while steps.len() < steps_of_the_period {
         let Some(step_end) = step_start
             .secs()
             .checked_add(resolution_seconds)
@@ -395,12 +386,6 @@ fn time_steps(start: DateTime, end: DateTime, resolution_seconds: i64) -> Vec<(D
             break;
         };
         if crate::state::instant_key(step_end) <= crate::state::instant_key(step_start) {
-            break;
-        }
-        // A step is a whole aggregation window the period TOUCHES: the walk runs through
-        // the window the period's end bound falls in — the window opening on an aligned end
-        // included, since the period reaches its first instant — and stops after it.
-        if crate::state::instant_key(step_start) > end_key {
             break;
         }
         steps.push((step_start, step_end));
@@ -955,11 +940,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 #[cfg(test)]
 mod tests {
     //! The step walk this module owns ([`time_steps`]), over a SET of periods rather than
-    //! one recorded case: a series holds every aggregation window the requested period
-    //! TOUCHES, the window it ends part-way through and the window opening on an
-    //! aligned end both INCLUDED, so a
-    //! period whose start sits on the aligned grid holds its length
-    //! over the resolution plus one and its last instant is its end.
+    //! one recorded case: a series holds as many aggregation windows as the requested
+    //! period's LENGTH is made of, counting from the window the period begins in, so a
+    //! period of `n` whole resolutions holds `n` instants wherever its bounds sit on the
+    //! grid and a period shorter than one window holds that one window.
     //! The same rule is
     //! pinned on the wire, through real requests, in `tests/all/frame_metric_series_grid.rs`.
 
@@ -1065,12 +1049,12 @@ mod tests {
         ]
     }
 
-    /// RULE: the series holds one step per aggregation window of the reported resolution the
-    /// period TOUCHES — from the window its start sits in through the window its end instant
-    /// sits in, consecutive steps one resolution
-    /// apart — so its length is `(window_start(end) - window_start(start)) / resolution + 1`,
-    /// the window the period ends part-way through keeps a step of its own, and a period
-    /// shorter than one window holds the one window it lies inside.
+    /// RULE: the series holds one step per whole aggregation window of the reported
+    /// resolution the period's LENGTH is made of, counting from the window its start sits in,
+    /// consecutive steps one resolution
+    /// apart — so a period of `n` whole resolutions holds `n` steps wherever its bounds sit
+    /// relative to the grid, and a
+    /// period shorter than one window holds the one window it begins in.
     #[test]
     fn a_series_holds_every_window_closing_inside_the_period() {
         for case in step_cases() {
@@ -1082,11 +1066,10 @@ mod tests {
             );
             let starts: Vec<i64> = steps.iter().map(|(start, _)| start.secs()).collect();
 
-            // The windows the period touches, counted from the one its start sits in through
-            // the one its end sits in.
+            // The whole windows the period's length is made of, from the window its start
+            // sits in — one of them for a period shorter than a window.
             let first = case.start.div_euclid(case.resolution) * case.resolution;
-            let last = case.end.div_euclid(case.resolution) * case.resolution;
-            let covered = (last - first).div_euclid(case.resolution) + 1;
+            let covered = ((case.end - case.start) / case.resolution).max(1);
             let expected: Vec<i64> = (0..covered)
                 .map(|index| first + index * case.resolution)
                 .collect();
@@ -1106,31 +1089,25 @@ mod tests {
                 );
             }
 
-            // Every step OPENS at or before the period's end, and the window after the last
-            // one opens past it: a window the period does not reach into at all is no step.
+            // Every step OPENS before the period's end: the series never runs past the
+            // period it is reported over.
             assert!(
                 steps
                     .iter()
-                    .all(|(step_start, _)| step_start.secs() <= case.end),
-                "case {label:?}: no step may open past the period's end {}, got {starts:?}",
+                    .all(|(step_start, _)| step_start.secs() < case.end),
+                "case {label:?}: no step may open at or past the period's end {}, got \
+                 {starts:?}",
                 case.end
-            );
-            let next = starts
-                .last()
-                .copied()
-                .map_or(first, |last| last + case.resolution);
-            assert!(
-                next > case.end,
-                "case {label:?}: the period reaches into the window at {next}, so it is a \
-                 step too, got {starts:?}"
             );
         }
     }
 
     /// RULE, as the COUNT it fixes for the class of periods whose bounds are both aligned
-    /// to the reported resolution: such a period holds its length over the
-    /// resolution PLUS ONE — the windows it is made of and the one its end bound opens — its
-    /// first instant the requested start and its last the requested end.
+    /// to the reported resolution: such a period holds exactly its length over the
+    /// resolution — the windows it is made of — its
+    /// first instant the requested start and its last one resolution before the requested
+    /// end. This is the count `endTimes` documents: a day at a five-minute resolution is 288
+    /// instants.
     #[test]
     fn an_aligned_period_holds_its_length_over_the_resolution() {
         for case in step_cases() {
@@ -1145,12 +1122,12 @@ mod tests {
             );
             let starts: Vec<i64> = steps.iter().map(|(start, _)| start.secs()).collect();
             let expected =
-                usize::try_from((case.end - case.start) / case.resolution + 1).expect("a count");
+                usize::try_from((case.end - case.start) / case.resolution).expect("a count");
             assert_eq!(
                 starts.len(),
                 expected,
-                "case {label:?}: an aligned period holds its length over the resolution plus \
-                 one, expected {expected} steps, got {}: {starts:?}",
+                "case {label:?}: an aligned period holds its length over the resolution, \
+                 expected {expected} steps, got {}: {starts:?}",
                 starts.len()
             );
             assert_eq!(
@@ -1160,12 +1137,13 @@ mod tests {
             );
             assert_eq!(
                 starts.last().copied(),
-                Some(case.end),
-                "case {label:?}: the last instant must be the requested end, got {starts:?}"
+                Some(case.end - case.resolution),
+                "case {label:?}: the last instant must open the window the period's end \
+                 closes, got {starts:?}"
             );
             assert!(
-                starts.contains(&case.end),
-                "case {label:?}: the window opening on the period's end keeps a step, got \
+                !starts.contains(&case.end),
+                "case {label:?}: the window opening on the period's end is no step, got \
                  {starts:?}"
             );
         }

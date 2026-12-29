@@ -74,6 +74,15 @@ fn api_throttle(code: &str, api_name: &str, per_second: f64) -> QuotaRow {
 /// displaced is published under the code that throttle vacated ([`cloudtrail_quotas`]).
 /// Each throttle the five plane-write bindings displaced is published under the code its own
 /// binding vacated and is marked where it is built.
+///
+/// It states three further throttle bindings and one plane binding: the `GetChannel` throttle
+/// is published under `L-7A3F9D4B`, the `ListTags` one under `L-AD66B35A`, the
+/// `PutInsightSelectors` one under `L-8719FDD4` at ONE transaction per second \u2014 the rate this
+/// service publishes its other plane WRITES at \u2014 and the account's CHANNEL plane under
+/// `L-422D51DD` ([`cloudtrail_quotas`]). The `GetTrail`, `RegisterOrganizationDelegatedAdmin`
+/// and `ListPublicKeys` throttles the first three displaced are published under the codes
+/// those bindings vacated, and the `StartDashboardRefresh` throttle the channel plane
+/// displaced under the code that plane vacated.
 const API_THROTTLES: &[(&str, &str, f64)] = &[
     // UNSOURCED BINDING: no source names the API `L-08F66A51` throttles — the `AddTags`
     // throttle it had carried is published under `L-0DE8FCE1` — so it carries the throttle
@@ -102,9 +111,9 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     ("L-400AA82D", "DeleteTrail", 10.0),
     // UNSOURCED BINDING: no source names the API `L-422D51DD` throttles — the
     // `DeregisterOrganizationDelegatedAdmin` throttle it had carried is published under
-    // `L-BEA14027` — so it carries the throttle that binding displaced rather than resolving
-    // to nothing.
-    ("L-422D51DD", "StartDashboardRefresh", 10.0),
+    // `L-BEA14027`, and the recorded listing publishes the CHANNEL plane under this code — so
+    // the throttle that binding displaced is built beside the catalog's planes below, under
+    // the code the channel plane vacated.
     ("L-42572559", "DescribeQuery", 10.0),
     // The event-data-store CREATION throttle, which the recorded listing publishes under
     // this code at ONE transaction per second.
@@ -115,7 +124,10 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     ("L-531B4597", "DisableFederation", 10.0),
     ("L-54F77C56", "EnableFederation", 10.0),
     ("L-58D9CABD", "GenerateQuery", 10.0),
-    ("L-5E4FC5D2", "GetChannel", 10.0),
+    // UNSOURCED BINDING: no source names the API `L-5E4FC5D2` throttles — the `GetChannel`
+    // throttle it had carried is published under `L-7A3F9D4B` — so it carries the throttle
+    // that binding displaced rather than resolving to nothing.
+    ("L-5E4FC5D2", "GetTrail", 10.0),
     ("L-631CF1F1", "GetDashboard", 10.0),
     ("L-66AE0662", "GetEventConfiguration", 10.0),
     // The EVENT-LOOKUP throttle, which the recorded listing publishes under this code at TWO
@@ -129,7 +141,8 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     ("L-71DEA5C6", "StopImport", 10.0),
     ("L-72996F38", "GetQueryResults", 10.0),
     ("L-773FB33E", "StartLogging", 1.0),
-    ("L-7A3F9D4B", "GetTrail", 10.0),
+    // The CHANNEL READ throttle, which the recorded listing publishes under this code.
+    ("L-7A3F9D4B", "GetChannel", 10.0),
     ("L-8191F390", "GetTrailStatus", 10.0),
     ("L-81CCF560", "ListChannels", 10.0),
     ("L-82338BB4", "ListDashboards", 10.0),
@@ -139,9 +152,14 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     // under the code `UpdateTrail` vacated.
     ("L-865ADF4E", "UpdateTrail", 1.0),
     ("L-866533BF", "ListInsightsMetricData", 10.0),
-    ("L-8719FDD4", "ListPublicKeys", 10.0),
+    // The INSIGHT-SELECTOR WRITE throttle, which the recorded listing publishes under this
+    // code at ONE transaction per second, like the service's other plane writes.
+    ("L-8719FDD4", "PutInsightSelectors", 1.0),
     ("L-88C956C4", "ListQueries", 10.0),
-    ("L-8F9F4270", "ListTags", 10.0),
+    // UNSOURCED BINDING: no source names the API `L-8F9F4270` throttles — the `ListTags`
+    // throttle it had carried is published under `L-AD66B35A` — so it carries the throttle
+    // that binding displaced rather than resolving to nothing.
+    ("L-8F9F4270", "RegisterOrganizationDelegatedAdmin", 10.0),
     ("L-9260AF5B", "ListTrails", 10.0),
     ("L-9552D44E", "StopLogging", 1.0),
     // The dashboard-CREATION throttle, which the recorded listing publishes under this code
@@ -152,10 +170,14 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     // ONE transaction per second. The `GetResourcePolicy` throttle this code had carried is
     // published under the code `UpdateChannel` vacated.
     ("L-9B1A1B4A", "UpdateChannel", 1.0),
-    ("L-9F37432B", "PutInsightSelectors", 10.0),
+    // UNSOURCED BINDING: no source names the API `L-9F37432B` throttles — the
+    // `PutInsightSelectors` throttle it had carried is published under `L-8719FDD4` — so it
+    // carries the throttle that binding displaced rather than resolving to nothing.
+    ("L-9F37432B", "ListPublicKeys", 10.0),
     ("L-A4CD5068", "ListImportFailures", 10.0),
     ("L-A60E6D1D", "PutResourcePolicy", 10.0),
-    ("L-AD66B35A", "RegisterOrganizationDelegatedAdmin", 10.0),
+    // The TAG READ throttle, which the recorded listing publishes under this code.
+    ("L-AD66B35A", "ListTags", 10.0),
     // The `ListImports` throttle, which the recorded listing publishes under this code.
     ("L-AFFDFD7B", "ListImports", 10.0),
     ("L-B4D176B9", "RestoreEventDataStore", 10.0),
@@ -215,11 +237,31 @@ pub(in crate::state) fn cloudtrail_quotas() -> Vec<QuotaRow> {
                 "The maximum number of event data stores in this account in the current \
                  Region.",
             ),
-        quota("Channels per Region", 5.0)
-            .code("L-1568E18E")
+        // UNSOURCED BINDING: no source names the quota CloudTrail publishes under
+        // `L-1568E18E` — the CHANNEL plane it had carried is published under `L-422D51DD`
+        // below — so the code carries the throttle that binding displaced, the dashboard
+        // refresh, at the limit recorded for THIS code rather than resolving to nothing.
+        api_throttle("L-1568E18E", "StartDashboardRefresh", 5.0),
+        // The CHANNELS of the account's Region, which the recorded listing publishes under
+        // THIS code: a counted plane of the account, so it is metered by that plane's own
+        // `AWS/Usage` `ResourceCount` over the window those counts are published over rather
+        // than by the call count of an API, and its sentence states which channels the quota
+        // takes in — the ones a CloudTrail Lake integration uses for event sources outside of
+        // AWS — and which it does not.
+        quota("Channels", 5.0)
+            .code("L-422D51DD")
             .fixed()
+            .metric(usage_metric(
+                CLOUDTRAIL_USAGE_SERVICE,
+                &[
+                    ("Class", "None"),
+                    ("Resource", "Channel"),
+                    ("Type", "Resource"),
+                ],
+            ))
             .describe(
-                "The maximum number of channels in this account in the current Region.",
+                "This quota applies to channels used for CloudTrail Lake integrations with \
+                 event sources outside of AWS, and does not apply to service-linked channels.",
             ),
         quota("Dashboards per Region", 10.0)
             .code("L-262F8D6F")

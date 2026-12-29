@@ -334,7 +334,8 @@ type BeyondAsciiCase = (&'static str, &'static str, Vec<(String, String)>, Strin
 ///
 /// The rows differ in which parameter carries the characters and in what the member is: a key
 /// pair's name on the import and on the create, a placement group's name, and the public key
-/// MATERIAL, whose bytes are not echoed back because a blob's value is not stated back.
+/// MATERIAL. A key pair's NAME and a blob's bytes are not echoed back — the refusals of those
+/// members name the member alone — where a placement group's name is stated back.
 #[tokio::test]
 async fn a_value_beyond_ascii_is_refused_naming_its_parameter() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -349,7 +350,7 @@ async fn a_value_beyond_ascii_is_refused_naming_its_parameter() {
                 param("KeyName", "clé-de-déploiement"),
                 param("PublicKeyMaterial", &material),
             ],
-            "Value (clé-de-déploiement) for parameter keyName is invalid. Character sets \
+            "Value for parameter KeyName is invalid. Character sets \
              beyond ASCII are not supported."
                 .to_string(),
         ),
@@ -357,7 +358,7 @@ async fn a_value_beyond_ascii_is_refused_naming_its_parameter() {
             "a created key pair's name",
             "CreateKeyPair",
             vec![param("KeyName", "clé-de-déploiement")],
-            "Value (clé-de-déploiement) for parameter keyName is invalid. Character sets \
+            "Value for parameter KeyName is invalid. Character sets \
              beyond ASCII are not supported."
                 .to_string(),
         ),

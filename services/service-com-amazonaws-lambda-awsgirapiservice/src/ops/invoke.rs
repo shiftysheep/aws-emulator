@@ -1408,6 +1408,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 durable_execution_arn: started_durable.durable_execution_arn,
             });
         }
+        // …and the answer of a run that IS a durable execution's own is the RESULT that execution
+        // came to and never the envelope its handler reported it in: a durable handler answers
+        // the durable runtime with the envelope naming the execution's outcome and the result it
+        // carries (`crate::state::durable_run::response_envelope`, which is also what the
+        // execution is settled on), so the invoker reads that result — or, for an outcome the
+        // envelope reports as FAILED, that failure's own error document under the
+        // `FunctionError` signal, because "an unhandled error is still HTTP 200".
+        let answered = started_durable
+            .execution_name
+            .as_ref()
+            .and_then(|_| crate::state::durable_run::response_envelope(&invoked.payload));
+        if let Some(answered) = answered {
+            return Ok(InvokeOutput {
+                status_code: REQUEST_RESPONSE_STATUS,
+                executed_version: Some(executed_version),
+                function_error: answered
+                    .failed()
+                    .then(|| crate::state::execution::FUNCTION_ERROR_UNHANDLED.to_string()),
+                log_result: match log_type.as_deref() {
+                    Some(LOG_TYPE_TAIL) => Some(invoked.log_tail()),
+                    _ => None,
+                },
+                payload: Some(answered.answered_payload()),
+                durable_execution_arn: started_durable.durable_execution_arn,
+            });
+        }
         Ok(InvokeOutput {
             status_code: REQUEST_RESPONSE_STATUS,
             executed_version: Some(executed_version),

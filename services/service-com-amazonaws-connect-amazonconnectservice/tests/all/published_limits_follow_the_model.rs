@@ -29,7 +29,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connect_amazonconnectservice::state::{
-    FILTERS_V2_MAXIMUM, FILTERS_V2_MINIMUM, GET_METRIC_DATA_DEFAULT_PAGE_SIZE, GROUPINGS_MAXIMUM,
+    FILTERS_V2_MAXIMUM, FILTERS_V2_MINIMUM, FILTER_KEYS, GET_METRIC_DATA_DEFAULT_PAGE_SIZE,
+    GROUPINGS_MAXIMUM,
     GROUPINGS_V2_MAXIMUM, INSTANCE_ID_MAX_LENGTH,
     LIST_ATTACHED_FILES_CONFIGURATIONS_DEFAULT_PAGE_SIZE, LIST_CONTACT_FLOWS_DEFAULT_PAGE_SIZE,
     LIST_HOURS_OF_OPERATIONS_DEFAULT_PAGE_SIZE, LIST_INSTANCES_DEFAULT_PAGE_SIZE,
@@ -38,7 +39,8 @@ use service_com_amazonaws_connect_amazonconnectservice::state::{
     LIST_INSTANCE_STORAGE_CONFIGS_DEFAULT_PAGE_SIZE,
     LIST_INTEGRATION_ASSOCIATIONS_DEFAULT_PAGE_SIZE, LIST_QUEUES_DEFAULT_PAGE_SIZE,
     LIST_TEST_CASE_EXECUTIONS_DEFAULT_PAGE_SIZE, MAX_RESULT_100_MAXIMUM, MAX_RESULT_100_MINIMUM,
-    QUEUE_NAME_MAX_LENGTH, QUEUE_NAME_MIN_LENGTH, SEARCH_AVAILABLE_PHONE_NUMBERS_DEFAULT_PAGE_SIZE,
+    QUEUE_NAME_MAX_LENGTH, QUEUE_NAME_MIN_LENGTH, QUEUE_KEY,
+    SEARCH_AVAILABLE_PHONE_NUMBERS_DEFAULT_PAGE_SIZE,
     TAGS_PER_RESOURCE_MAXIMUM,
 };
 
@@ -207,10 +209,15 @@ async fn attributes(connect: &Connect, instance_id: &str, query: &str) -> Answer
         .await
 }
 
-/// `count` distinct `FilterKey`s, so a row's only departure from a request this endpoint serves
+/// `count` distinct `FilterKey`s this endpoint publishes as valid for a request, the first of them
+/// one of those that authorize one, so a row's only departure from a request this endpoint serves
 /// is the LENGTH of the list.
 fn filter_keys(count: usize) -> Vec<String> {
-    (0..count).map(|slot| format!("FILTER_KEY_{slot}")).collect()
+    std::iter::once(QUEUE_KEY)
+        .chain(FILTER_KEYS.iter().copied().filter(|key| *key != QUEUE_KEY))
+        .take(count)
+        .map(ToString::to_string)
+        .collect()
 }
 
 /// A complete `GetMetricDataV2` body carrying one filter per key in `keys`, plus `groupings` when

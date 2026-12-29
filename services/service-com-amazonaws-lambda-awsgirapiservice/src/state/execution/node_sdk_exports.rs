@@ -82,6 +82,14 @@ pub struct ClientExports {
     /// `CloudWatchLogsClient`. Empty for a service this emulator holds no model for, whose
     /// client is then named from the package name alone.
     pub sdk_id: String,
+    /// What each operation's INPUT declares, by the operation's own short name: the members
+    /// whose declared TYPE decides how the text a caller wrote for them is read
+    /// ([`crate::state::execution::typed_inputs`]). An operation whose input declares nothing
+    /// of the sort is not held at all.
+    ///
+    /// Read for the callers that write a request as a document of TEXT rather than through an
+    /// SDK client, which type their caller's values themselves.
+    pub input_types: BTreeMap<String, crate::state::execution::typed_inputs::Declared>,
 }
 
 /// How ONE operation is paged through, as its own model states it (`@paginated`).
@@ -251,6 +259,10 @@ fn exports_of(model: &str) -> ClientExports {
         // And from the same parse: the name the SDK gives a client of this service, which is
         // the service shape's own SDK id.
         sdk_id: service_sdk_id(&shapes),
+        // And from the same parse: what each operation's input declares, for the callers that
+        // write a request as text rather than through an SDK client
+        // (`crate::state::execution::typed_inputs`).
+        input_types: crate::state::execution::typed_inputs::input_types_of(&shapes),
     }
 }
 

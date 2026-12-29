@@ -110,6 +110,15 @@ pub struct Property {
     /// The validations the catalog declares for this property's value beyond its type and
     /// its allowed values — the empty list for a property constrained by nothing else.
     pub validations: Option<Vec<Validation>>,
+    /// The create property this descriptor's value is read from where the caller states none
+    /// under this key, as the connector's own catalog records it: a driver's own option for
+    /// the database or the schema a job works in is filled from the connection property that
+    /// names it. Reported only where that catalog records a reference for the property.
+    pub reference: Option<String>,
+    /// Whether the value may still be changed once the connection has been created, as the
+    /// connector's own catalog records it: a value the SERVICE fills in for its own exchange
+    /// is not one a later update rewrites. Reported only where that catalog records it.
+    pub updatable: Option<bool>,
     /// What makes this property required where its requiredness is CONDITIONAL rather than
     /// stated once: one entry per case the value has to be supplied in, each naming the
     /// member of the authentication configuration that decides it and the value of that

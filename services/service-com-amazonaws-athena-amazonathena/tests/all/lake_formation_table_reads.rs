@@ -964,7 +964,12 @@ async fn a_filter_naming_a_column_the_table_lacks_fails_in_the_engines_own_words
     // own predicate names a column the table does not declare fails the read, and the reason
     // is the engine's own about the name IT could not resolve — never a claim that the
     // statement named it, and never the authorization wording.
+    //
+    // Such a filter is one the table has MOVED ON from: a predicate is held to the table's
+    // columns when the filter is written, so the filter here is stored while the table still
+    // declares the column it names and the catalog then drops that column from the table.
     let case = "a filter over a column the table lacks";
+    let dropped = COLUMNS[2].0;
     let (engine, router) = emulator();
     given_reader(&engine);
     create_databases(&router, case).await;
@@ -979,8 +984,36 @@ async fn a_filter_naming_a_column_the_table_lacks_fails_in_the_engines_own_words
                 "DatabaseName": GOVERNED,
                 "TableName": "t_badfilter",
                 "Name": "cells",
-                "RowFilter": { "FilterExpression": "\"region\" = 'west'" },
+                "RowFilter": { "FilterExpression": format!("\"{dropped}\" = 'west'") },
                 "ColumnWildcard": {},
+            },
+        }),
+    )
+    .await;
+    // The catalog drops the column the stored filter's predicate names, leaving the filter
+    // naming a column the table no longer declares.
+    glue_ok(
+        &router,
+        case,
+        "UpdateTable",
+        &json!({
+            "DatabaseName": GOVERNED,
+            "TableInput": {
+                "Name": "t_badfilter",
+                "TableType": "EXTERNAL_TABLE",
+                "StorageDescriptor": {
+                    "Location": format!("s3://{BUCKET}/{GOVERNED}/t_badfilter/"),
+                    "Columns": COLUMNS
+                        .iter()
+                        .filter(|(name, _)| *name != dropped)
+                        .map(|(name, data_type)| json!({ "Name": name, "Type": data_type }))
+                        .collect::<Vec<Value>>(),
+                    "SerdeInfo": {
+                        "SerializationLibrary":
+                            "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+                        "Parameters": { "field.delim": "," },
+                    },
+                },
             },
         }),
     )
@@ -1021,7 +1054,7 @@ async fn a_filter_naming_a_column_the_table_lacks_fails_in_the_engines_own_words
          reported as one of its names, got {reason:?}"
     );
     assert!(
-        reason.contains("region"),
+        reason.contains(dropped),
         "case {case:?}: the failure must name what could not be resolved, got {reason:?}"
     );
 }

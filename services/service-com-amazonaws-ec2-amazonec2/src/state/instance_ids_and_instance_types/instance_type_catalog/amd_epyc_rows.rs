@@ -38,10 +38,11 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // [`TURIN_WHOLE_HOST_EBS_MBPS`] and 240,000 IOPS of a whole host on the `48xlarge` and on
     // the bare metal size of that width, which IS that host. Those volumes are attached to EBS
     // hardware of the type's own rather than out of the pool shared with its interfaces, so
-    // the limit every virtualized size reports is the EBS devices' own and is of the
-    // `dedicated` kind — 32 volumes up to the `12xlarge`, then 48, 64 and 128 as the size
-    // grows — while the half-host bare metal size reports its own 39 and the whole-host one
-    // the 79 its host shares between every device. ENA Express is offered from the `16xlarge`
+    // the limit EVERY size reports is the EBS devices' own and is of the `dedicated` kind — the
+    // kind being a fact of the host's EBS hardware rather than of the hypervisor a bare metal
+    // size has none of — 32 volumes up to the `12xlarge`, then 48, 64 and 128 as the size
+    // grows, while the half-host bare metal size reports its own 39 and the whole-host one the
+    // 79 of a whole host. ENA Express is offered from the `16xlarge`
     // up, the sizes under it carrying less dedicated network bandwidth than its transport
     // needs;
     // it takes no interface attachment from a secondary network (so no private address at all
@@ -73,7 +74,10 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // memory domains this host presents a guest, so the counts it publishes are every count up
     // to the cores of one of its own domains and the multiples of them above that
     // ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]), exactly as the generation before
-    // it publishes them from the same width up — while a bare metal size, which IS its host
+    // it publishes them from the same width up — and the size that holds the WHOLE host, whose
+    // domain carries 24 cores, hands a domain's cores out in PAIRS from four
+    // ([`PublishedInstanceTypeFacts::cores_in_paired_complexes_of`]), the way every size of this
+    // processor whose domain is that wide does — while a bare metal size, which IS its host
     // rather than a share of one, takes any count.
     //
     // The ENA queue figures are this adapter's, published per size beside those counts: an
@@ -256,7 +260,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("75 Gigabit")
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
-        .cores_in_complexes_of(24)
+        .cores_in_paired_complexes_of(24)
         .ena_queues(TURIN_WHOLE_HOST_ENA_QUEUES)
         .ena_queue_limits(
             WHOLE_HOST_ENA_QUEUES_PER_CARD,
@@ -298,7 +302,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
             TURIN_WHOLE_HOST_EBS_MBPS,
             240_000,
         )
-        .ebs_attachments(79)
+        .dedicated_ebs_attachments(79)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .network("75 Gigabit")
@@ -335,10 +339,11 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // 240,000 IOPS of a whole host, which the virtualized size of that width and the bare metal
     // size that IS the host publish alike. Those
     // volumes are attached to EBS hardware of the type's own rather than out of the pool
-    // shared with its interfaces, so every virtualized size reports the `dedicated` kind of
-    // limit, in the steps "Instance volume limits" publishes for the family — 32 volumes up to
-    // the `12xlarge`, then 48, 64 and 128 — while the half-host bare metal size reports its
-    // own 39 and the whole-host one the 79 its host shares between every device.
+    // shared with its interfaces, so EVERY size of the host reports the `dedicated` kind of
+    // limit — a bare metal size included, the kind being a fact of that hardware rather than of
+    // the hypervisor such a size has none of — in the steps "Instance volume limits" publishes
+    // for the family: 32 volumes up to the `12xlarge`, then 48, 64 and 128, while the half-host
+    // bare metal size reports its own 39 and the whole-host one the 79 of a whole host.
     //
     // Its network and EBS bandwidth is CONFIGURABLE, so every size publishes the bandwidth
     // weightings a launch may ask for, and its connection tracking applies the shorter
@@ -380,10 +385,12 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // memory domains this host presents a guest, so the counts it publishes are every count up
     // to the cores of one of its own domains and the multiples of them above that
     // ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]), exactly as the compute optimized
-    // family on the same host publishes them — while a bare metal size, which IS its host
-    // rather than a share of one, takes any count. A Nitro Enclave is carved out of the
-    // instance's own vCPUs, and this hardware is offered one from the `large` up rather than
-    // from the four vCPUs such a carve-out otherwise needs.
+    // family on the same host publishes them — the size that holds the WHOLE host handing a
+    // domain's 24 cores out in PAIRS from four
+    // ([`PublishedInstanceTypeFacts::cores_in_paired_complexes_of`]) — while a bare metal size,
+    // which IS its host rather than a share of one, takes any count. A Nitro Enclave is carved
+    // out of the instance's own vCPUs, and this hardware is offered one from the `large` up
+    // rather than from the four vCPUs such a carve-out otherwise needs.
     //
     // A bare metal size of an x86 family boots in the legacy BIOS mode alone, and is offered
     // CloudWatch action based recovery and a local PTP hardware clock, while the move to
@@ -564,7 +571,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("75 Gigabit")
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
-        .cores_in_complexes_of(24)
+        .cores_in_paired_complexes_of(24)
         .ena_queues(TURIN_WHOLE_HOST_ENA_QUEUES)
         .ena_queue_limits(
             WHOLE_HOST_ENA_QUEUES_PER_CARD,
@@ -607,7 +614,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
             TURIN_WHOLE_HOST_EBS_MBPS,
             240_000,
         )
-        .ebs_attachments(79)
+        .dedicated_ebs_attachments(79)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .network("75 Gigabit")
@@ -831,7 +838,11 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // a wider size holds its cores in the EIGHT memory domains this host presents a guest, so
     // the counts it publishes are every count up to the cores of one of its own domains and the
     // multiples of them above that
-    // ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]) — while the bare metal size, which
+    // ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]) — while the two widest virtualized
+    // sizes hand the cores of one domain out in PAIRS from four, so their published counts are
+    // the even ones of a domain and then whole domains
+    // ([`PublishedInstanceTypeFacts::cores_in_paired_complexes_of`]), exactly as the compute
+    // optimized family carved out of the same host publishes them, and the bare metal size, which
     // IS the whole host, takes any count. The number of ENA queues cannot be changed on its
     // adapter and it takes no interface attachment from a secondary network, so no private
     // address at all is available on one; ENA Express is offered from the `12xlarge` up and on
@@ -942,7 +953,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("m7a.32xlarge")
         .threads_per_core(1)
-        .cores_in_complexes_of(16)
+        .cores_in_paired_complexes_of(16)
         .ebs(40_000, 160_000, 40_000, 160_000)
         .dedicated_ebs_attachments(88)
         .network("50 Gigabit")
@@ -953,7 +964,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("m7a.48xlarge")
         .threads_per_core(1)
-        .cores_in_complexes_of(24)
+        .cores_in_paired_complexes_of(24)
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(128)
         .network("50 Gigabit")
@@ -1005,7 +1016,10 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // wider size holds its cores in the EIGHT memory domains this host presents a guest, so the
     // counts it publishes are every count up to the cores of one of its own domains and the
     // multiples of them above that
-    // ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]) — while the bare metal size, which
+    // ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]) — while the two widest virtualized
+    // sizes hand the cores of one domain out in PAIRS from four
+    // ([`PublishedInstanceTypeFacts::cores_in_paired_complexes_of`]), exactly as the other families
+    // carved out of the same host publish them, and the bare metal size, which
     // IS the whole host, takes any count. The number of ENA queues cannot be changed on its
     // adapter and it takes no interface attachment from a secondary network, so no private
     // address at all is available on one; ENA Express is offered from the `12xlarge` up and on the
@@ -1116,7 +1130,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("r7a.32xlarge")
         .threads_per_core(1)
-        .cores_in_complexes_of(16)
+        .cores_in_paired_complexes_of(16)
         .ebs(40_000, 160_000, 40_000, 160_000)
         .dedicated_ebs_attachments(88)
         .network("50 Gigabit")
@@ -1127,7 +1141,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("r7a.48xlarge")
         .threads_per_core(1)
-        .cores_in_complexes_of(24)
+        .cores_in_paired_complexes_of(24)
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(128)
         .network("50 Gigabit")

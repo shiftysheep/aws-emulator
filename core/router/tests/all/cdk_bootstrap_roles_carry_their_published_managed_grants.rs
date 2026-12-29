@@ -33,8 +33,10 @@
 //! bootstrap has, where one unresolvable ARN stops the whole environment — nor a three-policy
 //! declaration, the `/job-function/` path, a permissions boundary beside the attachments, or the
 //! namespace read (`GetPolicy`) that each attach resolves through. The bootstrap suite
-//! `cdk_bootstrap_qualifier_provisions_its_resources.rs` installs a toolkit's roles but declares
-//! no `ManagedPolicyArns` at all.
+//! `cdk_bootstrap_qualifier_provisions_its_resources.rs` installs a toolkit's roles with the
+//! published grants its own template names, but reads those attachments back for one thing only —
+//! that a RE-BOOTSTRAP of the same installation leaves them in place; the breadth above is this
+//! suite's.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

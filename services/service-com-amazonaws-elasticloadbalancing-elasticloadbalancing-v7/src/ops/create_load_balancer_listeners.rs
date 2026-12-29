@@ -320,5 +320,13 @@ fn rejected(rejection: crate::state::ListenerRejection) -> CreateLoadBalancerLis
             },
         )
         .into(),
+        // A secure listener naming no certificate is a VALUE this service cannot accept
+        // either — the member that names the certificate carries none — so it answers under
+        // the same code every such value answers under.
+        crate::state::ListenerRejection::SecureListenerWithoutCertificate => {
+            crate::scaffolded::Scaffolded::validation_error(
+                crate::state::secure_listener_certificate_message(),
+            )
+        }
     }
 }

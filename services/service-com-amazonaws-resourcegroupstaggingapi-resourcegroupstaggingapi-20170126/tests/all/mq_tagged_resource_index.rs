@@ -634,9 +634,11 @@ async fn resource_type_filters_select_mq_resources() {
 
 /// An ARN of this namespace that Amazon MQ holds no resource for is answered per RESOURCE,
 /// with that service's own refusal: its tagging path classifies an ARN addressing a taggable
-/// resource it does not hold as that MISSING resource, so its `NotFoundException`, its 404
-/// and its fixed sentence. The other ARNs of the same batch are tagged, nothing is created
-/// for the failed entry, and the same holds for `UntagResources`.
+/// resource it NEVER held as that MISSING resource (its `NotFoundException`, its 404 and its
+/// fixed sentence) and the ARN of a resource it deleted as the bad ARN that value now is
+/// (its `BadRequestException`, its 400 and its sentence naming the ARN). The other ARNs of
+/// the same batch are tagged, nothing is created for the failed entry, and the same holds
+/// for `UntagResources`.
 #[tokio::test]
 async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
     let router = emulator();
@@ -648,8 +650,9 @@ async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
     };
     let (live, live_id) = create(&router, &live_row).await;
 
-    // A configuration whose delete retired its id is as missing as an id nobody ever minted:
-    // the rows differ along HOW the ARN comes to name nothing.
+    // A configuration whose delete retired its id names nothing any more just as an id
+    // nobody ever minted does: the rows differ along HOW the ARN comes to name nothing, and
+    // carry the refusal that service answers each with.
     let deleted_row = Row {
         case: "the configuration deleted below",
         kind: Kind::Configuration,
@@ -670,26 +673,30 @@ async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
     );
 
     let account = engine::emulator_account_id();
-    let cases: Vec<(&str, String)> = vec![
+    let cases: Vec<(&str, String, (u16, &str))> = vec![
         (
             "a configuration id nobody minted",
             format!("arn:aws:mq:{REGION}:{account}:configuration:c-11111111-2222-3333-4444-555555555555"),
+            (404, "NotFoundException"),
         ),
         (
             "a broker id nobody minted",
             format!("arn:aws:mq:{REGION}:{account}:broker:b-11111111-2222-3333-4444-555555555555"),
+            (404, "NotFoundException"),
         ),
         (
             "a configuration whose delete retired its id",
             deleted.clone(),
+            (400, "BadRequestException"),
         ),
         (
             "a live configuration's id read as a broker",
             format!("arn:aws:mq:{REGION}:{account}:broker:{live_id}"),
+            (404, "NotFoundException"),
         ),
     ];
 
-    for (case, arn) in cases {
+    for (case, arn, (expected_status, expected_code)) in cases {
         // Amazon MQ's own refusal for such an ARN, as its own tag mutation words it.
         let (status, code, refused) = mq_with_code(
             &router,
@@ -700,8 +707,8 @@ async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
         .await;
         assert_eq!(
             (status, code.as_str()),
-            (404, "NotFoundException"),
-            "case {case:?}: mq:CreateTags must refuse the ARN as a missing resource, got \
+            (expected_status, expected_code),
+            "case {case:?}: mq:CreateTags must refuse the ARN as that service does, got \
              {status} with body {refused}"
         );
         let sentence = error_message(&refused);
@@ -737,8 +744,8 @@ async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
                     failure["ErrorMessage"].clone(),
                 ),
                 (
-                    json!(404),
-                    json!("NotFoundException"),
+                    json!(expected_status),
+                    json!(expected_code),
                     json!(sentence)
                 ),
                 "case {case:?} ({operation}): expected the owning service's own refusal \
@@ -757,7 +764,7 @@ async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
         .await;
         assert_eq!(
             (status, code.as_str(), error_message(&after)),
-            (404, "NotFoundException", sentence.clone()),
+            (expected_status, expected_code, sentence.clone()),
             "case {case:?}: a failed entry must create nothing, got {status} with body {after}"
         );
         let (status, code, listed) = mq_with_code(
@@ -767,12 +774,23 @@ async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
             None,
         )
         .await;
-        assert_eq!(
-            (status, code.as_str(), error_message(&listed)),
-            (404, "NotFoundException", sentence.clone()),
-            "case {case:?}: an ARN naming no resource must hold no tag, got {status} with \
-             body {listed}"
-        );
+        if expected_status == 404 {
+            assert_eq!(
+                (status, code.as_str(), error_message(&listed)),
+                (404, "NotFoundException", sentence.clone()),
+                "case {case:?}: an ARN naming no resource must hold no tag, got {status} with \
+                 body {listed}"
+            );
+        } else {
+            // That service reports the ARN of a resource it deleted as the empty tag set
+            // the deletion left, so the entry holds no tag here either.
+            assert_eq!(
+                (status, listed["tags"].clone()),
+                (200, json!({})),
+                "case {case:?}: a deleted resource's ARN must hold no tag, got {status} with \
+                 body {listed}"
+            );
+        }
         let page = resources_for(&router, &arn).await;
         let arns = page_arns(&page);
         assert!(
@@ -798,10 +816,12 @@ async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
 /// code returned by the … service that hosts the resource that the ARN key represents" and
 /// the message accompanying it, so a `FailedResourcesMap` entry is the owning service's
 /// refusal verbatim — never a status, a code or prose of this API's own. Amazon MQ words a
-/// tagging `ResourceArn` that addresses a taggable resource of its namespace it holds no
-/// resource for as `NotFoundException` at HTTP 404 (`smithy_query(query="operation",
+/// tagging `ResourceArn` that addresses a taggable resource of its namespace it NEVER held
+/// as `NotFoundException` at HTTP 404 (`smithy_query(query="operation",
 /// operation="CreateTags")` on the mq model), with a sentence that is ENTIRELY fixed: it
-/// interpolates nothing from the request, so the ARN appears only as the map KEY.
+/// interpolates nothing from the request, so the ARN appears only as the map KEY. The ARN
+/// of a resource it DELETED is that service's other refusal — `BadRequestException` at HTTP
+/// 400, worded with the ARN the request sent — which the last rows below pin.
 #[tokio::test]
 async fn an_absent_mq_arn_fails_with_mqs_literal_not_found_wording() {
     /// Amazon MQ's fixed sentence for the not-found class, as its own tag operations word
@@ -840,9 +860,10 @@ async fn an_absent_mq_arn_fails_with_mqs_literal_not_found_wording() {
 
     let account = engine::emulator_account_id();
     // The rows span what the rule generalises over: BOTH taggable kinds, both resource
-    // separator forms AWS writes, an id that was never minted against one this service
-    // retired, and another account in the same Region — every one of them an ARN of this
-    // namespace that addresses a taggable kind and names no resource.
+    // separator forms AWS writes, and another account in the same Region — every one of
+    // them an ARN of this namespace that addresses a taggable kind and names a resource
+    // that service NEVER held. The ARN it minted and retired is the row after the loop,
+    // where that service answers its other refusal.
     let cases: Vec<(&str, String)> = vec![
         (
             "a configuration id nobody minted, colon form",
@@ -865,10 +886,6 @@ async fn an_absent_mq_arn_fails_with_mqs_literal_not_found_wording() {
         (
             "a broker id nobody minted, slash form",
             format!("arn:aws:mq:{REGION}:{account}:broker/b-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeef"),
-        ),
-        (
-            "a configuration whose delete retired its id",
-            retired.clone(),
         ),
         (
             "another account's configuration in this Region",
@@ -938,4 +955,40 @@ async fn an_absent_mq_arn_fails_with_mqs_literal_not_found_wording() {
             "case {case:?}: untagging the live ARN must fail for nothing, got {untagged}"
         );
     }
+
+    // The ARN that service MINTED and has since deleted takes its other refusal: a bad
+    // request naming the value, whose only variable part is the ARN the request sent.
+    let case = "a configuration whose delete retired its id";
+    let body = tagging_ok(
+        &router,
+        "TagResources",
+        json!({
+            "ResourceARNList": [&retired, &live],
+            "Tags": { "batch": "sim2real" },
+        }),
+    )
+    .await;
+    let failure = &body["FailedResourcesMap"][&retired];
+    assert_eq!(
+        (
+            failure["StatusCode"].clone(),
+            failure["ErrorCode"].clone(),
+            failure["ErrorMessage"].clone(),
+        ),
+        (
+            json!(400),
+            json!("BadRequestException"),
+            json!(owner_mq::state::resource_arn_does_not_exist_message(
+                &retired
+            ))
+        ),
+        "case {case:?}: expected the owning service's bad-ARN refusal for {retired}, \
+         got {failure}"
+    );
+    let got = mq_tags(&router, &live).await;
+    assert_eq!(
+        got,
+        expected(&[("sim2real", "seeded"), ("batch", "sim2real")]),
+        "case {case:?}: the live configuration of the batch must carry the write, got {got:?}"
+    );
 }

@@ -345,6 +345,10 @@ async fn a_fleet_reserves_capacity_through_reservations_of_the_account() {
 /// (`ModifyCapacityReservationFleetRequest$EndDate`).
 const LATER_END_DATE: &str = "2031-06-07T08:09:10Z";
 
+/// That same instant as a RESPONSE reports it: EC2 writes every timestamp member in the fixed
+/// millisecond form, so a date a caller sent with no fractional group reads back carrying one.
+const LATER_END_DATE_REPORTED: &str = "2031-06-07T08:09:10.000Z";
+
 /// The `EndDateType` a Capacity Reservation with an end date reports, and the one a
 /// reservation with none reports — members of the modelled `EndDateType` enum.
 const END_DATE_TYPE_LIMITED: &str = "limited";
@@ -441,7 +445,7 @@ async fn modifying_a_fleet_modifies_the_capacity_reservations_it_reserves_throug
             reported(case, &described, "endDateType").unwrap_or_default(),
         ),
         (
-            LATER_END_DATE.to_string(),
+            LATER_END_DATE_REPORTED.to_string(),
             END_DATE_TYPE_LIMITED.to_string()
         ),
         "case {case:?}: the reservation expires with the Fleet, got {described}"

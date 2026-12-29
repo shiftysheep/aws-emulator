@@ -2,7 +2,8 @@
 
 //! @op DeleteRegistryRecord
 //! IMPLEMENTED: removes the stored record from its registry, so a later
-//! `GetRegistryRecord` answers 404 and `ListRegistryRecords` no longer lists it.
+//! `GetRegistryRecord` answers 404 and `ListRegistryRecords` no longer lists it; refused
+//! while the registry has not reached `READY`.
 //!
 //! ## Shape of an operation
 //!
@@ -171,6 +172,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
+            // The record this request addresses is resolved before the registry's own
+            // precondition below, so a request that names no record at all is told that
+            // rather than being told the registry is busy — the order the other
+            // record-writing operations of this service answer these two in.
+            //
+            // A registry is usable once it reaches READY, so one of its records is not
+            // removed while the registry is still being created, is being deleted, or is
+            // carrying out an update — the same rule every other write of this service
+            // holds itself to.
+            if registry.records.contains_key(&record_id)
+                && !crate::state::registry_accepts_writes(&registry.status)
+            {
+                return Err(DeleteRegistryRecordErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(crate::state::registry_not_ready_message(
+                            &registry_id,
+                            &registry.status,
+                            "a record can be deleted",
+                        )),
+                    },
+                )
+                .into());
+            }
             registry.records.remove(&record_id)
         };
 

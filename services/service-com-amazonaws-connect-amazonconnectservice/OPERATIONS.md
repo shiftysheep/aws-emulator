@@ -2603,7 +2603,7 @@ contents — read that shape in the model above when you need its own members.
 ## UpdateContact
 
 - **Route:** `POST /contacts/{InstanceId}/{ContactId} -> 200`
-- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `ContactId` (string, len 1..256, @httpLabel, required), `Name` (string, len 0..1024), `Description` (string, len 0..4096), `References` (map<string,Reference>), `SegmentAttributes` (map<string,SegmentAttributeValue>), `QueueInfo` (QueueInfoInput), `UserInfo` (UserInfo), `CustomerEndpoint` (Endpoint), `SystemEndpoint` (Endpoint), `AdditionalRecipients` (NullableAdditionalRecipients)
+- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `ContactId` (string, len 1..256, @httpLabel, required), `Name` (string, len 0..1024), `Description` (string, len 0..4096), `References` (map<string,Reference>), `SegmentAttributes` (map<string,SegmentAttributeValue>), `QueueInfo` (QueueInfoInput), `UserInfo` (UserInfo), `CustomerEndpoint` (Endpoint), `SystemEndpoint` (Endpoint), `AdditionalRecipients` (NullableAdditionalRecipients), `AgentContactHandlingConfig` (AgentContactHandlingConfig)
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServiceException (HTTP 500)`, `InvalidActiveRegionException (HTTP 400)`, `InvalidParameterException (HTTP 400)`, `InvalidRequestException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`
 

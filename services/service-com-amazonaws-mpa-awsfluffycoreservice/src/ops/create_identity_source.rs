@@ -12,50 +12,67 @@
 //! [`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::materialize_due`]
 //! materialises for every later reader (`ListIdentitySources`).
 //!
-//! `ClientToken` is `@idempotencyToken`: a replay with a token this account already used
-//! repeats the answer that call gave instead of minting a second source. Every member
-//! this create answers with is fixed when the source is minted, so the repeated answer is
-//! the stored record's.
+//! Eight rules this handler enforces beyond the modelled constraints:
 //!
-//! Setting an organization's identity source up is restricted to its MANAGEMENT
-//! account, the same rule `create_approval_team.rs` enforces for an approval team: a
-//! caller that is not it earns `AccessDeniedException` (403) before any state is
-//! written. Which account that is belongs to AWS Organizations, so it is read out of
-//! that service over the in-process callback ([`crate::state::organization`]) rather
-//! than from a copy of this service's own, and an account that belongs to no
-//! organization is a standalone account and is refused. Recorded AWS behaviour refuses
-//! `CreateIdentitySource` from an account outside the organization's management account
-//! with exactly this error, and decides it BEFORE it validates the request body. That
-//! ordering is now what this emulator does too: the decision takes no value from the
-//! request, so it is made in the gate [`crate::service`] puts in front of every
-//! management-account-only operation, ahead of the framework's constraint boundary — a
-//! request that is BOTH unauthorized and malformed is answered with the 403. The check
-//! below is that same rule at the store's own door.
+//! * Setting an organization's identity source up is restricted to its MANAGEMENT
+//!   account, the same rule `create_approval_team.rs` enforces for an approval team: a
+//!   caller that is not it earns `AccessDeniedException` (403) before any state is
+//!   written. Which account that is belongs to AWS Organizations, so it is read out of
+//!   that service over the in-process callback ([`crate::state::organization`]) rather
+//!   than from a copy of this service's own, and an account that belongs to no
+//!   organization is a standalone account and is refused. Recorded AWS behaviour refuses
+//!   `CreateIdentitySource` from an account outside the organization's management account
+//!   with exactly this error, and decides it BEFORE it validates the request body. That
+//!   ordering is now what this emulator does too: the decision takes no value from the
+//!   request, so it is made in the gate [`crate::service`] puts in front of every
+//!   management-account-only operation, ahead of the framework's constraint boundary — a
+//!   request that is BOTH unauthorized and malformed is answered with the 403. The check
+//!   in the body below is that same rule at the store's own door.
+//! * `IdentitySourceParameters` is `@required`, but the single member it declares is NOT
+//!   (`smithy_query(query="shape",shape="IdentitySourceParameters")`), so a parameters
+//!   object naming no `IamIdentityCenter` satisfies every modelled constraint, clears the
+//!   framework's boundary and reaches this handler naming no resource to take identities
+//!   from. It earns `ValidationException` (400) and nothing is stored: an identity source
+//!   IS the association with that resource, so a request that names none carries neither
+//!   an instance to associate with nor the instance ARN the record would be stored under.
+//!   This is the FIRST refusal the request's own content earns, decided before the two
+//!   members beneath it are read.
+//! * `IdentitySourceParameters.IamIdentityCenter.InstanceArn` carries the ARN of the IAM
+//!   Identity Center instance, and a value outside the grammar `IdcInstanceArn` declares
+//!   addresses no instance at all: it earns the one malformed-ARN sentence this service
+//!   states ([`crate::state::invalid_arn`], `ValidationException` 400), decided from the
+//!   request alone before this store is reached
+//!   ([`crate::state::addressed_arn::malformed_idc_instance_arn`]).
+//! * `IdentitySourceParameters.IamIdentityCenter.Region` names the Region the IAM Identity
+//!   Center instance is located in, and the member is a plain string the constraint
+//!   boundary cannot hold to a value set, so a value naming no Region
+//!   ([`crate::state::is_aws_region`]) earns `ValidationException` (400) and nothing is
+//!   stored — the store never keeps a Region no AWS endpoint has.
+//! * `Tags` naming a key in the namespace AWS reserves for its own tags
+//!   ([`crate::state::RESERVED_TAG_KEY_PREFIX`]) earns `ValidationException` (400), the
+//!   same rule `create_approval_team.rs` and `tag_resource.rs` hold: such a key is AWS's,
+//!   not the caller's, so no path that writes tags writes one.
+//! * `Tags` naming more than [`crate::state::MAX_TAGS_PER_RESOURCE`] tags earns the same
+//!   `ValidationException` (400) — the per-resource ceiling `TagResource` reports with
+//!   `TooManyTagsException`, which this operation does not declare — and is decided AFTER
+//!   the namespace, the one order [`crate::state::tag_write_breach`] fixes for every path
+//!   that writes tags ([`crate::state::create_tags_refusal`] is this path's door to it).
+//! * `ClientToken` is `@idempotencyToken`: a replay with a token this account already used
+//!   repeats the answer that call gave instead of minting a second source. Every member
+//!   this create answers with is fixed when the source is minted, so the repeated answer is
+//!   the stored record's.
+//! * The store holds at most [`crate::state::MAX_IDENTITY_SOURCES`] identity sources; past
+//!   that the call earns the modelled `ServiceQuotaExceededException` (402), so a caller
+//!   looping on create cannot grow this process's memory without end.
+//!
+//! The ORDER those rules are decided in is itself a rule of this service: every one of
+//! them the request's own content settles — the missing `IamIdentityCenter`, the instance
+//! ARN's grammar, the instance's `Region` and both tag rules — is decided BEFORE the ones
+//! the store answers (a replayed `ClientToken`, the store's own ceiling), as
+//! `CreateApprovalTeam` decides its own. So a request that breaks a request-only rule
+//! earns the same status, code and sentence whatever the store holds.
 //!
 //! The cross-account ARN gate does not apply: this request names no resource ARN.
-//!
-//! `Tags` naming a key in the namespace AWS reserves for its own tags
-//! ([`crate::state::RESERVED_TAG_KEY_PREFIX`]) earns `ValidationException` (400), the
-//! same rule `create_approval_team.rs` and `tag_resource.rs` hold: such a key is AWS's,
-//! not the caller's, so no path that writes tags writes one. `Tags` naming more than
-//! [`crate::state::MAX_TAGS_PER_RESOURCE`] tags earns the same `ValidationException`
-//! (400) — the per-resource ceiling `TagResource` reports with `TooManyTagsException`,
-//! which this operation does not declare — and is decided AFTER the namespace, the one
-//! order [`crate::state::tag_write_breach`] fixes for every path that writes tags
-//! ([`crate::state::create_tags_refusal`] is this path's door to it).
-//!
-//! `IdentitySourceParameters.IamIdentityCenter.InstanceArn` carries the ARN of the IAM
-//! Identity Center instance, and a value outside the grammar `IdcInstanceArn` declares
-//! addresses no instance at all: it earns the one malformed-ARN sentence this service
-//! states ([`crate::state::invalid_arn`], `ValidationException` 400), decided from the
-//! request alone before this store is reached
-//! ([`crate::state::addressed_arn::malformed_idc_instance_arn`]).
-//!
-//! `IdentitySourceParameters.IamIdentityCenter.Region` names the Region the IAM Identity
-//! Center instance is located in, and the member is a plain string the constraint
-//! boundary cannot hold to a value set, so a value naming no Region
-//! ([`crate::state::is_aws_region`]) earns `ValidationException` (400) here and nothing
-//! is stored — the store never keeps a Region no AWS endpoint has.
 //!
 //! ## Shape of an operation
 //!

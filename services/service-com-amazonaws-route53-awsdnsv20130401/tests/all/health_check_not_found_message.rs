@@ -132,7 +132,7 @@ async fn existing_health_check(router: &MultiServiceRouter) -> String {
     let created = create_health_check(
         router,
         EXISTING_REFERENCE,
-        "<Type>HTTP</Type><IPAddress>192.0.2.70</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.70</IPAddress><Port>80</Port>",
     )
     .await;
     health_check_id(&created, EXISTING_REFERENCE)

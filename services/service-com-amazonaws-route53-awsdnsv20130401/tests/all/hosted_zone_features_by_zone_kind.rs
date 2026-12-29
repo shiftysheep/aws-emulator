@@ -14,13 +14,16 @@
 //!   private zone reports none either;
 //! * public DNS fallback retries a name the zone does not answer against public DNS and is
 //!   "supported only for private hosted zones"
-//!   (`CreateHostedZone$EnablePublicDNSFallback`), so a PRIVATE zone has a posture for it
-//!   and a public one has none;
-//! * Change History is every zone's, and the status is the one the zone's TIER decides;
-//! * the Change Guardrails check what a change does to the zone's own name tree, which
-//!   every zone has, so every zone reports one entry per published guardrail — except the
-//!   delegation-authority check, which "applies only to public hosted zones"
-//!   (`ChangeGuardrail$Name`) and is reported for no private one.
+//!   (`CreateHostedZone$EnablePublicDNSFallback`), so a PRIVATE zone whose create asked for
+//!   it reports its status and a public one, or a private one nothing configured it on, has
+//!   none;
+//! * Change History is a PUBLIC zone's feature, whose status is the one the zone's TIER
+//!   decides, and a private zone reports it only while its tier includes it;
+//! * the Change Guardrails check what a change does to the delegation a PUBLIC zone
+//!   publishes, so every public zone reports one entry per published guardrail, while a
+//!   private zone — answered only inside its own VPCs — reports an entry for each guardrail
+//!   it has turned on and none for the delegation-authority check, which "applies only to
+//!   public hosted zones" (`ChangeGuardrail$Name`).
 //!
 //! The statuses themselves are the zone's own state: the guardrails Route 53 turns on for a
 //! new zone of that kind, the list the create asks for applied over them, and the public-DNS
@@ -44,7 +47,7 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
     ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED,
-    HOSTED_ZONE_TIER_ADVANCED, PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
+    HOSTED_ZONE_TIER_ADVANCED, PUBLIC_DNS_FALLBACK_ENABLED,
 };
 
 // The published guardrail set, the set a new zone of each kind starts in, the request
@@ -102,14 +105,12 @@ impl Row {
         body
     }
 
-    /// The public-DNS fallback status every projection of this zone must report: the
-    /// posture the zone's state holds on a private zone, and nothing on a public one.
+    /// The public-DNS fallback status every projection of this zone must report: the ON
+    /// status on a private zone whose create asked for the feature, and nothing on a public
+    /// zone or a private one nothing configured it on — a zone has a status of a feature once
+    /// something establishes one on it.
     fn expected_fallback(&self) -> Option<&'static str> {
-        self.private.then_some(if self.fallback {
-            PUBLIC_DNS_FALLBACK_ENABLED
-        } else {
-            PUBLIC_DNS_FALLBACK_DISABLED
-        })
+        (self.private && self.fallback).then_some(PUBLIC_DNS_FALLBACK_ENABLED)
     }
 
     /// The accelerated-recovery status every projection of this zone must report: the OFF
@@ -121,13 +122,14 @@ impl Row {
 
     /// The Change History status every single-zone projection of this zone must report:
     /// the feature belongs to the richer tier ("`ADVANCED` is a tier that includes Change
-    /// History", `HostedZoneTier`), so a zone created in that tier reports it on and a zone
-    /// created in the default one reports it off.
-    fn expected_change_history(&self) -> &'static str {
+    /// History", `HostedZoneTier`), so a zone created in that tier reports it on and a public
+    /// zone created in the default one reports it off — while a PRIVATE zone in a tier that
+    /// does not include the feature has no status of it to report at all.
+    fn expected_change_history(&self) -> Option<&'static str> {
         if self.config.contains(HOSTED_ZONE_TIER_ADVANCED) {
-            CHANGE_HISTORY_ENABLED
+            Some(CHANGE_HISTORY_ENABLED)
         } else {
-            CHANGE_HISTORY_DISABLED
+            (!self.private).then_some(CHANGE_HISTORY_DISABLED)
         }
     }
 
@@ -250,7 +252,7 @@ fn assert_features(row: &Row, reader: &str, reply: &Reply) {
     let change_history = reply.first("ChangeHistory/Status");
     assert_eq!(
         change_history,
-        Some(row.expected_change_history()),
+        row.expected_change_history(),
         "case {case:?}: expected the Change History status {:?}, got {change_history:?} with \
          body {}",
         row.expected_change_history(),

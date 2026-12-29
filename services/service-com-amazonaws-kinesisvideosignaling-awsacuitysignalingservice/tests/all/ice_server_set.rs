@@ -37,6 +37,10 @@ const GET_ICE_SERVER_CONFIG: &str = "/v1/get-ice-server-config";
 /// process is served at in these cases: the one address the answer may name.
 const OWN_ENDPOINT: &str = "127.0.0.1:9297";
 
+/// That same socket as the answer ANNOUNCES it: the loopback interface under the name
+/// reserved for it, which is the spelling an ICE agent can present to a `turns:` relay.
+const ANNOUNCED_ENDPOINT: &str = "localhost:9297";
+
 /// The transports one relay is offered over, each as the URI scheme carrying it and its
 /// `transport` parameter — the URI form `IceServer$Uris` documents
 /// (`smithy_query(query="shape", shape="IceServer")`).
@@ -184,7 +188,9 @@ fn assert_is_the_offered_set(case: &str, servers: &[AnsweredServer], expected_tt
     for (index, server) in servers.iter().enumerate() {
         let expected_uris: Vec<String> = RELAY_TRANSPORTS
             .iter()
-            .map(|(scheme, transport)| format!("{scheme}:{OWN_ENDPOINT}?transport={transport}"))
+            .map(|(scheme, transport)| {
+                format!("{scheme}:{ANNOUNCED_ENDPOINT}?transport={transport}")
+            })
             .collect();
         assert_eq!(
             server.uris, expected_uris,

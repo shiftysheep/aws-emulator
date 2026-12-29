@@ -126,16 +126,50 @@ fn projected(provider: &control_plane::state::Provider) -> CredentialProvider {
     }
 }
 
-/// Why the API key a provider holds cannot be answered. Both are failures of this emulator
-/// or of the secret the provider was configured with, never of the request: the provider the
-/// request named was resolved before any of this is reached.
+/// Why the API key a provider holds cannot be answered. Neither is a fact about the REQUEST:
+/// the provider the request named was resolved before any of this is reached, so what is left
+/// is the secret reference that provider was configured with, or the service holding it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiKeyUnreadable {
-    /// Secrets Manager did not answer, or answered that it holds no such secret. `detail` is
-    /// for the trace, never the caller.
-    SecretUnreadable(String),
-    /// The secret exists but states no key under the JSON key the provider records.
-    NoValueHeld(String),
+    /// The reference leads to no readable key: the service holding the secret ANSWERED that it
+    /// holds no such secret or would not read this one out, the value it holds carries no
+    /// string at all or is no JSON document, or that document states nothing under the JSON
+    /// key the reference names. `stated` is which of those it is, in one phrase, for the
+    /// caller; `trace` is what came back, for the log alone.
+    InvalidReference { stated: String, trace: String },
+    /// The service holding the secret did not answer at all, so nothing is known about the
+    /// secret and the failure is this emulator's own. `trace` is for the log, never the caller.
+    Unavailable { trace: String },
+}
+
+impl ApiKeyUnreadable {
+    /// The reference leads to no readable key, stating `stated` to the caller and `trace` to
+    /// the log alone.
+    fn invalid_reference(stated: &str, trace: String) -> Self {
+        Self::InvalidReference {
+            stated: stated.to_string(),
+            trace,
+        }
+    }
+}
+
+/// The condition a reference naming a secret the holding service reports none of is stated as.
+const SECRET_ABSENT: &str = "AWS Secrets Manager holds no such secret in this account and Region";
+
+/// The condition a secret the holding service would not read out is stated as.
+const SECRET_UNREADABLE: &str = "the secret could not be read";
+
+/// The condition a secret whose value carries no string at all is stated as — a secret holding
+/// only binary content carries no document for a key to sit in.
+const NO_STRING_VALUE: &str = "the secret holds no string value";
+
+/// The condition a secret whose value is no JSON document is stated as.
+const VALUE_NOT_JSON: &str = "the secret's value is not valid JSON";
+
+/// The condition a document stating nothing under the reference's own JSON key is stated as,
+/// which names that key.
+fn no_value_under(json_key: &str) -> String {
+    format!("the secret's value states no value under the JSON key {json_key}")
 }
 
 /// The API key held in `secret`, read from the service that holds it.
@@ -156,13 +190,23 @@ pub async fn api_key_held_in(
         .send()
         .await
         .map_err(|error| {
-            ApiKeyUnreadable::SecretUnreadable(
-                ::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string(),
-            )
+            // A SERVICE error is that service's answer ABOUT this secret — it holds no such
+            // secret, or will not read this one out — so what cannot be resolved is the
+            // reference. A failure carrying no service error is no answer at all, so nothing
+            // is known about the secret.
+            let trace = ::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string();
+            match error.as_service_error() {
+                Some(failure) if failure.is_resource_not_found_exception() => {
+                    ApiKeyUnreadable::invalid_reference(SECRET_ABSENT, trace)
+                }
+                Some(_) => ApiKeyUnreadable::invalid_reference(SECRET_UNREADABLE, trace),
+                None => ApiKeyUnreadable::Unavailable { trace },
+            }
         })?;
     let Some(held) = answer.secret_string() else {
-        return Err(ApiKeyUnreadable::SecretUnreadable(
-            "the secret holding the API key carries no string value".to_string(),
+        return Err(ApiKeyUnreadable::invalid_reference(
+            NO_STRING_VALUE,
+            "GetSecretValue answered with no secret string".to_string(),
         ));
     };
     api_key_in_document(held, secret.effective_json_key())
@@ -184,16 +228,18 @@ fn holding_region<'value>(secret_arn: &'value str, request_region: &'value str) 
 /// A value that is no such document, or a document stating no such key, carries no API key:
 /// `apiKey` is `@required`, so there is nothing to answer rather than a key to invent.
 fn api_key_in_document(value: &str, json_key: &str) -> Result<String, ApiKeyUnreadable> {
-    let document: ::serde_json::Value = ::serde_json::from_str(value).map_err(|_defect| {
-        ApiKeyUnreadable::NoValueHeld(
-            "the secret holding the API key is not a JSON document".to_string(),
+    let document: ::serde_json::Value = ::serde_json::from_str(value).map_err(|defect| {
+        ApiKeyUnreadable::invalid_reference(
+            VALUE_NOT_JSON,
+            format!("the secret holding the API key is not a JSON document: {defect}"),
         )
     })?;
     match document.get(json_key) {
         Some(::serde_json::Value::String(text)) if !text.is_empty() => Ok(text.clone()),
-        _ => Err(ApiKeyUnreadable::NoValueHeld(format!(
-            "the secret holding the API key states no value under its JSON key {json_key}"
-        ))),
+        _ => Err(ApiKeyUnreadable::invalid_reference(
+            &no_value_under(json_key),
+            format!("the secret holding the API key states no value under its JSON key {json_key}"),
+        )),
     }
 }
 
@@ -260,63 +306,76 @@ mod tests {
             external.effective_json_key()
         );
 
-        let cases: Vec<(&str, &str, &str, Option<&str>)> = vec![
+        // An `Err` row carries the condition the caller is told, which is what makes the
+        // refusal the modelled invalid-reference one rather than a failure of this service.
+        let cases: Vec<(&str, &str, &str, Result<&str, String>)> = vec![
             (
                 "the layout a managed secret is written with",
                 r#"{"apiKey":"sk-live-0001"}"#,
                 managed.effective_json_key(),
-                Some("sk-live-0001"),
+                Ok("sk-live-0001"),
             ),
             (
                 "the caller's own key beside other members",
                 r#"{"other":"x","partnerKey":"pk-0002"}"#,
                 external.effective_json_key(),
-                Some("pk-0002"),
+                Ok("pk-0002"),
             ),
             (
                 "a key of non-ASCII text",
                 r#"{"partnerKey":"clé-d'accès-日本語"}"#,
                 external.effective_json_key(),
-                Some("clé-d'accès-日本語"),
+                Ok("clé-d'accès-日本語"),
             ),
             (
                 "a document stating no such key",
                 r#"{"somethingElse":"x"}"#,
                 managed.effective_json_key(),
-                None,
+                Err(no_value_under(managed.effective_json_key())),
             ),
             (
                 "an empty value under the key",
                 r#"{"apiKey":""}"#,
                 managed.effective_json_key(),
-                None,
+                Err(no_value_under(managed.effective_json_key())),
+            ),
+            (
+                "a value under the key that is no string",
+                r#"{"partnerKey":{"nested":"x"}}"#,
+                external.effective_json_key(),
+                Err(no_value_under(external.effective_json_key())),
             ),
             (
                 "a value that is no JSON document",
                 "not-json",
                 managed.effective_json_key(),
-                None,
+                Err(VALUE_NOT_JSON.to_string()),
             ),
             (
                 "a JSON value that is not an object",
                 "[1,2,3]",
                 managed.effective_json_key(),
-                None,
+                Err(no_value_under(managed.effective_json_key())),
             ),
         ];
 
         for (case, value, json_key, expected) in cases {
             let read = api_key_in_document(value, json_key);
             match expected {
-                Some(key) => assert_eq!(
+                Ok(key) => assert_eq!(
                     read.as_deref().ok(),
                     Some(key),
                     "case {case:?}: expected {key:?}, got {read:?}"
                 ),
-                None => assert!(
-                    read.is_err(),
-                    "case {case:?}: expected no key at all, got {read:?}"
-                ),
+                Err(stated) => {
+                    let Err(ApiKeyUnreadable::InvalidReference { stated: told, .. }) = &read else {
+                        panic!("case {case:?}: expected an invalid reference, got {read:?}");
+                    };
+                    assert_eq!(
+                        told, &stated,
+                        "case {case:?}: expected the caller to be told {stated:?}, got {told:?}"
+                    );
+                }
             }
         }
     }

@@ -304,16 +304,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cannot do for a name that is not under `*.cloudfront.net`: a target that names no
         // custom certificate can carry no alternate domain name at all — the invariant every
         // path that stores a distribution configuration holds to
-        // (`crate::state::alias_certificate_mismatch`) — and this association would leave the
-        // target carrying one. What the refusal states is therefore the property of the stored
-        // CONFIGURATION the call cannot leave behind: the one alternate-domain-name requirements
-        // sentence this service refuses such a configuration with
-        // (`crate::state::INVALID_VIEWER_CERTIFICATE_MESSAGE`), whole and fixed, under the one
-        // argument error this operation models for it — the create and the update paths state the
-        // same sentence under the certificate error code their own models declare.
+        // (`crate::state::alias_certificate_mismatch`) — so this association is one the service
+        // will not act on. This call submits no configuration DOCUMENT: the one value it carries
+        // is the `Alias` parameter, and a parameter CloudFront will not act on is refused with the
+        // one sentence that names THAT member
+        // (`crate::state::invalid_parameter_member_message`), as recorded, under the one argument
+        // error this operation models. The create and the update paths, which do submit a
+        // configuration, state the alternate-domain-name requirements for the configuration they
+        // cannot store, under the certificate error code their own models declare.
         if !names_certificate {
             return Err(AssociateAliasErrorModeled::InvalidArgument(InvalidArgument {
-                message: Some(crate::state::INVALID_VIEWER_CERTIFICATE_MESSAGE.to_string()),
+                message: Some(crate::state::invalid_parameter_member_message(ALIAS_MEMBER)),
             })
             .into());
         }

@@ -1,15 +1,48 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListIterableForms
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListIterableForms`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListIterableForms::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Enumerates the items inside ONE iterable form on ONE asset of the business-metadata
+//! catalog, so the answer is a projection of what the catalog holds and nothing is written.
+//!
+//! The request is judged in the order it addresses things:
+//!
+//! * `AssetIdentifier` is the asset the form lives on and the resource this enumeration is
+//!   ABOUT, resolved the way every operation of this surface resolves one
+//!   ([`crate::state::ComAmazonawsGlueAwsglueState::asset_as_read`]): the asset a put stored
+//!   under it, or the Data Catalog entity the business catalog indexes as an asset under its
+//!   own ARN. An `AssetId` is RESOLVED here rather than constraint-checked on the wire, so an
+//!   identifier of ANY shape reaches this handler and one this catalog holds nothing under is
+//!   refused with the modelled `EntityNotFoundException`, in the one wording the asset surface
+//!   words a miss with ([`crate::state::asset_not_found_message`]) — the one refusal about
+//!   what this request addresses. The member supplied EMPTY is the exception: `AssetId` is
+//!   `@length 1..1087`, so a value of no characters names no asset at all, which is a property
+//!   of the REQUEST and is answered as that member's own requirement
+//!   ([`crate::state::asset_identifier_required_message`]).
+//! * `IterableFormName` SELECTS which of that asset's items are reported rather than naming a
+//!   second resource, so a form the asset carries nothing under enumerates nothing and is
+//!   answered as the EMPTY segment: an enumeration reports what the asset holds in the form it
+//!   names, exactly as the batch read of items inside one reports what it retrieved rather than
+//!   refusing (`src/ops/batch_get_iterable_forms.rs`). A name outside the set this catalog
+//!   supports ([`crate::state::is_supported_iterable_form`]) names no iterable form at all —
+//!   a property of the REQUEST and not of what the asset holds — so it is refused with the
+//!   modelled `InvalidInputException` naming that set, in the one wording this surface refuses
+//!   such a name with ([`crate::state::unknown_iterable_form_message`]), as every operation of
+//!   this surface that reads the member does (`src/ops/put_attachment.rs`).
+//! * `MaxResults` and `NextToken` page the items of that form
+//!   ([`crate::state::AssetEntry::listed_iterable_form_items`]): one entry per item however
+//!   many identifiers address it, in the stored order, cut into segments of at most
+//!   `MaxResults` entries. The continuation token is an OPAQUE handle this store issued for
+//!   the position a segment ended at ([`crate::state::pagination`]), honoured only for this
+//!   listing of this form on this asset, so a value this store did not issue names no position
+//!   and is refused rather than silently restarting the enumeration — the one way the sibling
+//!   listing of this surface serves a continuation (`src/ops/list_asset_types.rs`).
+//!
+//! No asset carries an iterable form yet: the model binds no operation that WRITES one, which
+//! is why [`crate::state::AssetEntry::iterable_forms`] is empty for every asset this store
+//! holds and why `GetAsset` reports that map empty for all of them. So what this enumeration
+//! reports for an asset today is nothing. The walk is keyed to none of that — it is over the
+//! items the asset's form holds — so an asset that comes to carry one is enumerated.
 //!
 //! ## Shape of an operation
 //!
@@ -79,6 +112,12 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The largest page `MaxResults` accepts, from the member's own range
+/// (`ListIterableFormsRequest$MaxResults`, `PageSize` range 1..1000) — and so the page size for
+/// a request that names none, exactly as the sibling listing of this surface reads it
+/// (`src/ops/list_asset_types.rs`).
+const MAX_PAGE_SIZE: i32 = 1_000;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -152,18 +191,190 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListIterableForms` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListIterableFormsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListIterableForms"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported
+            // as that rather than as a client error the caller could act on.
+            return Err(ListIterableFormsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue asset store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        // "The maximum number of results to return in the response" (`MaxResults`, range
+        // 1..1000). Absent, the page is the largest the model accepts for it; the clamp
+        // re-states that range here so the page size is never 0 even if the boundary
+        // validator ever stops enforcing it.
+        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+            .unwrap_or(MAX_PAGE_SIZE as usize)
+            .clamp(1, MAX_PAGE_SIZE as usize);
+
+        // Reporting only: the items are projected out of what the catalog holds and nothing is
+        // written. Assets live in one per-account namespace, so the Region reaches this read
+        // only through the Data Catalog entity an identifier can address
+        // (`crate::state::ComAmazonawsGlueAwsglueState::catalog_entity_asset`).
+        let region = crate::state::request_region(ctx.parts());
+        let store = state.lock();
+
+        // "The unique identifier of the asset" is `@length 1..1087`, and an `AssetId` of this
+        // surface is RESOLVED rather than constraint-checked on the wire (`types/`
+        // `skip_validation`), so a request supplying the member with no characters at all
+        // reaches here — and names no asset. That is a property of the REQUEST rather than of
+        // anything it addresses, so it is answered as the member's own requirement, in the one
+        // wording this surface states a value-less member naming the resource a call addresses
+        // with (`crate::state::asset_identifier_required_message`), and not resolved into a miss
+        // whose sentence would name no identifier at all.
+        if input.asset_identifier.is_empty() {
+            return Err(ListIterableFormsErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::asset_identifier_required_message()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
+        // The asset the iterable form lives on is the resource the request ADDRESSES, so it is
+        // resolved first: the asset a put stored under the identifier, or the Data Catalog
+        // entity the business catalog indexes as one
+        // (`crate::state::ComAmazonawsGlueAwsglueState::asset_as_read`), the one resolution
+        // every operation that addresses an asset takes. An identifier this catalog holds
+        // nothing under is refused with the modelled `EntityNotFoundException`, worded the one
+        // way the asset surface words a miss (`crate::state::asset_not_found_message`).
+        let Some(asset) = store.asset_as_read(&region, &input.asset_identifier) else {
+            return Err(ListIterableFormsErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::asset_not_found_message(
+                        &input.asset_identifier,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+
+        // "The name of the iterable form to list items from": a name outside the set this
+        // catalog supports (`crate::state::is_supported_iterable_form`) names no iterable form
+        // at all, which is a property of the REQUEST rather than of what the asset holds, so
+        // such a request is unservable and is refused with the modelled `InvalidInputException`
+        // naming the supported set (`crate::state::unknown_iterable_form_message`) — the one
+        // wording every operation of this surface that reads the member refuses it with
+        // (`src/ops/put_attachment.rs`).
+        if !crate::state::is_supported_iterable_form(&input.iterable_form_name) {
+            return Err(ListIterableFormsErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::unknown_iterable_form_message(
+                        &input.iterable_form_name,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
+        // The items of that form on that asset: a SUPPORTED name the asset carries no form
+        // under selects no item rather than naming a resource that does not exist — the asset is
+        // what this request addresses, and it exists — so the enumeration reports nothing for it
+        // and is served, the way the batch read of items inside a form the asset does not carry
+        // is served with nothing retrieved (`src/ops/batch_get_iterable_forms.rs`). The refusal
+        // this surface words for a form an asset does not carry
+        // (`crate::state::iterable_form_not_found_message`) belongs to the operations that
+        // TARGET an item inside one as the resource they act on, which this read does not.
+        let listed = asset
+            .listed_iterable_form_items(&input.iterable_form_name)
+            .unwrap_or_default();
+
+        // The token names the position the previous segment ended at, as an OPAQUE handle this
+        // store issued for it (`crate::state::pagination`): a value this store did not issue
+        // for this listing — a forged handle, one issued by another process, or one issued for
+        // another form or another asset — names no position at all, so it is refused with this
+        // operation's modelled client-input error rather than silently restarting or skipping
+        // the enumeration, in the wording this surface words an unreadable token with
+        // (`crate::state::messages::MALFORMED_PAGINATION_TOKEN`, as the sibling listing answers
+        // it — `src/ops/list_asset_types.rs`). The position it names is the identifier the
+        // segment's last item was enumerated under, so the page resumes at the first identifier
+        // strictly after it, which stays correct across items written or removed between two
+        // calls.
+        let token_scope = crate::state::listing_scope(
+            Self::NAME,
+            &[&input.asset_identifier, &input.iterable_form_name],
+        );
+        let start = match input.next_token.as_deref() {
+            Some(token) => {
+                let Some(cursor) =
+                    crate::state::decode_page_token(&store.page_tokens, &token_scope, token)
+                else {
+                    return Err(ListIterableFormsErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(
+                                crate::state::messages::MALFORMED_PAGINATION_TOKEN.to_string(),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into());
+                };
+                listed.partition_point(|(identifier, _)| *identifier <= cursor.as_str())
+            }
+            None => 0,
+        };
+        // Taken with `skip`/`take` rather than by slicing, so a cursor the request chose can
+        // never index outside the set.
+        let page: Vec<(&str, IterableFormListItem)> = listed
+            .iter()
+            .skip(start)
+            .take(page_size)
+            .map(|(identifier, item)| {
+                (
+                    *identifier,
+                    // `IterableFormListItem` is a SUMMARY of an item (`smithy_query
+                    // shape=IterableFormListItem`): the forms and attachments inside one are
+                    // what the batch read of it answers with
+                    // (`src/ops/batch_get_iterable_forms.rs`) and not this listing. Every
+                    // member comes from the stored item, so a listing and a batch read of one
+                    // item agree about it; the description is no member of the stored item at
+                    // all (`IterableFormItem` declares none — `smithy_query
+                    // shape=IterableFormItem`), so nothing is reported for it. The terms are
+                    // reported PRESENT, empty where the item carries none, the way this surface
+                    // reports a collection an asset carries nothing in
+                    // (`src/ops/get_asset.rs`), so a client can tell "none" from "not
+                    // reported".
+                    IterableFormListItem {
+                        item_id: item.item_id.clone(),
+                        item_name: item.item_name.clone(),
+                        description: None,
+                        glossary_terms: Some(item.glossary_terms.clone().unwrap_or_default()),
+                    },
+                )
+            })
+            .collect();
+        // "A continuation token, present if the current segment is not the last": a segment
+        // that FILLED the page is one a further segment can follow, so it carries a token —
+        // which is what a client walking this listing one entry at a time is answered with on
+        // the segment that happens to hold the last item, and the segment after it is the empty
+        // one that ends the walk. A segment short of the page size is the last, and carries
+        // none. The token names the identifier the page's last item was enumerated under, taken
+        // from the page itself so there is no index arithmetic to underflow on an empty page.
+        let next_token = (page.len() == page_size)
+            .then(|| {
+                page.last().map(|(identifier, _)| {
+                    crate::state::encode_page_token(&store.page_tokens, &token_scope, identifier)
+                })
+            })
+            .flatten();
+        ::tracing::info!(
+            operation = "ListIterableForms",
+            asset = %input.asset_identifier,
+            iterable_form = %input.iterable_form_name,
+            held = listed.len(),
+            reported = page.len(),
+            "listed Glue iterable form items"
+        );
+
+        Ok(ListIterableFormsOutput {
+            items: Some(page.into_iter().map(|(_, item)| item).collect()),
+            next_token,
+        })
     }
 }

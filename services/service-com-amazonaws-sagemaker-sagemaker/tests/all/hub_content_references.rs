@@ -593,16 +593,73 @@ async fn a_model_of_the_public_hub_resolves_with_nothing_seeded() {
     // Rows differ along the shape of the model id the catalogue publishes: ids under
     // several published namespaces, one carrying more segments than the three a published
     // id is formed of, and one whose namespace arrived in another case. None of them is
-    // stored by anything.
-    let cases: [(&str, &str); 5] = [
-        ("autogluon", "autogluon-classification-ensemble"),
-        ("xgboost", "xgboost-classification-model"),
-        ("huggingface", "huggingface-text2text-flan-t5-base"),
-        ("meta", "meta-textgeneration-llama-3-8b-instruct"),
-        ("namespace-upper-case", "Pytorch-ic-resnet18"),
+    // stored by anything. Each row also writes out the catalogue metadata that id states —
+    // the display name, the task in the catalogue's prose and the keyword list — so the
+    // expectation is a value this suite states rather than a derivation it recomputes.
+    let cases: [(&str, &str, &str, &str, &[&str]); 5] = [
+        (
+            "autogluon",
+            "autogluon-classification-ensemble",
+            "Autogluon Ensemble",
+            "tabular classification",
+            &[
+                "@framework:autogluon",
+                "@task:tabular classification",
+                "ensemble",
+            ],
+        ),
+        (
+            "xgboost",
+            "xgboost-classification-model",
+            "Xgboost Model",
+            "tabular classification",
+            &[
+                "@framework:xgboost",
+                "@task:tabular classification",
+                "model",
+            ],
+        ),
+        (
+            "huggingface",
+            "huggingface-text2text-flan-t5-base",
+            "Huggingface Flan T5 Base",
+            "text to text generation",
+            &[
+                "@framework:huggingface",
+                "@task:text to text generation",
+                "flan",
+                "t5",
+                "base",
+            ],
+        ),
+        (
+            "meta",
+            "meta-textgeneration-llama-3-8b-instruct",
+            "Meta Llama 3 8b Instruct",
+            "text generation",
+            &[
+                "@framework:meta",
+                "@task:text generation",
+                "llama",
+                "3",
+                "8b",
+                "instruct",
+            ],
+        ),
+        (
+            "namespace-upper-case",
+            "Pytorch-ic-resnet18",
+            "Pytorch Resnet18",
+            "image classification",
+            &[
+                "@framework:pytorch",
+                "@task:image classification",
+                "resnet18",
+            ],
+        ),
     ];
 
-    for (case, model) in cases {
+    for (case, model, display_name, task, keywords) in cases {
         let emulator = emulator_with_private_hub().await;
         let source = public_arn(PUBLIC_HUB, model);
         let name = format!("ref-to-{case}");
@@ -659,6 +716,32 @@ async fn a_model_of_the_public_hub_resolves_with_nothing_seeded() {
             vec![("team".to_string(), "ml".to_string())],
             "case {case}: ListTags must report the reference's tags over the content's \
              own ARN"
+        );
+        // The catalogue's DESCRIPTIVE metadata reaches the listing too: a reference reports
+        // the referenced entry's display name, description and search keywords, each of them
+        // the value this row states for the published id.
+        assert_eq!(
+            str_field(&row, "HubContentDisplayName"),
+            display_name,
+            "case {case}: the display name the catalogue states, got {row:?}"
+        );
+        assert_eq!(
+            str_field(&row, "HubContentDescription"),
+            format!("A {task} model published in the {PUBLIC_HUB} as {model}."),
+            "case {case}: the description the catalogue states, got {row:?}"
+        );
+        assert_eq!(
+            row.get("HubContentSearchKeywords")
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| panic!("case {case}: expected a keyword list in {row:?}"))
+                .iter()
+                .map(|keyword| keyword.as_str().unwrap_or_default().to_string())
+                .collect::<Vec<String>>(),
+            keywords
+                .iter()
+                .map(|keyword| (*keyword).to_string())
+                .collect::<Vec<String>>(),
+            "case {case}: the catalogue's keyword list, got {row:?}"
         );
 
         // The catalogue entry the reference resolved to is STORED state of the public hub,

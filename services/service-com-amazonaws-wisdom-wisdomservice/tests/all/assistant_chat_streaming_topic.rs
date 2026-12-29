@@ -99,7 +99,13 @@ impl Account {
         ::aws_sdk_sns::Client::from_conf(config)
     }
 
-    async fn send(&self, method: &str, path: &str, region: &str, body: Option<Value>) -> Reply {
+    pub(crate) async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        region: &str,
+        body: Option<Value>,
+    ) -> Reply {
         let authorization = format!(
             "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/{ROUTE_KEY}/aws4_request, \
              SignedHeaders=host, Signature=not-verified-in-this-suite"
@@ -152,7 +158,12 @@ impl Account {
         .await
     }
 
-    async fn create_session(&self, region: &str, assistant_id: &str, body: Value) -> Reply {
+    pub(crate) async fn create_session(
+        &self,
+        region: &str,
+        assistant_id: &str,
+        body: Value,
+    ) -> Reply {
         self.send(
             "POST",
             &format!("/assistants/{assistant_id}/sessions"),

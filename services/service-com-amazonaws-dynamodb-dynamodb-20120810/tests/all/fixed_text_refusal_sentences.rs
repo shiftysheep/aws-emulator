@@ -8,12 +8,10 @@
 //! diagnosis is appended to it. Four rules, each driven over a TABLE of inputs rather than
 //! one request:
 //!
-//! RULE 1 — a resume token (`ExclusiveStartKey`) that states no key element at all, and an
-//! INDEX cursor short of an element either schema declares, are refused with the fixed
-//! invalid-token sentence ALONE: no attribute name, no schema, and no trailing reason clause.
-//! A token that STATES a key element the schema being paged does not match carries that
-//! schema's own mismatch clause behind the sentence on the read that details a mismatch
-//! (`Scan`), and the sentence alone on the read that does not (`Query`). The rows span HOW the
+//! RULE 1 — a resume token (`ExclusiveStartKey`) that is no key of the schema being paged is
+//! refused with the fixed invalid-token lead-in over the reason clause the key schema states for
+//! a key that is not the one it declares: one message for the class, with no attribute name, no
+//! schema and no index in it. The rows span HOW the
 //! token fails to be that key (a key attribute
 //! left out, an attribute the schema declares no key for, a spare attribute beside the key, a
 //! key attribute of another type, no attribute at all), the schema being paged (a composite
@@ -56,11 +54,13 @@ const INDEX: &str = "ByGpk";
 
 /// AWS's refusal of a resume token that is no key of the schema being paged — the whole
 /// message, written out here rather than read off the crate under test so the WORDING is what
-/// these rows are held to: the invalid-token sentence, with no reason clause behind it.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// these rows are held to: the invalid-token lead-in and the key schema's own mismatch clause
+/// behind it.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
-/// The clause the key schema states for a `Key` MEMBER that is not the table's primary key,
-/// which a refused resume token never carries behind its own sentence.
+/// The clause the key schema states for a key that is not the one it declares, which is the
+/// REASON half of that message.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// AWS's fixed sentence for the documented nesting quota ("DynamoDB supports nested
@@ -152,7 +152,7 @@ fn nested(levels: usize) -> Value {
 }
 
 #[tokio::test]
-async fn a_resume_token_that_is_no_key_of_the_schema_states_the_fixed_sentence_alone() {
+async fn a_resume_token_that_is_no_key_of_the_schema_states_the_fixed_class_sentence() {
     let router = seeded().await;
 
     // Each row: HOW the token fails to be a key of the schema being paged, and the index the
@@ -217,9 +217,9 @@ async fn a_resume_token_that_is_no_key_of_the_schema_states_the_fixed_sentence_a
                     "case {case:?}: expected exactly {expected:?}, got {stated:?}"
                 );
                 assert!(
-                    !stated.contains(KEY_SCHEMA_MISMATCH),
-                    "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} belongs to a `Key` \
-                     member rather than behind the sentence, got {stated:?}"
+                    stated.ends_with(KEY_SCHEMA_MISMATCH),
+                    "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} is the reason behind the \
+                     lead-in, got {stated:?}"
                 );
             }
         }
@@ -418,7 +418,7 @@ async fn a_collection_outside_its_bound_states_the_clause_its_end_of_the_bound_e
             json!({"TransactItems": Value::Array(elements.clone())}),
         )
         .await;
-        let expected = crate::transact_items_cap_refusal::expected_cap_message();
+        let expected = crate::transact_items_cap_refusal::expected_cap_message(&elements);
         assert_eq!(
             stated, expected,
             "case {case:?} ({operation}): expected {expected:?}, got {stated:?}"

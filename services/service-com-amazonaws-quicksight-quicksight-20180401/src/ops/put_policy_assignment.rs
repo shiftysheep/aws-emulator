@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutPolicyAssignment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutPolicyAssignment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Assigns a governance policy to a principal, replacing whatever policy of the same
+//! type that principal held, and persists the assignment so every later read of it
+//! answers from the stored record.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutPolicyAssignment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The assignment is held under `(AwsAccountId, PrincipalArn, PolicyType)`
+//! ([`crate::state::PolicyAssignmentRecord`]) and the request carries no `PolicyType`, so
+//! the type is read from the policy's own ARN — a value naming no governance policy of
+//! this service is refused with the modelled `ValidationException`. `ExistingPolicyArn`
+//! and `Revision` make the write conditional on what the caller last read: a condition
+//! that does not hold is refused with the modelled `ConflictException` and changes
+//! nothing. A principal that already holds the very policy named keeps its revision,
+//! because nothing about the assignment changed.
 //!
 //! ## Shape of an operation
 //!
@@ -179,18 +182,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutPolicyAssignment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutPolicyAssignmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutPolicyAssignment"))
+        let request_id = crate::state::next_request_id();
+        let _ = ctx;
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(PutPolicyAssignmentErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the QuickSight store is unavailable".to_string()),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        // The request carries no `PolicyType`, so the policy's ARN is the only thing that
+        // says which of the principal's policies this write replaces.
+        let Some(policy) = crate::state::parse_governance_policy(&input.policy_arn) else {
+            return Err(PutPolicyAssignmentErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::policy_arn_invalid_message(
+                        "PolicyArn",
+                        &input.policy_arn,
+                    ),
+                    request_id: Some(request_id),
+                    field_list: None,
+                },
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The write is refused by the store itself — its conditions, and the ceiling that
+        // bounds how many assignments this emulator holds — so this handler only renders
+        // the refusal as the error the model declares for it.
+        let assigned = store
+            .assign_policy(
+                &input.account_id,
+                &input.principal_arn,
+                &policy,
+                input.existing_policy_arn.as_deref(),
+                input.revision,
+                now,
+            )
+            .map_err(|refusal| match refusal {
+                crate::state::PolicyAssignmentRefusal::Conflict(_) => {
+                    PutPolicyAssignmentErrorModeled::ConflictException(ConflictException {
+                        message: Some(refusal.message()),
+                        request_id: Some(request_id),
+                    })
+                }
+                crate::state::PolicyAssignmentRefusal::CeilingReached => {
+                    PutPolicyAssignmentErrorModeled::ValidationException(ValidationException {
+                        message: refusal.message(),
+                        request_id: Some(request_id),
+                        field_list: None,
+                    })
+                }
+            })?;
+
+        Ok(PutPolicyAssignmentOutput {
+            policy_arn: input.policy_arn,
+            replaced_policy_arn: assigned.replaced_policy_arn,
+            revision: assigned.revision,
+        })
     }
 }

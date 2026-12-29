@@ -252,8 +252,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "When a valid token is already available, this returns it directly and no consent
         // is needed" — so the held token is reported as a COMPLETED session, with neither a
         // `sessionUri` nor an `authorizationUrl`, which the model documents as "present only
-        // when interactive consent is required".
-        if let Some(cached) = store.cached_token(&cache_key, now) {
+        // when interactive consent is required". Whatever is held for the consent grant over
+        // these scopes is such a token, whichever end user's consent produced it: this call
+        // names no identity to ask for one.
+        if let Some(cached) = store.cached_token(&cache_key, now, None) {
             let available = StartOAuthSessionOutput {
                 authorization_url: None,
                 session_uri: None,

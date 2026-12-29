@@ -95,9 +95,9 @@ impl Verdict {
 /// hexadecimal digits, as the patterns the model does publish for its id kinds read
 /// (`^vpc-([0-9a-f]{8}|[0-9a-f]{17})$`; `smithy_query(query="shape",shape="LaunchTemplateId")`
 /// is a bare string) — read together with the identifier a printed id carries: the long form
-/// holds the value of that service's one counter, which starts at one and which a launch
-/// template id is always minted from, so the all-zero placeholder and a value above the
-/// counter are identifiers it never issued.
+/// holds the identifier that service ALLOTS out of one run of its id space, and a launch
+/// template id is always minted from it, so the all-zero placeholder and a value above that
+/// run are identifiers it never issued.
 const UNREADABLE_ID_FORMS: &[(&str, &str)] = &[
     (
         "a long-form id far above every value the mint can reach",
@@ -145,15 +145,14 @@ const LOOKED_UP_ID_FORMS: &[(&str, &str)] = &[
     ("an id carrying no prefix at all", "0123456789abcdef0"),
 ];
 
-/// The id that follows `id` in the owning service's long form: the FIRST identifier above the
-/// one its mint has reached, which is the bound the screen is read against.
-fn next_identifier(id: &str) -> String {
-    let suffix = id
-        .strip_prefix(LAUNCH_TEMPLATE_ID_PREFIX)
-        .unwrap_or_else(|| panic!("the mint must print a launch template id, got {id:?}"));
-    let value = u64::from_str_radix(suffix, 16)
-        .unwrap_or_else(|_| panic!("the mint must print a hexadecimal identifier, got {id:?}"));
-    format!("{LAUNCH_TEMPLATE_ID_PREFIX}{:017x}", value + 1)
+/// The first identifier ABOVE the run the owning service's mint ALLOTS its identifiers out of,
+/// printed in that service's long id form: the bound the screen is read against, taken from
+/// that service's own store rather than written here.
+fn first_identifier_above_the_mints_run(engine: &std::sync::Arc<engine::InMemoryEngine>) -> String {
+    let state = service_com_amazonaws_ec2_amazonec2::state::service_state(&**engine)
+        .expect("the EC2 store is mounted on this engine");
+    let reach = state.lock().allotted_long_identifier_reach();
+    format!("{LAUNCH_TEMPLATE_ID_PREFIX}{:017x}", reach.saturating_add(1))
 }
 
 /// The sentence the service that OWNS launch templates answers a caller naming `id` THERE,
@@ -231,11 +230,12 @@ async fn an_unresolvable_launch_template_id_is_reported_in_the_owning_services_o
     create_group(&router, GROUP, &subnet, &held_id).await;
 
     // The id the mint really issued and a client then took away is minted LAST, so the first
-    // identifier above it is the first value above the one the mint has reached.
+    // identifier above the run its mint allots out of is the first value above everything that
+    // mint can so far have issued.
     let (deleted_id, _deleted_version) =
         create_launch_template(&router, DELETED_TEMPLATE_NAME).await;
     delete_launch_template(&router, "a template a client deleted", &deleted_id).await;
-    let above_the_mint = next_identifier(&deleted_id);
+    let above_the_mint = first_identifier_above_the_mints_run(&engine);
 
     // (case, the id the request states, the verdict the account reaches about it, whether the
     // value is printed at one of the widths the owning service prints an identifier at — which
@@ -260,7 +260,7 @@ async fn an_unresolvable_launch_template_id_is_reported_in_the_owning_services_o
         )
     }));
     rows.push((
-        "the first identifier above the one the mint has reached".to_string(),
+        "the first identifier above the run the mint allots out of".to_string(),
         above_the_mint,
         Verdict::Unreadable,
         true,

@@ -204,7 +204,15 @@ fn rows() -> Vec<Row> {
             change: Change::TheCommandIsDeleted,
             client_token: "~!@#$%^&*()_+",
             parameters: None,
-            execution_timeout_seconds: Some(1),
+            // Generous, because what this row asserts is the replay, and the two queue
+            // reads around it must see the same execution: the timer this value arms
+            // retires a QUEUED execution to `TIMED_OUT` by itself, so a span the host
+            // can outrun between those reads would decide the row instead of the
+            // idempotency index. The timer's own effect, and the lower end of the
+            // member's modelled range, are asserted where they belong —
+            // `tests/all/update_after_a_passed_deadline.rs` and
+            // `tests/all/validation_refusal_wire_form.rs`.
+            execution_timeout_seconds: Some(600),
         },
         Row {
             case: "the command is recreated with a static payload",

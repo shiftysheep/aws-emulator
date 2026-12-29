@@ -184,29 +184,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A map's KEYS are the one constrained leaf the validating walk does not judge — it
         // reads a key as the path segment it reports an entry's value at — so this operation
-        // holds them to the constraints the key shape declares
-        // ([`crate::service::element_constraints::outside_map_key_constraints`]), before the reserved namespace below,
-        // which is a rule about a key the shape admits.
-        if let Some(message) = crate::service::element_constraints::outside_map_key_constraints(
-            "tags",
-            input.tags.keys().map(String::as_str),
-        ) {
+        // holds them to the constraints the key shape declares and then to the namespace
+        // reserved for AWS's own tags, which is a rule about a key that shape admits
+        // ([`crate::state::tag_key_refusal`]): "the key-value pairs to use for the tags" are
+        // the caller's own, and a reserved key is not, so a request naming one is "a parameter
+        // specified incorrectly" and assigns nothing.
+        if let Some(message) =
+            crate::state::tag_key_refusal(ctx.parts(), "tags", input.tags.keys().map(String::as_str))
+        {
             return Err(TagLogGroupErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(message),
-                },
-            )
-            .into());
-        }
-
-        // "The key-value pairs to use for the tags" are the caller's own, and the reserved
-        // namespace is not: a request naming a key in it is "a parameter specified
-        // incorrectly" and assigns nothing. `TagKey`'s `@pattern` admits `:`, so the
-        // boundary validator passes such a key through to here.
-        if crate::state::names_reserved_tag_key(input.tags.keys().map(String::as_str)) {
-            return Err(TagLogGroupErrorModeled::InvalidParameterException(
-                InvalidParameterException {
-                    message: Some(crate::state::RESERVED_TAG_KEY_MESSAGE.to_string()),
                 },
             )
             .into());

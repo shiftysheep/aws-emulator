@@ -353,7 +353,7 @@ async fn create_health_check(
     let address = if endpoint_type == Some("PRIVATE") {
         "10.0.1.4"
     } else {
-        "192.0.2.4"
+        "8.8.8.4"
     };
     call(
         router,

@@ -90,10 +90,15 @@ pub struct MutationRequest {
 impl MutationRequest {
     /// The request a call to `operation`, addressed at `arn` and weighed against
     /// `if_match`, makes — before any member of its own is added.
+    ///
+    /// WHICH subscription the call is addressed at is the store's own reading of the ARN
+    /// ([`super::subscription_key`]), so a retry that writes the ARN with the other
+    /// separator AWS admits is still a retry of the same request rather than a different
+    /// one: the two spellings name one subscription everywhere else in this crate.
     pub fn new(operation: &'static str, arn: &str, if_match: &str) -> Self {
         Self {
             operation,
-            arn: arn.to_string(),
+            arn: super::subscription_key(arn).into_owned(),
             if_match: if_match.to_string(),
             members: Vec::new(),
         }

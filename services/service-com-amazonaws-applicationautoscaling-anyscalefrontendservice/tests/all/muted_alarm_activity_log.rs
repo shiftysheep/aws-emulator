@@ -26,9 +26,10 @@
 //! the gate a client mutes a policy with while it tunes it. The rows span what the rule generalises
 //! over rather than one recorded call: how the switch came to be off (the create states it, and
 //! `DisableAlarmActions` turns it off on an alarm created with it on), how the transition made with
-//! the actions back on is raised (a datapoint the alarm grades, and a state a caller forces), the
-//! scalable dimension and so the property phrasing the movement is described by, and the direction
-//! and magnitude of the step.
+//! the actions back on is raised (a datapoint the alarm grades, a datapoint a client publishes with
+//! no time stamp at all so it lands in the period still being published into, and a state a caller
+//! forces), the scalable dimension and so the property phrasing the movement is described by, and
+//! the direction and magnitude of the step.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -50,6 +51,22 @@ const BREACHING_VALUE: f64 = 100.0;
 /// what a client writes when it watches a per-minute series (`PutMetricAlarmInput$Period`: "Valid
 /// values are 10, 20, 30, and any multiple of 60").
 const ALARM_PERIOD_SECS: i32 = 60;
+
+/// The evaluation cadence of the row whose breach is published with NO time stamp: the shortest
+/// period an alarm may be evaluated on at all, which `PutMetricAlarmInput$Period` admits for an
+/// alarm "based on a high-resolution metric".
+///
+/// That row stamps nothing, so its datapoint lands in the period the clock is in — the one still
+/// being published into, which no evaluation grades until it has closed — and the row is about
+/// what happens once it HAS closed rather than about how long a client waits for it. A period a
+/// client may watch a high-resolution series on is therefore the one it uses, so the window the
+/// datapoint fell in closes inside the suite rather than a minute later.
+const HIGH_RESOLUTION_PERIOD_SECS: i32 = 10;
+
+/// The `StorageResolution` a datapoint of a series watched on a sub-minute period is published
+/// with: "Data points with a period of less than 60 seconds are available only for custom metrics
+/// defined with a `StorageResolution` of 1" (`MetricDatum$StorageResolution`).
+const HIGH_RESOLUTION: i64 = 1;
 
 /// The policy every row puts.
 const POLICY: &str = "muted-gate";
@@ -81,8 +98,22 @@ const WITHHELD_ROUNDS: usize = 15;
 enum Raised {
     /// By the datapoints a client publishes: the alarm grades its own series and moves itself.
     PublishedDatapoint,
+    /// By a datapoint published with NO time stamp — "if you omit `Timestamp`, CloudWatch uses the
+    /// time the data was received" — so it lands in the period the clock is in rather than in a
+    /// window an evaluation already grades, and the alarm is moved by it once that period closes.
+    LivePublish,
     /// By `SetAlarmState`, the way a client breaches an alarm without publishing for it.
     ForcedState,
+}
+
+impl Raised {
+    /// The `Period` an alarm breached this way is evaluated on.
+    fn period_secs(self) -> i32 {
+        match self {
+            Self::LivePublish => HIGH_RESOLUTION_PERIOD_SECS,
+            Self::PublishedDatapoint | Self::ForcedState => ALARM_PERIOD_SECS,
+        }
+    }
 }
 
 /// One row: how the switch came off, how the enabled transition is raised, and what the one
@@ -127,6 +158,21 @@ const CATALOG: &[Row] = &[
         starting: 1,
         window: (0, 1),
         adjustment: -1,
+        delivered: 0,
+        property: "desired count",
+        reads_capacity: None,
+    },
+    Row {
+        // The RECORDED client's publish: a datapoint carrying no time stamp of its own, so it
+        // lands in the period still being published into and the whole chain runs from the close
+        // of that period rather than from a window the evaluation already grades.
+        case: "an alarm created with its actions off, breached by a datapoint published live",
+        muted_at_creation: true,
+        raised: Raised::LivePublish,
+        dimension: "ecs:service:DesiredCount",
+        starting: 2,
+        window: (0, 4),
+        adjustment: -2,
         delivered: 0,
         property: "desired count",
         reads_capacity: None,
@@ -353,7 +399,7 @@ async fn given_muted_alarm(emulator: &Emulator, row: &Row, policy_arn: &str) -> 
                 "Namespace": METRIC_NAMESPACE,
                 "MetricName": METRIC_NAME,
                 "Statistic": "Maximum",
-                "Period": ALARM_PERIOD_SECS,
+                "Period": row.raised.period_secs(),
                 "EvaluationPeriods": 1,
                 "DatapointsToAlarm": 1,
                 "Threshold": THRESHOLD,
@@ -383,32 +429,38 @@ async fn given_muted_alarm(emulator: &Emulator, row: &Row, policy_arn: &str) -> 
     alarm_name
 }
 
-/// Raise the breach the row states: publish a datapoint the alarm grades, or force the state.
+/// Raise the breach the row states: publish a datapoint the alarm grades, publish one with no
+/// time stamp at all, or force the state.
 async fn breach(emulator: &Emulator, row: &Row, alarm_name: &str) {
+    let mut datum = json!({
+        "MetricName": METRIC_NAME,
+        "Value": BREACHING_VALUE,
+    });
     match row.raised {
-        Raised::ForcedState => emulator.set_alarm_state(alarm_name, "ALARM").await,
-        Raised::PublishedDatapoint => {
-            let (status, body) = emulator
-                .call_cloudwatch(
-                    "PutMetricData",
-                    json!({
-                        "Namespace": METRIC_NAMESPACE,
-                        "MetricData": [{
-                            "MetricName": METRIC_NAME,
-                            "Value": BREACHING_VALUE,
-                            "Timestamp": graded_window_stamp(),
-                        }],
-                    }),
-                )
-                .await;
-            assert_eq!(
-                status,
-                200,
-                "case {:?}: expected PutMetricData to answer 200, got {status} {body:?}",
-                row.case
-            );
+        Raised::ForcedState => {
+            emulator.set_alarm_state(alarm_name, "ALARM").await;
+            return;
         }
+        // "If you omit `Timestamp`, CloudWatch uses the time the data was received"
+        // (`MetricDatum$Timestamp`), which is the period the clock is in.
+        Raised::LivePublish => datum["StorageResolution"] = json!(HIGH_RESOLUTION),
+        Raised::PublishedDatapoint => datum["Timestamp"] = json!(graded_window_stamp()),
     }
+    let (status, body) = emulator
+        .call_cloudwatch(
+            "PutMetricData",
+            json!({
+                "Namespace": METRIC_NAMESPACE,
+                "MetricData": [datum],
+            }),
+        )
+        .await;
+    assert_eq!(
+        status,
+        200,
+        "case {:?}: expected PutMetricData to answer 200, got {status} {body:?}",
+        row.case
+    );
 }
 
 /// A time stamp inside the newest period an evaluation GRADES: the middle of the newest window

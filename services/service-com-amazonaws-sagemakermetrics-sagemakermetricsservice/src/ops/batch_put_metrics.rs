@@ -31,10 +31,12 @@
 //!   of blanks states no more than an absent member does
 //!   ([`crate::service::member_text`]), so it is answered the same way.
 //! * a DATA POINT whose own values lie outside the constraints its modelled shape declares
-//!   — [`crate::service::metric_name`] for its `MetricName`,
-//!   [`MIN_STEP`] for its `Step` — or whose `Value` is no measurement at all failed
-//!   validation, so it is reported at its own index as `VALIDATION_ERROR` and stores
-//!   nothing, while every other point of the same batch is ingested.
+//!   — [`crate::service::metric_name`] for its `MetricName`, [`MIN_STEP`] for its `Step` —
+//!   failed validation, so it is reported at its own index as `VALIDATION_ERROR` and stores
+//!   nothing, while every other point of the same batch is ingested. A point whose `Value`
+//!   is no measurement at all breaks no modelled constraint — the member is a plain double —
+//!   so it is the INGESTION of that point that fails, reported as `INTERNAL_ERROR` at its
+//!   own index.
 //!
 //! What refuses a call before this handler runs at all is the envelope — a batch that names
 //! no trial component or carries no data at all ([`crate::service::envelope`]).
@@ -47,15 +49,14 @@
 //! The per-index codes this handler reports, each for the CLASS of fault the model documents
 //! it for, since a client branches on the code it is handed:
 //!
-//! * `VALIDATION_ERROR` — "The metric data failed validation.": the fault lies wholly in the
-//!   data the caller sent. That is a `MetricName` outside the constraints its member models
-//!   ([`crate::service::metric_name`]) — among them a name carrying no character at all,
-//!   which the member's modelled expression does not admit — a `Step` below [`MIN_STEP`], a
-//!   `Value` that is NOT A NUMBER (`NaN`, which the codec reads from a quoted value and from
-//!   a point stating no value at all, so a request can carry one), and a name longer than the
-//!   store holds ([`crate::state::MAX_NAME_BYTES`]), in the series name or in the trial
-//!   component the batch is associated with — a name's SIZE being a fault in what was sent.
-//!   The point stores nothing and every sibling of the same batch is ingested.
+//! * `VALIDATION_ERROR` — "The metric data failed validation.": a value the point carries
+//!   lies outside a constraint its member MODELS. That is a `MetricName` outside the
+//!   constraints its member models ([`crate::service::metric_name`]) — among them a name
+//!   carrying no character at all, which the member's modelled expression does not admit — a
+//!   `Step` below [`MIN_STEP`], and a name longer than the store holds
+//!   ([`crate::state::MAX_NAME_BYTES`]), in the series name or in the trial component the
+//!   batch is associated with — a name's SIZE being a fault in what was sent. The point
+//!   stores nothing and every sibling of the same batch is ingested.
 //! * `CONFLICT_ERROR` — a different `Value` at a `(MetricName, Timestamp, Step)`
 //!   coordinate the series already holds. Writing the SAME value there again is accepted
 //!   and stores nothing new, so a retried batch is idempotent.
@@ -64,11 +65,14 @@
 //!   trial component past [`crate::state::MAX_METRIC_NAMES_PER_TRIAL_COMPONENT`] or the
 //!   series past [`crate::state::MAX_DATA_POINTS_PER_SERIES`] — an AMOUNT of metrics held,
 //!   which is the fault that sentence is about.
-//! * `INTERNAL_ERROR` — "An internal error occured.": this service's own ingestion failed,
-//!   which is the shared store being unreachable, reported for every point of the batch.
-//!   NOTHING a request can carry earns it: a call whose data is at fault is read, served at
-//!   200 and has every sibling point ingested, so there is nothing about it for a client to
-//!   retry — such a point earns the validation code above instead.
+//! * `INTERNAL_ERROR` — "An internal error occured.": INGESTING the point failed, although
+//!   nothing it carries is outside a constraint its member models. That is the shared store
+//!   being unreachable, reported for every point of the batch, and a `Value` that is NOT A
+//!   NUMBER (`NaN`, which the codec reads from a quoted value and from a point stating no
+//!   value at all, so a request can carry one): `Value` is a plain double carrying no
+//!   modelled constraint, so such a point is admitted as far as ingestion and then has no
+//!   position in any ordering to be stored at. The point stores nothing and every sibling of
+//!   the same batch is ingested, as for every other per-index code.
 //!
 //! Nothing else about a point is judged: an INFINITE `Value` is a number and is stored as
 //! one; a `MetricName` the modelled constraints admit is otherwise an opaque series key,
@@ -226,31 +230,37 @@ fn names_a_trial_component(name: &str) -> bool {
     !crate::service::member_text::states_no_value(name)
 }
 
-/// Whether one data point carries metric data that FAILED VALIDATION — a fault wholly in
-/// what the caller sent for that point: its `MetricName` outside what that member models
-/// ([`crate::service::metric_name`], this service's one reading of those constraints, which
-/// the sibling read side holds a query's own name to), its `Step` below [`MIN_STEP`], or its
-/// `Value` not a number at all.
+/// Whether one data point carries a value outside a constraint its member MODELS — its
+/// `MetricName` outside what that member models ([`crate::service::metric_name`], this
+/// service's one reading of those constraints, which the sibling read side holds a query's
+/// own name to), or its `Step` below [`MIN_STEP`].
 ///
 /// A point this answers `true` for is reported at its own index ([`CODE_VALIDATION_ERROR`])
 /// and stores nothing. `Timestamp` carries no modelled constraint, so it is not judged here;
 /// a `Step` the request leaves unset states no value to judge.
 ///
-/// `Value` is modelled as a plain double, so no bound of the member rejects one — `NaN` is
-/// judged here because it is not a MEASUREMENT: it has no position in any ordering, so it can
-/// be neither stored at a coordinate nor aggregated. Such a point is still the caller's own
-/// data failing to be a measurement, not this service failing to ingest it. A request carries
-/// one in the quoted spelling this protocol's codec reads a float from, or by stating no
-/// `Value` at all.
-///
 /// A `MetricName` is judged by that one shared reading and by nothing else, so a name every
 /// modelled constraint admits — one made only of blanks included — is the opaque series key
 /// it is admitted as, and a name carrying no character at all is the modelled-expression
 /// violation that reading calls it.
-fn fails_validation(raw: &RawMetricData) -> bool {
+fn fails_modelled_validation(raw: &RawMetricData) -> bool {
     !crate::service::metric_name::admits(&raw.metric_name)
         || raw.step.is_some_and(|step| step < MIN_STEP)
-        || raw.value.is_nan()
+}
+
+/// Whether one data point states no MEASUREMENT to ingest: its `Value` is not a number.
+///
+/// `Value` is modelled as a plain double, so no constraint of the member is broken by one —
+/// nothing about such a point failed validation. What fails is the INGESTION of it: a value
+/// with no position in any ordering can be neither stored at a coordinate nor aggregated, so
+/// the point is reported at its own index ([`CODE_INTERNAL_ERROR`]) and stores nothing, while
+/// every sibling of the batch is ingested. A request carries one in the quoted spelling this
+/// protocol's codec reads a float from, or by stating no `Value` at all.
+///
+/// An INFINITE value is a number — it has a position in the ordering — so it is ingested and
+/// stored as the value it is.
+fn states_no_measurement(raw: &RawMetricData) -> bool {
+    raw.value.is_nan()
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
@@ -312,15 +322,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         for (index, raw) in input.metric_data.iter().enumerate() {
             // What the point itself SAYS is judged first, through this service's one reading
-            // of each member's modelled constraints: metric data at fault is the data
-            // failing validation rather than this service failing internally, since the
-            // request is read, served and every sibling point ingested, so there is nothing
-            // for a client to retry. The point is reported at its own index and stores
-            // nothing. An infinite value is a number, and every instant the modelled
-            // timestamp can hold is storable at the millisecond resolution `instant`
-            // quantises it to, so neither is judged here.
-            if fails_validation(raw) {
+            // of each member's modelled constraints: a value outside a constraint its member
+            // models is metric data that failed validation, reported at its own index and
+            // storing nothing. Every instant the modelled timestamp can hold is storable at
+            // the millisecond resolution `instant` quantises it to, so it is not judged here.
+            if fails_modelled_validation(raw) {
                 errors.push(failure(CODE_VALIDATION_ERROR, index));
+                continue;
+            }
+            // Then whether there is a measurement to ingest at all. A point that breaks no
+            // modelled constraint but carries no number cannot be placed in a series, so it
+            // is the ingestion of that one point that fails — reported at its own index while
+            // every sibling is still stored. An infinite value is a number and is stored.
+            if states_no_measurement(raw) {
+                errors.push(failure(CODE_INTERNAL_ERROR, index));
                 continue;
             }
             let (epoch_second, subsec_millis) = instant(&raw.timestamp);

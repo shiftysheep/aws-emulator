@@ -1287,21 +1287,17 @@ pub struct PlanExecution {
     /// The `IdempotencyToken` that request carried, so a repeat of it answers the same
     /// record rather than executing the plan a second time.
     pub idempotency_token: String,
+    /// The `RecordType` the request that executed the plan ANSWERED for that record, which
+    /// is the operation the plan asked for rather than the one the record keeps: a plan that
+    /// provisions the product it was created for is answered
+    /// [`RECORD_TYPE_PROVISION_PRODUCT`], while every READ of the record reports the change
+    /// it applies to the provisioned product (recorded AWS behaviour — see
+    /// `crate::ops::execute_provisioned_product_plan`). Held here so a REPEAT of that request
+    /// answers it again, once the provisioned product no longer says which of the two it was.
+    pub answered_record_type: String,
     /// The instant the plan was executed, which is the instant the plan record was last
     /// written.
     pub executed_at: SystemTime,
-    /// Whether this execution carried out the PROVISIONING of the product the plan asked
-    /// for: it was executed against the provisioned product the plan itself registered,
-    /// one nothing had provisioned, rather than against a provisioned product the account
-    /// already held.
-    ///
-    /// That is the operation the CALLER asked the plan for, which is what the request that
-    /// executes it — and a repeat of that request — is ANSWERED with
-    /// ([`RECORD_TYPE_PROVISION_PRODUCT`]), while the record Service Catalog keeps for the
-    /// provisioned product is the change the execution applies to it. Remembered here
-    /// because the provisioned product has been provisioned by the time a repeat is
-    /// answered, so nothing about it says any longer what the plan asked for.
-    pub provisioned_the_product: bool,
 }
 
 /// What CloudFormation answered when it was asked to compute the change set a plan is.
@@ -1456,7 +1452,9 @@ pub struct Record {
     pub service_action: Option<ServiceActionExecution>,
 }
 
-/// The `RecordType` of a record `ProvisionProduct` creates
+/// The `RecordType` of a record of a request that PROVISIONS a product —
+/// `ProvisionProduct`, and the execution of a plan created for a provisioned product the
+/// account did not hold, which provisions that product for the first time
 /// (`smithy_query query="doc" shape="RecordDetail" member="RecordType"`:
 /// `PROVISION_PRODUCT` | `UPDATE_PROVISIONED_PRODUCT` |
 /// `TERMINATE_PROVISIONED_PRODUCT`).
@@ -1467,7 +1465,8 @@ pub const RECORD_TYPE_PROVISION_PRODUCT: &str = "PROVISION_PRODUCT";
 pub const RECORD_TYPE_TERMINATE_PROVISIONED_PRODUCT: &str = "TERMINATE_PROVISIONED_PRODUCT";
 
 /// The `RecordType` of a record a request that MODIFIES an existing provisioned product
-/// creates — `UpdateProvisionedProduct`, and the execution of a plan of a change to one
+/// creates — `UpdateProvisionedProduct`, and the execution of a plan created for a
+/// provisioned product the account already holds
 /// ([`RECORD_TYPE_PROVISION_PRODUCT`] names the three values the member documents).
 pub const RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT: &str = "UPDATE_PROVISIONED_PRODUCT";
 
@@ -1624,14 +1623,44 @@ impl Record {
     /// This record's `RecordStatus` at `now`: the non-terminal one until the clock
     /// owes the transition, and afterwards the terminal one its OUTCOME names — the
     /// operation did not happen, or it did ([`Record::failure`]).
+    ///
+    /// An operation ANOTHER service performs is complete when that service's work is: such a
+    /// record is in flight until that service has answered for it
+    /// ([`Record::awaits_its_automation`]), whatever span this service's own clock owed,
+    /// because the instant its completion falls due is the one that work ended at and
+    /// nothing knows that instant before then.
     pub fn status(&self, now: SystemTime) -> &'static str {
-        if now < self.completed_at {
+        if self.in_flight(now) {
             RECORD_STATUS_CREATED
         } else if self.failure.is_some() {
             RECORD_STATUS_FAILED
         } else {
             RECORD_STATUS_SUCCEEDED
         }
+    }
+
+    /// Whether the operation this record describes has not completed at `now`: the instant
+    /// its completion falls due has not arrived, or the service that performs it has not
+    /// answered for it yet ([`Record::awaits_its_automation`]).
+    ///
+    /// The ONE reading of "still in flight" in this service, so the status a record reports,
+    /// the instant it was last updated and the tags recording what it went through cannot
+    /// disagree about whether its operation has been carried out.
+    pub fn in_flight(&self, now: SystemTime) -> bool {
+        now < self.completed_at || self.awaits_its_automation()
+    }
+
+    /// Whether the operation this record describes is still in flight because the service
+    /// that PERFORMS it has not answered for it yet: the execution of a self-service action
+    /// whose automation Systems Manager started and has not reported ended
+    /// ([`ServiceActionExecution::awaits_its_automation`]).
+    ///
+    /// Every other record answers `false`: its operation's completion is owed by this
+    /// service's own clock alone.
+    pub fn awaits_its_automation(&self) -> bool {
+        self.service_action
+            .as_ref()
+            .is_some_and(ServiceActionExecution::awaits_its_automation)
     }
 
     /// "The errors that occurred" on the operation this record describes, at `now`.
@@ -1686,7 +1715,7 @@ impl Record {
     /// while the operation is still in flight, and the instant the operation
     /// completed once the clock owes that transition.
     pub fn updated_time(&self, now: SystemTime) -> SystemTime {
-        if now < self.completed_at {
+        if self.in_flight(now) {
             self.created_time
         } else {
             self.completed_at
@@ -1744,7 +1773,7 @@ impl Record {
         let performed = self
             .launch_graph
             .as_ref()
-            .filter(|_| now >= self.completed_at);
+            .filter(|_| !self.in_flight(now));
         record_tag_list(performed, &self.tags)
     }
 }

@@ -1941,3 +1941,179 @@ async fn a_long_body_segment_offers_every_position_its_directory_entry_defines()
         }
     }
 }
+
+/// One row of [`a_template_offers_the_segments_of_its_example_interchange`]: the
+/// `X12TransactionSet` and `X12Version` the request names, and the segments the template's
+/// transaction body must offer for them, in document order, each with the number of element
+/// positions it offers.
+type ExampleBodyCase<'a> = (&'a str, &'a str, Vec<(&'a str, usize)>);
+
+/// RULE: a starter template describes ONE interchange of the requested transaction set, so
+/// the transaction's `segments` list offers an object per segment the example interchange of
+/// that transaction set writes between ST and SE, in the order it writes them — the beginning
+/// segment, the segments of the heading, the occurrence of the segment its detail table
+/// repeats with the segments that occurrence carries, and the totals of the summary table —
+/// and nothing beside them: no object for a segment of the transaction set's standard table
+/// the example does not write, and no second object for a segment it writes once. Every
+/// element position of each of those segments is offered, and each is the bare token.
+///
+/// This is the member list a caller's mapping is written against, so an object the template
+/// offers that the described interchange does not carry is a path the EDI the service builds
+/// does not have, and a segment of that interchange the template leaves out is a field the
+/// mapping cannot supply at all.
+///
+/// Source: the example interchange of each transaction set — for the purchase order, the
+/// worked example this operation's envelope is itself taken from — and, per segment, the
+/// element count the ASC X12 segment directory gives it at the requested release. The rows
+/// differ along what the rule generalises over: the transaction set (four of them, including
+/// ones the issue did not cite, with detail tables that repeat different segments and bodies
+/// that group them differently) and the release, which moves a count without moving a
+/// segment.
+#[tokio::test]
+async fn a_template_offers_the_segments_of_its_example_interchange() {
+    let router = b2bi_router();
+
+    let cases: Vec<ExampleBodyCase<'_>> = vec![
+        (
+            "X12_850",
+            "VERSION_4010",
+            vec![
+                ("BEG", 12),
+                ("CUR", 21),
+                ("REF", 4),
+                ("ITD", 15),
+                ("DTM", 6),
+                ("PKG", 5),
+                ("TD5", 15),
+                ("N1", 6),
+                ("N3", 2),
+                ("N4", 6),
+                // The ordered item, inside the occurrence of the detail loop, with the
+                // description and physical details the example writes under it…
+                ("PO1", 25),
+                ("PID", 9),
+                ("PO4", 18),
+                // …and the transaction totals beside that loop.
+                ("CTT", 7),
+            ],
+        ),
+        (
+            // The same example at the release that grows the geographic location segment:
+            // the segments are the example's either way, only N4's count moves.
+            "X12_850",
+            "VERSION_5010",
+            vec![
+                ("BEG", 12),
+                ("CUR", 21),
+                ("REF", 4),
+                ("ITD", 15),
+                ("DTM", 6),
+                ("PKG", 5),
+                ("TD5", 15),
+                ("N1", 6),
+                ("N3", 2),
+                ("N4", 7),
+                ("PO1", 25),
+                ("PID", 9),
+                ("PO4", 18),
+                ("CTT", 7),
+            ],
+        ),
+        (
+            "X12_810",
+            "VERSION_4010",
+            vec![
+                ("BIG", 8),
+                ("CUR", 21),
+                ("REF", 4),
+                ("PER", 9),
+                ("DTM", 6),
+                ("N1", 6),
+                ("N2", 2),
+                ("N3", 2),
+                ("N4", 6),
+                ("IT1", 25),
+                ("PID", 9),
+                ("TDS", 4),
+                ("CTT", 7),
+            ],
+        ),
+        (
+            // A body whose detail table repeats the hierarchical level segment, which carries
+            // the rest of the example inside its occurrence.
+            "X12_856",
+            "VERSION_4010",
+            vec![
+                ("BSN", 6),
+                ("DTM", 6),
+                ("REF", 4),
+                ("HL", 4),
+                ("LIN", 31),
+                ("N1", 6),
+                ("N2", 2),
+                ("N3", 2),
+                ("N4", 6),
+                ("CTT", 7),
+            ],
+        ),
+        (
+            // An acknowledgment: a body of three segments, the middle one its detail loop.
+            "X12_997",
+            "VERSION_4010",
+            vec![("AK1", 3), ("AK2", 3), ("AK9", 9)],
+        ),
+    ];
+
+    for (transaction_set, version, expected) in cases {
+        let case = format!("{transaction_set} at {version}");
+        let case = case.as_str();
+        assert!(
+            X12_VERSION_VALUES.contains(&version),
+            "case {case:?}: {version} is not a modelled X12Version"
+        );
+        let (status, body) = call(
+            &router,
+            "CreateStarterMappingTemplate",
+            request("JSONATA", transaction_set, version),
+        )
+        .await;
+        let template = mapping_template(case, status, &body);
+        let (transaction, _, _) = segments(case, &template);
+        let offered_body = transaction["segments"].clone();
+
+        // The segments the body offers, in document order — the occurrence of the detail loop
+        // and the segments inside it among them.
+        let offered = body_segment_ids(&offered_body);
+        let wanted: Vec<String> = expected
+            .iter()
+            .map(|(segment, _)| (*segment).to_string())
+            .collect();
+        assert_eq!(
+            offered, wanted,
+            "case {case:?}: the body must offer the segments the example interchange writes, \
+             in that order, got {offered:?} in {transaction}"
+        );
+
+        for (segment, count) in &expected {
+            let positions = segment_positions(&offered_body, segment).unwrap_or_else(|| {
+                panic!("case {case:?}: the body must carry the {segment} segment, got {transaction}")
+            });
+            let positions_wanted: Vec<String> = (1..=*count)
+                .map(|position| format!("{segment}_{position:02}"))
+                .collect();
+            assert_eq!(
+                positions, positions_wanted,
+                "case {case:?}: segment {segment} must offer every element position its \
+                 directory entry defines at that release, got {positions:?}"
+            );
+            for position in &positions {
+                let value = body_element(&transaction, position);
+                assert_eq!(
+                    value.as_deref(),
+                    Some(PLACEHOLDER),
+                    "case {case:?}: {position} must be the bare placeholder, got {value:?}"
+                );
+            }
+        }
+    }
+}

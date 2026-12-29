@@ -780,32 +780,33 @@ async fn every_automation_read_carries_the_collection_members() {
     }
 }
 
-/// RULE: the span a RUNBOOK asks a step to wait is spent in HOST time, so an automation started
-/// a moment ago is still standing at that step when the next call reaches it — whatever the
+/// RULE: a wait longer than the service's own clock reaches (`automation::OWN_CLOCK_HORIZON`)
+/// leaves the automation STANDING at that step — the instant it waits for is too far ahead to be
+/// materialised, so the execution is `InProgress` there when the next call arrives, whatever the
 /// length of the wait and whatever window the step declares — and a `StopAutomationExecution`
 /// that arrives while it stands there is APPLIED: the execution and the step it stood at reach
 /// the cancelled terminal state and the step after them is never entered.
 ///
 /// This is the shape a client drives: start, read, stop, read, with NOTHING moving a stored
-/// instant in between — no `pick_up`, no `finish_waits` — so an emulator that carried the walk
-/// past the wait the runbook asked for would report the automation already `Success` and leave
-/// the stop with nothing to apply.
+/// instant in between — no `pick_up`, no `finish_waits` — so a stop has a running automation to
+/// apply to as long as the runbook asked for a wait the clock has not been carried over.
 ///
-/// The rows span what the rule generalises over: the length of the wait (seconds, tens of
-/// seconds, minutes), whether the step declares a `timeoutSeconds` window and whether the wait
-/// sits inside it, and a runbook whose later steps wait too. Nothing here sleeps or asserts on
-/// the wall clock: every row reads once per call.
+/// The rows span what the rule generalises over: the length of the wait (minutes, tens of
+/// minutes, an hour), whether the step declares a `timeoutSeconds` window and whether the wait
+/// sits inside it. Nothing here sleeps or asserts on the wall clock: every row reads once per
+/// call.
 #[tokio::test]
-async fn a_wait_the_runbook_asked_for_is_spent_in_host_time_and_a_stop_reaches_it() {
+async fn a_wait_past_the_services_own_clock_leaves_the_execution_standing_for_a_stop() {
     let (router, _engine) = service();
 
-    // (case, the wait the first step asks for, the window it declares)
+    // (case, the wait the first step asks for, the window it declares) — every wait, and every
+    // window a row declares, stands past the span the service's own clock carries.
     let rows: Vec<(&str, &str, Option<i64>)> = vec![
-        ("a wait of one second", "PT1S", None),
-        ("a wait of tens of seconds", "PT30S", None),
         ("a wait of minutes", A_LONG_WAIT, None),
-        ("a wait inside the window its step declares", "PT30S", Some(600)),
-        ("a wait past the window its step declares", "PT90S", Some(10)),
+        ("a wait of tens of minutes", "PT30M", None),
+        ("a wait of an hour", "PT1H", None),
+        ("a wait inside the window its step declares", A_LONG_WAIT, Some(600)),
+        ("a wait past the window its step declares", "PT30M", Some(300)),
     ];
 
     for (case, wait, window) in rows {
@@ -818,7 +819,7 @@ async fn a_wait_the_runbook_asked_for_is_spent_in_host_time_and_a_stop_reaches_i
             standing["timeoutSeconds"] = json!(window);
         }
         let name = format!(
-            "HostTime-{}",
+            "PastTheClock-{}",
             case.chars()
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
                 .collect::<String>()
@@ -838,8 +839,8 @@ async fn a_wait_the_runbook_asked_for_is_spent_in_host_time_and_a_stop_reaches_i
         let id = started(&router, case, &json!({"DocumentName": name})).await;
 
         // The read a client takes right after the start: the service has picked the execution
-        // up — the one span this emulator owes — and it is standing at the wait the runbook
-        // asked for, which no call of this test has waited out.
+        // up and carried the walk as far as its own clock reaches, which leaves it standing at
+        // a wait this far ahead.
         let standing_at = read(&router, case, &id).await;
         assert_eq!(
             (

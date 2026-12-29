@@ -372,6 +372,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         record.status = crate::state::CLUSTER_INACTIVE.to_string();
+        // The instant the record stopped being a cluster the account holds, which is what
+        // orders the tombstones when the store's own bound needs one of their places
+        // ([`crate::state::ClusterRecord::tombstoned_at`]).
+        record.tombstoned_at = Some(::std::time::SystemTime::now());
         let record = record.clone();
         // `DeleteCluster` takes neither `tags` nor an `include`, so the response reports
         // no tag set — only the cluster's own configured state and lifecycle.

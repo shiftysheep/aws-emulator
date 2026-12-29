@@ -4,15 +4,16 @@
 //! over the whole class of faults a point can carry.
 //!
 //! RULE: the code a point is reported with names the CLASS of its fault, as the model
-//! documents each code (`smithy_query(query="shape",shape="BatchPutMetricsError")`): a fault
-//! lying wholly in the metric data the caller sent — a `MetricName` outside the constraints
-//! its member models, a `Step` below the modelled minimum, a `Value` that is not a number, or
-//! a name longer than this store holds — is "The metric data failed validation.", so it is
-//! `VALIDATION_ERROR`; "The maximum amount of metrics per resource is exceeded." is
-//! `METRIC_LIMIT_EXCEEDED` and reports an AMOUNT of metrics held past a cap, not the size of
-//! a name; and "An internal error occured." is `INTERNAL_ERROR`, which nothing a request can
-//! carry earns, because such a call is read, served at 200 and has every sibling point
-//! ingested, so there is nothing about it to retry.
+//! documents each code (`smithy_query(query="shape",shape="BatchPutMetricsError")`): a value
+//! outside a constraint its member MODELS — a `MetricName` outside the constraints its member
+//! models, a `Step` below the modelled minimum, or a name longer than this store holds — is
+//! "The metric data failed validation.", so it is `VALIDATION_ERROR`; "The maximum amount of
+//! metrics per resource is exceeded." is `METRIC_LIMIT_EXCEEDED` and reports an AMOUNT of
+//! metrics held past a cap, not the size of a name; and "An internal error occured." is
+//! `INTERNAL_ERROR`, which is what INGESTING a point fails with when nothing it carries
+//! breaks a modelled constraint and there is still no measurement to store — a `Value` that
+//! is not a number, the member being a plain double no constraint of which such a value
+//! breaks.
 //!
 //! A value every modelled constraint admits is not a fault at all: it is the opaque series
 //! key the point is stored under and read back by, a name made of nothing but blanks
@@ -143,11 +144,6 @@ async fn put(
                 PUT_METRICS_ERROR_CODE_VALUES.contains(&code),
                 "case {case:?}: code {code:?} is not a modelled PutMetricsErrorCode"
             );
-            assert_ne!(
-                code, INTERNAL_ERROR,
-                "case {case:?}: nothing a request carries is this service's own failure, \
-                 got {errors:?}"
-            );
             let index = entry["MetricIndex"]
                 .as_i64()
                 .unwrap_or_else(|| panic!("case {case:?}: an entry names an index: {errors:?}"));
@@ -220,19 +216,21 @@ async fn read_series(
         .collect()
 }
 
-/// RULE: a point whose fault lies in the metric data the caller sent earns the modelled code
-/// the model documents as "The metric data failed validation.", at its own index and storing
-/// nothing, while a point every modelled constraint admits is ingested under the name as sent.
+/// RULE: a point carrying a value outside a constraint its member MODELS earns the code the
+/// model documents as "The metric data failed validation.", and a point that breaks no
+/// modelled constraint yet states no measurement to store earns the one documented as "An
+/// internal error occured." — each at its own index and storing nothing, while a point every
+/// modelled constraint admits and that IS a measurement is ingested under the name as sent.
 ///
 /// The rows span the classes of data a point can be faulted for — which member carries the
 /// value (`MetricName`, `Step`, `Value`), the bound or expression it is held to
 /// (`@length 1..255` and `@pattern ^.+$` on the name, `@range min 0` on the step, as
 /// `smithy_query(query="shape",shape="RawMetricData")` reports them), and what the point
 /// states at all (a `Value` stated as the quoted spelling this codec reads a float from, and
-/// a point stating no `Value`) — so the code is pinned to the class of the fault rather than
-/// to one spelling of it.
+/// a point stating no `Value`), and whether a point carries a fault of each class at once —
+/// so the code is pinned to the class of the fault rather than to one spelling of it.
 #[tokio::test]
-async fn metric_data_at_fault_earns_the_modelled_validation_code() {
+async fn metric_data_at_fault_earns_the_modelled_code_of_its_class() {
     let (router, engine) = emulator_with_engine();
     let component = "tc-code-classes";
 
@@ -288,16 +286,31 @@ async fn metric_data_at_fault_earns_the_modelled_validation_code() {
             point("negative-step", -1, 7.5),
             Fate::Reported(VALIDATION_ERROR),
         ),
+        // `Value` is a plain double: a value that is not a number breaks no constraint the
+        // member models, so the point is admitted as far as ingestion and fails there.
         (
             "a value that is not a number",
             "not-a-number",
             json!({"MetricName": "not-a-number", "Timestamp": T0, "Step": 0, "Value": "NaN"}),
-            Fate::Reported(VALIDATION_ERROR),
+            Fate::Reported(INTERNAL_ERROR),
         ),
         (
             "a point stating no value at all",
             "valueless",
             json!({"MetricName": "valueless", "Timestamp": T0, "Step": 0}),
+            Fate::Reported(INTERNAL_ERROR),
+        ),
+        // Both at once: a modelled constraint is broken, so that is the class reported —
+        // ingestion is never reached for a point the modelled constraints already refuse.
+        (
+            "a value that is not a number under a name past the modelled maximum length",
+            &past_max_length,
+            json!({
+                "MetricName": past_max_length,
+                "Timestamp": T0,
+                "Step": 0,
+                "Value": "NaN",
+            }),
             Fate::Reported(VALIDATION_ERROR),
         ),
     ];

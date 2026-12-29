@@ -7,8 +7,7 @@
 //! hold gets the modelled `ResourceNotFound`, and one that is still part of a trial is
 //! refused, because SageMaker documents disassociation from every trial as this
 //! operation's precondition, so the membership index never keeps an edge to a component
-//! that is gone; one that is still the source of a lineage association is refused for the
-//! same reason. This is the ONLY file to touch for this operation.
+//! that is gone. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -183,17 +182,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // A lineage entity that is still the SOURCE of an association is REFUSED rather
-        // than released, exactly as the other lineage-entity deletes refuse one (an
-        // `AssociationEntityArn` names a trial component too): deleting it would leave the
-        // graph recording an edge out of an entity no reader can describe. The caller clears
-        // the condition itself with `DeleteAssociation`, so this too is the 400
-        // `ValidationException` and the store is left untouched.
-        if store.is_association_source(&arn) {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::ENTITY_WITH_ASSOCIATIONS,
-            ));
-        }
+        // An Experiments entity is released whatever lineage edges start at it: the
+        // referential-integrity refusal belongs to the ML Lineage entities an
+        // `AssociationEntityArn` also names (an artifact, an action, a context), whose deletes
+        // SageMaker refuses while an association the account holds starts at them, while a
+        // trial component's own documented precondition is the one above — disassociation
+        // from every trial. RECORDED: a trial component auto-tracked for a run, joined to the
+        // model artifact that run produced, is deleted with 200 while that edge still stands.
 
         // Disassociated from every trial, so the record itself is all there is to release:
         // the name is free for another create from here on, and every reader of the

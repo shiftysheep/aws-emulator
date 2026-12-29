@@ -400,6 +400,11 @@ fn required_connection_property(name: &str, description: &str) -> Property {
         order: None,
         documentation_url: None,
         validations: Some(Vec::new()),
+        // A declaration names no create property its value is read from and states nothing
+        // about whether a later update may rewrite it (`ConnectorProperty` has no such
+        // member), so neither is reported.
+        reference: None,
+        updatable: None,
         // A declaration states one requiredness and no condition on it, so none is reported.
         conditionally_required: None,
         __type: Some(PROPERTY_TYPE_TAG.to_string()),
@@ -455,6 +460,10 @@ fn descriptor_of(property: &ConnectorProperty) -> Property {
         order: None,
         documentation_url: None,
         validations: Some(Vec::new()),
+        // See [`required_connection_property`]: a declaration names no referenced property
+        // and states nothing about updating the value.
+        reference: None,
+        updatable: None,
         // See [`required_connection_property`]: a declaration states no condition.
         conditionally_required: None,
         __type: Some(PROPERTY_TYPE_TAG.to_string()),

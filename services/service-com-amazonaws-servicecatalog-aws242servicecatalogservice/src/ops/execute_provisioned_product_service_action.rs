@@ -155,7 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is: what that service has done with every execution still in flight is
         // materialised first, so this request is judged against the state that operation
         // really reached (`crate::state::settle_service_action_executions`).
-        crate::state::settle_service_action_executions(ctx, &state, now).await;
+        crate::state::settle_service_action_executions(ctx, &state).await;
 
         // Everything this execution records is written under the lock, which is RELEASED
         // before the automation is asked for, so no store lock is held across an await.

@@ -410,6 +410,14 @@ where
                     stated,
                     narrowed,
                 );
+                // A clause naming an enumerated type's admissible set lists that set in the
+                // order the validator's own table of those values is walked, which is
+                // neither the order the model declares them in nor a sorted one
+                // ([`crate::state::enum_value_sets`]).
+                let stated: Vec<constraints::Violation> = stated
+                    .iter()
+                    .map(crate::state::enum_value_sets::listing_the_value_set)
+                    .collect();
                 // The same clauses as each of the two layers that can word them states them:
                 // the request validator in front of this service, which withholds a value it
                 // has no sentence form for ([`quoting_only_a_statable_value`]), and this

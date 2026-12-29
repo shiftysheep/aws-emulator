@@ -11,8 +11,9 @@
 //! `ApplyMethod` the one the request asked for, whichever apply method that was — however that
 //! value compares with the one the engine publishes as the parameter's default, since the value
 //! came from the caller either way. A parameter nobody has set keeps reporting under the source
-//! its published value comes from (`engine-default`), and a report narrowed to the customer's
-//! source carries exactly the parameters a modification has set.
+//! its published value comes from — the engine's own build (`engine-default`), or the managed
+//! service for an entry whose value that service supplies (`system`) — and a report narrowed to
+//! the customer's source carries exactly the parameters a modification has set.
 //!
 //! The rows differ along what the rule generalises over: both parameter-group levels of this one
 //! front door (`ModifyDBClusterParameterGroup` / `ModifyDBParameterGroup`, each read back through
@@ -27,8 +28,7 @@
 use service_com_amazonaws_rds_amazonrdsv19::state::{
     family_parameters, published_cluster_parameters, published_db_parameters,
     published_spec_for_family, ClusterParameterSpec, APPLY_METHOD_IMMEDIATE,
-    APPLY_METHOD_PENDING_REBOOT, APPLY_TYPE_DYNAMIC, DATA_TYPE_BOOLEAN,
-    PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_USER,
+    APPLY_METHOD_PENDING_REBOOT, APPLY_TYPE_DYNAMIC, DATA_TYPE_BOOLEAN, PARAMETER_SOURCE_USER,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -216,6 +216,18 @@ async fn customer_sourced(router: &MultiServiceRouter, level: Level, group: &str
         .collect()
 }
 
+/// The source the family's published record of `name` carries at `level`: the engine's own
+/// build for a value that build settles, and the managed service for one it supplies — the two
+/// lists the sibling suites own (`static_catalog_member_presence::cluster_source` at the cluster
+/// level, `engine_default_parameters::published_source` at the instance one), read rather than
+/// copied so a published source cannot be stated twice.
+fn published_source(level: Level, family: &str, name: &str) -> &'static str {
+    match level {
+        Level::Cluster => crate::static_catalog_member_presence::cluster_source(family, name),
+        Level::Instance => crate::engine_default_parameters::published_source(name),
+    }
+}
+
 /// The values one row submits for `spec`, in order: the family's own published default — the case
 /// a value-versus-default comparison would read as no setting at all — and, where the parameter
 /// publishes a value list, one of the other values it admits.
@@ -338,7 +350,7 @@ async fn an_accepted_parameter_value_is_reported_as_the_customers_own() {
             };
             assert_eq!(
                 (row.source.as_str(), row.value.as_str()),
-                (PARAMETER_SOURCE_ENGINE_DEFAULT, spec.default_value),
+                (published_source(level, family, spec.name), spec.default_value),
                 "case {case:?}: expected a parameter nobody set to keep its published source \
                  and value, got {row:?}"
             );

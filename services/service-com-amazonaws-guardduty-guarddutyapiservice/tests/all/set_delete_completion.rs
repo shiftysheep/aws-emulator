@@ -9,10 +9,9 @@
 //! (de)serialization and the handlers are exercised together.
 //!
 //! The rule under test, asserted over a TABLE rather than over one call: a delete the
-//! service ACCEPTS runs to an end a reader can see. Whatever the family leaves on the
-//! id it deleted — an uploaded list keeps a readable record reporting the terminal
-//! member of its own status enum, an entity set leaves the read surface with the
-//! delete's own answer — the record is kept only while the CLOCK still owes it, so a
+//! service ACCEPTS runs to an end a reader can see. Every family keeps a readable
+//! record on the id it deleted, reporting the delete members of its own status enum,
+//! and keeps it only while the CLOCK still owes it, so a
 //! caller polling the read to confirm its delete reaches the family's absence refusal
 //! instead of reading one answer for as long as it cares to ask. Nothing a caller does
 //! retires the record: the span alone does, so a single delete finishes without a
@@ -29,10 +28,11 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::{assert_absence_refusal, assert_entity_set_absent};
+use crate::set_delete_terminality::assert_absence_refusal;
+use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    IP_SET_DELETED, IP_SET_DELETE_PENDING, NO_SUCH_RESOURCE_MESSAGE, THREAT_INTEL_SET_DELETED,
-    THREAT_INTEL_SET_DELETE_PENDING,
+    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, IP_SET_DELETED, IP_SET_DELETE_PENDING,
+    NO_SUCH_RESOURCE_MESSAGE, THREAT_INTEL_SET_DELETED, THREAT_INTEL_SET_DELETE_PENDING,
 };
 
 /// How long a confirm-delete poll may run before the test gives up. Generous on
@@ -46,18 +46,6 @@ const CONFIRM_DELETE_DEADLINE: std::time::Duration = std::time::Duration::from_s
 /// attempts; no loop below ever ends on it.
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
-/// How a family refuses an id it holds no record for, and what its read answers on the
-/// id its delete just took.
-#[derive(Clone, Copy)]
-enum Absence {
-    /// The uploaded lists: the client rejection this service answers an identifier it
-    /// holds no resource for with, carrying one fixed sentence.
-    Classified(&'static str),
-    /// The entity sets: the class this service reports an identifier that resolves to
-    /// no resource under.
-    NotFound,
-}
-
 /// One set family: the collection it hangs off a detector, the member its create
 /// reports the minted id in, the members of its own status enum a delete can put it
 /// in, and how it refuses an id it holds no record for.
@@ -67,10 +55,11 @@ struct Family {
     id_member: &'static str,
     ids_member: &'static str,
     /// The members of this family's status enum a read may report while the deletion
-    /// is still being kept, or an empty slice for a family whose delete takes the set
-    /// off the read surface at once.
+    /// is still being kept.
     deleting_statuses: &'static [&'static str],
-    absence: Absence,
+    /// The one fixed sentence this family refuses an id it holds no record for with,
+    /// under the client rejection every family answers that condition with.
+    absence_message: &'static str,
 }
 
 /// Every detector-scoped set family, so none can drift from the shared rule.
@@ -82,7 +71,7 @@ fn families() -> Vec<Family> {
             id_member: "ipSetId",
             ids_member: "ipSetIds",
             deleting_statuses: &[IP_SET_DELETE_PENDING, IP_SET_DELETED],
-            absence: Absence::Classified(NO_SUCH_RESOURCE_MESSAGE),
+            absence_message: NO_SUCH_RESOURCE_MESSAGE,
         },
         Family {
             case: "threatintelset",
@@ -90,23 +79,23 @@ fn families() -> Vec<Family> {
             id_member: "threatIntelSetId",
             ids_member: "threatIntelSetIds",
             deleting_statuses: &[THREAT_INTEL_SET_DELETE_PENDING, THREAT_INTEL_SET_DELETED],
-            absence: Absence::Classified(NO_SUCH_RESOURCE_MESSAGE),
+            absence_message: NO_SUCH_RESOURCE_MESSAGE,
         },
         Family {
             case: "threatentityset",
             segment: "threatentityset",
             id_member: "threatEntitySetId",
             ids_member: "threatEntitySetIds",
-            deleting_statuses: &[],
-            absence: Absence::NotFound,
+            deleting_statuses: &[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED],
+            absence_message: ENTITY_SET_NOT_FOUND_MESSAGE,
         },
         Family {
             case: "trustedentityset",
             segment: "trustedentityset",
             id_member: "trustedEntitySetId",
             ids_member: "trustedEntitySetIds",
-            deleting_statuses: &[],
-            absence: Absence::NotFound,
+            deleting_statuses: &[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED],
+            absence_message: ENTITY_SET_NOT_FOUND_MESSAGE,
         },
     ]
 }
@@ -215,12 +204,7 @@ impl Family {
     /// Assert `status`/`body` is this family's own refusal of an id it holds no record
     /// for.
     fn assert_absent(&self, case: &str, status: u16, body: &Value, id: &str) {
-        match self.absence {
-            Absence::Classified(message) => {
-                assert_absence_refusal(case, status, body, id, message);
-            }
-            Absence::NotFound => assert_entity_set_absent(case, status, body, id),
-        }
+        assert_absence_refusal(case, status, body, id, self.absence_message);
     }
 
     /// What this family's read answers on the id its delete has just taken: either the

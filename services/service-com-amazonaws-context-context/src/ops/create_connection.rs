@@ -288,13 +288,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // BEDROCK_KNOWLEDGE_BASE connections", which are event-driven.
         if input.sync_schedule.is_some() && !crate::state::syncs_on_a_schedule(&connection_type) {
             return Err(CreateConnectionErrorModeled::ValidationException(
-                crate::state::field_validation(
-                    "syncSchedule",
-                    format!(
-                        "A {connection_type} connection is event-driven and does not take a sync \
-                         schedule."
-                    ),
-                ),
+                crate::state::sync_schedule_on_an_event_driven_source(&connection_type),
             )
             .into());
         }
@@ -316,6 +310,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+
+        // A scope is "the part of the data source that a connection ingests", so a
+        // selector naming a resource the data source does not hold selects nothing — and
+        // a scope the create stored would then be a scope no update could resend
+        // unchanged.
+        if let Some(missing) = crate::state::missing_scope_resource(
+            &*self.engine,
+            &region,
+            &input.data_source,
+            input.scope.as_ref(),
+        ) {
+            return Err(CreateConnectionErrorModeled::ResourceNotFoundException(missing).into());
+        }
+        // `scope`'s doc: "A DATABRICKS scope names at most one `databricksCatalog`, and a
+        // SNOWFLAKE scope one `snowflakeDatabase`."
+        if let Some(reason) = input.scope.as_ref().and_then(|scope| {
+            crate::state::scope_cardinality_rejection(&connection_type, scope, None)
+        }) {
+            return Err(CreateConnectionErrorModeled::ValidationException(
+                crate::state::field_validation("scope", reason),
+            )
+            .into());
         }
 
         let tags = crate::state::sorted_tags(input.tags.clone());
@@ -390,6 +407,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .then(|| crate::state::SUB_STATUS_GLUE_CONNECTION_VALIDATED.to_string()),
             // `failure`'s doc: "Absent in every other status" than FAILED.
             failure: None,
+            // Nothing is owed on a connection the create already answered for: a
+            // published one is ACTIVE and an unpublished one waits for the
+            // `UpdateConnection` that publishes it, which is a caller's action and not
+            // the clock's.
+            settles_at: None,
             acknowledgements,
             tags,
             created_at: now,

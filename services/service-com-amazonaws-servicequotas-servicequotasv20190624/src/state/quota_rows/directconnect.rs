@@ -42,8 +42,10 @@ fn directconnect_resource_count(resource: &str) -> MetricInfo {
 /// Three more of its bindings are published below: the TRANSIT GATEWAYS of one Direct
 /// Connect gateway (`L-9BCB4CD9`, at the limit, the resource scope, the resource type and
 /// the resource count it states for the code), the LAGs of a Region (`L-42DEC0EF`, at the
-/// limit it states) and the sentence it states under `L-53A26B6D`, which names the interface
-/// classes that plane covers.
+/// limit and with the sentence it states, which words the plane as the groups of one AWS
+/// REGION) and the sentence it states under `L-53A26B6D`, which names the interface
+/// classes that plane covers. It also binds `L-62B7491E` to the Direct Connect GATEWAY plane
+/// of the account at the limit it states for it, so that row is published here too.
 pub(in crate::state) fn directconnect_quotas() -> Vec<QuotaRow> {
     vec![
         // The virtual-interface plane of one DEDICATED connection, published the way the
@@ -199,17 +201,39 @@ pub(in crate::state) fn directconnect_quotas() -> Vec<QuotaRow> {
         // neither a resource scope nor a resource type; it is metered with the service's
         // `AWS/Usage` resource count, which is what sets the five-minute window those counts
         // are published over, and the series that count is published under is this service's
-        // per-Region form of the plane's own name. That listing states no sentence for the
-        // row, so it carries the counted voice this service's sourced per-Region rows are
-        // published in around this plane's own phrase — a wording of this catalog rather than
-        // a published fact, replaced the moment its own text can be sourced.
+        // per-Region form of the plane's own name. Its SENTENCE is the one that listing
+        // states under the code, which words the plane as the groups of one AWS REGION —
+        // this service names the Region that way in its own published text, so the sentence
+        // is cited rather than worded here.
         quota("LAGs per Region", 10.0)
             .code("L-42DEC0EF")
             .fixed()
             .metric(directconnect_resource_count("LagsPerRegion"))
             .describe(&format!(
                 "{}.",
-                maximum_number_phrase("link aggregation groups (LAGs) per Region")
+                maximum_number_phrase("link aggregation groups (LAGs) per AWS Region")
+            )),
+        // The DIRECT CONNECT GATEWAY plane of the ACCOUNT, under the code the recorded
+        // listing binds that plane to, at the limit and with the adjustability it states for
+        // it — a hard limit, as this service publishes its counted planes: a count of the
+        // account's own gateways rather than a hard limit of one resource, so it carries
+        // neither a resource scope nor a resource type, and it is metered with the service's
+        // `AWS/Usage` resource count, which is what sets the five-minute window those counts
+        // are published over. The series that count is published under is the per-account
+        // form of the name this service's other metered gateway planes carry (`L-65FD60CB`,
+        // `L-9BCB4CD9`), and that listing states no sentence for the code, so the row carries
+        // the counted voice this service's sourced per-account rows are published in around
+        // this plane's own phrase; both are a form of this catalog rather than published
+        // facts, replaced the moment the row's own can be sourced.
+        quota("Direct Connect gateways per account", 200.0)
+            .code("L-62B7491E")
+            .fixed()
+            .metric(directconnect_resource_count(
+                "DirectConnectGatewaysPerAccount",
+            ))
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("Direct Connect gateways per account")
             )),
         // The TOTAL virtual-interface plane of one DEDICATED connection — every interface
         // type together, beside the public-or-private (`L-0B7EBFD7`) and transit

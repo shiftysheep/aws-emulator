@@ -3,11 +3,14 @@
 //! @op CreateProxy
 //! IMPLEMENTED: see the handler at the bottom of this file.
 //! The proxy is persisted in [`crate::state::ComAmazonawsElbproxyElbproxyState`] with a
-//! minted id, the ARN and DNS name built from it, the configuration bytes the request
+//! minted id, the ARN built from it, the configuration bytes the request
 //! submitted, the `configurationMetadata` taken over those bytes, and the network
-//! configuration resolved against the account's network; the response is rendered from the
+//! configuration resolved against the account's network; the `dnsName` it publishes is the
+//! host this emulator is served at; the response is rendered from the
 //! record that was just stored, so `GetProxy`, `GetProxyConfigurationContents` and
-//! `ListProxies` report the same values. A name that is already taken is a
+//! `ListProxies` report the same values. The attributes it was handed are judged by the same
+//! reading `UpdateProxyAttributes` judges a later write by, so a proxy is only ever created
+//! carrying attributes this service defines. A name that is already taken is a
 //! `ConflictException`, except when the request replays the `clientToken` the stored proxy
 //! was created with, which is answered with the proxy that first call made.
 //!
@@ -279,6 +282,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // Which attributes a proxy HAS is a fact about the proxy rather than about the call
+        // that set one, so the attributes a create is handed are judged by the same reading
+        // `UpdateProxyAttributes` judges a later write by
+        // (`crate::state::attribute_write_refusal`): a key this service defines no attribute
+        // under, or a value outside the set an attribute admits, is refused before any
+        // identity is minted and before the store is locked, so no proxy is created carrying
+        // one. Judged AFTER the ceiling above, so a list that is both too long and full of
+        // undefined keys is answered as the too-long list it is.
+        if let Some(refused) = crate::state::attribute_write_refusal(
+            input
+                .attributes
+                .iter()
+                .flatten()
+                .map(|attribute| (attribute.key.as_str(), attribute.value.as_str())),
+        ) {
+            return Err(CreateProxyErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(refused),
+                },
+            )
+            .into());
+        }
+
         // The `aws:` namespace holds AWS's own tag keys, not the account's, so a caller
         // cannot write one — the same rule the tagging operations obey
         // ([`crate::state::reserved_tag_key_refusal`]), because it is a rule about what a
@@ -376,10 +402,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_token: input.client_token,
         };
 
-        // The zone the name this proxy publishes is written over, read off the address this
-        // emulator is served at (`crate::state::announced_zone`); the name itself is composed
-        // from the stored record (`crate::state::Proxy::published_dns_name`).
-        let zone = crate::state::announced_zone(ctx);
+        // The name this proxy publishes as its `dnsName`: the host of the endpoint this
+        // emulator is served at, which is where a client that resolves the value reaches this
+        // process (`crate::state::announced_dns_name`).
+        let dns_name = crate::state::announced_dns_name(ctx);
 
         let mut store = state.lock();
 
@@ -388,7 +414,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = candidate.client_token.clone() {
             if let Some(existing) = store.proxy_of_client_token(&token) {
                 if existing.is_replay_of(&candidate) {
-                    return Ok(existing.to_create_output(now, &zone));
+                    return Ok(existing.to_create_output(now, &dns_name));
                 }
                 return Err(CreateProxyErrorModeled::ConflictException(ConflictException {
                     message: format!(
@@ -432,6 +458,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Render the response from the STORED record rather than from the value just built,
         // so a create can never report something a later read would not.
-        Ok(store.insert_proxy(candidate).to_create_output(now, &zone))
+        Ok(store.insert_proxy(candidate).to_create_output(now, &dns_name))
     }
 }

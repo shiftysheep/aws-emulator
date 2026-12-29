@@ -170,6 +170,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ctx` carries request metadata only; this read uses nothing from it.
         let _ = ctx;
         let key = requested_key(&input)?;
+        // `dueStatus` is a comparison against the instant of the call, so the record
+        // is rendered for the instant the emulator's clock reads now.
+        let now = crate::state::clock_now(&*self.engine);
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unreachable)?;
         let held = state.lock();
         let record = held
@@ -177,7 +180,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .lookup(key)
             .ok_or_else(|| not_found(key))?;
         Ok(GetFinancialRecordOutput {
-            financial_record: projections::financial_record(record),
+            financial_record: projections::financial_record(record, now),
         })
     }
 }

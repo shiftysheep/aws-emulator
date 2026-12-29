@@ -26,9 +26,11 @@
 //! the ADDRESS is what stands in for the read that handed it out. An address a caller could
 //! have derived stands in for nothing, since the plane's layout is in this source, so the path
 //! carries one further segment: the authenticator this process's own secret produces over the
-//! document it names ([`document_authenticator`]). The route reads it back under that same
-//! secret BEFORE anything is served ([`addresses_legal_term_document`]), so a path a caller
-//! assembled and one another process minted are refused alike.
+//! document it names AND over the window of time it was minted in ([`document_authenticator`]).
+//! The route reads it back under that same secret BEFORE anything is served
+//! ([`addresses_legal_term_document`]), so a path a caller assembled, one another process
+//! minted, one minted for another document and one minted longer ago than the capability lives
+//! ([`DOCUMENT_ADDRESS_LIFETIME`]) are refused alike.
 //!
 //! The secret is drawn from the system's randomness the first time an address is published,
 //! held only in memory and never reported, so it cannot be read out of a response, a log or
@@ -41,6 +43,7 @@
 //! contract, so one address is published and one document is served there.
 
 use ::std::sync::LazyLock;
+use ::std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ::service_common::data_plane_addressing::{first_segment, EMULATOR_PATH_NAMESPACE};
 use ::service_common::page_tokens::PageTokenKey;
@@ -73,32 +76,90 @@ const LEGAL_TERM_DOCUMENT_REVISION: &str = "2022-07-14";
 /// The secret this process mints the authenticator of the published address under.
 static ADDRESS_KEY: LazyLock<PageTokenKey> = LazyLock::new(PageTokenKey::new);
 
-/// The authenticator the published address carries, over the document it names.
+/// How long an address this service publishes for the legal-term document answers for.
+///
+/// The address is a CAPABILITY a read handed out, so it is bounded in TIME as well as bound to
+/// the document: this process serves a fetch of one while the window its authenticator names is
+/// the current one or the one just past, and refuses it after that, so an address copied out of
+/// one response does not stay fetchable for as long as the process lives. Twelve hours — long
+/// enough for the client that read the offers to show or archive the contract before accepting,
+/// which is what the member exists for, and short enough that the capability lapses inside one
+/// working session. A later read publishes a fresh address, so nothing stops being reachable
+/// for a client that reads the offers again.
+const DOCUMENT_ADDRESS_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// What separates the document an authenticator was minted for from the window it was minted
+/// in, inside the authenticated value. A character no document name of this plane holds, so the
+/// two halves can never be read as one.
+const CAPABILITY_SEPARATOR: char = '|';
+
+/// The window `at` falls in: wall-clock time cut into [`DOCUMENT_ADDRESS_LIFETIME`]-wide spans,
+/// counted from the epoch.
+///
+/// A WINDOW rather than an instant, so every address published inside one span is the same
+/// string: the offer read publishes the path and a later read of the same offers publishes it
+/// again, and a client comparing the two is reading one address rather than watching it change
+/// per second. An address answers in the window it was minted in AND in the one after it, so a
+/// capability minted a moment before a boundary is not refused a moment after it.
+fn address_window(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        / DOCUMENT_ADDRESS_LIFETIME.as_secs()
+}
+
+/// The value the authenticator is minted over: the document it addresses and the window it was
+/// minted in.
+fn capability_for(window: u64) -> String {
+    format!("{LEGAL_TERM_DOCUMENT_FILE}{CAPABILITY_SEPARATOR}{window}")
+}
+
+/// The authenticator the published address carries, over the document it names and the window
+/// it is published in.
 ///
 /// Rendered as hexadecimal, which is one URL path segment carrying no character a URL
 /// encodes, through the `hex` crate rather than a second rendering written out here.
 fn document_authenticator() -> String {
-    ::hex::encode(ADDRESS_KEY.mint(LEGAL_TERM_DOCUMENT_FILE))
+    ::hex::encode(ADDRESS_KEY.mint(&capability_for(address_window(SystemTime::now()))))
 }
 
-/// Whether `candidate` is the authenticator this process minted for the document.
+/// Whether `candidate` is an authenticator this process minted for THIS document and still
+/// answers for.
 ///
 /// Verified with the constant-time comparison `service_common::page_tokens` makes, so a
 /// refusal tells a caller nothing about how close its value was; a value that is not
-/// hexadecimal at all and one this process did not mint are refused alike.
+/// hexadecimal at all and one this process did not mint are refused alike. What the
+/// authenticated value then has to say is checked here: the document it was minted for, and a
+/// window no older than the capability lives ([`DOCUMENT_ADDRESS_LIFETIME`]).
 fn authenticates(candidate: &str) -> bool {
     ::hex::decode(candidate)
         .ok()
         .and_then(|minted| ADDRESS_KEY.cursor_of(&minted))
-        .is_some_and(|minted_for| minted_for == LEGAL_TERM_DOCUMENT_FILE)
+        .is_some_and(|minted_for| names_this_document_and_still_answers(&minted_for))
+}
+
+/// Whether the authenticated value `minted_for` names this document and a window this process
+/// still answers in: the current one, or the one just past.
+fn names_this_document_and_still_answers(minted_for: &str) -> bool {
+    let Some((document, window)) = minted_for.split_once(CAPABILITY_SEPARATOR) else {
+        return false;
+    };
+    if document != LEGAL_TERM_DOCUMENT_FILE {
+        return false;
+    }
+    let now = address_window(SystemTime::now());
+    window
+        .parse::<u64>()
+        .is_ok_and(|minted_in| minted_in <= now && now - minted_in <= 1)
 }
 
 /// The request path the legal-term document is served at, which is what an offer CARRIES for
 /// `LegalTerm$url` until a read announces it on the authority that read arrived on.
 ///
-/// It carries the authenticator this process minted for the document ([`document_authenticator`]),
-/// because a fetch of it presents no credential of its own: an address assembled out of the
-/// plane's layout is one this service never handed out.
+/// It carries the authenticator this process minted for the document and for the window it is
+/// published in ([`document_authenticator`]), because a fetch of it presents no credential of
+/// its own: an address assembled out of the plane's layout is one this service never handed
+/// out, and one handed out longer ago than the capability lives is one it no longer answers.
 #[must_use]
 pub fn legal_term_document_path() -> String {
     format!(
@@ -273,6 +334,66 @@ mod tests {
             assert_eq!(
                 addressed, *expected,
                 "case {case:?} ({uri:?}): expected {expected:?}, got {addressed:?}"
+            );
+        }
+    }
+
+    /// RULE: the authenticator the address carries is a CAPABILITY bound to this document and
+    /// to the window it was minted in — a value minted for another document, one minted longer
+    /// ago than the capability lives, one carrying no window at all and one this process did
+    /// not mint are each refused before anything is served.
+    ///
+    /// The rows mint under this process's own secret, which is the only way to tell a value
+    /// this service handed out from one shaped like it.
+    #[test]
+    fn an_authenticator_names_this_document_and_a_window_this_process_still_answers_in() {
+        let minted_for = |cursor: &str| ::hex::encode(ADDRESS_KEY.mint(cursor));
+        let now = address_window(SystemTime::now());
+        let rows: &[(&str, String, bool)] = &[
+            (
+                "the window it was minted in",
+                minted_for(&capability_for(now)),
+                true,
+            ),
+            (
+                "the window just past",
+                minted_for(&capability_for(now.saturating_sub(1))),
+                true,
+            ),
+            (
+                "a window the capability no longer answers in",
+                minted_for(&capability_for(now.saturating_sub(2))),
+                false,
+            ),
+            (
+                "another document of this plane, in the current window",
+                minted_for(&format!("another-document{CAPABILITY_SEPARATOR}{now}")),
+                false,
+            ),
+            (
+                "this document with no window at all",
+                minted_for(LEGAL_TERM_DOCUMENT_FILE),
+                false,
+            ),
+            (
+                "a window that is no number",
+                minted_for(&format!(
+                    "{LEGAL_TERM_DOCUMENT_FILE}{CAPABILITY_SEPARATOR}soon"
+                )),
+                false,
+            ),
+            (
+                "a value this process did not mint",
+                "00".repeat(32),
+                false,
+            ),
+            ("a value that is not hexadecimal at all", "not-hex".to_string(), false),
+        ];
+        for (case, candidate, expected) in rows {
+            let authenticated = authenticates(candidate);
+            assert_eq!(
+                authenticated, *expected,
+                "case {case:?}: expected {expected:?}, got {authenticated:?}"
             );
         }
     }

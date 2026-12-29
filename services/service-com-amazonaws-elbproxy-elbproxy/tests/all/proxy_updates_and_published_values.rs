@@ -10,10 +10,9 @@
 //!
 //! The rules under test, each over a SET of inputs rather than one request:
 //!
-//! * a proxy's published `dnsName` names the proxy in its first label — its name, the id its
-//!   ARN carries, and the internal scheme's `internal-` prefix exactly when no address family
-//!   of its IP addressing is internet-facing and at least one is internal — and carries the
-//!   Region as one of its labels;
+//! * a proxy's published `dnsName` is the HOST of the endpoint this emulator is served at —
+//!   the one host a client that resolves the value reaches this process at — whatever form
+//!   that endpoint takes and whichever address families the proxy answers on;
 //! * a create whose IP addressing turns every address family off is refused and creates
 //!   nothing;
 //! * every timestamp this service reports is the whole epoch second its instant falls in -
@@ -124,6 +123,17 @@ struct Emulator {
 
 impl Emulator {
     fn new() -> Self {
+        Self::built(None)
+    }
+
+    /// One emulator whose OWN endpoint is `base`: the base URL `OperationContext::endpoint`
+    /// reports, which is what the data port publishes when the emulator is served on one — and
+    /// therefore the address every value a handler announces for a client to dial has to name.
+    fn served_at(base: &str) -> Self {
+        Self::built(Some(base))
+    }
+
+    fn built(base: Option<&str>) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -131,6 +141,12 @@ impl Emulator {
         router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
             Arc::clone(&engine),
         ));
+        if let Some(base) = base {
+            router.set_url_base(
+                smithy_server_runtime::EndpointUrl::parse(base)
+                    .unwrap_or_else(|| panic!("{base:?} is a usable endpoint base")),
+            );
+        }
         Self { router, engine }
     }
 
@@ -375,139 +391,202 @@ fn metadata_instants(metadata: &Option<ConfigurationMetadata>) -> Vec<(&'static 
     ]
 }
 
-/// The id of the proxy `arn` names: the part of `proxy/<name>:<id>` after the name, which is
-/// the id a published DNS name states.
-fn id_of(arn: &str) -> String {
-    arn.rsplit(':').next().unwrap_or_default().to_string()
-}
 
-/// RULE: a proxy's `dnsName` is a dotted name whose FIRST label names the proxy — its own
-/// `name`, the id its ARN carries, and the internal scheme's prefix ahead of them exactly when
-/// no address family is internet-facing and at least one is internal — which carries the
-/// request's Region as one of its labels and sits in no zone AWS publishes its own endpoints
-/// in; every read of one proxy publishes that same name.
+/// The bases this emulator can be served at, and the host a proxy's `dnsName` publishes when
+/// it is served there ([`Emulator::served_at`]).
 ///
-/// The rows span the pairings of `ProxyIpv4Addressability` and `ProxyIpv6Addressability`
-/// (`off`, `internet-facing`, `internal`, from
-/// `smithy_query(query="shape",shape="ProxyIpv4Addressability")`) that leave a proxy
-/// addressable at all — the pairing that leaves none is refused, which
-/// [`a_proxy_addressable_on_no_family_is_refused`] covers — because the scheme the name states
-/// is read off that pairing. The addressability a proxy was created with is reported by
+/// Hand-written from `service_common::data_plane_addressing`'s published rule
+/// (`announced_dns_host`): the host of the served authority without its scheme, path or port,
+/// with the zone RFC 6761 reserves for the loopback interface (`LOOPBACK_ZONE`) standing in
+/// wherever that authority names no host a client can dial a name at — an address naming every
+/// interface at once, a bracketed IPv6 literal, a host AWS publishes its own endpoints at, or no
+/// served endpoint at all.
+///
+/// The rows span the forms that base takes: a loopback literal with a port (the form a bind
+/// address is written in), the loopback NAME with another port, a dotted name an operator serves
+/// this emulator under, a single-label name with no port, a routable address, a wildcard bind, a
+/// bracketed IPv6 literal, the base of an emulator served on no port at all, and a base in a
+/// zone AWS serves.
+const SERVED_BASES: &[(&str, &str, &str)] = &[
+    ("a loopback literal", "https://127.0.0.1:9297", "127.0.0.1"),
+    ("the loopback name", "https://localhost:39355", "localhost"),
+    (
+        "a dotted name an operator serves it under",
+        "https://emulator.test:39355",
+        "emulator.test",
+    ),
+    (
+        "a single-label name",
+        "https://emulator-host",
+        "emulator-host",
+    ),
+    (
+        "a routable address",
+        "https://198.51.100.7:8443",
+        "198.51.100.7",
+    ),
+    (
+        "the IPv4 wildcard bind",
+        "https://0.0.0.0:9297",
+        ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+    ),
+    (
+        "a bracketed IPv6 literal",
+        "https://[::1]:8443",
+        ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+    ),
+    (
+        "an emulator served on no port",
+        ::smithy_server_runtime::UNSERVED_URL_BASE,
+        ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+    ),
+    (
+        "a base in a zone AWS serves",
+        "https://elb-proxy.us-west-2.on.aws",
+        ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+    ),
+];
+
+/// RULE: a proxy's `dnsName` carries the HOST of the endpoint this emulator is served at — the
+/// one host a client that resolves the value reaches this process at — and never a host AWS
+/// publishes its own endpoints at, nor a name composed by prepending labels of this service's
+/// own to a zone, which no resolver outside this process answers. `CreateProxy`, `GetProxy`,
+/// `ListProxies` and `UpdateProxyNetworkConfiguration` all publish that same host.
+///
+/// The rows span what the reading generalises over: the base this emulator is served at
+/// ([`SERVED_BASES`]) and, under each base, the pairings of `ProxyIpv4Addressability` and
+/// `ProxyIpv6Addressability` (`off`, `internet-facing`, `internal`, from
+/// `smithy_query(query="shape",shape="ProxyIpv4Addressability")`) that leave a proxy addressable
+/// at all — the pairing that leaves none is refused, which
+/// [`a_proxy_addressable_on_no_family_is_refused`] covers. The addressability decides which
+/// CLIENTS reach a proxy and not WHERE this emulator answers, so every pairing publishes the
+/// same host; the addressability a proxy was created with is reported by
 /// `networkConfiguration.ipConfiguration`, which each row asserts too.
 #[tokio::test]
-async fn every_proxy_publishes_a_name_that_identifies_it() {
-    let emulator = Emulator::new();
-    let subnets = emulator.account_subnets();
-    let placed: Vec<String> = subnets.iter().take(1).cloned().collect();
-
-    // case, ipv4Addressability, ipv6Addressability, name, whether the name states the
-    // internal scheme.
-    let rows: &[(&str, &str, &str, &str, bool)] = &[
-        ("ipv4-internal", "internal", "off", "px-a", true),
-        ("ipv6-internal", "off", "internal", "px-b", true),
-        ("both-internal", "internal", "internal", "px-c", true),
-        (
-            "ipv4-internet-facing",
-            "internet-facing",
-            "off",
-            "px-d",
-            false,
-        ),
+async fn every_proxy_is_published_at_the_host_this_emulator_is_served_at() {
+    // case, ipv4Addressability, ipv6Addressability, name.
+    let rows: &[(&str, &str, &str, &str)] = &[
+        ("ipv4-internal", "internal", "off", "px-a"),
+        ("ipv6-internal", "off", "internal", "px-b"),
+        ("both-internal", "internal", "internal", "px-c"),
+        ("ipv4-internet-facing", "internet-facing", "off", "px-d"),
         (
             "internal-ipv4-beside-an-internet-facing-ipv6",
             "internal",
             "internet-facing",
             "px-e",
-            false,
         ),
         (
             "both-internet-facing",
             "internet-facing",
             "internet-facing",
             "px-f",
-            false,
         ),
     ];
 
-    for (case, ipv4, ipv6, name, internal) in rows {
-        let created = emulator
-            .create(&create_input(
-                name,
-                &placed,
-                &["sg-0123456789abcdef0"],
-                (ipv4, ipv6),
-                Some(b"listeners: []"),
-                None,
-            ))
-            .await
-            .output::<CreateProxyOutput>(case);
-        let arn = created.arn.clone().unwrap_or_default();
-        let published = created.dns_name.clone().unwrap_or_default();
+    for (base_case, base, host) in SERVED_BASES {
+        let emulator = Emulator::served_at(base);
+        let subnets = emulator.account_subnets();
+        let placed: Vec<String> = subnets.iter().take(1).cloned().collect();
+        for (row_case, ipv4, ipv6, name) in rows {
+            let case = format!("{base_case} ({base}) / {row_case}");
+            let created = emulator
+                .create(&create_input(
+                    name,
+                    &placed,
+                    &["sg-0123456789abcdef0"],
+                    (ipv4, ipv6),
+                    Some(b"listeners: []"),
+                    None,
+                ))
+                .await
+                .output::<CreateProxyOutput>(&case);
+            let arn = created.arn.clone().unwrap_or_default();
+            let published = created.dns_name.clone().unwrap_or_default();
 
-        // The first label names THIS proxy: the scheme's prefix where the scheme is
-        // internal, the proxy's own name, and the id its ARN carries.
-        let labels: Vec<&str> = published.split('.').collect();
-        let prefix = match internal {
-            true => state::INTERNAL_SCHEME_PREFIX,
-            false => "",
-        };
-        let expected_label = format!("{prefix}{name}-{}", id_of(&arn));
-        assert_eq!(
-            labels.first().copied().unwrap_or_default(),
-            expected_label,
-            "case {case:?}: expected the first label {expected_label:?}, got {published:?}"
-        );
-        // The Region the proxy was created in, and the label that names this service, are
-        // labels of the name, so a client can read the regional endpoint off it.
-        assert!(
-            labels.contains(&REGION) && labels.contains(&state::PROXY_DNS_LABEL),
-            "case {case:?}: expected {REGION:?} and {:?} among the labels, got {published:?}",
-            state::PROXY_DNS_LABEL
-        );
-        // No name of AWS's own: a client handed one would leave the emulated environment.
-        assert!(
-            !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&published),
-            "case {case:?}: expected a name outside the zones AWS serves, got {published:?}"
-        );
+            assert_eq!(
+                published, *host,
+                "case {case:?}: expected the host this emulator is served at ({host:?}), got \
+                 {published:?}"
+            );
+            // A value a client resolves and then dials: a host and nothing else, naming no
+            // endpoint of AWS's own and naming one interface rather than every interface at
+            // once.
+            assert!(
+                ::service_common::data_plane_addressing::is_announceable_host(&published),
+                "case {case:?}: expected a host a client can resolve and dial, got {published:?}"
+            );
+            assert!(
+                !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&published),
+                "case {case:?}: expected a host outside the zones AWS serves, got {published:?}"
+            );
 
-        // The addressability the proxy was created with is reported where the model carries
-        // it, beside the scheme the published name states.
-        let addressing = created
-            .network_configuration
-            .clone()
-            .unwrap_or_else(|| panic!("case {case:?}: a created proxy carries its network"))
-            .ip_configuration
-            .ip_addressing_configuration;
-        assert_eq!(
-            (
-                addressing.ipv4_addressability.clone(),
-                addressing.ipv6_addressability.clone()
-            ),
-            ((*ipv4).to_string(), (*ipv6).to_string()),
-            "case {case:?}: expected the addressability the create asked for, got \
-             {addressing:?}"
-        );
+            // The addressability the proxy was created with is reported where the model carries
+            // it: it decides which clients reach the proxy, not where this emulator answers.
+            let addressing = created
+                .network_configuration
+                .clone()
+                .unwrap_or_else(|| panic!("case {case:?}: a created proxy carries its network"))
+                .ip_configuration
+                .ip_addressing_configuration;
+            assert_eq!(
+                (
+                    addressing.ipv4_addressability.clone(),
+                    addressing.ipv6_addressability.clone()
+                ),
+                ((*ipv4).to_string(), (*ipv6).to_string()),
+                "case {case:?}: expected the addressability the create asked for, got \
+                 {addressing:?}"
+            );
 
-        // Every read publishes the same name.
-        let read = emulator.get(&arn).await.output::<GetProxyOutput>(case);
-        assert_eq!(
-            read.dns_name.clone().unwrap_or_default(),
-            published,
-            "case {case:?}: GetProxy must publish the name the create published, got {:?}",
-            read.dns_name
-        );
-        let listed = emulator.list().await.output::<ListProxiesOutput>(case);
-        let summary = listed
-            .items
-            .iter()
-            .find(|summary| summary.arn.as_deref() == Some(arn.as_str()))
-            .unwrap_or_else(|| panic!("case {case:?}: ListProxies must report this proxy"));
-        assert_eq!(
-            summary.dns_name.clone().unwrap_or_default(),
-            published,
-            "case {case:?}: ListProxies must publish the name the create published, got {:?}",
-            summary.dns_name
-        );
+            // Every read publishes the same host.
+            let read = emulator.get(&arn).await.output::<GetProxyOutput>(&case);
+            assert_eq!(
+                read.dns_name.clone().unwrap_or_default(),
+                published,
+                "case {case:?}: GetProxy must publish the host the create published, got {:?}",
+                read.dns_name
+            );
+            let listed = emulator.list().await.output::<ListProxiesOutput>(&case);
+            let summary = listed
+                .items
+                .iter()
+                .find(|summary| summary.arn.as_deref() == Some(arn.as_str()))
+                .unwrap_or_else(|| panic!("case {case:?}: ListProxies must report this proxy"));
+            assert_eq!(
+                summary.dns_name.clone().unwrap_or_default(),
+                published,
+                "case {case:?}: ListProxies must publish the host the create published, got {:?}",
+                summary.dns_name
+            );
+            // Moving the proxy's placement changes WHERE its nodes sit, not where this emulator
+            // answers, so the network update echoes the same host.
+            let moved = emulator
+                .update_network(&UpdateProxyNetworkConfigurationInput {
+                    proxy_identifier: arn.clone(),
+                    vpc_configuration: UpdateProxyVpcConfiguration {
+                        subnets: Some(
+                            subnets
+                                .iter()
+                                .take(2)
+                                .map(|subnet_id| SubnetDetails {
+                                    subnet_id: subnet_id.clone(),
+                                })
+                                .collect(),
+                        ),
+                        security_groups: None,
+                    },
+                })
+                .await
+                .output::<UpdateProxyNetworkConfigurationOutput>(&case);
+            assert_eq!(
+                moved.dns_name.clone().unwrap_or_default(),
+                published,
+                "case {case:?}: UpdateProxyNetworkConfiguration must publish the host the create \
+                 published, got {:?}",
+                moved.dns_name
+            );
+        }
     }
 }
 

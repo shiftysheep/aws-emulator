@@ -77,13 +77,13 @@ struct NodeImage {
 const NODE_IMAGES: &[NodeImage] = &[
     NodeImage {
         case: "the EKS-optimized standard build of the newest minor on x86",
-        path: "/aws/service/eks/optimized-ami/1.34/amazon-linux-2023/x86_64/standard/recommended",
+        path: "/aws/service/eks/optimized-ami/1.37/amazon-linux-2023/x86_64/standard/recommended",
         architecture: "x86_64",
         publishes_manifest: true,
     },
     NodeImage {
         case: "the same build on 64-bit Arm",
-        path: "/aws/service/eks/optimized-ami/1.34/amazon-linux-2023/arm64/standard/recommended",
+        path: "/aws/service/eks/optimized-ami/1.37/amazon-linux-2023/arm64/standard/recommended",
         architecture: "arm64",
         publishes_manifest: true,
     },
@@ -107,13 +107,13 @@ const NODE_IMAGES: &[NodeImage] = &[
     },
     NodeImage {
         case: "the Bottlerocket build of the newest minor on x86",
-        path: "/aws/service/bottlerocket/aws-k8s-1.34/x86_64/latest",
+        path: "/aws/service/bottlerocket/aws-k8s-1.37/x86_64/latest",
         architecture: "x86_64",
         publishes_manifest: false,
     },
     NodeImage {
         case: "the same Bottlerocket build on 64-bit Arm",
-        path: "/aws/service/bottlerocket/aws-k8s-1.34/arm64/latest",
+        path: "/aws/service/bottlerocket/aws-k8s-1.37/arm64/latest",
         architecture: "arm64",
         publishes_manifest: false,
     },

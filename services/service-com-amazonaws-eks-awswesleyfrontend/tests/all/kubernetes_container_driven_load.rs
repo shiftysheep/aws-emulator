@@ -254,7 +254,12 @@ async fn target_replicas(config: &Kubeconfig, case: &str) -> Value {
 
 #[tokio::test]
 async fn the_work_a_container_does_follows_the_file_a_client_writes_inside_it() {
-    let (_router, _engine, config) = cluster_with_an_addressed_node("driven-load").await;
+    let cluster = "driven-load";
+    let (router, _engine, config) = cluster_with_an_addressed_node(cluster).await;
+    // The autoscaler's controller reads the usage of its target's pods from the metrics
+    // API, which a cluster serves only while the add-on serving it runs
+    // ([`crate::kubernetes_metrics_api::serving_metrics_api`]).
+    crate::kubernetes_metrics_api::serving_metrics_api(&router, cluster).await;
     let case = "a target whose program watches for a marker";
     create_target(&config, case).await;
     let pod = running_pod(&config, case).await;

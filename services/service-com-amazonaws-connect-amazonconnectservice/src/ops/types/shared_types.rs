@@ -1356,9 +1356,12 @@ pub struct AIAgent {
     pub r#type: Option<String>,
 }
 
-// `GranularAccessControlConfiguration` is declared in `types/granular_access_control_wire.rs`
-// rather than here: the wire carries a sub-structure the on-disk model does not declare, which
-// the derive below cannot express (see that module's note).
+// `GranularAccessControlConfiguration` is NOT declared here: the service reports a member
+// this snapshot does not declare, so the type is declared in
+// `granular_access_control_wire.rs` and reaches every module through `types/mod.rs`, which
+// re-exports that module too. A model refresh renders a declaration of its own back into
+// this spot; drop it again, as `smithy-model/LOCAL-ADDITIONS.md` says, or the crate has two
+// types of that name.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#DataTableAccessControlConfiguration")]
 #[derive(Debug, Clone, Default)]
@@ -1574,7 +1577,8 @@ pub struct AfterContactWorkConfigPerChannel {
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#AfterContactWorkConfig")]
 #[derive(Debug, Clone, Default)]
 pub struct AfterContactWorkConfig {
-    pub after_contact_work_time_limit: i32,
+    pub after_contact_work_mode: Option<String>,
+    pub after_contact_work_time_limit: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#PhoneNumberConfig")]
@@ -1875,6 +1879,12 @@ pub struct GlobalResiliencyMetadata {
     pub traffic_distribution_group_id: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AgentContactHandlingConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct AgentContactHandlingConfig {
+    pub after_contact_work_handling: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#EvaluationScore")]
 #[derive(Debug, Clone, Default)]
 pub struct EvaluationScore {
@@ -1911,12 +1921,12 @@ pub struct EvaluationNote {
     pub value: Option<String>,
 }
 
-// `ContactFlow` is declared in `contact_flow_wire.rs`, from the overlay model beside the
-// snapshot, because a flow read carries one member the snapshot does not declare (see
-// `smithy-model/LOCAL-ADDITIONS.md`). The declaration the generator renders here is
-// dropped in favour of a re-export of that one, so this module and `types/mod.rs` resolve
-// the same single type.
-pub use super::local::contact_flow_wire::ContactFlow;
+// `ContactFlow` is NOT declared here: the service reports a member this snapshot does not
+// declare, so the type is declared in `contact_flow_wire.rs` from the overlay model beside
+// the snapshot and reaches every module through `types/mod.rs`. A model refresh renders a
+// declaration of its own back into this spot, carrying the overlay's extra member against
+// the snapshot alone, which does not compile; drop it again, as
+// `smithy-model/LOCAL-ADDITIONS.md` says.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#ContactFlowModule")]
 #[derive(Debug, Clone, Default)]
@@ -2204,14 +2214,18 @@ pub struct HierarchyGroupSummary {
     pub last_modified_region: Option<String>,
 }
 
-// `skip_validation` names the two resource lists both v1 metric endpoints judge themselves: how
-// many queues or routing profiles one metric request may narrow by, and that a filter has to name
-// a queue at all, are limits this service states its own sentence for
-// (`crate::state::filter_resource_refusal`, `crate::state::queue_filter_refusal`), which the
-// request boundary cannot state — it reports only the member path and the rule it broke, in a
-// framework `ValidationException` these operations do not model. `skip_validation` drops only
-// those members' constraint traits; every other member of this shape, the channel enum included,
-// keeps its own.
+// `skip_validation = ["Queues", "RoutingProfiles"]`: how many resources of one kind a v1
+// metric filter may name, and that it has to name one at all, are limits the metric
+// endpoints state in their OWN sentences (`crate::state::metric_requests`), which name the
+// kind of resource to trim or the member to add rather than reporting the member path and the
+// bound the way the boundary walk does. A filter one list too long, or with that list empty,
+// is a body the service READ, so it is judged by the handler. `skip_validation` drops only
+// these two members' constraint traits; every other member of this filter — the channel,
+// subtype and expression lists — keeps its bounds and is still judged at the boundary.
+//
+// This file is rendered from the model and rewritten by every model update, which takes the
+// line below back with it: restore it after a refresh, as `smithy-model/LOCAL-ADDITIONS.md`
+// says for the other declarations this module carries by hand.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.connect#Filters",
     skip_validation = ["Queues", "RoutingProfiles"]
@@ -2503,6 +2517,14 @@ pub const ACCESS_TYPE_VALUES: &[&str] = &["ALLOW"];
 
 /// The values `ActionType` accepts on the wire.
 pub const ACTION_TYPE_VALUES: &[&str] = &["ASSIGN_CONTACT_CATEGORY", "ASSIGN_SLA", "CREATE_CASE", "CREATE_TASK", "END_ASSOCIATED_EMAILS", "END_ASSOCIATED_TASKS", "EXTRACT_INFORMATION", "GENERATE_EVENTBRIDGE_EVENT", "SEND_IN_APP_NOTIFICATION", "SEND_NOTIFICATION", "SUBMIT_AUTO_EVALUATION", "UPDATE_CASE"];
+
+
+/// The values `AfterContactWorkHandling` accepts on the wire.
+pub const AFTER_CONTACT_WORK_HANDLING_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `AfterContactWorkMode` accepts on the wire.
+pub const AFTER_CONTACT_WORK_MODE_VALUES: &[&str] = &["OFF", "ON", "ON_DEMAND"];
 
 
 /// The values `AgentAvailabilityTimer` accepts on the wire.

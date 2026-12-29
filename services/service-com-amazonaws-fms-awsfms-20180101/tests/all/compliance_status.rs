@@ -20,8 +20,8 @@
 //!    the named policy applies to, in ascending account-id order: the accounts an
 //!    `IncludeMap` names when the policy specifies one, otherwise every
 //!    organisation account except the ones its `ExcludeMap` names (an `ORG_UNIT`
-//!    key names accounts Organizations holds and this emulator does not, so it
-//!    contributes none).
+//!    key names the accounts the organization holds in the unit, which no
+//!    organisation these rows stand up holds any of).
 //! 4. Each entry's evaluation is the violations the store records against THAT
 //!    policy in THAT account: `ViolatorCount` is how many, `ComplianceStatus` is
 //!    `COMPLIANT` exactly when there are none, and `EvaluationLimitExceeded` is
@@ -548,8 +548,11 @@ async fn the_reported_accounts_are_the_accounts_the_policy_applies_to() {
         },
         ScopeRow {
             name: "organizational-units-only",
-            // An OU is "the equivalent of specifying all accounts in the OU",
-            // which is membership Organizations holds and this emulator does not.
+            // An OU is "the equivalent of specifying all accounts in the OU and in
+            // any of its child OUs", and no account of this organisation sits in
+            // any unit at all — the hierarchy is AWS Organizations' state, which
+            // the `member_account_policy_scope::organizational_unit_scope` suite
+            // seeds to read the same rule the other way.
             include: Some(json!({ "ORG_UNIT": ["ou-abc1-12345678"] })),
             exclude: None,
             expected: &[],

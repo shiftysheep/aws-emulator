@@ -970,9 +970,9 @@ async fn request_shape_is_settled_before_the_table_is_looked_up() {
 
     // Each row: the case, the operation, the request members beside `TableName`, and the
     // whole message the refusal states. The rows span the operation, the member the
-    // defect sits in and the defect itself. (A legacy clause is counted in the
-    // `<N> validation error(s) detected: ` envelope whichever part of an `Expected` entry it is
-    // about — the COMPARISON it names and what it EXPECTS alike — which is the existing rule
+    // defect sits in and the defect itself. (A legacy clause about the COMPARISON an `Expected`
+    // entry names is counted in the `<N> validation error(s) detected: ` envelope and one about
+    // what the entry EXPECTS is stated bare, which is the existing rule
     // for the member that carried the condition, read back here rather than changed.)
     let rows: Vec<(&str, &str, Value, &str)> = vec![
         (
@@ -988,7 +988,7 @@ async fn request_shape_is_settled_before_the_table_is_looked_up() {
             "UpdateItem",
             json!({"Key": {"pk": {"S": "k"}, "sk": {"S": "s"}},
                    "Expected": {"a": {"Exists": true}}}),
-            "1 validation error detected: One or more parameter values were invalid: Value must \
+            "One or more parameter values were invalid: Value must \
              be provided when Exists is true for Attribute: a",
         ),
         (

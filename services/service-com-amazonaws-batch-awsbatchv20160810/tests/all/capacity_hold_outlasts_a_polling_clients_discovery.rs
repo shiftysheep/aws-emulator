@@ -227,6 +227,52 @@ fn the_whole_serialised_workload_reaches_its_last_verdict_inside_the_clients_bud
     }
 }
 
+/// How many moves of this service's clock the workload of one row owes: the estate's either side
+/// of it and each job's, read off the helpers that count the same moves as wall clock
+/// ([`estate_control_plane`], [`job_control_plane`]) rather than restated, so the two cannot drift
+/// apart.
+fn moves_owed(row: &Row) -> u32 {
+    let owed = estate_control_plane()
+        .saturating_add(job_control_plane().saturating_mul(1 + row.links_behind));
+    u32::try_from(owed.as_millis() / phase().as_millis().max(1)).unwrap_or(u32::MAX)
+}
+
+/// RULE, second half read off the SPAN instead of off the sum: what this service's clock spends on
+/// ONE move of a job is held under the ceiling that budget fixes — the budget less what the same
+/// workload spends on its bounded holds and on the client's own reads, shared out over the moves
+/// that workload owes — for every shape the rows sweep.
+///
+/// The same arithmetic as the sum above, stated as the bound it puts on
+/// [`state::JOB_PHASE_MILLIS`]: the job plane's share of a polling client's budget is paid in that
+/// span, so a span raised past this ceiling is exactly what takes a serialised workload past the
+/// budget, and the ceiling says by how much rather than only that some sum grew.
+#[test]
+fn the_span_one_move_of_a_job_takes_is_under_the_ceiling_the_clients_budget_fixes() {
+    for row in ROWS {
+        let case = row.case;
+        let cadence = Duration::from_secs(row.cadence_seconds);
+        let links = 1 + row.links_behind;
+        // What the workload spends BESIDE this service's own moves: each link's bounded hold, and
+        // one read of the client's per link.
+        let beside = wait_ceiling(Duration::from_secs(row.holder_names_seconds))
+            .saturating_add(
+                wait_ceiling(Duration::from_secs(row.behind_names_seconds))
+                    .saturating_mul(row.links_behind),
+            )
+            .saturating_add(cadence.saturating_mul(links));
+        let moves = moves_owed(row).max(1);
+        let ceiling = POLLING_CLIENT_BUDGET.saturating_sub(beside) / moves;
+        assert!(
+            phase() <= ceiling,
+            "case {case:?}: one move of a job may take at most {ceiling:?} — the \
+             {POLLING_CLIENT_BUDGET:?} this client allows the workload it submitted, less the \
+             {beside:?} its holds and its own reads spend, over the {moves} move(s) the workload \
+             owes — got {:?}",
+            phase()
+        );
+    }
+}
+
 /// RULE, as the invariant the rows rest on rather than as a table: the seconds a program names are
 /// the REQUEST's own words, so a chain of them costs this emulator's bounded reading and never
 /// those seconds — swept across the chain lengths a capacity cap serialises and the whole band

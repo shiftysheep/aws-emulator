@@ -17,10 +17,12 @@
 //!
 //! The CONFIGURATION the request carries is read first, because it is a property of the
 //! REQUEST rather than of anything the endpoint holds: the role notifications are published
-//! with (`InvalidRole`) and the notification block itself (`InvalidNotificationConfig`,
-//! which a block asking for notifications without naming the topic to publish them to is
-//! refused with). So a send whose configuration cannot be served is refused for that
-//! configuration whatever state the nodes it was addressed to are in.
+//! with (`InvalidRole`, which a value that is no IAM role ARN, a role whose trust policy does
+//! not admit this service, and a notification block carrying no role at all are refused with)
+//! and the notification block itself (`InvalidNotificationConfig`, which a block asking for
+//! notifications without naming the topic to publish them to is refused with). So a send
+//! whose configuration cannot be served is refused for that configuration whatever state the
+//! nodes it was addressed to are in.
 //!
 //! The send then resolves three things from state and refuses what
 //! it cannot resolve, IN THIS ORDER — the document and the values it declares are decided
@@ -429,6 +431,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(notification_arn_is_invalid(&signed_for)),
                     },
                 )
+                .into());
+            }
+            // "The ARN of the Identity and Access Management (IAM) service role to use to
+            // publish Amazon Simple Notification Service (Amazon SNS) notifications for Run
+            // Command commands" (`SendCommandRequest$ServiceRoleArn`): the role is who those
+            // notifications are published BY, so a block that asks for notifications without
+            // naming it asks for notifications nothing could ever publish. The refusal is
+            // about the ROLE — `InvalidRole`, the class this operation words every refusal of
+            // that member in — and states the member the configuration needs
+            // (`crate::state::command_notifications::required_to_enable_notification_message`,
+            // the sentence a missing topic is refused in as well); the maintenance-window task
+            // write that carries the same block states the same rule over its own parameters
+            // (`crate::state::maintenance_window_task_parameters::notification_role_violation`).
+            //
+            // RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+            // `ssm.send-command-notification-without-service-role-rejected`): a send carrying a
+            // notification configuration and no `ServiceRoleArn` is answered 400 `InvalidRole`
+            // with that sentence, and no command is created.
+            if non_empty(input.service_role_arn.as_deref()).is_none()
+                && crate::state::command_notifications::configures_notifications(config)
+            {
+                return Err(SendCommandErrorModeled::InvalidRole(InvalidRole {
+                    message: Some(
+                        crate::state::command_notifications::required_to_enable_notification_message(
+                            crate::state::command_notifications::SERVICE_ROLE_ARN_MEMBER,
+                        ),
+                    ),
+                })
+                .into());
+            }
+        }
+        // A role Systems Manager publishes a command's notifications WITH is a role this
+        // service takes on, so the role's own trust policy has to admit this service's
+        // principal ([`crate::state::command_notifications::NOTIFICATION_PUBLISHING_PRINCIPAL`]):
+        // a role trusting some other principal is one the publishing could never be done as,
+        // whatever the rest of the configuration names. Asked of IAM through the tree's one
+        // reading of a caller-supplied role
+        // (`::service_common::iam_role::held_role_is_unassumable`), so the refusal is grounded
+        // in what IAM ANSWERED about a role it HOLDS — a role this account's IAM holds nothing
+        // under is routinely provisioned out of band and is not refused — and made with no
+        // guard of this store held, before a command is minted.
+        if let Some(role) = non_empty(input.service_role_arn.as_deref()) {
+            if ::service_common::iam_role::held_role_is_unassumable(
+                ctx,
+                &signed_for,
+                role,
+                crate::state::command_notifications::NOTIFICATION_PUBLISHING_PRINCIPAL,
+            )
+            .await
+            {
+                return Err(SendCommandErrorModeled::InvalidRole(InvalidRole {
+                    message: Some(
+                        crate::state::command_notifications::SERVICE_ROLE_IS_NOT_VALID.to_string(),
+                    ),
+                })
                 .into());
             }
         }

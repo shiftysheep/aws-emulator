@@ -35,6 +35,11 @@
 //! restore in the modelled failure status carrying the reason
 //! ([`RestoreOutcome::Failed`]): nothing is reported created for a restore that
 //! created nothing.
+//!
+//! The Amazon EC2 arms are the ones whose recovery point IS a resource of the owning service
+//! ([`super::ec2_recovery_point`]): an `EBS` point is an EBS snapshot, so its restore creates a
+//! VOLUME from it, and an `EC2` point is an AMI, so its restore LAUNCHES an instance from it
+//! ([`super::ec2_restore`]).
 
 use std::collections::BTreeMap;
 
@@ -92,10 +97,21 @@ pub struct RestoreRequest<'r> {
     /// The Backup resource type being restored ([`super::resource_type_of`]), which
     /// selects the arm that performs it.
     pub resource_type: Option<&'r str>,
+    /// The recovery point the restore reads, as the resolved stored point's own ARN. For a
+    /// resource type whose recovery point IS a resource of the owning service, that ARN names
+    /// the artefact the restore is performed FROM ([`super::ec2_recovery_point`]).
+    pub recovery_point_arn: &'r str,
     /// The protected resource the recovery point was taken of.
     pub source_resource_arn: &'r str,
     /// The restore metadata the start was given, which names what to create.
     pub metadata: &'r BTreeMap<String, String>,
+    /// The configuration the backup CAPTURED of the protected resource
+    /// ([`super::captured_restore_metadata`]), which is what
+    /// `GetRecoveryPointRestoreMetadata` hands a client for this point: a key the request's own
+    /// metadata does not state is read from here, so a restore started with part of the
+    /// metadata restores the resource as it was configured rather than failing for a value the
+    /// recovery point already describes ([`restore_metadata_value`]).
+    pub captured_metadata: &'r BTreeMap<String, String>,
     /// The tags the recovery point carries, copied onto the created resource when
     /// `copy_source_tags` asks for it.
     pub source_tags: &'r BTreeMap<String, String>,
@@ -129,6 +145,11 @@ pub async fn perform_restore(
         Some(super::RESOURCE_TYPE_CLOUDFORMATION) => {
             super::restore_stack_template(callback, &restore).await
         }
+        // An Amazon EBS volume is created back in Amazon EC2 from the SNAPSHOT the recovery
+        // point is, and an Amazon EC2 instance is launched from the AMI it is
+        // ([`super::restore_ebs_volume`], [`super::restore_ec2_instance`]).
+        Some(super::RESOURCE_TYPE_EBS) => super::restore_ebs_volume(callback, &restore).await,
+        Some(super::RESOURCE_TYPE_EC2) => super::restore_ec2_instance(callback, &restore).await,
         // A type this emulator cannot re-create has no restore to perform, so
         // the job says so rather than reporting a resource nothing created.
         Some(other) => RestoreOutcome::Failed(format!(
@@ -480,6 +501,24 @@ async fn write_captured_items(
         }
     }
     Ok(())
+}
+
+/// The value a restore reads for the metadata key `name`: the one the REQUEST stated, and
+/// otherwise the one the recovery point CAPTURED of the resource the backup was taken of.
+///
+/// A client restores "with a set of metadata key-value pairs" it got from
+/// `GetRecoveryPointRestoreMetadata` and "values in addition to those provided by
+/// `GetRecoveryPointRestoreMetadata` might be required" (the model's doc for
+/// `StartRestoreJob$Metadata`): so what the request states OVERRIDES the captured
+/// configuration, and what it leaves unstated is the configuration the point already
+/// describes. Both sides are read case-insensitively, through the one step every restore
+/// reads a metadata key with ([`metadata_value`]).
+pub(crate) fn restore_metadata_value<'r>(
+    restore: &RestoreRequest<'r>,
+    name: &str,
+) -> Option<&'r str> {
+    metadata_value(restore.metadata, name)
+        .or_else(|| metadata_value(restore.captured_metadata, name))
 }
 
 /// The value the restore metadata carries under `name`, matched

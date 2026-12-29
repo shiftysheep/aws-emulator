@@ -527,6 +527,43 @@ impl Projects {
             .repository_metadata?
             .clone_url_http
     }
+
+    /// The `ProjectSummary` `ListProjects` reports for `project_name`.
+    async fn summary(&self, case: &str, project_name: &str) -> Value {
+        let answered = self.ok(case, "ListProjects", &json!({})).await;
+        let summaries = field(&answered, "ProjectSummaryList");
+        let summaries = summaries
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a ProjectSummaryList in {answered}"));
+        summaries
+            .iter()
+            .find(|summary| str_field(summary, "ProjectName") == project_name)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected {project_name} among the listed {summaries:?}")
+            })
+    }
+
+    /// The summary `ListProjects` reports for `project_name` once the LISTING itself
+    /// carries one of the `terminal` statuses for it, polled for the CONDITION rather than
+    /// for a fixed time — so what it answers is what a list-driven wait observes, not what
+    /// some other reader settled.
+    async fn listed_until(&self, case: &str, project_name: &str, terminal: &[&str]) -> Value {
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        loop {
+            let summary = self.summary(case, project_name).await;
+            let status = str_field(&summary, "ProjectStatus");
+            if terminal.contains(&status.as_str()) {
+                return summary;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: a list-driven wait must reach one of {terminal:?} on the clock, \
+                 still {status} in {summary}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
 }
 
 /// A member of a response body, with JSON `null` read as the absence it stands for.
@@ -543,6 +580,13 @@ fn cfn_detail(described: &Value) -> Value {
         .get(0)
         .map(|detail| field(detail, "CfnTemplateProviderDetail"))
         .unwrap_or(Value::Null)
+}
+
+/// The `StackName` SageMaker stands the stack of one template provider of one project up
+/// under: the `SP-` prefix — the name's only fixed text — then the account, the project's
+/// own id and the template's name.
+fn stack_named_for(project_id: &str, template_name: &str) -> String {
+    format!("SP-{ACCOUNT}-{project_id}-{template_name}")
 }
 
 /// One row of the round-trip table: a create request, and what the reader must report for
@@ -911,7 +955,7 @@ async fn a_project_reports_the_stack_its_template_provider_stands_up() {
         // SageMaker names the stack of one template provider of one project
         // `SP-<accountId>-<ProjectId>-<TemplateName>`, which is the name a client looking the
         // project's infrastructure up by convention resolves.
-        let expected_name = format!("SP-{ACCOUNT}-{project_id}-{}", row.template_name);
+        let expected_name = stack_named_for(&project_id, row.template_name);
         assert!(
             stack_name == expected_name,
             "case {:?}: expected the stack named {expected_name}, got {stack_name}",
@@ -1011,6 +1055,181 @@ async fn a_template_that_cannot_be_provisioned_fails_the_project() {
         assert!(
             field(&detail, "TemplateURL") == json!(url) && field(&detail, "StackDetail") == Value::Null,
             "case {case:?}: expected the provider reported with no stack detail, got {detail}"
+        );
+    }
+}
+
+/// One row of the readiness table: what a project provisions, and what every reader of it
+/// must report once the clock and that infrastructure have settled it.
+struct Listed {
+    case: &'static str,
+    /// The project's name, which is what the listing reports it under.
+    name: &'static str,
+    /// The template provider the create names as `(TemplateName, TemplateURL)`, or `None`
+    /// for a project that provisions nothing at all.
+    provider: Option<(&'static str, String)>,
+    /// The terminal `ProjectStatus` the project settles into.
+    status: &'static str,
+    /// Whether CloudFormation stood a stack up for the provider, so the project publishes a
+    /// `StackDetail` for it.
+    stack: bool,
+}
+
+/// RULE: a project's `ProjectStatus` and the `StackDetail` of its template provider are both
+/// computed from the CloudFormation stack that provider stands up, so every reader reports
+/// the same phase off the same record: `ListProjects` summarises the status the stack drove
+/// the project to — in the create phase and in the delete phase alike, which is what makes a
+/// list-driven wait terminate — and `DescribeProject` publishes that stack's name, its ARN
+/// and its status message for as long as the project is held, the completed deletion
+/// included.
+///
+/// The rows differ along what the project provisions: a template whose stack comes up, a
+/// template reference CloudFormation cannot resolve, and a project that provisions nothing.
+#[tokio::test]
+async fn a_list_driven_wait_follows_the_stack_a_template_provider_stands_up() {
+    let emulator = Projects::new();
+    let staged = emulator
+        .stage_template(
+            "listed/template.json",
+            &template_declaring("listed-project-data"),
+        )
+        .await;
+    let rows = [
+        Listed {
+            case: "a stack that comes up",
+            name: "listed-provisioned",
+            provider: Some(("infra", staged)),
+            status: PROJECT_STATUS_CREATE_COMPLETED,
+            stack: true,
+        },
+        Listed {
+            case: "a template nothing holds",
+            name: "listed-unprovisioned",
+            provider: Some(("infra", staged_url("listed/absent.json"))),
+            status: PROJECT_STATUS_CREATE_FAILED,
+            stack: false,
+        },
+        Listed {
+            case: "nothing to provision",
+            name: "listed-plain",
+            provider: None,
+            status: PROJECT_STATUS_CREATE_COMPLETED,
+            stack: false,
+        },
+    ];
+
+    // Every project is created first, so each row's wait is driven by the LISTING alone.
+    let mut minted: Vec<String> = Vec::new();
+    for row in &rows {
+        let mut request = json!({ "ProjectName": row.name });
+        if let Some((template_name, url)) = &row.provider {
+            request["TemplateProviders"] = json!([{
+                "CfnTemplateProvider": {"TemplateName": template_name, "TemplateURL": url}
+            }]);
+        }
+        let created = emulator.ok(row.case, "CreateProject", &request).await;
+        minted.push(str_field(&created, "ProjectId"));
+    }
+
+    for (row, project_id) in rows.iter().zip(&minted) {
+        let summary = emulator
+            .listed_until(
+                row.case,
+                row.name,
+                &[
+                    PROJECT_STATUS_CREATE_COMPLETED,
+                    PROJECT_STATUS_CREATE_FAILED,
+                ],
+            )
+            .await;
+        let listed = str_field(&summary, "ProjectStatus");
+        assert!(
+            listed == row.status,
+            "case {:?}: expected the listing to report {}, got {listed} in {summary}",
+            row.case,
+            row.status
+        );
+        // The summary and the description are two readers of ONE record, so they agree.
+        let described = emulator.describe(row.case, row.name).await;
+        let reported = str_field(&described, "ProjectStatus");
+        assert!(
+            reported == listed,
+            "case {:?}: expected the readers to agree on {listed}, got {reported} in {described}",
+            row.case
+        );
+
+        let Some((template_name, _)) = &row.provider else {
+            assert!(
+                field(&described, "TemplateProviderDetails") == Value::Null,
+                "case {:?}: expected no template provider detail at all, got {described}",
+                row.case
+            );
+            continue;
+        };
+        let stack_detail = field(&cfn_detail(&described), "StackDetail");
+        if !row.stack {
+            assert!(
+                stack_detail == Value::Null,
+                "case {:?}: expected no stack detail for a stack nothing stood up, got \
+                 {stack_detail}",
+                row.case
+            );
+            continue;
+        }
+        let expected_name = stack_named_for(project_id, template_name);
+        let stack_id = str_field(&stack_detail, "Id");
+        assert!(
+            str_field(&stack_detail, "Name") == expected_name
+                && stack_id.contains(&format!("stack/{expected_name}/"))
+                && field(&stack_detail, "StatusMessage") == json!(row.status),
+            "case {:?}: expected the stack {expected_name} published with its ARN and its \
+             status {}, got {stack_detail}",
+            row.case,
+            row.status
+        );
+        // The stack is CloudFormation's resource: what the project publishes for it is what
+        // the service that owns it answers from its own read.
+        let held = emulator.stack(&stack_id).await;
+        assert!(
+            held.as_ref().is_some_and(|(held_name, held_id, held_status)| {
+                *held_name == expected_name && *held_id == stack_id && held_status == "CREATE_COMPLETE"
+            }),
+            "case {:?}: expected CloudFormation to hold the stack {expected_name} up under \
+             {stack_id}, got {held:?}",
+            row.case
+        );
+
+        // The delete phase is published through the same two readers, off the same stack
+        // record: the listing carries the deletion's terminal status, and the stack detail
+        // is still the one the project stood up, now reporting the removal.
+        emulator
+            .ok(row.case, "DeleteProject", &json!({ "ProjectName": row.name }))
+            .await;
+        let summary = emulator
+            .listed_until(
+                row.case,
+                row.name,
+                &[
+                    PROJECT_STATUS_DELETE_COMPLETED,
+                    PROJECT_STATUS_DELETE_FAILED,
+                ],
+            )
+            .await;
+        let listed = str_field(&summary, "ProjectStatus");
+        assert!(
+            listed == PROJECT_STATUS_DELETE_COMPLETED,
+            "case {:?}: expected the listing to report {PROJECT_STATUS_DELETE_COMPLETED} once \
+             the stack is gone, got {listed} in {summary}",
+            row.case
+        );
+        let stack_detail = field(&cfn_detail(&emulator.describe(row.case, row.name).await), "StackDetail");
+        assert!(
+            str_field(&stack_detail, "Name") == expected_name
+                && str_field(&stack_detail, "Id") == stack_id
+                && field(&stack_detail, "StatusMessage") == json!(PROJECT_STATUS_DELETE_COMPLETED),
+            "case {:?}: expected the deleted project to still publish the stack \
+             {expected_name} as {PROJECT_STATUS_DELETE_COMPLETED}, got {stack_detail}",
+            row.case
         );
     }
 }

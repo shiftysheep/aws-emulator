@@ -63,6 +63,12 @@ pub struct ImportObject {
     pub key: String,
     /// The object's bytes, as the object store holds them.
     pub body: Vec<u8>,
+    /// The ENTITY TAG the object store holds for those bytes, as that service reports it
+    /// — what a report naming one input object identifies the version of it that was read
+    /// by ([`super::bulk_operation_objects`]), so a re-load can be reconciled against the
+    /// report. Read from the object itself rather than computed here, since the tag of an
+    /// object sealed under a key is not the digest of its bytes.
+    pub etag: String,
 }
 
 /// Why an import's source could not be read at all.
@@ -122,6 +128,7 @@ pub fn read_import_source<Eng: Send + Sync + 'static>(
         selected.push(ImportObject {
             key: key.to_string(),
             body,
+            etag: object.etag.clone(),
         });
     }
     Ok(selected)
@@ -170,7 +177,7 @@ pub struct ImportRecordLocation {
 
 impl ImportRecordLocation {
     /// The location of the `index`th record of the object under `s3_key`.
-    fn record(s3_key: &::std::sync::Arc<str>, index: i64) -> Self {
+    pub(super) fn record(s3_key: &::std::sync::Arc<str>, index: i64) -> Self {
         Self {
             s3_key: ::std::sync::Arc::clone(s3_key),
             record_index: Some(index),
@@ -179,7 +186,7 @@ impl ImportRecordLocation {
 
     /// The location of the object under `s3_key` AS A WHOLE, for a failure that is the
     /// object's rather than one record's.
-    fn object(s3_key: &::std::sync::Arc<str>) -> Self {
+    pub(super) fn object(s3_key: &::std::sync::Arc<str>) -> Self {
         Self {
             s3_key: ::std::sync::Arc::clone(s3_key),
             record_index: None,
@@ -213,7 +220,57 @@ pub struct ImportedSource {
     /// How many records the task read out of it, counted whether each one could be decoded
     /// or not — the ordinal of its last record.
     pub record_count: i64,
+    /// The entity tag the object store holds for the object those records were read out of
+    /// ([`ImportObject::etag`]).
+    pub etag: String,
+    /// Whether the task read the object THROUGH: `false` for one whose read ended at a
+    /// record the reader could not go past, so the records after it were never read
+    /// ([`RecordReading::BulkPut`]).
+    pub read_through: bool,
 }
+
+/// What the reader admits of ONE staged record, which is not the same question for the two
+/// surfaces that stage records in Amazon S3.
+///
+/// An IMPORT's source carries items: each record is read on its own, and one the reader
+/// cannot read is an error against that record while the rest of the object is still read.
+///
+/// A BULK PUT's source carries WRITE REQUESTS, whose members are a closed set — the item and
+/// the condition the write is made under ([`RecordCondition`]) — and a record carrying a
+/// top-level field outside that set ENDS the read of its object: "remainder of the file will
+/// not be processed" ([`UNEXPECTED_RECORD_FIELD_MESSAGE`] is the sentence that record earns),
+/// so the records staged after it are not written and the object is reported as one the task
+/// got only part of the way through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordReading {
+    /// The import surface's reading: every record of the object is read.
+    Import,
+    /// The bulk-put surface's: an unrecognised top-level field ends the object.
+    BulkPut,
+}
+
+/// What ONE source object came to: how many records the task read out of it, and whether it
+/// read the object through ([`ImportedSource`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ObjectRead {
+    /// How many records of the object the task COVERED, which is the ordinal of the last one
+    /// it got through.
+    pub(super) record_count: i64,
+    /// Whether the read ended at a record it could not go past.
+    pub(super) stopped: bool,
+}
+
+/// Why a staged write record carrying a top-level field outside the set such a record may
+/// carry was not written, and why nothing after it in the same object was either.
+///
+/// FIXED text naming the members a record may carry — the item and the three members the
+/// condition its write is made under is stated through ([`RECORD_MEMBERS`]) — and nothing of
+/// the record that carried the unrecognised field: what is wrong is that the reader reached a
+/// field it has no reading for, which is the same fault whichever field it was.
+pub const UNEXPECTED_RECORD_FIELD_MESSAGE: &str =
+    "Unexpected top-level field. Expected one of [Item, ConditionExpression, \
+     ExpressionAttributeNames, ExpressionAttributeValues]. Remainder of the file will not be \
+     processed.";
 
 /// One item an import decoded, with where it was read from kept beside it: an item the
 /// TABLE then turns out not to be able to hold is reported against the record it came from
@@ -326,7 +383,7 @@ pub(super) fn failed_record(
 /// Why a record the source carries in a form this import cannot read was not written, as
 /// the import's log reports it: the format the request named is the form every record of
 /// the source has to be in.
-fn unreadable_record_reason(input_format: &str) -> String {
+pub(super) fn unreadable_record_reason(input_format: &str) -> String {
     format!("The record is not an item in the {input_format} format.")
 }
 
@@ -378,7 +435,7 @@ pub struct ImportTooLarge;
 /// aggregate an import can hold in memory is [`MAX_IMPORT_SOURCE_BYTES`] whatever the
 /// source is shaped like.
 #[derive(Debug, Clone, Copy)]
-struct ImportBudget {
+pub(super) struct ImportBudget {
     spent: i64,
 }
 
@@ -424,6 +481,7 @@ pub fn imported_items(
     input_compression_type: &str,
     input_format_options: Option<&InputFormatOptions>,
     key_attribute_types: &BTreeMap<String, String>,
+    reading: RecordReading,
 ) -> Result<ImportedData, ImportTooLarge> {
     let mut read = ImportedData::default();
     let mut budget = ImportBudget::new();
@@ -451,28 +509,42 @@ pub fn imported_items(
             read.sources.push(ImportedSource {
                 s3_key,
                 record_count: 0,
+                etag: object.etag.clone(),
+                read_through: false,
             });
             continue;
         };
         budget.spend(decoded.len())?;
-        let record_count = match input_format {
-            INPUT_FORMAT_CSV => read_csv_object(
-                &decoded,
-                &s3_key,
-                input_format_options.and_then(|options| options.csv.as_ref()),
-                key_attribute_types,
-                &mut read,
-                &mut budget,
-            )?,
+        let covered = match input_format {
+            INPUT_FORMAT_CSV => ObjectRead {
+                record_count: read_csv_object(
+                    &decoded,
+                    &s3_key,
+                    input_format_options.and_then(|options| options.csv.as_ref()),
+                    key_attribute_types,
+                    &mut read,
+                    &mut budget,
+                )?,
+                // A CSV row carries cells and no members of its own, so no row carries a
+                // field the reader could not go past: the whole object is read.
+                stopped: false,
+            },
+            // "ION uses a sequence of Ion structs" (`InputS3Configuration$InputFormat`),
+            // read by Amazon's own implementation of that format
+            // ([`super::import_ion::read_ion_object`]).
+            INPUT_FORMAT_ION => {
+                super::import_ion::read_ion_object(&decoded, &s3_key, reading, &mut read, &mut budget)?
+            }
             // The DynamoDB JSON form is the one a table export writes, and the default
             // this reader falls back to: `InputFormat` is a modelled enum, so the only
-            // values that reach here are the ones the model declares, and `ION` is
-            // refused before the import is recorded.
-            _ => read_dynamodb_json_object(&decoded, &s3_key, &mut read, &mut budget)?,
+            // values that reach here are the ones the model declares.
+            _ => read_dynamodb_json_object(&decoded, &s3_key, reading, &mut read, &mut budget)?,
         };
         read.sources.push(ImportedSource {
             s3_key,
-            record_count,
+            record_count: covered.record_count,
+            etag: object.etag.clone(),
+            read_through: !covered.stopped,
         });
     }
     Ok(read)
@@ -490,7 +562,7 @@ pub fn imported_items(
 /// source whose every record repeats one long attribute name costs those bytes once in the
 /// stream and once per item — so a reader that charged only the stream would hold as much as
 /// the item COUNT allows rather than as much as the budget does.
-fn retained(
+pub(super) fn retained(
     item: Item,
     condition: Option<RecordCondition>,
     location: ImportRecordLocation,
@@ -663,9 +735,10 @@ fn decompressed(
 fn read_dynamodb_json_object(
     body: &[u8],
     s3_key: &::std::sync::Arc<str>,
+    reading: RecordReading,
     read: &mut ImportedData,
     budget: &mut ImportBudget,
-) -> Result<i64, ImportTooLarge> {
+) -> Result<ObjectRead, ImportTooLarge> {
     // The record's own ordinal inside THIS object, which is what names it in the import's
     // log: a blank line carries no record, so it is not one.
     let mut record_index: i64 = 0;
@@ -679,10 +752,30 @@ fn read_dynamodb_json_object(
             return Err(ImportTooLarge);
         }
         let location = ImportRecordLocation::record(s3_key, record_index);
-        match ::serde_json::from_slice::<::serde_json::Value>(line)
-            .ok()
-            .and_then(|value| record_from_json(&value))
+        let value = ::serde_json::from_slice::<::serde_json::Value>(line).ok();
+        // A staged WRITE RECORD carrying a top-level field outside the set such a record may
+        // carry ends the read of this object ([`RecordReading::BulkPut`]): the error is
+        // reported against the OBJECT, because the reader got no record out of the field it
+        // stopped at, and nothing staged after it is read.
+        if reading == RecordReading::BulkPut
+            && value
+                .as_ref()
+                .is_some_and(carries_an_unrecognised_record_field)
         {
+            failed_record(
+                &mut read.error_count,
+                &mut read.errors,
+                ImportRecordLocation::object(s3_key),
+                UNEXPECTED_RECORD_FIELD_MESSAGE.to_string(),
+            );
+            return Ok(ObjectRead {
+                // The record the read stopped AT is not one the task covered: what it got
+                // through is the records before it ([`ObjectRead::record_count`]).
+                record_count: record_index.saturating_sub(1),
+                stopped: true,
+            });
+        }
+        match value.and_then(|value| record_from_json(&value)) {
             Some((item, condition)) => retained(item, condition, location, read, budget)?,
             None => failed_record(
                 &mut read.error_count,
@@ -692,7 +785,29 @@ fn read_dynamodb_json_object(
             ),
         }
     }
-    Ok(record_index)
+    Ok(ObjectRead {
+        record_count: record_index,
+        stopped: false,
+    })
+}
+
+/// Whether `value` is a staged WRITE RECORD carrying a top-level field outside the set such a
+/// record may carry ([`RECORD_MEMBERS`]).
+///
+/// A record states the write it asks for under those members, so the field it is recognised
+/// BY is the item's own: a value carrying `Item` is such a record, and every other top-level
+/// field it carries has to be one of the members the condition is stated through. A value
+/// carrying no `Item` member is the other form a record comes in — the attribute map itself
+/// ([`record_from_json`]) — whose fields are the item's attribute names rather than members of
+/// a record, so none of them is a field of this kind.
+fn carries_an_unrecognised_record_field(value: &::serde_json::Value) -> bool {
+    let Some(members) = value.as_object() else {
+        return false;
+    };
+    members.contains_key(RECORD_ITEM_MEMBER)
+        && members
+            .keys()
+            .any(|name| !RECORD_MEMBERS.contains(&name.as_str()))
 }
 
 /// Read one CSV source object: one item per row, each column an attribute of the item
@@ -859,13 +974,9 @@ fn record_from_json(value: &::serde_json::Value) -> Option<(Item, Option<RecordC
     // attribute named `Item`, and such a line is read as the item it is rather than as an
     // envelope around one attribute value.
     let enveloped = members
-        .get("Item")
+        .get(RECORD_ITEM_MEMBER)
         .and_then(::serde_json::Value::as_object)
-        .filter(|_| {
-            members
-                .keys()
-                .all(|name| name == "Item" || RECORD_WRITE_MEMBERS.contains(&name.as_str()))
-        })
+        .filter(|_| members.keys().all(|name| RECORD_MEMBERS.contains(&name.as_str())))
         .and_then(|enveloped| attribute_map_from_json(enveloped, 1));
     if let Some(item) = enveloped {
         // A record that carries a write member states a condition, so one this reader cannot
@@ -878,6 +989,10 @@ fn record_from_json(value: &::serde_json::Value) -> Option<(Item, Option<RecordC
     attribute_map_from_json(members, 1).map(|item| (item, None))
 }
 
+/// The member a staged record carries the ITEM its write stores under, which is also the
+/// member a table export writes an item under ([`exported_objects`]).
+pub(super) const RECORD_ITEM_MEMBER: &str = "Item";
+
 /// The members a staged record may carry BESIDE `Item`: the ones a conditional write states
 /// its condition through ([`RecordCondition`]). A record carrying any other member is no
 /// enveloped record, and is read as the attribute map it may be instead.
@@ -885,6 +1000,17 @@ const RECORD_WRITE_MEMBERS: [&str; 3] = [
     "ConditionExpression",
     "ExpressionAttributeNames",
     "ExpressionAttributeValues",
+];
+
+/// EVERY member a staged write record may carry: the item, and the three the condition its
+/// write is made under is stated through — the closed set a bulk put holds a record to
+/// ([`RecordReading::BulkPut`]), stated once so the reading and the sentence an unrecognised
+/// field earns cannot name different sets.
+pub(super) const RECORD_MEMBERS: [&str; 4] = [
+    RECORD_ITEM_MEMBER,
+    RECORD_WRITE_MEMBERS[0],
+    RECORD_WRITE_MEMBERS[1],
+    RECORD_WRITE_MEMBERS[2],
 ];
 
 /// The condition a record states through those members, or `None` where it states them in a
@@ -1026,7 +1152,7 @@ fn json_number_text(value: &::serde_json::Value) -> Option<String> {
 /// [`canonicalize_item`], which the caller applies to the whole item): this only decides
 /// whether the text is a number at all, so a source carrying something else in a numeric
 /// column is an error rather than a string in a number's place.
-fn number_attribute_value(text: &str) -> Option<AttributeValue> {
+pub(super) fn number_attribute_value(text: &str) -> Option<AttributeValue> {
     let mut value = AttributeValue::N(text.to_string());
     canonicalize_attribute_value(&mut value).ok().map(|()| value)
 }

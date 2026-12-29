@@ -230,22 +230,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // has dropped the guard ([`crate::state::page_tokens`]).
         let token_key = guard.page_token_key();
         // A service the caller deleted is no longer one of the namespace's services, the
-        // same rule `ListServices` lists a cluster's services under.
-        let joined: Vec<(String, String)> = guard
+        // same rule `ListServices` lists a cluster's services under. The key THIS store reads
+        // each reference by is taken while the guard is held, because a namespace this service
+        // has resolved is remembered by id and name: that is what makes a cluster's stored ARN
+        // and a service's own spelling of ONE namespace one identity even while Cloud Map is
+        // still creating it ([`crate::state::namespace_identity`]).
+        let wanted_key = guard.namespace_identity_key(&input.namespace);
+        let joined: Vec<(String, String, String)> = guard
             .services
             .values()
             .filter(|service| service.is_active())
             .filter_map(|service| {
-                guard
-                    .service_namespace(service)
-                    .map(|namespace| (service.arn.clone(), namespace))
+                guard.service_namespace(service).map(|namespace| {
+                    let key = guard.namespace_identity_key(&namespace);
+                    (service.arn.clone(), namespace, key)
+                })
             })
             .collect();
         drop(guard);
 
         let references = joined
             .iter()
-            .map(|(_, namespace)| namespace.clone())
+            .map(|(_, namespace, _)| namespace.clone())
             .chain(::std::iter::once(input.namespace.clone()));
         let resolved = crate::state::cloud_map_namespace_ids(&*self.engine, references)
             .ok_or_else(|| {
@@ -281,13 +287,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // namespace IS the one named, whichever cluster it was created in and whichever of
         // the namespace's spellings each of them used
         // ([`crate::state::namespace_identity`]).
-        let wanted = crate::state::namespace_identity(&input.namespace, &resolved);
+        let wanted = crate::state::namespace_identity(&input.namespace, &wanted_key, &resolved);
         let mut matching: Vec<String> = joined
             .into_iter()
-            .filter(|(_, namespace)| {
-                crate::state::namespace_identity(namespace, &resolved) == wanted
+            .filter(|(_, namespace, key)| {
+                crate::state::namespace_identity(namespace, key, &resolved) == wanted
             })
-            .map(|(arn, _)| arn)
+            .map(|(arn, _, _)| arn)
             .collect();
         // A service ARN is `service/<cluster>/<name>`, so sorting the ARNs totally orders
         // services across clusters and gives paging a stable sequence to walk.

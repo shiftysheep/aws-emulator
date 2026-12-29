@@ -68,7 +68,7 @@ async fn child_health_check(router: &MultiServiceRouter, caller_reference: &str)
     let created = create_health_check(
         router,
         caller_reference,
-        "<Type>TCP</Type><IPAddress>192.0.2.60</IPAddress><Port>443</Port>",
+        "<Type>TCP</Type><IPAddress>8.8.8.60</IPAddress><Port>443</Port>",
     )
     .await;
     health_check_id(&created, caller_reference)
@@ -138,10 +138,10 @@ struct UpdateRow {
 const UPDATES: &[UpdateRow] = &[
     UpdateRow {
         case: "an IPv4 address replaced on an HTTP check",
-        created: "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>\
+        created: "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>\
                   <ResourcePath>/healthz</ResourcePath>",
-        update: "<IPAddress>198.51.100.7</IPAddress>",
-        expected: &[("HealthCheckConfig/IPAddress", "198.51.100.7")],
+        update: "<IPAddress>9.9.9.7</IPAddress>",
+        expected: &[("HealthCheckConfig/IPAddress", "9.9.9.7")],
         unchanged: &[
             ("HealthCheckConfig/Type", "HTTP"),
             ("HealthCheckConfig/Port", "80"),
@@ -150,11 +150,11 @@ const UPDATES: &[UpdateRow] = &[
     },
     UpdateRow {
         case: "an IPv6 address and a port replaced on a TCP check",
-        created: "<Type>TCP</Type><IPAddress>2001:db8:85a3::abcd:1:2345</IPAddress>\
+        created: "<Type>TCP</Type><IPAddress>2600:1f14:85a3::abcd:1:2345</IPAddress>\
                   <Port>22</Port>",
-        update: "<IPAddress>2001:db8::1</IPAddress><Port>2222</Port>",
+        update: "<IPAddress>2600:1f14::1</IPAddress><Port>2222</Port>",
         expected: &[
-            ("HealthCheckConfig/IPAddress", "2001:db8::1"),
+            ("HealthCheckConfig/IPAddress", "2600:1f14::1"),
             ("HealthCheckConfig/Port", "2222"),
         ],
         unchanged: &[("HealthCheckConfig/Type", "TCP")],
@@ -189,7 +189,7 @@ const UPDATES: &[UpdateRow] = &[
     },
     UpdateRow {
         case: "the search string replaced on a string-match check",
-        created: "<Type>HTTP_STR_MATCH</Type><IPAddress>192.0.2.45</IPAddress>\
+        created: "<Type>HTTP_STR_MATCH</Type><IPAddress>8.8.8.45</IPAddress>\
                   <Port>8080</Port><SearchString>healthy</SearchString>",
         update: "<SearchString>SERVING OK</SearchString>",
         expected: &[("HealthCheckConfig/SearchString", "SERVING OK")],
@@ -197,7 +197,7 @@ const UPDATES: &[UpdateRow] = &[
     },
     UpdateRow {
         case: "the failure threshold at the bottom of its modelled range",
-        created: "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>\
+        created: "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>\
                   <FailureThreshold>3</FailureThreshold>",
         update: "<FailureThreshold>1</FailureThreshold>",
         expected: &[("HealthCheckConfig/FailureThreshold", "1")],
@@ -205,7 +205,7 @@ const UPDATES: &[UpdateRow] = &[
     },
     UpdateRow {
         case: "the failure threshold at the top of its modelled range",
-        created: "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>\
+        created: "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>\
                   <FailureThreshold>3</FailureThreshold>",
         update: "<FailureThreshold>10</FailureThreshold>",
         expected: &[("HealthCheckConfig/FailureThreshold", "10")],
@@ -213,14 +213,14 @@ const UPDATES: &[UpdateRow] = &[
     },
     UpdateRow {
         case: "the status inversion and the disabling turned on",
-        created: "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>\
+        created: "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>\
                   <Inverted>false</Inverted><Disabled>false</Disabled>",
         update: "<Inverted>true</Inverted><Disabled>true</Disabled>",
         expected: &[
             ("HealthCheckConfig/Inverted", "true"),
             ("HealthCheckConfig/Disabled", "true"),
         ],
-        unchanged: &[("HealthCheckConfig/IPAddress", "192.0.2.44")],
+        unchanged: &[("HealthCheckConfig/IPAddress", "8.8.8.44")],
     },
     UpdateRow {
         case: "the health threshold of a CALCULATED check at the bottom of its range",
@@ -265,7 +265,7 @@ const UPDATES: &[UpdateRow] = &[
     },
     UpdateRow {
         case: "the health-checker regions replaced, three for four",
-        created: "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>\
+        created: "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>\
                   <Regions><Region>us-east-1</Region><Region>us-west-1</Region>\
                   <Region>eu-west-1</Region></Regions>",
         update: "<Regions><Region>us-east-1</Region><Region>us-west-2</Region>\
@@ -274,7 +274,7 @@ const UPDATES: &[UpdateRow] = &[
             "HealthCheckConfig/Regions/Region",
             "us-east-1,us-west-2,eu-west-1,sa-east-1",
         )],
-        unchanged: &[("HealthCheckConfig/IPAddress", "192.0.2.44")],
+        unchanged: &[("HealthCheckConfig/IPAddress", "8.8.8.44")],
     },
     UpdateRow {
         case: "the insufficient-data status replaced on an alarm-backed check",
@@ -434,7 +434,7 @@ async fn every_update_moves_the_version_on_by_one() {
     let created = create_health_check(
         &router,
         "version-walk",
-        "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>",
     )
     .await;
     let id = health_check_id(&created, "version-walk");
@@ -501,7 +501,7 @@ async fn a_version_that_is_not_the_health_checks_own_is_refused() {
         let created = create_health_check(
             &router,
             "version-guard",
-            "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>",
+            "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>",
         )
         .await;
         let id = health_check_id(&created, case);
@@ -562,7 +562,7 @@ async fn a_version_that_is_not_the_health_checks_own_is_refused() {
     let created = create_health_check(
         &router,
         "version-guard-accepted",
-        "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>",
     )
     .await;
     let id = health_check_id(&created, "the accepted token");
@@ -616,20 +616,20 @@ const RESETS: &[ResetRow] = &[
         element: "FullyQualifiedDomainName",
         // A check that also carries an IPAddress, so clearing the name still
         // leaves an endpoint to check.
-        created: "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>\
+        created: "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>\
                   <FullyQualifiedDomainName>old.example.com</FullyQualifiedDomainName>",
         path: "HealthCheckConfig/FullyQualifiedDomainName",
     },
     ResetRow {
         element: "Regions",
-        created: "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>\
+        created: "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>\
                   <Regions><Region>us-east-1</Region><Region>us-west-1</Region>\
                   <Region>eu-west-1</Region></Regions>",
         path: "HealthCheckConfig/Regions/Region",
     },
     ResetRow {
         element: "ResourcePath",
-        created: "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>\
+        created: "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>\
                   <ResourcePath>/healthz</ResourcePath>",
         path: "HealthCheckConfig/ResourcePath",
     },
@@ -704,7 +704,7 @@ async fn a_reset_and_a_value_for_the_same_element_keeps_the_value() {
     let created = create_health_check(
         &router,
         "reset-and-set",
-        "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>\
+        "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>\
          <ResourcePath>/healthz</ResourcePath>",
     )
     .await;
@@ -742,7 +742,7 @@ async fn an_id_that_names_no_health_check_cannot_be_updated() {
     let created = create_health_check(
         &router,
         "update-lookup",
-        "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>",
     )
     .await;
     let id = health_check_id(&created, "the created health check");
@@ -834,7 +834,7 @@ const REFUSALS: &[RefusalRow] = &[
         case: "adding an address to a check created without one",
         created: "<Type>HTTPS</Type>\
                   <FullyQualifiedDomainName>resolved.example.com</FullyQualifiedDomainName>",
-        update: "<IPAddress>192.0.2.44</IPAddress>",
+        update: "<IPAddress>8.8.8.44</IPAddress>",
         unchanged: ("HealthCheckConfig/IPAddress", ""),
     },
     RefusalRow {
@@ -846,21 +846,21 @@ const REFUSALS: &[RefusalRow] = &[
     },
     RefusalRow {
         case: "a failure threshold one past the top of its modelled range",
-        created: "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>\
+        created: "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>\
                   <FailureThreshold>3</FailureThreshold>",
         update: "<FailureThreshold>11</FailureThreshold>",
         unchanged: ("HealthCheckConfig/FailureThreshold", "3"),
     },
     RefusalRow {
         case: "a failure threshold one below the bottom of its modelled range",
-        created: "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>\
+        created: "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>\
                   <FailureThreshold>3</FailureThreshold>",
         update: "<FailureThreshold>0</FailureThreshold>",
         unchanged: ("HealthCheckConfig/FailureThreshold", "3"),
     },
     RefusalRow {
         case: "a port one past the top of its modelled range",
-        created: "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>",
+        created: "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>",
         update: "<Port>65536</Port>",
         unchanged: ("HealthCheckConfig/Port", "80"),
     },

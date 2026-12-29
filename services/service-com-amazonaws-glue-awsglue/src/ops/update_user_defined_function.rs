@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateUserDefinedFunction
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateUserDefinedFunction`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateUserDefinedFunction::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! "Updates an existing function definition in the Data Catalog": `UserDefinedFunctionInput` is
+//! the WHOLE client-settable definition of a function — the same shape a create submits — so
+//! this overwrites every member it carries and clears the ones it omits, which is what
+//! `GetUserDefinedFunction` then reports
+//! ([`crate::state::UserDefinedFunctionEntry::apply_input`]).
+//!
+//! The function this update addresses is the one the catalog, the database and the
+//! `FunctionName` name; a `FunctionInput` stating a DIFFERENT `FunctionName` renames the
+//! function, so the record moves to that name — refused with `AlreadyExistsException` where
+//! the database already holds a function under it, nothing being overwritten.
 //!
 //! ## Shape of an operation
 //!
@@ -88,9 +92,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // here — hence the `UpdateUserDefinedFunctionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#UpdateUserDefinedFunction")]
+// `AccessDeniedException` and `AlreadyExistsException` are carried as EXTRA errors: the first
+// for the reason the catalog's other write paths carry it (`update_partition`), the second
+// because an update that RENAMES a function cannot take a name the database already holds —
+// the same collision the create is refused with.
+#[smithy_macros::operation_error(
+    "com.amazonaws.glue#UpdateUserDefinedFunction",
+    extra_errors = ["AccessDeniedException", "AlreadyExistsException"]
+)]
 #[derive(Debug)]
 pub enum UpdateUserDefinedFunctionErrorModeled {
+    AccessDeniedException(AccessDeniedException),
+    AlreadyExistsException(AlreadyExistsException),
     EntityNotFoundException(EntityNotFoundException),
     GlueEncryptionException(GlueEncryptionException),
     InternalServiceException(InternalServiceException),
@@ -149,18 +162,130 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateUserDefinedFunction` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateUserDefinedFunctionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateUserDefinedFunction"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateUserDefinedFunctionErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue Data Catalog store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
+        // The CATALOG the request addresses is resolved and judged BEFORE the database inside it
+        // is looked up (`crate::state::catalog_refusal`).
+        if let Some(refusal) =
+            crate::state::catalog_refusal(&state.lock(), &catalog_id, &region, Self::NAME)
+        {
+            return Err(catalog_refused(refusal));
+        }
+        // Whether IAM lets the CALLER write this database's functions is decided on the database
+        // they belong to, before anything is looked up or stored
+        // (`crate::state::identity_authorization`).
+        if let Some(message) = crate::state::identity_refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::database_arn(&region, &catalog_id, &input.database_name),
+        ) {
+            return Err(UpdateUserDefinedFunctionErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
+        else {
+            return Err(not_found(crate::state::messages::database_not_found(
+                &input.database_name,
+            )));
+        };
+        if !database.functions.contains_key(&input.function_name) {
+            return Err(not_found(crate::state::messages::function_not_found(
+                &input.function_name,
+            )));
+        }
+        // The name the submitted definition states, which is where the record belongs after
+        // this write: the same name for an update that leaves it alone, another for one that
+        // RENAMES the function. A definition stating no name at all leaves the function where it
+        // is, there being no other name to move it to.
+        let renamed_to = input
+            .function_input
+            .function_name
+            .as_deref()
+            .filter(|name| !name.is_empty() && *name != input.function_name)
+            .map(ToString::to_string);
+        if let Some(destination) = renamed_to.as_deref() {
+            if database.functions.contains_key(destination) {
+                return Err(
+                    UpdateUserDefinedFunctionErrorModeled::AlreadyExistsException(
+                        AlreadyExistsException {
+                            message: Some(crate::state::messages::function_already_exists(
+                                destination,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+        // Taken out and put back under the name the definition states, so a rename moves the
+        // one record rather than leaving a second under the old key.
+        let Some(mut function) = database.functions.remove(&input.function_name) else {
+            return Err(not_found(crate::state::messages::function_not_found(
+                &input.function_name,
+            )));
+        };
+        function.apply_input(&input.function_input);
+        let stored_under = renamed_to.unwrap_or_else(|| input.function_name.clone());
+        function.name = stored_under.clone();
+        database.functions.insert(stored_under.clone(), function);
+
+        ::tracing::info!(
+            operation = "UpdateUserDefinedFunction",
+            catalog_id = %catalog_id,
+            database = %input.database_name,
+            function = %stored_under,
+            "updated a Data Catalog user-defined function"
+        );
+        Ok(UpdateUserDefinedFunctionOutput {})
     }
+}
+
+/// This operation's modelled refusal for an address that names nothing this endpoint holds.
+fn not_found(message: String) -> UpdateUserDefinedFunctionError {
+    UpdateUserDefinedFunctionErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// The catalog's own refusal, raised as the modelled exception its kind names.
+fn catalog_refused(refusal: crate::state::CatalogRefusal) -> UpdateUserDefinedFunctionError {
+    match refusal {
+        crate::state::CatalogRefusal::Invalid(message) => {
+            UpdateUserDefinedFunctionErrorModeled::InvalidInputException(InvalidInputException {
+                message: Some(message),
+                from_federation_source: None,
+            })
+        }
+        crate::state::CatalogRefusal::NotFound(message) => {
+            UpdateUserDefinedFunctionErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+        }
+        crate::state::CatalogRefusal::NotAuthorized(message) => {
+            UpdateUserDefinedFunctionErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: Some(message),
+            })
+        }
+    }
+    .into()
 }

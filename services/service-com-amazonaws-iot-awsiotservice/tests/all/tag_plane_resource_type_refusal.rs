@@ -33,17 +33,21 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::describe_endpoint::percent_encode;
 
 /// The account id every emulated ARN carries (`emulator_server::EMULATOR_ACCOUNT_ID`).
-const ACCOUNT_ID: &str = "000000000000";
+pub(crate) const ACCOUNT_ID: &str = "000000000000";
 /// The region this suite signs for.
-const REGION: &str = "us-west-2";
+pub(crate) const REGION: &str = "us-west-2";
 
 /// One emulator: the shared engine plus a router with this service mounted.
-struct Emulator {
+///
+/// Shared with the sibling suite that covers the tag plane's OTHER `resourceArn` refusal
+/// class (`tests/all/tag_plane_out_of_namespace_arn_refusal.rs`), so both read the plane
+/// over one wire path rather than two copies of it.
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -51,7 +55,7 @@ impl Emulator {
         Self { router }
     }
 
-    async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Reply {
+    pub(crate) async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Reply {
         let payload = body.map_or_else(Vec::new, |value| {
             serde_json::to_vec(value).expect("a request body serializes")
         });
@@ -89,7 +93,7 @@ impl Emulator {
     }
 
     /// `ListTagsForResource`: `GET /tags?resourceArn={resourceArn}`.
-    async fn list_tags(&self, resource_arn: &str) -> Reply {
+    pub(crate) async fn list_tags(&self, resource_arn: &str) -> Reply {
         self.call(
             "GET",
             &format!("/tags?resourceArn={}", percent_encode(resource_arn)),
@@ -99,7 +103,7 @@ impl Emulator {
     }
 
     /// `TagResource`: `POST /tags`.
-    async fn tag(&self, resource_arn: &str, key: &str, value: &str) -> Reply {
+    pub(crate) async fn tag(&self, resource_arn: &str, key: &str, value: &str) -> Reply {
         self.call(
             "POST",
             "/tags",
@@ -112,7 +116,7 @@ impl Emulator {
     }
 
     /// `UntagResource`: `POST /untag`.
-    async fn untag(&self, resource_arn: &str, key: &str) -> Reply {
+    pub(crate) async fn untag(&self, resource_arn: &str, key: &str) -> Reply {
         self.call(
             "POST",
             "/untag",
@@ -124,14 +128,14 @@ impl Emulator {
 
 /// One response, reduced to what a client branches on.
 #[derive(Debug)]
-struct Reply {
-    status: u16,
-    error_code: Option<String>,
-    body: Value,
+pub(crate) struct Reply {
+    pub(crate) status: u16,
+    pub(crate) error_code: Option<String>,
+    pub(crate) body: Value,
 }
 
 impl Reply {
-    fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         self.body
             .get("message")
             .and_then(Value::as_str)
@@ -140,7 +144,7 @@ impl Reply {
     }
 
     /// The `(Key, Value)` pairs a `ListTagsForResource` answer reported.
-    fn tags(&self) -> Vec<(String, String)> {
+    pub(crate) fn tags(&self) -> Vec<(String, String)> {
         self.body
             .get("tags")
             .and_then(Value::as_array)
@@ -164,7 +168,7 @@ impl Reply {
 }
 
 /// An ARN of this account's IoT namespace naming `resource`.
-fn iot_arn(resource: &str) -> String {
+pub(crate) fn iot_arn(resource: &str) -> String {
     format!("arn:aws:iot:{REGION}:{ACCOUNT_ID}:{resource}")
 }
 

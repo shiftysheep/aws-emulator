@@ -528,3 +528,240 @@ async fn the_restriction_is_the_applications_configuration_at_authorization() {
          got {response}"
     );
 }
+
+/// One row of the UNREQUESTED table: the scopes the grant being spent carries, the access
+/// scopes the entitling application is configured with when the token is issued (`None` for
+/// a registration naming no application at all), and the scopes a request naming NO `scope`
+/// member must be granted.
+///
+/// The scope strings are opaque to the rule; `openid`, `aws` and `sts:identity_context` are
+/// the ones `CreateTokenWithIAMRequest$scope` names, and the rest are further scopes an
+/// application can be configured with.
+struct Unrequested {
+    case: &'static str,
+    granted: &'static [&'static str],
+    application_scopes: Option<&'static [&'static str]>,
+    expected: &'static [&'static str],
+}
+
+/// The rule over what it generalises over: whether an application entitles the registration
+/// at all, whether that application is configured with scopes, how its scopes relate to the
+/// grant's (narrower, wider, disjoint, equal), and whether the grant carries scopes at all.
+const UNREQUESTED: &[Unrequested] = &[
+    Unrequested {
+        case: "entitled by no application",
+        granted: &["openid", "aws"],
+        application_scopes: None,
+        expected: &["openid", "aws"],
+    },
+    Unrequested {
+        case: "an application an administrator configured no access scope on",
+        granted: &["openid", "aws"],
+        application_scopes: Some(&[]),
+        expected: &["openid", "aws"],
+    },
+    Unrequested {
+        case: "an application narrower than the grant",
+        granted: &["openid", "aws"],
+        application_scopes: Some(&["openid"]),
+        expected: &["openid"],
+    },
+    Unrequested {
+        case: "an application wider than the grant",
+        granted: &["openid"],
+        application_scopes: Some(&["openid", "aws", "sts:identity_context"]),
+        expected: &["openid"],
+    },
+    Unrequested {
+        case: "an application sharing no scope with the grant",
+        granted: &["openid", "aws"],
+        application_scopes: Some(&["codewhisperer:completions"]),
+        expected: &[],
+    },
+    Unrequested {
+        case: "an application carrying exactly the grant's scopes",
+        granted: &["openid", "aws"],
+        application_scopes: Some(&["aws", "openid"]),
+        expected: &["openid", "aws"],
+    },
+    Unrequested {
+        case: "a grant carrying no scope at all",
+        granted: &[],
+        application_scopes: Some(&["openid"]),
+        expected: &[],
+    },
+];
+
+/// A registration entitled by an application configured with `configured_with` (none when
+/// the row names no application), named so the fixture reads in a failure message.
+///
+/// Returns the registration's credential pair and the application's ARN, when it has one.
+async fn entitled_registration(
+    emulator: &Emulator,
+    client_name: &str,
+    scopes: &[&str],
+    configured_with: Option<&[&str]>,
+) -> (String, String, Option<String>) {
+    let mut registration = json!({
+        "clientName": client_name,
+        "clientType": "public",
+        "scopes": scope_list(scopes),
+    });
+    let application_arn = configured_with.map(|configured_with| {
+        let application_arn = entitled_application(emulator, configured_with);
+        registration["entitledApplicationArn"] = json!(application_arn);
+        application_arn
+    });
+    let (client_id, client_secret) = emulator.registered_client(registration).await;
+    (client_id, client_secret, application_arn)
+}
+
+/// RULE: a token exchange that names no `scope` is granted only the scopes the REQUESTER's
+/// entitling application is configured with — the subject token belongs to another client or
+/// application, so what it carries is never by itself what the requester may be granted.
+#[tokio::test]
+async fn a_token_exchange_naming_no_scope_is_narrowed_to_the_requesters_application() {
+    for row in UNREQUESTED {
+        let emulator = Emulator::new();
+        // The subject token, held by another registration and carrying the row's scopes:
+        // nothing entitles it, so it carries exactly what its registration named.
+        let (subject_id, subject_secret, _) =
+            entitled_registration(&emulator, "subject-app", row.granted, None).await;
+        let subject = device_flow_token(&emulator, &subject_id, &subject_secret).await;
+        assert_eq!(
+            persisted_scopes(&emulator, row.case, &text(&subject, "accessToken")),
+            scope_set(row.granted),
+            "case {:?}: the subject token must carry the grant's scopes, got {subject}",
+            row.case
+        );
+
+        // The requester, whose registration restricts nothing of its own, so what narrows
+        // the exchange is the application entitling it and nothing else.
+        let (requester_id, _, _) =
+            entitled_registration(&emulator, "requesting-app", &[], row.application_scopes).await;
+
+        let (status, response) = emulator
+            .post(
+                IAM_TOKEN_PATH,
+                REGION,
+                &json!({
+                    "clientId": requester_id,
+                    "grantType": ssooidc::state::GRANT_TYPE_TOKEN_EXCHANGE,
+                    "subjectToken": text(&subject, "accessToken"),
+                }),
+            )
+            .await;
+
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected HTTP 200, got {status} with {response}",
+            row.case
+        );
+        assert_eq!(
+            granted_scopes(row.case, &response),
+            scope_set(row.expected),
+            "case {:?}: expected the scopes {:?} to be granted, got {response}",
+            row.case,
+            row.expected
+        );
+    }
+}
+
+/// Issue a grant for a registration entitled by an application configured with the row's
+/// own scopes, then leave the application configured as the row names: the grant carries
+/// `row.granted`, and the restriction in force at the next authorization is
+/// `row.application_scopes`.
+async fn grant_then_configure(emulator: &Emulator, row: &Unrequested) -> (String, String, Value) {
+    // The application is configured with the grant's own scopes while the grant is issued,
+    // so what the grant carries is the row's set whatever the restriction becomes.
+    let (client_id, client_secret, application_arn) = entitled_registration(
+        emulator,
+        "entitled-cli",
+        row.granted,
+        row.application_scopes.map(|_| row.granted),
+    )
+    .await;
+    let issued = device_flow_token(emulator, &client_id, &client_secret).await;
+    assert_eq!(
+        persisted_scopes(emulator, row.case, &text(&issued, "accessToken")),
+        scope_set(row.granted),
+        "case {:?}: the grant must carry the row's scopes, got {issued}",
+        row.case
+    );
+    // What the administrator leaves configured for the next authorization.
+    if let (Some(application_arn), Some(application_scopes)) =
+        (&application_arn, row.application_scopes)
+    {
+        configure_access_scopes(emulator, application_arn, application_scopes);
+    }
+    (client_id, client_secret, issued)
+}
+
+/// RULE: a refresh rotation that names no `scope` is granted only the scopes the entitling
+/// application is configured with at that rotation, not everything the grant it spends
+/// carries.
+#[tokio::test]
+async fn a_rotation_naming_no_scope_is_narrowed_to_the_entitling_application() {
+    for row in UNREQUESTED {
+        let emulator = Emulator::new();
+        let (client_id, _, issued) = grant_then_configure(&emulator, row).await;
+
+        let (status, response) = emulator
+            .post(
+                IAM_TOKEN_PATH,
+                REGION,
+                &json!({
+                    "clientId": client_id,
+                    "grantType": ssooidc::state::GRANT_TYPE_REFRESH_TOKEN,
+                    "refreshToken": text(&issued, "refreshToken"),
+                }),
+            )
+            .await;
+
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected HTTP 200, got {status} with {response}",
+            row.case
+        );
+        assert_eq!(
+            granted_scopes(row.case, &response),
+            scope_set(row.expected),
+            "case {:?}: expected the scopes {:?} to be granted, got {response}",
+            row.case,
+            row.expected
+        );
+    }
+}
+
+/// RULE: the same narrowing on the other endpoint that rotates a refresh grant, whose
+/// response carries no `scope` member — so the scopes it granted are read off the token it
+/// minted.
+#[tokio::test]
+async fn a_rotation_through_create_token_naming_no_scope_is_narrowed_too() {
+    for row in UNREQUESTED {
+        let emulator = Emulator::new();
+        let (client_id, client_secret, issued) = grant_then_configure(&emulator, row).await;
+
+        let (status, response) = emulator
+            .create_token(&json!({
+                "clientId": client_id,
+                "clientSecret": client_secret,
+                "grantType": ssooidc::state::GRANT_TYPE_REFRESH_TOKEN,
+                "refreshToken": text(&issued, "refreshToken"),
+            }))
+            .await;
+
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected HTTP 200, got {status} with {response}",
+            row.case
+        );
+        assert_eq!(
+            persisted_scopes(&emulator, row.case, &text(&response, "accessToken")),
+            scope_set(row.expected),
+            "case {:?}: expected the scopes {:?} to be granted, got {response}",
+            row.case,
+            row.expected
+        );
+    }
+}

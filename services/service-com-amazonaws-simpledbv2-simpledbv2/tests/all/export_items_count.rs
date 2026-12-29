@@ -31,7 +31,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::domain_export_lifecycle::{
-    emulator, member, ok_call, poll_until_succeeded, PUBLISHED_ITEMS_COUNT,
+    answer_export_run_as_written, emulator_and_engine_with_domains, member, ok_call,
+    poll_until_succeeded, PUBLISHED_ITEMS_COUNT,
 };
 use crate::simpledb_query_api::{create_domain, put_attribute, served, text_of};
 
@@ -91,7 +92,10 @@ fn items_count(document: &Value) -> Option<i64> {
 
 #[tokio::test]
 async fn a_finished_export_answers_the_published_items_count_whatever_the_domain_holds() {
-    let router = emulator();
+    // The engine beside the router: a single-service router has no Amazon S3, so nothing
+    // answers an export's write and the answer a COMPLETED export is settled off is recorded
+    // through the store's own seam (`answer_export_run_as_written`).
+    let (router, engine) = emulator_and_engine_with_domains(&[]);
     let rows = rows();
 
     // Every row's export is started first, so the clock runs all of them at once and no
@@ -114,6 +118,7 @@ async fn a_finished_export_answers_the_published_items_count_whatever_the_domain
         );
         let export_arn = member(&accepted, "exportArn")
             .unwrap_or_else(|| panic!("case {case:?}: no exportArn in {accepted:?}"));
+        answer_export_run_as_written(&engine, &export_arn);
         started.push((row, export_arn));
     }
 
@@ -172,7 +177,7 @@ async fn a_finished_export_answers_the_published_items_count_whatever_the_domain
 
 #[tokio::test]
 async fn an_export_that_has_not_completed_answers_no_items_count() {
-    let router = emulator();
+    let (router, engine) = emulator_and_engine_with_domains(&[]);
     let domain = given_domain(&router, 2, 1).await;
     let accepted = ok_call(
         &router,
@@ -181,6 +186,7 @@ async fn an_export_that_has_not_completed_answers_no_items_count() {
     )
     .await;
     let export_arn = member(&accepted, "exportArn").expect("the start minted an ARN");
+    answer_export_run_as_written(&engine, &export_arn);
 
     // Straight after the start the export is still PENDING: it carried nothing out yet,
     // so it reports no count either.

@@ -275,9 +275,11 @@ pub fn emulated_service(
 /// Which document of THIS service's token issuer `uri` addresses, and `None` for every other
 /// path.
 ///
-/// The issuer this service publishes is a BARE issuer URL
-/// ([`crate::state::OIDC_TOKEN_ISSUER`]) — an `https` origin with no path of
-/// its own — so its documents are published at the well-known paths directly under the
+/// An issuer this service publishes is a BARE issuer URL — an `https` origin with no path of
+/// its own, whether it is the address of this emulator a minted token announces
+/// ([`crate::state::minting_issuer`]) or the host AWS documents for this service
+/// ([`crate::state::OIDC_TOKEN_ISSUER`]) — so its documents are published at the well-known
+/// paths directly under the
 /// address a request reached this emulator at, which is where a verifier holding one of this
 /// service's tokens looks for them.
 /// The paths themselves, and the reading of a request target that may arrive in either form,
@@ -327,8 +329,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // The two documents this service's TOKEN ISSUER publishes are fetched by whatever
             // relying party holds a token it minted: anonymously, with no credential scope and
             // no `X-Amz-Target` to name this service by, under the issuer the token's own `iss`
-            // claim announces ([`crate::state::OIDC_TOKEN_ISSUER`]) or under the address of
-            // this emulator the holder dialled. A GET of exactly
+            // claim announces — an address of this emulator ([`crate::state::minting_issuer`])
+            // — or under the host AWS documents for this service, which is the issuer a client
+            // configured from that documentation dereferences. A GET of exactly
             // those paths is therefore claimed here, so each document resolves where a minted
             // token says it is instead of reaching no service at all.
             || (parts.method == http::Method::GET

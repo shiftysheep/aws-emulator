@@ -9,10 +9,11 @@
 //! > A text an `N` carries that denotes no number is refused 400 `ValidationException` with the
 //! > fixed sentence "The parameter cannot be converted to a numeric value". The surface that names
 //! > a text only where the request carried one — every surface that runs a PartiQL statement, for
-//! > every value one carries — names the text behind a `: ` separator where
+//! > every value one carries, and the BATCHED write, for every entry of its map —
+//! > names the text behind a `: ` separator where
 //! > the request carried one and ENDS the sentence where it carried none, so the decision is made
 //! > from the rejected text itself rather than appended to every refusal; the item API's
-//! > positions — its single-item reads and writes and the batch write's own entries — name a text
+//! > single-item reads and writes name a text
 //! > with nothing to name behind the separator as the nothing it is, which is the form their own
 //! > refusals keep.
 //!
@@ -23,7 +24,8 @@
 //! hexadecimal spelling, two decimal points) and the SURFACE it arrives on — a `SELECT`'s
 //! comparison, an `INSERT`'s value and an `UPDATE`'s assignment, each run on its own and inside a
 //! transaction and a batch, beside the item-API positions that keep the separator: its two
-//! single-item ones and the batch write's own put and delete positions.
+//! single-item ones. The batch write's own put and delete positions name a text only where the
+//! request carried one, as the statement surface does.
 //!
 //! Every statement form carries a CONTROL that is SERVED with a well-formed parameter, and the
 //! store is read back to show that nothing a refused statement named was written.
@@ -221,16 +223,26 @@ async fn the_item_api_names_a_text_of_no_characters_behind_the_separator() {
     }
 }
 
-/// RULE on the BATCH WRITE, an item-API surface like the single-item positions above:
-/// `BatchWriteItem` states its clause with no envelope, and it names the rejected text behind the
-/// separator whatever that text is — in the item a put stores and in the key a delete addresses
-/// alike — so a text with nothing to name is named behind the separator as the nothing it is.
+/// RULE on the BATCH WRITE, which states a clause as the statement surface does:
+/// `BatchWriteItem` states it with no envelope, and it names the rejected text behind the
+/// separator only where the request carried one — in the item a put stores and in the key a delete
+/// addresses alike — so a text with nothing to name ENDS the sentence at its fixed half.
 #[tokio::test]
-async fn a_batch_write_names_the_text_it_could_not_convert_behind_the_separator() {
+async fn a_batch_write_names_the_text_it_could_not_convert_only_where_the_request_carried_one() {
     let router = seeded().await;
 
-    for text in UNREADABLE {
-        let expected = format!("{NOT_NUMERIC}: {text}");
+    // (the text an `N` carries, the whole message this surface answers it with) — written out
+    // per row, so no row reads its expectation off the rule under test. The rows are the forms
+    // of [`UNREADABLE`], the text of no characters and the one of only a blank among them.
+    for (text, expected) in [
+        ("", NOT_NUMERIC.to_string()),
+        (" ", NOT_NUMERIC.to_string()),
+        ("abc", format!("{NOT_NUMERIC}: abc")),
+        ("1e", format!("{NOT_NUMERIC}: 1e")),
+        ("--1", format!("{NOT_NUMERIC}: --1")),
+        ("0x10", format!("{NOT_NUMERIC}: 0x10")),
+        ("1.2.3", format!("{NOT_NUMERIC}: 1.2.3")),
+    ] {
         // (the position inside the batch, the request it rides in)
         let positions: Vec<(&str, Value)> = vec![
             (

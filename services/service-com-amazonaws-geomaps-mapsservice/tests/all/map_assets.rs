@@ -40,8 +40,7 @@ use service_com_amazonaws_geomaps_mapsservice::state::vector_tile::{Feature, Til
 use service_com_amazonaws_geomaps_mapsservice::state::{
     route_shield_box, route_shield_width, ColorSchemeKind, Hsla, MapStyleKind, TileFormat,
     VariantKind, CITY_DOT_BOX, CITY_DOT_OPEN_BOX, INCIDENT_ICON_BOX, MARKER_BOX, PLACE_ICON_BOX,
-    RESTRICTION_SHIELD_BOX, SHIELD_BASE_WIDTH, SHIELD_DIGIT_WIDTH, SHIELD_HEIGHT,
-    SPRITE_SHEET_WIDTH,
+    SHIELD_BASE_WIDTH, SHIELD_DIGIT_WIDTH, SHIELD_HEIGHT, SPRITE_SHEET_WIDTH,
 };
 use service_com_amazonaws_geomaps_mapsservice::{
     ComAmazonawsGeomapsMapsserviceState, EmulatedService,
@@ -131,6 +130,22 @@ pub(crate) fn stored_asset_media_type(emulator: &Emulator) -> String {
     let catalog = emulator.catalog();
     let media_type = catalog.lock().asset_delivery.object_content_type.clone();
     media_type
+}
+
+/// The address `GetGlyphs` serves one range of one font stack at, built the one
+/// way for every suite that asks for a glyph range: the stack travels in a
+/// single path segment, so the space its name may carry is escaped, and the
+/// range is the `<start>-<end>.pbf` the modelled `FontUnicodeRange` names.
+pub(crate) fn glyph_address(stack: &str, start: u32, end: u32) -> String {
+    debug_assert!(
+        !stack.contains('/') && !stack.contains('%'),
+        "case {stack:?}: a font stack this helper can address carries neither a path \
+         separator nor an escape"
+    );
+    format!(
+        "/v2/glyphs/{}/{start}-{end}.pbf",
+        stack.replace(' ', "%20")
+    )
 }
 
 /// The media type the asset at `path` is delivered under. Every stored asset
@@ -1347,12 +1362,7 @@ async fn glyph_ranges_decode_for_every_stack_and_range() {
     for stack in stacks {
         for (start, end) in ranges {
             let case = format!("{stack} {start}-{end}");
-            let response = emulator
-                .get(&format!(
-                    "/v2/glyphs/{}/{start}-{end}.pbf",
-                    stack.replace(' ', "%20")
-                ))
-                .await;
+            let response = emulator.get(&glyph_address(stack, start, end)).await;
             assert_ok(&case, &response);
             assert_eq!(
                 header(&response, "content-type"),
@@ -2144,11 +2154,11 @@ async fn the_sprite_index_lists_the_published_iconography() {
         ("citydot_lowrank", CITY_DOT_BOX, CITY_DOT_BOX),
         ("citydot-open", CITY_DOT_OPEN_BOX, CITY_DOT_OPEN_BOX),
         ("marker_transit", MARKER_BOX, MARKER_BOX),
-        (
-            "shield-hgv-length_restriction",
-            RESTRICTION_SHIELD_BOX,
-            RESTRICTION_SHIELD_BOX,
-        ),
+        // The restriction signs are published at a rectangle of their own, so
+        // this family's row carries the published figure rather than the square
+        // an unpublished sign falls back to (that fallback is pinned over names
+        // no sheet carries, in `published_restriction_signs.rs`).
+        ("shield-hgv-length_restriction", 30, 34),
     ];
 
     for style in MapStyleKind::ALL {
@@ -2832,11 +2842,7 @@ async fn a_published_route_shield_keeps_its_own_plate() {
         ("shield-CN:expressway-long", 43, 28),
         ("shield-CR:CR", 23, 26),
         ("shield-CR:national", 23, 26),
-        (
-            "shield-hgv-length_restriction",
-            RESTRICTION_SHIELD_BOX,
-            RESTRICTION_SHIELD_BOX,
-        ),
+        ("shield-hgv-length_restriction", 30, 34),
     ];
 
     for style in MapStyleKind::ALL {
@@ -3009,10 +3015,19 @@ async fn the_index_lists_a_familys_widest_plate_first() {
     }
 }
 
+/// How far the published sheet's FIRST row reaches, in style pixels: the Korean
+/// expressway shield closes it at 1953 and is 24 wide. Source: the
+/// `sprites.json` index the Maps asset endpoint publishes for a sheet.
+const PUBLISHED_FIRST_ROW_REACH: u32 = 1977;
+
 /// The published row break: the index runs the symbol iconography and the
 /// shields through the Korean expressway shields on the sheet's first row, and
 /// opens the second row with the Korean national shield, because that is where
 /// the next plate no longer fits the sheet.
+///
+/// A row closes on the last icon that FITS, which is not the same as a row that
+/// ends flush with the sheet: the first row reaches its published offset and the
+/// plate listed next is too wide for what is left, so it opens the row below.
 #[tokio::test]
 async fn the_shields_wrap_at_the_published_row_break() {
     let emulator = Emulator::new();
@@ -3038,9 +3053,15 @@ async fn the_shields_wrap_at_the_published_row_break() {
                 );
                 assert_eq!(
                     x + width,
+                    PUBLISHED_FIRST_ROW_REACH * ratio,
+                    "case {case:?}: {last_of_the_first_row} ends the first row at the published \
+                     offset the icons before it add up to, got {}",
+                    x + width
+                );
+                assert!(
+                    x + width <= SPRITE_SHEET_WIDTH * ratio,
+                    "case {case:?}: the first row must fit the {}-pixel sheet, got {}",
                     SPRITE_SHEET_WIDTH * ratio,
-                    "case {case:?}: {last_of_the_first_row} ends the first row at the sheet's \
-                     width, got {}",
                     x + width
                 );
 
@@ -3056,12 +3077,20 @@ async fn the_shields_wrap_at_the_published_row_break() {
                     })
                     .max()
                     .unwrap_or_default();
-                let (x, y, _, _) = rectangle(first_of_the_second_row);
+                let (x, y, next_width, _) = rectangle(first_of_the_second_row);
                 assert_eq!(
                     (x, y),
                     (0, row_height),
                     "case {case:?}: {first_of_the_second_row} opens the row below a \
                      {row_height}-pixel row, got {x},{y}"
+                );
+                // It opens that row because it no longer fits the one above:
+                // what is left of the first row is narrower than this plate.
+                assert!(
+                    PUBLISHED_FIRST_ROW_REACH * ratio + next_width > SPRITE_SHEET_WIDTH * ratio,
+                    "case {case:?}: {first_of_the_second_row} still fits the first row at {}, \
+                     so it must not start a new one",
+                    PUBLISHED_FIRST_ROW_REACH * ratio
                 );
             }
         }
@@ -3250,12 +3279,12 @@ async fn the_second_row_reports_the_published_plates_and_offsets() {
 /// tall as the tallest icon packed on it, which on this row is the United
 /// States axle-number restriction sign, reported 40 pixels tall. Source: the
 /// `sprites.json` index the Maps asset endpoint publishes for a sheet.
-const PUBLISHED_SECOND_ROW_HEIGHT: u32 = 40;
+pub(crate) const PUBLISHED_SECOND_ROW_HEIGHT: u32 = 40;
 
 /// Which icon of the second row reaches [`PUBLISHED_SECOND_ROW_HEIGHT`], and
 /// so sets how far below the second row the third one opens. Source: the
 /// `sprites.json` index the Maps asset endpoint publishes for a sheet.
-const TALLEST_SECOND_ROW_PLATE: &str = "shield-hgv-axle_number_restriction_usa";
+pub(crate) const TALLEST_SECOND_ROW_PLATE: &str = "shield-hgv-axle_number_restriction_usa";
 
 /// A plate's published footprint reaches PAST the entry it was read for:
 ///

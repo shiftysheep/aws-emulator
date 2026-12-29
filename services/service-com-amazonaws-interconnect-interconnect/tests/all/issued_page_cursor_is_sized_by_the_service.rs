@@ -20,8 +20,9 @@
 //! whatever the request spelled, and a cursor still served only by the listing that minted
 //! it.
 //!
-//! The rows differ along what the rule generalises over: the listing (all three paginated
-//! operations and all three scopes they mint under), which filters narrow it, the TEXT
+//! The rows differ along what the rule generalises over: the listing (every paginated
+//! operation of this service — its census of them, `state::PAGINATED_LISTINGS` — and every
+//! scope they mint under), which filters narrow it, the TEXT
 //! each scope field holds (absent, a Region label, a filter at the modelled maximum of the
 //! member it travels on, and text far past either), the width of the key a page ends on,
 //! and — through the wire — the page size the walk is windowed by.
@@ -34,6 +35,9 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_interconnect_interconnect::ops::types::{AttachPoint, Provider};
+use service_com_amazonaws_interconnect_interconnect::state::partner_availability::{
+    search_cursor_scope,
+};
 use service_com_amazonaws_interconnect_interconnect::state::{
     attach_point_cursor_scope, connection_cursor_scope, cursor_not_issued_message, encode_cursor,
     environment_cursor_scope, PageTokenKey,
@@ -355,7 +359,7 @@ async fn walk(
     }
 }
 
-/// The scopes the three listings of this service mint cursors under, labelled with the
+/// The scopes the listings of this service mint cursors under, labelled with the
 /// request each stands for: the filters a listing can be narrowed by, each at the modelled
 /// maximum of the member it travels on, over Region text from a Region label to text far
 /// past any Region AWS has — the Region a scope carries is read off the request's own SigV4
@@ -429,12 +433,21 @@ fn scopes() -> Vec<(String, String)> {
                 .to_string(),
             attach_point_cursor_scope(&longest_region, &environment_id),
         ),
+        (
+            "ListPartnerAvailabilitySearches, a Region label".to_string(),
+            search_cursor_scope(&label),
+        ),
+        (
+            "ListPartnerAvailabilitySearches, a 5000-character Region".to_string(),
+            search_cursor_scope(&longest_region),
+        ),
     ]
 }
 
 /// The keys a page of this service can end on, each labelled: a connection id, an
-/// `environmentId` of this service's catalog at the widest the member allows, and an
-/// attach-point identifier in both of its forms — the widest being the ARN one.
+/// `environmentId` of this service's catalog at the widest the member allows, an
+/// attach-point identifier in both of its forms — the widest being the ARN one — and the
+/// identifier of a partner availability search.
 fn page_keys() -> Vec<(String, String)> {
     vec![
         ("a connection id".to_string(), "lmcc-0123abcd".to_string()),
@@ -449,6 +462,12 @@ fn page_keys() -> Vec<(String, String)> {
         (
             "an ARN attach-point identifier at its modelled maximum".to_string(),
             "a".repeat(ATTACH_POINT_ARN_MAX),
+        ),
+        (
+            // `SearchIdentifier`: `@length(min: 36, max: 36)` over the UUID form its
+            // `@pattern` spells (`smithy_query(query="shape",shape="SearchIdentifier")`).
+            "a partner availability search identifier".to_string(),
+            "0123abcd-0123-4abc-8def-0123456789ab".to_string(),
         ),
     ]
 }
@@ -706,6 +725,12 @@ async fn a_cursor_is_still_served_only_by_the_sequence_it_names() {
             REGION,
             "ListAttachPoints",
             json!({ "environmentId": text(&created[0], "environmentId") }),
+        ),
+        (
+            "the partner availability search listing",
+            REGION,
+            "ListPartnerAvailabilitySearches",
+            json!({}),
         ),
     ];
     for (case, region, operation, filters) in elsewhere {

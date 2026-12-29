@@ -13,7 +13,7 @@
 //!
 //! * a topic attribute whose value SNS only moves ONE WAY takes a value its domain
 //!   admits only from the values that value can still be reached from;
-//! * a subscription's dead-letter queue is a queue of the subscription's OWN kind
+//! * a FIFO subscription's dead-letter queue is a FIFO queue
 //!   ("RedrivePolicy – When specified, sends undeliverable messages to the specified
 //!   Amazon SQS dead-letter queue", `SetSubscriptionAttributesInput$AttributeName` doc),
 //!   so an ordered subscription dead-letters into an ordered queue;
@@ -220,17 +220,15 @@ type RedriveCase<'a> = (
     Option<&'a str>,
 );
 
-/// RULE: a subscription's dead-letter queue is a queue of its own kind, by the same rule
+/// RULE: a FIFO subscription's dead-letter queue is a FIFO queue, by the same rule
 /// whichever call carried the write, and a refused write leaves the stored policy as it
-/// was.
+/// was. A subscription that is not a FIFO one names a dead-letter queue of either kind.
 #[tokio::test]
 async fn a_redrive_policy_names_a_dead_letter_queue_of_the_subscriptions_own_kind() {
     let sns = Sns::new();
     let standard_queue = "arn:aws:sqs:us-east-1:000000000000:dlq-plain";
     let fifo_queue = "arn:aws:sqs:us-east-1:000000000000:dlq-ordered.fifo";
     let for_fifo = "must use a FIFO queue as DLQ for a FIFO Subscription to a FIFO Topic.";
-    let for_standard =
-        "must use a standard queue as DLQ for a Standard Subscription to a Standard Topic.";
 
     // Each row is a [`RedriveCase`].
     let rows: &[RedriveCase<'_>] = &[
@@ -248,7 +246,7 @@ async fn a_redrive_policy_names_a_dead_letter_queue_of_the_subscriptions_own_kin
             "arn:aws:sqs:us-east-1:000000000000:plain-two",
             "arn:aws:sqs:us-east-1:000000000000:plain-two-mapped",
             fifo_queue,
-            Some(for_standard),
+            None,
         ),
         (
             "a FIFO queue as the DLQ of a FIFO subscription",

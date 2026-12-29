@@ -17,8 +17,8 @@ use service_com_amazonaws_ssoadmin_swbexternalservice as identity_center;
 use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
 use ssooidc::state::{
     ACCESS_TOKEN_EXPIRES_IN, CLIENT_SECRET_LIFETIME, DESCRIPTION_INVALID_DEVICE_CODE,
-    DESCRIPTION_INVALID_REQUEST, DESCRIPTION_INVALID_START_URL, DESCRIPTION_SCOPES_REQUIRED,
-    DESCRIPTION_START_URL_REQUIRED, DESCRIPTION_UNRESOLVED_INSTANCE, DEVICE_CODE_EXPIRES_IN,
+    DESCRIPTION_INVALID_START_URL, DESCRIPTION_SCOPES_REQUIRED, DESCRIPTION_START_URL_REQUIRED,
+    DESCRIPTION_UNRESOLVED_INSTANCE, DESCRIPTION_UNSUPPORTED_GRANT_TYPE, DEVICE_CODE_EXPIRES_IN,
     DEVICE_CODE_INTERVAL, GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE,
     GRANT_TYPE_REFRESH_TOKEN, REFRESH_TOKEN_EXPIRES_IN, SUPPORTED_GRANT_TYPES, TOKEN_TYPE_BEARER,
 };
@@ -883,8 +883,8 @@ async fn the_device_flow_runs_end_to_end_from_persisted_state() {
 /// the grant the request presents is resolved FIRST, so a grant value that resolves
 /// to nothing is an invalid grant whoever presents it, and only a request whose
 /// grant exists is then refused for its credentials; a `grantType` outside the three
-/// grants the operation serves is a malformed request, and a missing member for a
-/// served grant gets its own modeled error.
+/// grants the operation serves is the unsupported grant type the model declares, and
+/// a missing member for a served grant gets its own modeled error.
 #[tokio::test]
 async fn create_token_answers_each_grant_from_the_state_it_resolves() {
     let emulator = Emulator::new();
@@ -923,8 +923,8 @@ async fn create_token_answers_each_grant_from_the_state_it_resolves() {
                 "grantType": "client_credentials",
             }),
             400,
-            "InvalidRequestException",
-            "invalid_request",
+            "UnsupportedGrantTypeException",
+            "unsupported_grant_type",
         ),
         (
             "the password grant",
@@ -934,15 +934,15 @@ async fn create_token_answers_each_grant_from_the_state_it_resolves() {
                 "grantType": "password",
             }),
             400,
-            "InvalidRequestException",
-            "invalid_request",
+            "UnsupportedGrantTypeException",
+            "unsupported_grant_type",
         ),
         (
             "an empty grant type",
             json!({"clientId": client_id, "clientSecret": client_secret, "grantType": ""}),
             400,
-            "InvalidRequestException",
-            "invalid_request",
+            "UnsupportedGrantTypeException",
+            "unsupported_grant_type",
         ),
         (
             "the device-code grant with no device code",
@@ -1561,7 +1561,8 @@ async fn a_refresh_cannot_widen_the_scope_it_was_granted() {
 /// RULE: `grantTypes` carries no value constraint — the member "is used to restrict the
 /// token granting flows available to the client" — so RegisterClient RECORDS the list as
 /// given, whatever it names, and a grant this API does not serve is refused where the
-/// grant is SPENT (the token endpoint) rather than at registration.
+/// grant is SPENT (the token endpoint, as the unsupported grant type it is) rather than
+/// at registration.
 ///
 /// The table varies what the rule generalises over: how many unserved values the list
 /// carries, whether a served grant stands beside them, the form of the unserved value (an
@@ -1644,7 +1645,7 @@ async fn register_client_records_every_grant_type_it_is_handed() {
         );
 
         // The per-grant refusal belongs to the token endpoint: every declared grant
-        // this API does not serve is a malformed token request there.
+        // this API does not serve is the unsupported grant type there.
         for unserved in grant_types
             .iter()
             .filter(|grant| !SUPPORTED_GRANT_TYPES.contains(&grant.as_str()))
@@ -1662,12 +1663,12 @@ async fn register_client_records_every_grant_type_it_is_handed() {
                 status,
                 &refused,
                 400,
-                "InvalidRequestException",
-                "invalid_request",
+                "UnsupportedGrantTypeException",
+                "unsupported_grant_type",
             );
             assert_eq!(
                 refused["error_description"].as_str(),
-                Some(DESCRIPTION_INVALID_REQUEST),
+                Some(DESCRIPTION_UNSUPPORTED_GRANT_TYPE),
                 "case {case:?}: expected the fixed text of that class, got {refused}"
             );
         }

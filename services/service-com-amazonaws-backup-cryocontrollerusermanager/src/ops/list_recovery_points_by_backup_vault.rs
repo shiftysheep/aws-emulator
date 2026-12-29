@@ -348,7 +348,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // vaults are all reached only by operations still at 501.
                     created_by: None,
                     status_message: None,
-                    source_backup_vault_arn: None,
+                    // The vault the resource was originally backed up in, which a
+                    // point a COPY wrote into this vault names and a point a backup
+                    // wrote here names not at all — read off the same projection
+                    // `DescribeRecoveryPoint` reports it from, so the two reads of
+                    // one point cannot disagree.
+                    source_backup_vault_arn: view.source_backup_vault_arn,
                     last_restore_time: None,
                     index_status_message: None,
                     aggregated_scan_result: None,

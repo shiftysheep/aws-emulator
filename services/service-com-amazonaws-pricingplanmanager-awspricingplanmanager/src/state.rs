@@ -747,8 +747,11 @@ pub struct ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
 
 impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
     /// The subscription `arn` names, for a reporting operation.
+    ///
+    /// WHICH subscription that is comes from [`subscription_key`], so either spelling of
+    /// one subscription's ARN reaches the one record the store holds for it.
     pub fn subscription(&self, arn: &str) -> Option<&SubscriptionRecord> {
-        self.subscriptions.get(arn)
+        self.subscriptions.get(subscription_key(arn).as_ref())
     }
 
     /// Whether another subscription would exceed [`MAX_SUBSCRIPTIONS`].
@@ -785,7 +788,8 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
                 },
             );
         }
-        self.subscriptions.insert(record.arn.clone(), record);
+        self.subscriptions
+            .insert(subscription_key(&record.arn).into_owned(), record);
     }
 
     /// How a `CreateSubscription` request carrying `client_token` is answered out of the
@@ -823,7 +827,7 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
     /// more entries than there are live subscriptions, so a deleted subscription leaves
     /// nothing behind.
     pub fn remove_subscription(&mut self, arn: &str) -> Option<SubscriptionRecord> {
-        let removed = self.subscriptions.remove(arn)?;
+        let removed = self.subscriptions.remove(subscription_key(arn).as_ref())?;
         if let Some(token) = removed.client_token.as_deref() {
             self.idempotency.remove(token);
         }
@@ -868,6 +872,9 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
 
     /// Resolve `arn` for a mutating call and enforce the caller's `If-Match`
     /// against the record's current eTag.
+    ///
+    /// WHICH subscription `arn` names is [`subscription_key`]'s reading, the same one the
+    /// reporting path resolves by ([`Self::subscription`]).
     pub fn resolve_for_mutation(
         &mut self,
         arn: &str,
@@ -875,7 +882,7 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
     ) -> Result<&mut SubscriptionRecord, PreconditionFailure> {
         let record = self
             .subscriptions
-            .get_mut(arn)
+            .get_mut(subscription_key(arn).as_ref())
             .ok_or(PreconditionFailure::NotFound)?;
         if record.etag() != if_match {
             return Err(PreconditionFailure::ETagMismatch {
@@ -1072,8 +1079,36 @@ pub fn mint_subscription_arn(sequence: u64, now: DateTime) -> String {
     ::engine::emulator_arn(
         ARN_NAMESPACE,
         SUBSCRIPTION_ARN_REGION,
-        &format!("{SUBSCRIPTION_RESOURCE_TYPE}:{SUBSCRIPTION_ID_PREFIX}{id}"),
+        &format!(
+            "{SUBSCRIPTION_RESOURCE_TYPE}{SUBSCRIPTION_RESOURCE_SEPARATOR}{SUBSCRIPTION_ID_PREFIX}{id}"
+        ),
     )
+}
+
+/// The separator [`mint_subscription_arn`] writes between the resource type and the id, and
+/// so the spelling [`ComAmazonawsPricingplanmanagerAwspricingplanmanagerState::subscriptions`]
+/// is keyed by. Stated once, so the mint and [`subscription_key`] cannot come to disagree.
+const SUBSCRIPTION_RESOURCE_SEPARATOR: char = ':';
+
+/// WHICH subscription a `SubscriptionArn` names, written as the one name this service
+/// publishes for it.
+///
+/// An ARN's resource field writes the resource type and the resource id with either
+/// separator AWS uses, and this crate reads the id out from under both — that is what
+/// [`is_subscription_arn`] admits a value on — so the two spellings of one subscription's
+/// ARN name ONE subscription ([`resource_identity`]). Every question this store answers
+/// about WHICH subscription a value names therefore goes through this reading: the record a
+/// read reports, the record a change is applied to, the record a cancellation removes and
+/// the subscription a `clientToken` was given to. The spelling it writes is the minted one
+/// ([`SUBSCRIPTION_RESOURCE_SEPARATOR`]), because that is the name the record itself
+/// publishes and the key the store is ordered by, so a value already in it is passed through
+/// untouched.
+///
+/// A value that is no ARN of this service at all names whatever it says and is read as the
+/// text it is; such a value never reaches the store anyway, since the syntax gate refuses it
+/// first.
+pub fn subscription_key(arn: &str) -> ::std::borrow::Cow<'_, str> {
+    resource_identity::respelt_with(arn, SUBSCRIPTION_RESOURCE_SEPARATOR)
 }
 
 /// The region field of a subscription ARN: empty, because a subscription is an
@@ -1192,6 +1227,215 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: either separator AWS writes between a resource type and a resource id spells
+    /// the SAME subscription, so the store resolves both spellings of one ARN to one record
+    /// — while anything that differs in a field an ARN actually names a different resource
+    /// by is a different subscription.
+    ///
+    /// The rows differ along which separator each side writes, the account and region
+    /// fields, the partition, the resource type, the id, and whether the value is an ARN of
+    /// this service at all.
+    #[test]
+    fn either_separator_names_one_subscription() {
+        let minted = mint_subscription_arn(3, DateTime::from_secs(1_800_000_000));
+        let respelt = minted.replacen(
+            &format!("{SUBSCRIPTION_RESOURCE_TYPE}{SUBSCRIPTION_RESOURCE_SEPARATOR}"),
+            &format!("{SUBSCRIPTION_RESOURCE_TYPE}/"),
+            1,
+        );
+        assert_ne!(
+            respelt, minted,
+            "the row must actually respell the minted ARN, got {respelt}"
+        );
+
+        // (case, the one ARN, the other, whether they name the same subscription)
+        let rows: &[(&str, &str, &str, bool)] = &[
+            ("the minted ARN itself", &minted, &minted, true),
+            ("the minted ARN respelt with the '/' separator", &minted, &respelt, true),
+            (
+                "a region-less ARN in each spelling",
+                "arn:aws:pricingplanmanager::000000000000:subscription:sub_abc123",
+                "arn:aws:pricingplanmanager::000000000000:subscription/sub_abc123",
+                true,
+            ),
+            (
+                "an account-less ARN in each spelling",
+                "arn:aws:pricingplanmanager:::subscription:sub_abc123",
+                "arn:aws:pricingplanmanager:::subscription/sub_abc123",
+                true,
+            ),
+            (
+                "an ARN carrying a region in each spelling",
+                "arn:aws:pricingplanmanager:us-west-2:000000000000:subscription:sub_abc123",
+                "arn:aws:pricingplanmanager:us-west-2:000000000000:subscription/sub_abc123",
+                true,
+            ),
+            (
+                "two ids under one spelling",
+                "arn:aws:pricingplanmanager::000000000000:subscription:sub_abc123",
+                "arn:aws:pricingplanmanager::000000000000:subscription:sub_abc124",
+                false,
+            ),
+            (
+                "two ids across the spellings",
+                "arn:aws:pricingplanmanager::000000000000:subscription:sub_abc123",
+                "arn:aws:pricingplanmanager::000000000000:subscription/sub_abc124",
+                false,
+            ),
+            (
+                "the same id under another account",
+                "arn:aws:pricingplanmanager::000000000000:subscription:sub_abc123",
+                "arn:aws:pricingplanmanager::111111111111:subscription/sub_abc123",
+                false,
+            ),
+            (
+                "the same id in another region",
+                "arn:aws:pricingplanmanager::000000000000:subscription:sub_abc123",
+                "arn:aws:pricingplanmanager:us-west-2:000000000000:subscription/sub_abc123",
+                false,
+            ),
+            (
+                "the same id in another partition",
+                "arn:aws:pricingplanmanager::000000000000:subscription:sub_abc123",
+                "arn:aws-cn:pricingplanmanager::000000000000:subscription/sub_abc123",
+                false,
+            ),
+            (
+                "the same id under another resource type",
+                "arn:aws:pricingplanmanager::000000000000:subscription:sub_abc123",
+                "arn:aws:pricingplanmanager::000000000000:plan/sub_abc123",
+                false,
+            ),
+            (
+                "two spellings of a value that is no ARN at all",
+                "subscription:sub_abc123",
+                "subscription/sub_abc123",
+                false,
+            ),
+        ];
+
+        for (case, left, right, expected) in rows {
+            let actual = subscription_key(left) == subscription_key(right);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected one subscription == {expected}, got {actual} for \
+                 {:?} against {:?}",
+                subscription_key(left),
+                subscription_key(right)
+            );
+            // The key is the spelling the mint writes, so a stored ARN is its own key and
+            // reading a key again changes nothing.
+            for value in [left, right] {
+                let key = subscription_key(value);
+                assert_eq!(
+                    subscription_key(&key),
+                    key,
+                    "case {case:?}: a key must be its own key, got {:?} from {value:?}",
+                    subscription_key(&key)
+                );
+            }
+        }
+
+        assert_eq!(
+            subscription_key(&minted),
+            minted,
+            "a minted ARN is already the spelling the store keys by"
+        );
+    }
+
+    /// RULE: a subscription the store holds is reached by either spelling of its ARN —
+    /// reported, resolved for a change and removed — and an ARN naming no subscription of
+    /// this store reaches nothing in either spelling.
+    #[test]
+    fn the_store_resolves_a_subscription_in_either_separator() {
+        let minted_at = DateTime::from_secs(1_800_000_000);
+        let mut store = ComAmazonawsPricingplanmanagerAwspricingplanmanagerState::default();
+        let arn = mint_subscription_arn(store.next_subscription_sequence(), minted_at);
+        let record = SubscriptionRecord {
+            arn: arn.clone(),
+            plan_family: CLOUDFRONT_PLAN_FAMILY.to_string(),
+            plan_tier: "PRO".to_string(),
+            usage_level: None,
+            status: Status::Active,
+            status_reason: None,
+            resource_arns: vec![
+                "arn:aws:cloudfront::000000000000:distribution/E1EXAMPLE".to_string(),
+            ],
+            scheduled_change: None,
+            created_at: minted_at,
+            updated_at: minted_at,
+            client_token: None,
+            approval_mode: ApprovalMode::Immediate,
+            revision: FIRST_REVISION,
+            sync_completes_at: None,
+        };
+        let etag = record.etag();
+        let resources = record.resource_arns.clone();
+        let identity = SubscriptionIdentity {
+            plan_family: CLOUDFRONT_PLAN_FAMILY,
+            plan_tier: "PRO",
+            usage_level: None,
+            resource_arns: &resources,
+            approval_mode: ApprovalMode::Immediate,
+        };
+        store.insert_subscription(record, identity.to_minted_request());
+
+        // (case, the ARN the call addresses, whether it names the stored subscription)
+        let respelt = arn.replacen(
+            &format!("{SUBSCRIPTION_RESOURCE_TYPE}{SUBSCRIPTION_RESOURCE_SEPARATOR}"),
+            &format!("{SUBSCRIPTION_RESOURCE_TYPE}/"),
+            1,
+        );
+        let absent_colon = ::engine::emulator_arn(
+            ARN_NAMESPACE,
+            SUBSCRIPTION_ARN_REGION,
+            &format!(
+                "{SUBSCRIPTION_RESOURCE_TYPE}{SUBSCRIPTION_RESOURCE_SEPARATOR}\
+                 {SUBSCRIPTION_ID_PREFIX}absent"
+            ),
+        );
+        let absent_slash = ::engine::emulator_arn(
+            ARN_NAMESPACE,
+            SUBSCRIPTION_ARN_REGION,
+            &format!("{SUBSCRIPTION_RESOURCE_TYPE}/{SUBSCRIPTION_ID_PREFIX}absent"),
+        );
+        let rows: &[(&str, &str, bool)] = &[
+            ("the minted spelling", &arn, true),
+            ("the '/' spelling of the same subscription", &respelt, true),
+            ("another id in the minted spelling", &absent_colon, false),
+            ("another id in the '/' spelling", &absent_slash, false),
+        ];
+
+        for (case, address, held) in rows {
+            assert_eq!(
+                store.subscription(address).is_some(),
+                *held,
+                "case {case:?}: reporting the subscription {address} must find it == {held}"
+            );
+            assert_eq!(
+                store.resolve_for_mutation(address, &etag).is_ok(),
+                *held,
+                "case {case:?}: resolving {address} for a change must reach it == {held}"
+            );
+        }
+
+        // Removing by the other spelling takes the one record off, after which neither
+        // spelling reaches anything.
+        assert_eq!(
+            store
+                .remove_subscription(&respelt)
+                .map(|removed| removed.arn),
+            Some(arn.clone()),
+            "the '/' spelling must remove the subscription it names"
+        );
+        for address in [arn.as_str(), respelt.as_str()] {
+            assert!(
+                store.subscription(address).is_none(),
+                "case {address:?}: the removed subscription must be gone"
+            );
+        }
+    }
 
     /// The end of a billing period is always midnight UTC on the 1st of the month that
     /// follows the instant's own, including across a December boundary and out of a leap

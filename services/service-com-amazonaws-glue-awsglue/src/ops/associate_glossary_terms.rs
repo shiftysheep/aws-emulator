@@ -37,6 +37,14 @@
 //!   served; the modelled `ConcurrentModificationException` is what a store that could not
 //!   serialize them would answer, and this one always can.
 //!
+//! A request that names an `IterableFormName` targets an item inside one of the asset's
+//! iterable forms: a name outside the set this catalog supports
+//! ([`crate::state::SUPPORTED_ITERABLE_FORMS`]) names no iterable form at all and is refused as
+//! invalid input naming that set, while a SUPPORTED name is a target no asset carries and is
+//! refused with the modelled miss. An `AssetIdentifier` carrying no value at all is refused as
+//! invalid input too, because a value-less member names no asset
+//! ([`crate::state::asset_identifier_required_refusal`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -206,6 +214,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The asset the association targets is the resource the request ADDRESSES, so a member
+        // carrying NO VALUE names no asset at all: a property of the request itself, judged with
+        // the request's other shape before the store is read, with the modelled
+        // `InvalidInputException` stating the parameter's requirement
+        // (`crate::state::asset_identifier_required_refusal`).
+        if let Some(message) = crate::state::asset_identifier_required_refusal(
+            crate::state::ASSET_IDENTIFIER_MEMBER,
+            &input.asset_identifier,
+        ) {
+            return Err(AssociateGlossaryTermsErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         // "The identifier of the item within the iterable form. Required when
         // iterableFormName is specified" (`ItemIdentifier`), and the form name is what says
         // the association targets "an item within the iterable form rather than the asset
@@ -268,13 +294,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An association that names an ITEM targets that item inside one of the asset's
         // iterable forms, so the item is part of what the request ADDRESSES and is resolved
-        // with the asset, ahead of the terms it references. Nothing writes an iterable form
+        // with the asset, ahead of the terms it references. A form name outside the set this
+        // catalog supports (`crate::state::is_supported_iterable_form`) names no iterable form
+        // at all, so the request itself is unservable and is refused with the modelled
+        // `InvalidInputException` naming the supported set
+        // (`crate::state::unknown_iterable_form_message`), the one way every operation of this
+        // surface that reads the member answers an unsupported name. A SUPPORTED name still has
+        // to be one the asset carries, and nothing writes an iterable form
         // onto an asset — the model binds no operation that stores one, so every asset this
         // store holds carries none — so such a request names an entity that does not exist
         // and is refused with the same modelled miss the asset's own resolution answers with,
         // in the one wording this surface refuses that target with
         // (`crate::state::iterable_form_not_found_message`).
         if let Some(iterable_form_name) = input.iterable_form_name.as_deref() {
+            if !crate::state::is_supported_iterable_form(iterable_form_name) {
+                return Err(AssociateGlossaryTermsErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::unknown_iterable_form_message(
+                            iterable_form_name,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
             return Err(AssociateGlossaryTermsErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(crate::state::iterable_form_not_found_message(

@@ -231,7 +231,7 @@ async fn the_action_cap_outranks_the_per_action_table_lookup() {
             let (status, answered) = call(
                 &router,
                 "TransactWriteItems",
-                json!({"TransactItems": Value::Array(over)}),
+                json!({"TransactItems": Value::Array(over.clone())}),
             )
             .await;
             assert_eq!(
@@ -239,7 +239,7 @@ async fn the_action_cap_outranks_the_per_action_table_lookup() {
                 (
                     400,
                     "ValidationException".to_string(),
-                    expected_cap_message()
+                    expected_cap_message(&over)
                 ),
                 "case {case:?} at {total} actions: expected the cap's refusal to outrank the \
                  table lookup, got {status} with {answered}"
@@ -311,10 +311,11 @@ async fn a_condition_check_counts_one_toward_the_cap_like_every_other_action() {
         // one element past the cap: the request is refused by the bound, and nothing it
         // carried is written.
         let refused_prefix = format!("r{row}-refused");
+        let over = actions(writes + 1, &refused_prefix);
         let (status, answered) = call(
             &router,
             "TransactWriteItems",
-            json!({"TransactItems": Value::Array(actions(writes + 1, &refused_prefix))}),
+            json!({"TransactItems": Value::Array(over.clone())}),
         )
         .await;
         assert_eq!(
@@ -322,7 +323,7 @@ async fn a_condition_check_counts_one_toward_the_cap_like_every_other_action() {
             (
                 400,
                 "ValidationException".to_string(),
-                expected_cap_message()
+                expected_cap_message(&over)
             ),
             "case {case:?} plus one write: expected the cap's refusal, got {status} with \
              {answered}"

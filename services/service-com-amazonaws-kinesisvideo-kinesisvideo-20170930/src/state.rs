@@ -483,6 +483,34 @@ pub fn resource_not_found_message(resource_arn: &str) -> &'static str {
     }
 }
 
+/// How this service words the `InvalidResourceFormatException` declared by the operations
+/// addressed by a `StreamARN`.
+///
+/// The failure class is documented for ONE condition — the format of the `StreamARN` is
+/// invalid — so one sentence covers it. Entirely fixed text: the value refused is the
+/// caller's own bytes, and no part of it belongs in the refusal, as on every refusal of a
+/// value on this service. The REQUIREMENT the failure carries is its code
+/// (`InvalidResourceFormatException`) and its HTTP 400; the message is an example.
+pub const INVALID_STREAM_ARN_FORMAT_MESSAGE: &str = "The format of the StreamARN is invalid.";
+
+/// Whether a `StreamARN` is an ARN of a STREAM, and the refusal to state when it is not.
+///
+/// The `StreamARN` member targets the modeled `ResourceARN`, whose `@pattern`
+/// (`^arn:[a-z\d-]+:kinesisvideo:[a-z0-9-]+:[0-9]+:[a-z]+/[a-zA-Z0-9_.-]+/[0-9]+$`) leaves
+/// the resource KIND open, so the request walk admits an ARN of ANY kind — the
+/// [`RESOURCE_KIND_CHANNEL`] ARNs this service mints itself included — where a stream's was
+/// asked for. An ARN whose resource segment names anything but [`RESOURCE_KIND_STREAM`] is
+/// no stream's ARN in any account or region, so it is a `StreamARN` whose format is invalid
+/// rather than a stream that is absent, and the operations declaring
+/// `InvalidResourceFormatException` answer it with that (400) instead of reporting a missing
+/// stream. `None` for a stream's ARN, and for a request that supplied no ARN at all.
+#[must_use]
+pub fn stream_arn_format_violation(stream_arn: Option<&str>) -> Option<&'static str> {
+    let arn = stream_arn?;
+    (arn_resource_kind(arn) != Some(RESOURCE_KIND_STREAM))
+        .then_some(INVALID_STREAM_ARN_FORMAT_MESSAGE)
+}
+
 /// How this service words a `ResourceInUseException` for a stream that EXISTS but is
 /// not in `ACTIVE` status — the case the shape is documented for ("if the provided
 /// input StreamARN or ChannelARN is not in Active status … The DescribeStream or

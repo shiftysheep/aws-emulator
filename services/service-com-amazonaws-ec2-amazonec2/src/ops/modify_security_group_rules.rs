@@ -278,7 +278,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let protocol = state::validated_ip_protocol(&requested_permission, &member)?;
             state::validate_ip_permission_port_range(
                 &protocol,
-                &member,
                 requested.from_port,
                 requested.to_port,
             )?;

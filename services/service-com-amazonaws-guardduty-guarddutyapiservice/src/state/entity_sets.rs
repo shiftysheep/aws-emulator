@@ -89,28 +89,28 @@ pub const DELETED_ENTITY_SETS_RETAINED: usize = THREAT_ENTITY_SETS_PER_DETECTOR;
 /// for with, carrying the family's one fixed sentence
 /// ([`crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE`]).
 ///
-/// An identifier that resolves to no resource is refused under the class this
-/// service answers that condition with — `ResourceNotFoundException` at that
-/// shape's own `httpError` 404 ([`crate::scaffolded::Scaffolded::not_found`]) —
-/// which is the class an SDK resolves from `x-amzn-errortype` and a caller's
-/// not-found branch fires on, whatever the single client error the operation's own
-/// `errors` list declares (`smithy_query(operation="GetThreatEntitySet")`): that
-/// list is what an SDK unmarshals a MODELLED variant into, while this refusal
-/// carries the service's own class in the header, the body's `__type` and its
-/// `type` member alike. A refusal of an unacceptable INPUT is a different claim and
-/// keeps its own class ([`crate::scaffolded::Scaffolded::invalid_input`]), as does
-/// the way the other uploaded-list families refuse an id they hold no list for
-/// ([`SET_ID_NOT_FOUND_MESSAGE`]).
+/// It is answered in the only client-error envelope every one of those six operations
+/// DECLARES — `BadRequestException` at its own `httpError` 400
+/// (`smithy_query(operation="GetThreatEntitySet,DeleteThreatEntitySet")` lists that
+/// shape and the 500 server one, and nothing else) — under this service's own
+/// rejection class ([`crate::scaffolded::Scaffolded::invalid_input`]), exactly as the
+/// other uploaded-list families refuse an id they hold no list for
+/// ([`SET_ID_NOT_FOUND_MESSAGE`]). The envelope is what `x-amzn-errortype` carries and
+/// what an SDK unmarshals the response into, so a refusal enveloped in a shape the
+/// operation does not declare would reach no modelled branch a caller can write; an
+/// operation that DOES declare the not-found shape answers that one instead
+/// ([`crate::scaffolded::Scaffolded::not_found`]).
 ///
 /// Built HERE, beside the records it speaks about, so the read, the update and the
 /// delete of either family cannot drift on how an id that resolves to nothing is
-/// refused: an id no create minted and one minted under another detector are one
-/// absence, and neither is a claim about the request's form. A set whose delete has
-/// been accepted is that same absence to a WRITE ([`EntitySetRecord::is_deleting`]) —
-/// it is no longer one the detector holds — while its own read still reports the
-/// deletion, because the record is retained to be reported.
+/// refused: an id no create minted, one minted under another detector and one whose
+/// retained deleted record the clock has taken away are one absence, and none of them
+/// is a claim about the request's form. A set whose delete has been ACCEPTED is NOT
+/// that absence to its own READ — the record is retained so the read reports the
+/// deletion — while every WRITE treats it as a set the detector no longer holds
+/// ([`EntitySetRecord::is_deleting`]).
 pub fn entity_set_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
-    crate::scaffolded::Scaffolded::not_found(crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE)
+    crate::scaffolded::Scaffolded::invalid_input(crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE)
 }
 
 /// The wire name of the `TrustedEntitySetId` member, as the request carries it in

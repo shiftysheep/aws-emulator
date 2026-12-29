@@ -126,18 +126,20 @@ pub(crate) const SPLIT_NUMBER: &str = "split-number";
 pub(crate) const SPLIT_TOTAL_COUNT: &str = "total-split-count";
 pub(crate) const SPLIT_IS_VALID: &str = "split-is-valid";
 
-/// The `validation-status` of a document that was transformed with no validation finding
-/// against it, and of a file nothing validated — one the configured validation rules reported
-/// a finding for, and one that is no interchange this service could read at all.
+/// The `validation-status` of a document the transformer's configured validation rules ran
+/// over: one they reported no finding against, and one they did report a finding against.
+/// Both are verdicts a validation that RAN produced.
 pub(crate) const VALIDATION_SUCCEEDED: &str = "SUCCEEDED";
 pub(crate) const VALIDATION_FAILED: &str = "FAILED";
 
-/// The status of a step whose outcome a run never reached: a file that did not validate as
-/// the interchange it was read as is a file nothing could be generated from either, so the
-/// acknowledgment generation reports the same failure the validation does. The one value this
-/// event family states for a step that did not produce what it owed, rather than a vocabulary
-/// of this emulator's own.
-pub(crate) const ACK_GENERATION_FAILED: &str = "FAILED";
+/// The status of a step of the run that never ran at all, reported on both the validation
+/// and the acknowledgment generation of a file the transformation itself could not be
+/// performed on: a file that was never read as an interchange was never validated and was
+/// never answered with a generated document, so neither step has a verdict to report.
+///
+/// Distinct from [`VALIDATION_FAILED`], which a consumer's rule matches to route the
+/// findings of a validation that did run.
+pub(crate) const STEP_NOT_ATTEMPTED: &str = "NOT_ATTEMPTED";
 
 /// The `ack-generation-status` of a run whose acknowledgment documents were generated.
 pub(crate) const ACK_GENERATION_COMPLETED: &str = "COMPLETED";
@@ -349,15 +351,15 @@ impl JobEvent {
     /// reports (`GetTransformerJob$message`) and naming no written file, because none was
     /// written.
     ///
-    /// Nothing about such a file was established and nothing was generated for it: it did not
-    /// validate as the interchange it was read as, and no acknowledgment of it was written,
-    /// so both steps report the failure rather than a verdict neither reached.
+    /// A run that could not transform the file never got as far as validating it or as
+    /// generating an acknowledgment of it, so both of those steps report that they were not
+    /// attempted ([`STEP_NOT_ATTEMPTED`]) rather than a verdict neither of them reached.
     pub(crate) fn failed(job_id: &str, input: &FileAttributes, message: &str) -> Self {
         let mut detail = identity(job_id, input);
         detail[DETAIL_FAILURE_CODE] = ::serde_json::json!(FILE_TRANSFORM_FAILED);
         detail[DETAIL_FAILURE_MESSAGE] = ::serde_json::json!(message);
-        detail[DETAIL_VALIDATION_STATUS] = ::serde_json::json!(VALIDATION_FAILED);
-        detail[DETAIL_ACK_GENERATION_STATUS] = ::serde_json::json!(ACK_GENERATION_FAILED);
+        detail[DETAIL_VALIDATION_STATUS] = ::serde_json::json!(STEP_NOT_ATTEMPTED);
+        detail[DETAIL_ACK_GENERATION_STATUS] = ::serde_json::json!(STEP_NOT_ATTEMPTED);
         Self {
             detail_type: TRANSFORMATION_FAILED,
             detail,
@@ -785,8 +787,8 @@ mod tests {
                 failed.detail()[DETAIL_ACK_GENERATION_STATUS].clone(),
             ),
             (
-                ::serde_json::json!(VALIDATION_FAILED),
-                ::serde_json::json!(ACK_GENERATION_FAILED),
+                ::serde_json::json!(STEP_NOT_ATTEMPTED),
+                ::serde_json::json!(STEP_NOT_ATTEMPTED),
             ),
             "a transformation that did not happen validated nothing and generated nothing, \
              got {}",
@@ -798,5 +800,104 @@ mod tests {
             "a failure wrote no file to name, got {}",
             failed.detail()
         );
+    }
+
+    /// RULE: a step of a run that never ran reports that it was not attempted, and a step
+    /// that did run reports its own verdict — so the two are never the same value.
+    ///
+    /// The rows of the first table span the failures a run announces, differing in the job,
+    /// the file read (bucket, key, size, and a file whose size this service never measured)
+    /// and the reason reported; the rows of the second span the runs whose validation and
+    /// acknowledgment generation did happen, with and without a finding against the input.
+    #[test]
+    fn a_step_a_run_never_reached_is_not_attempted_rather_than_failed() {
+        let unmeasured = FileAttributes::unmeasured(&S3Location {
+            bucket_name: Some("edi-in".to_string()),
+            key: Some("in/opaque.bin".to_string()),
+        });
+        let never_ran: [(&str, &str, FileAttributes, &str); 4] = [
+            (
+                "a plain-text object that is no interchange",
+                "job-nr-1",
+                file("edi-in", "in/memo.txt", 36),
+                "the input file is not a readable X12 interchange",
+            ),
+            (
+                "an empty object",
+                "job-nr-2",
+                file("edi-in", "in/empty.edi", 0),
+                "no output file was written",
+            ),
+            (
+                "a large object in another bucket",
+                "job-nr-3",
+                file("partner-drop", "inbound/2026/850.edi", 1_048_576),
+                "the interchange envelope could not be read",
+            ),
+            (
+                "a file whose size this service never measured",
+                "job-nr-4",
+                unmeasured,
+                "the input file could not be read",
+            ),
+        ];
+        for (case, job_id, input, message) in never_ran {
+            let announced = JobEvent::failed(job_id, &input, message);
+            let detail = announced.detail();
+            for member in [DETAIL_VALIDATION_STATUS, DETAIL_ACK_GENERATION_STATUS] {
+                assert_eq!(
+                    detail[member],
+                    ::serde_json::json!(STEP_NOT_ATTEMPTED),
+                    "case {case:?}: expected {member} {STEP_NOT_ATTEMPTED:?} for a step the run \
+                     never reached, got {detail}"
+                );
+            }
+        }
+
+        // A step that DID run reports its own verdict, which is never the not-attempted one.
+        let input = file("edi-in", "in/850.edi", 320);
+        let output = file("edi-out", "out/job.json", 96);
+        let x12 = x12_850();
+        let did_run: [(&str, &[&str], &str); 2] = [
+            ("an input with no finding against it", &[], VALIDATION_SUCCEEDED),
+            (
+                "an input a configured validation rule reported on",
+                &["BEG-02 is required"],
+                VALIDATION_FAILED,
+            ),
+        ];
+        for (case, findings, verdict) in did_run {
+            let messages: Vec<String> = findings.iter().map(|m| (*m).to_string()).collect();
+            let announced = JobEvent::completed(Completion {
+                job_id: "job-dr",
+                input: &input,
+                output: &output,
+                validation_messages: &messages,
+                split: None,
+                x12: &x12,
+                acknowledged: true,
+            });
+            let detail = announced.detail();
+            assert_eq!(
+                detail[DETAIL_VALIDATION_STATUS],
+                ::serde_json::json!(verdict),
+                "case {case:?}: expected the verdict {verdict:?} of a validation that ran, got \
+                 {detail}"
+            );
+            assert_eq!(
+                detail[DETAIL_ACK_GENERATION_STATUS],
+                ::serde_json::json!(ACK_GENERATION_COMPLETED),
+                "case {case:?}: expected {ACK_GENERATION_COMPLETED:?} for a generation that ran, \
+                 got {detail}"
+            );
+            for member in [DETAIL_VALIDATION_STATUS, DETAIL_ACK_GENERATION_STATUS] {
+                assert_ne!(
+                    detail[member],
+                    ::serde_json::json!(STEP_NOT_ATTEMPTED),
+                    "case {case:?}: a step that ran must not report {member} as \
+                     {STEP_NOT_ATTEMPTED:?}, got {detail}"
+                );
+            }
+        }
     }
 }

@@ -21,9 +21,14 @@
 //! re-stated list bound, a catalogue over a list's entries, a catalogue over a filter name,
 //! a conditional-requirement refusal), how far past the bound the request is, and WHICH
 //! operation answers it (`StartConfigurationChecks`, three filtered listings and
-//! `UpdateApplicationSettings`) — including the two sibling listings whose own resource
-//! refusal carries a different status, so the ordering is observable and not only a
-//! difference of wording.
+//! `UpdateApplicationSettings`) — and, for each of those, WHAT the resource refusal it
+//! would otherwise answer is: the error its own model declares for that resource, so the
+//! rows where that is the 404 `ResourceNotFoundException` make the ordering observable in
+//! the status line, and the rows whose model declares no 404 — answering the same 400
+//! `ValidationException` the request-shape refusal carries — make it observable only in
+//! the sentence stated. Both halves are asserted rather than asserted of one and claimed
+//! of the other: every cross-operation row drives its operation twice against the same
+//! unresolvable resource, once with the request broken and once well-shaped.
 
 use std::time::{Duration, Instant};
 
@@ -93,6 +98,46 @@ fn over_long_list_refusal(count: usize) -> String {
 /// How this service states that a listing cannot filter by the name a request carries.
 fn unknown_filter_name_refusal(allowed_names: &[&str]) -> String {
     expected_refusal("Filter Name", allowed_names, UNKNOWN_FILTER_NAME)
+}
+
+/// An `ApplicationId` inside the modelled class that no case of this suite registers, so
+/// every call naming it resolves to nothing.
+const ABSENT_APPLICATION: &str = "no-such-application";
+
+/// How a call that MODELS `ResourceNotFoundException` states that the `ApplicationId` it
+/// carried names no application registered in this account and Region
+/// (`tests/all/application_not_found_gate.rs` pins the one decision this comes from, for
+/// every call that models it). Spelled out here rather than taken from the crate, so the
+/// sentence a row expects is pinned independently of the one place the crate builds it.
+fn application_not_found_refusal() -> String {
+    format!("Application {ABSENT_APPLICATION} doesn't exist.")
+}
+
+/// How `ListOperations`, which models NO `ResourceNotFoundException`
+/// (`smithy_query(query="operation", operation="ListOperations")`: `ValidationException`
+/// `@httpError 400` and `InternalServerException` 500 only), states that same condition on
+/// the 400 it does model.
+fn application_does_not_exist_refusal() -> String {
+    format!("The application '{ABSENT_APPLICATION}' does not exist")
+}
+
+/// How the calls that take an `OperationId` — `ListOperationEvents` among them, which
+/// models no 404 either (`smithy_query(query="operation",
+/// operation="ListOperationEvents")`) — state that the id names no record of this account
+/// and Region.
+fn operation_not_found_refusal() -> String {
+    format!("Operation Not Found: {UNISSUED_OPERATION_ID}")
+}
+
+/// One `CredentialsToAddOrUpdate` entry whose `CredentialType` is a value the model's
+/// `CredentialType` declares, so a settings update carrying it names a setting to change
+/// and is refused for nothing it carries.
+fn a_credential() -> Value {
+    json!([{
+        "DatabaseName": "HDB",
+        "CredentialType": "ADMIN",
+        "SecretId": "sap/hdb/admin",
+    }])
 }
 
 /// `count` `ConfigurationCheckIds` entries, every one a value the model's
@@ -343,7 +388,7 @@ async fn a_list_within_the_ceiling_still_meets_the_resource_refusal() {
     }
 
     for ((label, checks), served_id) in bodies.into_iter().zip(&served_ids) {
-        let mut body = json!({"ApplicationId": "no-such-application"});
+        let mut body = json!({"ApplicationId": ABSENT_APPLICATION});
         if !checks.is_null() {
             body["ConfigurationCheckIds"] = checks.clone();
         }
@@ -354,10 +399,11 @@ async fn a_list_within_the_ceiling_still_meets_the_resource_refusal() {
             "case {label:?}: expected 404 {RESOURCE_NOT_FOUND_EXCEPTION} for an application \
              that does not exist, got {absent:?}"
         );
+        let expected = application_not_found_refusal();
         assert_eq!(
             message(&absent),
-            "Application no-such-application doesn't exist.",
-            "case {label:?}: expected the not-found wording, got {:?}",
+            expected,
+            "case {label:?}: expected {expected:?}, got {:?}",
             message(&absent)
         );
 
@@ -440,7 +486,7 @@ async fn an_off_catalogue_check_is_refused_before_the_application_is_resolved() 
         let answered = operation
             .handle(
                 StartConfigurationChecksInput {
-                    application_id: "no-such-application".to_string(),
+                    application_id: ABSENT_APPLICATION.to_string(),
                     configuration_check_ids: Some(checks),
                 },
                 &ctx,
@@ -471,10 +517,56 @@ async fn an_off_catalogue_check_is_refused_before_the_application_is_resolved() 
     }
 }
 
+/// What tells a row's two refusals apart once BOTH have been observed, which is decided
+/// by the errors the operation's own model declares rather than by the kind of resource
+/// the request names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Observable {
+    /// The operation declares `ResourceNotFoundException`, so its resource refusal arrives
+    /// on a status of its own and the ordering shows in the status line.
+    AsAStatus,
+    /// The operation declares no 404, so its resource refusal is the same 400
+    /// `ValidationException` the request-shape refusal carries and only the sentence
+    /// stated tells the two apart.
+    AsTheSentence,
+}
+
+/// One operation of the census: the request-shape refusal it owns, and the refusal it
+/// answers for the resource the SAME request names once nothing is wrong with what the
+/// request carries.
+struct Row {
+    /// How an assertion names the case.
+    label: &'static str,
+    /// The restJson1 path the model binds the operation to.
+    path: &'static str,
+    /// A body that breaks the constraint the handler re-states, naming a resource that
+    /// resolves to nothing.
+    broken: Value,
+    /// The sentence the request-shape refusal states.
+    request_refusal: String,
+    /// The same request with nothing wrong in what it carries, so what answers it is the
+    /// operation's own resource refusal.
+    well_shaped: Value,
+    /// The status, error shape and sentence that resource refusal arrives on.
+    resource_refusal: (u16, &'static str, String),
+    /// Which of the two the ordering is observable by for this operation.
+    observable: Observable,
+}
+
 /// RULE, across the operations it holds for: every handler of this crate that re-states a
 /// constraint on what the request CARRIES answers that refusal before the resource the
-/// request names is resolved — the two listings whose own resource refusal is a 404 making
-/// the order observable as a status, and the other two as the sentence they state.
+/// request names is resolved, and the refusal it would otherwise have answered is the one
+/// its OWN model declares for that resource — the 404 `ResourceNotFoundException` only
+/// where the operation declares one, and otherwise the 400 `ValidationException` it does
+/// declare.
+///
+/// Each row therefore drives one operation TWICE against the same unresolvable resource —
+/// once with the request broken, once well-shaped — and says which of the two the ordering
+/// is observable by, so neither half of the census rests on a claim: for the three rows
+/// whose model declares the 404 (`StartConfigurationChecks`,
+/// `ListConfigurationCheckOperations` and `UpdateApplicationSettings`) the order shows in
+/// the status line, and for the two whose model declares none (`ListOperations` and
+/// `ListOperationEvents`) it shows in the sentence alone.
 #[tokio::test]
 async fn every_request_shape_refusal_precedes_the_resource_refusal() {
     // Nothing is registered and no record was ever filed, so every resource a row names
@@ -482,49 +574,129 @@ async fn every_request_shape_refusal_precedes_the_resource_refusal() {
     let emulator = Emulator::new();
     let bad_filter = json!([{"Name": UNKNOWN_FILTER_NAME, "Operator": EQUALS, "Value": "x"}]);
 
-    // (label, path, body, the sentence the refusal must state)
-    let rows: Vec<(&str, &str, Value, String)> = vec![
-        (
-            "StartConfigurationChecks over its check-list ceiling",
-            "/start-configuration-checks",
-            start_checks_body(
-                "no-such-application",
-                MAX_CONFIGURATION_CHECKS_PER_REQUEST + 1,
+    let rows: Vec<Row> = vec![
+        Row {
+            label: "StartConfigurationChecks over its check-list ceiling",
+            path: "/start-configuration-checks",
+            broken: start_checks_body(ABSENT_APPLICATION, MAX_CONFIGURATION_CHECKS_PER_REQUEST + 1),
+            request_refusal: over_long_list_refusal(MAX_CONFIGURATION_CHECKS_PER_REQUEST + 1),
+            well_shaped: start_checks_body(ABSENT_APPLICATION, 1),
+            resource_refusal: (
+                404,
+                RESOURCE_NOT_FOUND_EXCEPTION,
+                application_not_found_refusal(),
             ),
-            over_long_list_refusal(MAX_CONFIGURATION_CHECKS_PER_REQUEST + 1),
-        ),
-        (
-            "ListOperations with a filter name it does not report",
-            "/list-operations",
-            json!({"ApplicationId": "no-such-application", "Filters": bad_filter}),
-            unknown_filter_name_refusal(OPERATION_FILTER_NAMES),
-        ),
-        (
-            "ListConfigurationCheckOperations with a filter name it does not report",
-            "/list-configuration-check-operations",
-            json!({
-                "ApplicationId": "no-such-application",
+            observable: Observable::AsAStatus,
+        },
+        Row {
+            label: "ListOperations with a filter name it does not report",
+            path: "/list-operations",
+            broken: json!({"ApplicationId": ABSENT_APPLICATION, "Filters": bad_filter}),
+            request_refusal: unknown_filter_name_refusal(OPERATION_FILTER_NAMES),
+            well_shaped: json!({"ApplicationId": ABSENT_APPLICATION}),
+            resource_refusal: (
+                400,
+                VALIDATION_EXCEPTION,
+                application_does_not_exist_refusal(),
+            ),
+            observable: Observable::AsTheSentence,
+        },
+        Row {
+            label: "ListConfigurationCheckOperations with a filter name it does not report",
+            path: "/list-configuration-check-operations",
+            broken: json!({
+                "ApplicationId": ABSENT_APPLICATION,
                 "ListMode": ALL_OPERATIONS,
                 "Filters": bad_filter,
             }),
-            unknown_filter_name_refusal(CONFIGURATION_CHECK_FILTER_NAMES),
-        ),
-        (
-            "ListOperationEvents with a filter name it does not report",
-            "/list-operation-events",
-            json!({"OperationId": UNISSUED_OPERATION_ID, "Filters": bad_filter}),
-            unknown_filter_name_refusal(OPERATION_EVENT_FILTER_NAMES),
-        ),
-        (
-            "UpdateApplicationSettings naming no setting to change",
-            "/update-application-settings",
-            json!({"ApplicationId": "no-such-application"}),
-            MISSING_SETTINGS_MESSAGE.to_string(),
-        ),
+            request_refusal: unknown_filter_name_refusal(CONFIGURATION_CHECK_FILTER_NAMES),
+            well_shaped: json!({
+                "ApplicationId": ABSENT_APPLICATION,
+                "ListMode": ALL_OPERATIONS,
+            }),
+            resource_refusal: (
+                404,
+                RESOURCE_NOT_FOUND_EXCEPTION,
+                application_not_found_refusal(),
+            ),
+            observable: Observable::AsAStatus,
+        },
+        Row {
+            label: "ListOperationEvents with a filter name it does not report",
+            path: "/list-operation-events",
+            broken: json!({"OperationId": UNISSUED_OPERATION_ID, "Filters": bad_filter}),
+            request_refusal: unknown_filter_name_refusal(OPERATION_EVENT_FILTER_NAMES),
+            well_shaped: json!({"OperationId": UNISSUED_OPERATION_ID}),
+            resource_refusal: (400, VALIDATION_EXCEPTION, operation_not_found_refusal()),
+            observable: Observable::AsTheSentence,
+        },
+        Row {
+            label: "UpdateApplicationSettings naming no setting to change",
+            path: "/update-application-settings",
+            broken: json!({"ApplicationId": ABSENT_APPLICATION}),
+            request_refusal: MISSING_SETTINGS_MESSAGE.to_string(),
+            // One setting to change, so the call reaches the application it names: the
+            // credential is inside both catalogues the update re-states, so nothing it
+            // carries is refused either.
+            well_shaped: json!({
+                "ApplicationId": ABSENT_APPLICATION,
+                "CredentialsToAddOrUpdate": a_credential(),
+            }),
+            resource_refusal: (
+                404,
+                RESOURCE_NOT_FOUND_EXCEPTION,
+                application_not_found_refusal(),
+            ),
+            observable: Observable::AsAStatus,
+        },
     ];
 
-    for (case, path, body, expected) in rows {
-        let reply = emulator.send(path, body).await;
-        assert_refused_for_the_request(case, &reply, &expected);
+    for row in rows {
+        let refused = emulator.send(row.path, row.broken).await;
+        assert_refused_for_the_request(row.label, &refused, &row.request_refusal);
+
+        // The same operation against the same resource, with nothing wrong in what the
+        // request carries: this is the refusal the ordering put second.
+        let resolved = emulator.send(row.path, row.well_shaped).await;
+        let (status, code, sentence) = row.resource_refusal;
+        assert_eq!(
+            (resolved.status, resolved.code()),
+            (status, code),
+            "case {:?}: expected the resource refusal to be {status} {code}, got {resolved:?}",
+            row.label
+        );
+        let stated = message(&resolved);
+        assert_eq!(
+            stated, sentence,
+            "case {:?}: expected {sentence:?}, got {stated:?}",
+            row.label
+        );
+
+        // And what the census is about: whether the two refusals of this operation differ
+        // in their status line or only in the sentence they state.
+        match row.observable {
+            Observable::AsAStatus => assert_ne!(
+                resolved.status, refused.status,
+                "case {:?}: expected the resource refusal on a status of its own, got \
+                 {} for both",
+                row.label, refused.status
+            ),
+            Observable::AsTheSentence => {
+                assert_eq!(
+                    (resolved.status, resolved.code()),
+                    (refused.status, refused.code()),
+                    "case {:?}: expected both refusals on one status and shape, got \
+                     {resolved:?} and {refused:?}",
+                    row.label
+                );
+                let carried = message(&refused);
+                assert_ne!(
+                    stated, carried,
+                    "case {:?}: expected the two refusals to state different sentences, got \
+                     {stated:?} for both",
+                    row.label
+                );
+            }
+        }
     }
 }

@@ -583,10 +583,14 @@ async fn every_put_reports_errors_even_when_nothing_failed() {
     }
 }
 
-/// RULE: a point whose own data failed validation is reported at ITS index with the modelled
-/// code the service documents for that class, while every sibling point in the same batch is
-/// ingested and readable back — and a point that IS a measurement under a name the modelled
-/// expression finds (an infinite value is a number, a name of blanks is a key) is stored.
+/// RULE: a point this service cannot store is reported at ITS index with the modelled code of
+/// its fault's class, while every sibling point in the same batch is ingested and readable
+/// back — and a point that IS a measurement under a name the modelled expression finds (an
+/// infinite value is a number, a name of blanks is a key) is stored.
+///
+/// A value outside a constraint its member models is the validation code; a `Value` that is
+/// not a number breaks no modelled constraint of a plain double, so it is the ingestion of
+/// that point that fails and the internal code reports it.
 ///
 /// The forms a request can carry a non-finite value in are the quoted ones this protocol's
 /// codec reads a float from (`NaN`, `Infinity`, `-Infinity`); a bare non-finite literal is
@@ -596,15 +600,15 @@ async fn a_point_that_cannot_be_stored_is_reported_at_its_index() {
     let router = emulator();
     let component = "tc-unstorable";
 
-    // case, the name and the value (as JSON) the second point states, whether it is
-    // reported at its index. A non-finite value travels quoted, which is how a request
-    // carries one.
-    let cases: [(&str, &str, &str, bool); 5] = [
-        ("not a number", "series", "\"NaN\"", true),
-        ("unbounded above", "series", "\"Infinity\"", false),
-        ("unbounded below", "series", "\"-Infinity\"", false),
-        ("no name at all", "", "2.5", true),
-        ("a name with nothing but blanks", "   ", "2.5", false),
+    // case, the name and the value (as JSON) the second point states, and the modelled code it
+    // is reported with — `None` for a point that is stored. A non-finite value travels quoted,
+    // which is how a request carries one.
+    let cases: [(&str, &str, &str, Option<&str>); 5] = [
+        ("not a number", "series", "\"NaN\"", Some("INTERNAL_ERROR")),
+        ("unbounded above", "series", "\"Infinity\"", None),
+        ("unbounded below", "series", "\"-Infinity\"", None),
+        ("no name at all", "", "2.5", Some("VALIDATION_ERROR")),
+        ("a name with nothing but blanks", "   ", "2.5", None),
     ];
 
     for (index, (case, name, value, reported)) in cases.into_iter().enumerate() {
@@ -629,7 +633,7 @@ async fn a_point_that_cannot_be_stored_is_reported_at_its_index() {
         let errors = answer.body["Errors"]
             .as_array()
             .unwrap_or_else(|| panic!("case {case:?}: expected Errors, got {:?}", answer.body));
-        if !reported {
+        if reported.is_none() {
             assert!(
                 errors.is_empty(),
                 "case {case:?}: a point that IS a measurement is stored, got {errors:?}"
@@ -654,8 +658,9 @@ async fn a_point_that_cannot_be_stored_is_reported_at_its_index() {
             "case {case:?}: code {code:?} is not a modelled PutMetricsErrorCode"
         );
         assert_eq!(
-            code, "VALIDATION_ERROR",
-            "case {case:?}: expected VALIDATION_ERROR, got {code:?}"
+            Some(code),
+            reported,
+            "case {case:?}: expected {reported:?}, got {code:?}"
         );
 
         // The sibling point was ingested and reads back; the refused one left nothing.
@@ -869,8 +874,8 @@ async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
 /// RULE: an item that states less than the model requires is an item with those members
 /// UNSET — a query that names no series selects nothing, a point is stored from what it did
 /// say — rather than a refusal of the whole call. A point that states no MEASUREMENT is the
-/// one exception, reported at its own index like any other value its metric data failed
-/// validation on.
+/// one exception, reported at its own index with the code of a point whose ingestion failed
+/// though nothing it carries breaks a modelled constraint.
 #[tokio::test]
 async fn an_item_that_states_less_than_the_model_requires_is_still_served() {
     let router = emulator();
@@ -902,7 +907,7 @@ async fn an_item_that_states_less_than_the_model_requires_is_still_served() {
             put.body["Errors"][0]["Code"].as_str(),
             put.body["Errors"][0]["MetricIndex"].as_i64()
         ),
-        (Some("VALIDATION_ERROR"), Some(1)),
+        (Some("INTERNAL_ERROR"), Some(1)),
         "the point that states no measurement is reported at its index, got {:?}",
         put.body
     );

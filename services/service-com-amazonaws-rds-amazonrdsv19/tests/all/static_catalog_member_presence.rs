@@ -329,7 +329,7 @@ const HEAD_8_0: [&str; PAGE] = [
 /// The cluster parameters whose value the managed SERVICE supplies rather than the engine's
 /// own build, and which a report therefore sources `system`: the connections the service's
 /// WRITE FORWARDING layer opens are bounded by these, under the name each engine publishes
-/// them as — the pair of a MySQL-compatible release line, and the connect timeout of the
+/// them as — the pair of a MySQL-compatible release line, and the layer's own namespace on the
 /// Aurora PostgreSQL build. Every other cluster-level entry runs at the engine's own default
 /// and is sourced `engine-default`.
 ///
@@ -337,8 +337,9 @@ const HEAD_8_0: [&str; PAGE] = [
 /// of an Aurora PostgreSQL one. `pub(crate)` with the reader below because the sibling
 /// parameter suites assert the same `Source` on the same entries, wherever a cluster-level
 /// parameter is reported.
-pub(crate) const SERVICE_SUPPLIED_CLUSTER_PARAMETERS: [&str; 5] = [
+pub(crate) const SERVICE_SUPPLIED_CLUSTER_PARAMETERS: [&str; 6] = [
     "apg_write_forward.connect_timeout",
+    "apg_write_forward.consistency_mode",
     "aurora_fwd_master_idle_timeout",
     "aurora_fwd_master_max_connections_pct",
     "aurora_fwd_writer_idle_timeout",

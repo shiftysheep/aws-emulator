@@ -366,6 +366,11 @@ pub fn taken_discovery_name_refusal<Eng: Send + Sync + 'static>(
 /// LOCK ORDER as this module's header states it: this store, then Cloud Map's, then this store
 /// again, with at most one held at a time.
 pub fn settle_service_connect_resources<Eng: Send + Sync + 'static>(engine: &Eng) {
+    // The namespace create Amazon ECS filed for a cluster default that named a name nothing held
+    // settles FIRST, so a service that joined that namespace is registered in it as soon as the
+    // namespace is there ([`super::settle_service_connect_namespaces`]). Only what the stored
+    // instant has already made due is applied, so this decides WHEN nothing.
+    settle_service_connect_namespaces(engine, SystemTime::now());
     let Some(state) = service_state(engine) else {
         return;
     };

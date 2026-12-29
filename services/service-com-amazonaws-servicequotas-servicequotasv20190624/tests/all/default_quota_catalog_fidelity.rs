@@ -377,6 +377,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("glacier", "Glacier"),
     ("glue", "Glue"),
     ("imagebuilder", "EC2 Image Builder"),
+    // `AWS/Usage` publishes Amazon IVS Chat's resource counts under the service's own display
+    // name, which is the dimension value the recorded default-quota listing of `ivschat`
+    // carries on its metered row.
+    ("ivschat", "IVS Chat"),
     ("kinesis", "Kinesis Data Streams"),
     ("kms", "KMS"),
     ("lambda", "Lambda"),
@@ -391,6 +395,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     // default-quota listing of `neptune-graph` carries on its rate rows.
     ("neptune-graph", "NeptuneGraph"),
     ("rds", "RDS"),
+    // The RDS Data API's own call counts are published under the API's own display name
+    // rather than under the service's, which is the dimension value the recorded
+    // default-quota listing of `rds` carries on its Data API rate row.
+    ("rds", "RDS Data API"),
     ("redshift-serverless", "RedshiftServerless"),
     ("scheduler", "EventBridge Scheduler"),
     ("secretsmanager", "Secrets Manager"),

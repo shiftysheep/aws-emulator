@@ -25,8 +25,8 @@
 
 use super::ec2_query::{
     self, assert_published_ebs, core_counts_in_domains_of, described_instance_type,
-    instance_type_member_number, reported_instance_type_list, reported_instance_type_member,
-    required_instance_type_member,
+    instance_type_member_number, paired_core_counts_in_domains_of, reported_instance_type_list,
+    reported_instance_type_member, required_instance_type_member,
 };
 
 /// The Region every call here is signed for. The published hardware of an instance type is the
@@ -481,40 +481,48 @@ async fn published_interface_types_and_core_counts_follow_the_type_s_row() {
         );
     }
 
-    // (case, instance type, its cores, the cores of ONE of its memory domains)
-    let core_rows: [(&str, &str, i64, i64); 4] = [
+    // (case, instance type, its cores, the cores of ONE of its memory domains, whether that
+    // domain hands its cores out in PAIRS)
+    let core_rows: [(&str, &str, i64, i64, bool); 4] = [
         (
             "the narrowest EPYC size whose cores sit in domains of their own",
             "c8a.4xlarge",
             16,
             2,
+            false,
         ),
         (
             "the size above it, whose domains are twice as wide",
             "c8a.8xlarge",
             32,
             4,
+            false,
         ),
         (
             "the first wide share of that host",
             "c8a.12xlarge",
             48,
             6,
+            false,
         ),
         (
-            "the size that holds a whole host of that generation",
+            "the size that holds a whole host of that generation, whose domain is wide enough for \
+             its cores to be configured a pair at a time",
             "c8a.48xlarge",
             192,
             24,
+            true,
         ),
     ];
-    for (case, instance_type, cores, domain_cores) in core_rows {
+    for (case, instance_type, cores, domain_cores, paired) in core_rows {
         let body = described_instance_type(case, &router, REGION, instance_type).await;
         let reported = reported_instance_type_list(case, &body, &["vCpuInfo", "validCores"]);
-        let expected: Vec<String> = core_counts_in_domains_of(cores, domain_cores)
-            .into_iter()
-            .map(|count| count.to_string())
-            .collect();
+        let counts = if paired {
+            paired_core_counts_in_domains_of(cores, domain_cores)
+        } else {
+            core_counts_in_domains_of(cores, domain_cores)
+        };
+        let expected: Vec<String> = counts.into_iter().map(|count| count.to_string()).collect();
         assert_eq!(
             reported, expected,
             "case {case:?}: expected {instance_type} to publish validCores {expected:?}, got \

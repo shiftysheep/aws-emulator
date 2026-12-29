@@ -341,11 +341,15 @@ pub(crate) fn is_published_edge_address(domain: &str) -> bool {
 }
 
 /// Whether `domain` is an address a client on the machine this emulator runs on can DIAL:
-/// the `host:port` of a listener this emulator opened, which is what a CONNECTION GROUP
-/// publishes as its `RoutingEndpoint` — the address a tenant's own DNS record is pointed at.
+/// the `host:port` of a listener this emulator opened, which is what a DISTRIBUTION
+/// publishes as its `DomainName` — the address a viewer composes a URL from.
 ///
 /// `SocketAddr` is exactly the set of values a client can dial without resolving a name (an
 /// IPv6 literal included, which carries brackets).
+///
+/// It is NOT what a connection group publishes: `ConnectionGroup$RoutingEndpoint` is the DNS
+/// NAME a tenant's own record is pointed at ([`crate::published_routing_endpoint`] owns that
+/// rule), and no DNS record can be pointed at an address.
 ///
 /// `pub(crate)` so every suite that reads a published edge address holds it to the one rule.
 pub(crate) fn is_reachable_authority(domain: &str) -> bool {

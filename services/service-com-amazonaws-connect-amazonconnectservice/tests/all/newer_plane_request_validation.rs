@@ -64,8 +64,8 @@ const DATA_TABLE_ID_MAX_LENGTH: usize = 256;
 /// the bound this plane applies to it ([`TEST_CASE_ID_APPLIED_MAX_LENGTH`]).
 const TEST_CASE_ID_MAX_LENGTH: usize = 500;
 
-/// The type a `StopContactMediaProcessing` 404 names for a contact that was LOOKED UP inside an
-/// instance that resolved and found nothing: the kind of resource.
+/// The type a `StopContactMediaProcessing` 404 names for a contact a LOOKUP resolved nothing
+/// for: the kind of resource the operation addressed.
 const CONTACT_RESOURCE_TYPE: &str = "CONTACT";
 
 /// The type that same 404 names for a value this service could never have minted an identifier
@@ -210,10 +210,10 @@ fn media_processing_stopped(connect: &Connect, instance_id: &str, contact_id: &s
 /// members name and reports the TYPE of what it could not resolve, whatever the length or form
 /// of the identifier the request carried — so a `ContactId` past its modelled bound is a 404,
 /// not a 400 quoting the 257 characters back. Which name that type carries follows WHICH of the
-/// two resources could not be resolved, judged in the order they NEST: the INSTANCE member for
-/// an instance this account does not hold, whatever the form of the value naming it, and inside
-/// an instance that resolved the contact's own member for a value this service could never have
-/// minted an identifier of and the KIND of resource for a contact of that form the instance
+/// two nested resources failed to resolve: the containing instance is resolved first, so a value
+/// naming no instance this account holds is reported as the MEMBER it arrived in, and only
+/// inside an instance that resolved is the contact judged — its own MEMBER for a value outside
+/// the form this service mints, and the KIND of resource for a contact of that form the instance
 /// does not hold.
 ///
 /// The rows span what the rule generalises over: the contact that EXISTS, an identifier of the

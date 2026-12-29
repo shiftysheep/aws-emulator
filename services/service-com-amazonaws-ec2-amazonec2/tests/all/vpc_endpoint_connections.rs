@@ -350,7 +350,9 @@ async fn every_stored_connection_is_reported_and_a_later_write_is_visible() {
         ("payerResponsibilityType", "vpc-endpoint-account".to_string()),
         ("key", "Name".to_string()),
         ("value", "web".to_string()),
-        ("creationTimestamp", "2023-11-14T22:13:25Z".to_string()),
+        // The instant the seed wrote, in the millisecond form this service reports every
+        // timestamp member in.
+        ("creationTimestamp", "2023-11-14T22:13:25.000Z".to_string()),
     ];
     for (member, value) in expected_members {
         assert!(

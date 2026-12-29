@@ -529,17 +529,23 @@ pub fn cron_not_accepted_message(expression: &str) -> String {
     )
 }
 
-/// Whether a `cron(...)` expression states SEVERAL days of the week rather than one.
+/// Whether a `cron(...)` expression states a RANGE or a STEP over the week rather than the days
+/// it is applied on.
 ///
 /// The patterns State Manager applies an association on are an interval of hours, one specified
 /// day and time of the week, or a specific date ([`cron_not_accepted_message`], which is the
-/// service's own statement of them): a day-of-week field naming a range (`MON-FRI`), a list
-/// (`MON,WED`) or a step over the week states several days, so it is none of those patterns.
-/// Every other field, and a day-of-week naming one day, every day or an ordinal weekday of the
-/// month, is left where it is — those are the patterns above.
+/// service's own statement of them): a day-of-week field naming a range (`MON-FRI`) or a step over
+/// the week states an INTERVAL of days rather than the days themselves, so it is none of
+/// those patterns. A field that NAMES its days, however many of them it lists (`SUN,MON,TUE`,
+/// which is "every specified day … of the week" several times over), is left where it is — the
+/// RECORDED behaviour of the association write, which serves a day-of-week field listing every day
+/// of the week over and over to the modelled length of `ScheduleExpression` (corpus
+/// `simparity-wire-aws-v1`, fixture `ssm-update-association-schedule-and-targets-length-edges`
+/// step `task#5`). So is every other field, and a day-of-week naming one day, every day or an
+/// ordinal weekday of the month.
 fn cron_states_several_days(expression: &str) -> bool {
     super::maintenance_windows::stated_cron_day_of_week(expression)
-        .is_some_and(|field| field.contains(['-', ',', '/']))
+        .is_some_and(|field| field.contains(['-', '/']))
 }
 
 /// Why `expression` is not a schedule an association can be applied on, or `None` when it

@@ -388,7 +388,7 @@ fn rows() -> Vec<Row> {
             case: "a health check that monitors no alarm at all",
             alarm: None,
             config: Some(
-                "<Type>HTTP</Type><IPAddress>192.0.2.10</IPAddress><Port>80</Port>\
+                "<Type>HTTP</Type><IPAddress>8.8.8.10</IPAddress><Port>80</Port>\
                  <ResourcePath>/health</ResourcePath>",
             ),
             expected: None,

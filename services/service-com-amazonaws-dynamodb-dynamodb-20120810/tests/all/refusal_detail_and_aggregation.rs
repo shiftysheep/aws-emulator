@@ -7,8 +7,8 @@
 //! Five rules, each over a TABLE spanning what it generalises over rather than one request:
 //!
 //! 1. a refusal of an `ExclusiveStartKey` that is no key of the schema being paged states the
-//!    invalid-token sentence alone, naming nothing of the token and carrying none of the `Key`
-//!    member's own key-schema clause;
+//!    invalid-token lead-in over the key schema's own mismatch clause, naming nothing of the
+//!    token;
 //! 2. the collection a duplicate-member refusal names is rendered by the SURFACE that admitted
 //!    the set: the batched write names a string collection's members BARE, every other surface
 //!    double-quotes them, and the binary wording is the same on both;
@@ -37,11 +37,14 @@ const TABLE: &str = "RefusalDetail";
 /// That index: `gpk` (S) HASH, `gsk` (N) RANGE.
 const INDEX: &str = "ByGpk";
 
-/// The invalid-token sentence every refusal of an unusable resume token opens with.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// The invalid-token lead-in every refusal of an unusable resume token opens with, over the
+/// clause the key schema states for a key that is not the one it declares — the whole message a
+/// token that is no key of the schema being paged earns.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
-/// The clause a `Key` MEMBER that is not the table's primary key earns, which a refused resume
-/// token never carries: a cursor earns the invalid-token sentence and nothing after it.
+/// The clause the key schema states for a key that is not the one it declares, which is the
+/// REASON half of that message.
 const NOT_THE_SCHEMA: &str = "The provided key element does not match the schema";
 
 /// The clause every refusal of a parameter value opens with.
@@ -112,10 +115,11 @@ async fn refusal(
     message(&body)
 }
 
-/// RULE 1: the invalid-token sentence is the whole refusal of a token that is no key of the
+/// RULE 1: the invalid-token lead-in over the schema's mismatch clause is the whole refusal of
+/// a token that is no key of the
 /// schema being paged, whichever read carries it.
 #[tokio::test]
-async fn a_refused_resume_token_states_the_invalid_token_sentence_alone() {
+async fn a_refused_resume_token_states_the_schema_mismatch_behind_the_lead_in() {
     let router = seeded().await;
 
     // The rows span HOW the token fails to be a key of the schema being paged — an attribute
@@ -186,9 +190,9 @@ async fn a_refused_resume_token_states_the_invalid_token_sentence_alone() {
                 "case {case:?}: expected {expected:?}, got {stated:?}"
             );
             assert!(
-                !stated.contains(NOT_THE_SCHEMA),
-                "case {case:?}: the Key member's clause {NOT_THE_SCHEMA:?} stands nowhere in a \
-                 refused token's sentence, got {stated:?}"
+                stated.ends_with(NOT_THE_SCHEMA),
+                "case {case:?}: the clause {NOT_THE_SCHEMA:?} is the reason a refused token's \
+                 message ends in, got {stated:?}"
             );
         }
     }

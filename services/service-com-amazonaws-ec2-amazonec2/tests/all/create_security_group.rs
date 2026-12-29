@@ -446,7 +446,9 @@ async fn create_security_group_accepts_every_documented_character_and_refuses_th
 /// is refused with `InvalidGroup.Duplicate` while the same name in another VPC succeeds.
 ///
 /// The rows differ in how the second name is spelled relative to the first — identical,
-/// upper-cased, mixed-case — and one row is the `default` name every VPC already holds.
+/// upper-cased, mixed-case. The `default` name every VPC already holds is NOT one of them: it
+/// is the name EC2 keeps for itself, refused for being reserved rather than for being taken
+/// (`create_security_group_reserved_name`).
 #[tokio::test]
 async fn create_security_group_refuses_a_name_its_vpc_already_holds() {
     let router = emulator();
@@ -485,27 +487,6 @@ async fn create_security_group_refuses_a_name_its_vpc_already_holds() {
             "case {case:?}: expected the group in VPC {other_vpc:?}, got {stored_vpc:?}"
         );
     }
-
-    // The group every VPC comes with holds the `default` name already.
-    let (status, body) = create(
-        &router,
-        &named(
-            ec2::state::DEFAULT_SECURITY_GROUP_NAME,
-            "a second default group",
-        ),
-    )
-    .await;
-    assert_eq!(
-        status, 400,
-        "case \"the default group's name\": expected HTTP 400, got {status} with body {body}"
-    );
-    let code = error_code(&body);
-    assert_eq!(
-        code,
-        ec2::state::INVALID_GROUP_DUPLICATE,
-        "case \"the default group's name\": expected InvalidGroup.Duplicate, \
-         got {code:?} in {body}"
-    );
 }
 
 // ---------------------------------------------------------------------------

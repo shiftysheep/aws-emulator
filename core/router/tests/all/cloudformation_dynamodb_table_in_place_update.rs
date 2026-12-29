@@ -56,8 +56,10 @@ const UPDATE_COMPLETE: &str = "UPDATE_COMPLETE";
 /// still being applied.
 const ACTIVE: &str = "ACTIVE";
 
-/// The logical id every row declares its table under.
-const TABLE_LOGICAL_ID: &str = "Table";
+/// The logical id every row declares its table under — the one [`published_table_name`] reads
+/// the stack's physical id for, so a suite declaring its table under another id resolves
+/// nothing through that helper.
+pub(crate) const TABLE_LOGICAL_ID: &str = "Table";
 
 /// The partition key every row's table is declared with.
 const KEY_ATTRIBUTE: &str = "pk";
@@ -65,7 +67,10 @@ const KEY_ATTRIBUTE: &str = "pk";
 /// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them: CloudFormation makes the calls, DynamoDB serves them
 /// and decides the table's status.
-fn build_router() -> MultiServiceRouter {
+///
+/// `pub(crate)` for the reason [`dynamodb`] is: every suite whose rule spans exactly these two
+/// services needs this mounting, and a second copy of it drifts from this one.
+pub(crate) fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);

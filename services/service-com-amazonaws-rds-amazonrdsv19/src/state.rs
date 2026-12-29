@@ -241,6 +241,9 @@ mod capacity_reservations;
 // because a reserved DB instance is a BILLING commitment over a DB instance class rather
 // than capacity held in an Availability Zone.
 mod reserved_instances;
+// The published PRICE LIST the offering catalogue above is priced from: one price per DB
+// instance class and engine, read rather than computed per request.
+mod reserved_offering_prices;
 mod shard_groups;
 mod snapshots;
 // The tenant databases a DB snapshot CAPTURED, beside the snapshot records themselves:
@@ -252,6 +255,9 @@ mod tenant_database_modification;
 // The Amazon SNS topic an event subscription delivers to, resolved against the service that
 // owns topics.
 mod sns_topics;
+// What each event subscription is TOLD on the topic it names: the notice its create sends
+// and the notification every recorded event it admits owes it.
+pub mod event_notifications;
 
 pub use associated_roles::*;
 pub use db_cluster_groups::*;
@@ -263,8 +269,10 @@ pub use default_catalog::*;
 pub use event_catalog::*;
 pub use recommendations::*;
 pub use event_subscriptions::*;
+pub use event_notifications::*;
 pub use capacity_reservations::*;
 pub use reserved_instances::*;
+pub use reserved_offering_prices::*;
 pub use engine_settings::*;
 pub use option_groups::*;
 pub use parameter_groups::*;
@@ -918,6 +926,14 @@ pub struct ComAmazonawsRdsAmazonrdsv19State {
     /// Bounded by [`MAX_PENDING_BUS_EVENTS`], so an emulator with nothing draining it holds
     /// a queue rather than growing one.
     pub pending_bus_events: Vec<BusEvent>,
+    /// The notifications the event subscriptions of this account are owed and have not been
+    /// published yet, oldest first.
+    ///
+    /// Filled where a change is recorded and where a subscription is created, and drained by
+    /// the same seam that drains [`Self::pending_bus_events`], so a notification reaches
+    /// Amazon SNS from outside the handler that owed it and with this store released — see
+    /// [`event_notifications`]. Bounded by [`MAX_PENDING_EVENT_NOTIFICATIONS`].
+    pub pending_event_notifications: Vec<EventNotification>,
     /// Monotonic counter behind every server-assigned id this service mints, so
     /// resource ids and endpoint hosts are unique and reproducible.
     pub mint_counter: u64,
@@ -1475,6 +1491,15 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     /// this store is borrowed across the publication.
     pub fn take_pending_bus_events(&mut self) -> Vec<BusEvent> {
         ::std::mem::take(&mut self.pending_bus_events)
+    }
+
+    /// Take the notifications queued for the account's event subscriptions, leaving the
+    /// queue empty.
+    ///
+    /// The counterpart of [`Self::take_pending_bus_events`], drained by the same seam under
+    /// the same contract ([`publish_event_notifications`]).
+    pub fn take_pending_event_notifications(&mut self) -> Vec<EventNotification> {
+        ::std::mem::take(&mut self.pending_event_notifications)
     }
 
     /// The events recorded in `region`, oldest first — the order `DescribeEvents` reports

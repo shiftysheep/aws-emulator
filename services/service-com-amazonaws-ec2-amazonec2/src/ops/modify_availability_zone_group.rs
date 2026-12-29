@@ -156,17 +156,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Indicates whether to opt in to the zone group" (`OptInStatus`), whose modelled
         // `ModifyAvailabilityZoneOptInStatus` catalog publishes the values a request may ask
-        // for; a spelling outside it is refused with the code EC2 answers a parameter value
-        // it cannot accept with.
+        // for; a spelling outside it is refused with the code and the sentence EC2 answers that
+        // parameter with, read from the one place both sides of dispatch read them.
         let opt_in = match input.opt_in_status.as_str() {
             state::OPT_IN_STATUS_OPTED_IN => true,
             state::OPT_IN_STATUS_NOT_OPTED_IN => false,
             requested => {
-                return Err(state::invalid_parameter_value(format!(
-                    "Invalid value '{requested}' for optInStatus. Valid values are \
-                     '{allowed}'",
-                    allowed = MODIFY_AVAILABILITY_ZONE_OPT_IN_STATUS_VALUES.join("', '"),
-                )));
+                return Err(state::unpublished_value_refusal(
+                    state::OPT_IN_STATUS_MEMBER,
+                    MODIFY_AVAILABILITY_ZONE_OPT_IN_STATUS_VALUES,
+                    requested,
+                ));
             }
         };
 

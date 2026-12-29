@@ -3373,14 +3373,15 @@ pub fn parse_acme_request_path(path: &str) -> Option<AcmeRequestPath> {
 /// this emulator at its own endpoint resolves no AWS hostname, so what it is told is an
 /// ADDRESS of this emulator's — the `host:port` the surface is served at
 /// ([`announced_acme_authority`]).
+///
+/// Read through `service_common`'s reading of the whole QUESTION rather than of the `Host`
+/// alone, so every place a request carries the address its client dialled is read the one way
+/// this tree reads it: a front end that re-addresses the request to the socket this process is
+/// served on replaces that `Host` with its own upstream and states the client's address
+/// separately, and a client whose request reached a handler that way is still a client that
+/// dials what it is told.
 pub fn reached_emulator_endpoint_of_parts(parts: &::http::request::Parts) -> Option<String> {
-    ::service_common::data_plane_addressing::reached_emulator_endpoint(
-        &parts.uri.to_string(),
-        parts
-            .headers
-            .get(::http::header::HOST)
-            .and_then(|value| value.to_str().ok()),
-    )
+    ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(parts)
 }
 
 /// The URL of one ACME resource of one endpoint, on the authority this service announces to

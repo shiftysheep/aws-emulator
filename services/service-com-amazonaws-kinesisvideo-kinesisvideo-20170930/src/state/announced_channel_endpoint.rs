@@ -33,8 +33,9 @@
 //! answers, not where this process does.
 //!
 //! The `WSS` protocol is announced at the socket the signaling service serves a channel's peers
-//! on, which is that crate's reading of the same question (its `state::ensure_wss_endpoint`,
-//! over [`::service_common::data_plane_addressing::listener_authority`]), and the relay URIs
+//! on for the `Role` the request names, which is that crate's reading of the same question (its
+//! `state::ensure_wss_endpoint`, over
+//! [`::service_common::data_plane_addressing::listener_authority`]), and the relay URIs
 //! `GetIceServerConfig` hands a viewer are read there too — so every address this family
 //! announces is one of this emulator's own, and none of them is written twice.
 

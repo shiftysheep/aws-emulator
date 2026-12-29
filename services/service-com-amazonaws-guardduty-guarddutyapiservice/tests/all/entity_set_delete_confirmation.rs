@@ -24,10 +24,10 @@
 //! 1. A delete reaches a terminal, observable outcome: a loop that reads the
 //!    deleted id until that read is the family's ABSENCE ENDS — the condition a
 //!    confirm-delete poll waits for.
-//! 2. Nothing the poll sees describes a live set: the read of a deleted id is the
-//!    absence refusal, never one of the statuses a set that is still in service reports
-//!    (the pair the status enum carries for a deletion, [`DELETION_STATUSES`], is what
-//!    a live set is checked against before the delete).
+//! 2. Nothing the poll sees describes a live set: every read it takes before the
+//!    absence reports one of the two statuses the enum carries for a deletion
+//!    ([`DELETION_STATUSES`], which is what a live set is checked against before the
+//!    delete), never one of the statuses a set in service reports.
 //! 3. The ending is terminal, and the set is no longer one the detector holds: the
 //!    read, an update and a repeated delete are all
 //!    refused as an id the detector holds no set for, the listing names the id no
@@ -78,8 +78,10 @@ struct Family {
     status_values: &'static [&'static str],
 }
 
-/// Both families, so neither can drift from the shared deletion rule.
-const FAMILIES: [Family; 2] = [
+/// Both families, so neither can drift from the shared deletion rule. A `static`, so
+/// one row's store can be carried between the phases below alongside the family it
+/// belongs to.
+static FAMILIES: [Family; 2] = [
     Family {
         case: "threat entity set",
         segment: "threatentityset",
@@ -296,8 +298,10 @@ impl Family {
 
     /// The confirm-delete poll itself: read `set_id` until it is GONE — the family's
     /// absence refusal — the way a client establishes that a deletion has completed.
+    /// Every read it takes on the way reports the deletion itself, so nothing the poll
+    /// sees describes a live set.
     ///
-    /// Rule 1 is that this loop ends; rule 2 is asserted on the read that ends it.
+    /// Rule 1 is that this loop ends; rules 2 and 3 are asserted on what it sees.
     async fn read_until_deleted(&self, router: &Router, detector_id: &str, set_id: &str, case: &str) {
         let deadline = Instant::now() + CONFIRMATION_DEADLINE;
         loop {
@@ -306,6 +310,12 @@ impl Family {
                 assert_entity_set_absent(case, status, &body, set_id);
                 return;
             }
+            let reported = body["status"].as_str().unwrap_or_default();
+            assert!(
+                DELETION_STATUSES.contains(&reported),
+                "case {case:?}: every read the poll takes must report the deletion, one of \
+                 {DELETION_STATUSES:?}, got {body:?}"
+            );
             assert!(
                 Instant::now() < deadline,
                 "case {case:?}: the delete of {set_id} never completed — the read is still \
@@ -332,18 +342,32 @@ fn the_deletion_statuses_are_members_of_both_entity_set_status_enums() {
     }
 }
 
+/// One row under test: its own store, the id its delete named and the create that
+/// minted it. The same value carries a row through every phase below.
+struct Prepared {
+    case: String,
+    family: &'static Family,
+    router: Router,
+    detector_id: String,
+    set_id: String,
+    create: Value,
+}
+
 #[tokio::test]
 async fn a_confirm_delete_poll_ends_on_the_absence_of_the_deleted_set() {
-    for family in &FAMILIES {
+    // Phase 1: bring every row to the status its delete is to arrive at, and serve that
+    // delete. Every row's deletion therefore runs inside ONE span of the clock rather
+    // than one after another, so the polls below cost the suite one span in all.
+    let mut prepared: Vec<Prepared> = Vec::new();
+    for family in FAMILIES.iter() {
         for row in rows() {
             let case = format!("{}: {}", family.case, row.case);
-            let case = case.as_str();
             // One store per row: the trusted family holds one set at a time, so a row
             // cannot share a detector with the next.
             let router = new_router();
             let detector_id = enabled_detector(&router).await;
             let set_id = family
-                .create(&router, &detector_id, row.create.clone(), case)
+                .create(&router, &detector_id, row.create.clone(), &case)
                 .await;
 
             match row.before_delete {
@@ -358,12 +382,12 @@ async fn a_confirm_delete_poll_ends_on_the_absence_of_the_deleted_set() {
                         ENTITY_SET_INACTIVE
                     };
                     family
-                        .read_until_status(&router, &detector_id, &set_id, want, case)
+                        .read_until_status(&router, &detector_id, &set_id, want, &case)
                         .await;
                 }
                 BeforeDelete::Deactivating => {
                     family
-                        .read_until_status(&router, &detector_id, &set_id, ENTITY_SET_ACTIVE, case)
+                        .read_until_status(&router, &detector_id, &set_id, ENTITY_SET_ACTIVE, &case)
                         .await;
                     let (status, body) = family
                         .update_raw(&router, &detector_id, &set_id, json!({"activate": false}))
@@ -378,7 +402,7 @@ async fn a_confirm_delete_poll_ends_on_the_absence_of_the_deleted_set() {
 
             // The set is really in service before the delete, so the poll below ends
             // because the removal completed and not because the create never landed.
-            let before = family.read(&router, &detector_id, &set_id, case).await;
+            let before = family.read(&router, &detector_id, &set_id, &case).await;
             let live = before["status"].as_str().unwrap_or_default().to_string();
             assert!(
                 family.status_values.contains(&live.as_str())
@@ -386,68 +410,72 @@ async fn a_confirm_delete_poll_ends_on_the_absence_of_the_deleted_set() {
                 "case {case:?}: expected a set in service before the delete, got {before:?}"
             );
 
-            family.delete(&router, &detector_id, &set_id, case).await;
-
-            // Rule 1: the poll a client confirms a deletion with ends, on the absence
-            // of a deletion that completed.
-            family
-                .read_until_deleted(&router, &detector_id, &set_id, case)
-                .await;
-
-            // Rule 3: that ending does not move, and the set is no longer one the
-            // detector holds — every call that carries its id is refused.
-            for attempt in 1..=2 {
-                let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                assert_entity_set_absent(
-                    &format!("{case}: read {attempt}"),
-                    status,
-                    &body,
-                    &set_id,
-                );
-                let (status, body) = family
-                    .update_raw(&router, &detector_id, &set_id, json!({"name": "must-not-land"}))
-                    .await;
-                assert_entity_set_absent(
-                    &format!("{case}: update {attempt}"),
-                    status,
-                    &body,
-                    &set_id,
-                );
-                let (status, body) = family.delete_raw(&router, &detector_id, &set_id).await;
-                assert_entity_set_absent(
-                    &format!("{case}: delete {attempt}"),
-                    status,
-                    &body,
-                    &set_id,
-                );
-            }
-            let listing = family.listed(&router, &detector_id, case).await;
-            assert!(
-                !listing.contains(&set_id),
-                "case {case:?}: the listing must not name the deleted {set_id}, got {listing:?}"
-            );
-
-            // Rule 3: the orchestration the poll gates proceeds — the same create is
-            // served again and mints a resource of its own, while the confirmed id goes
-            // on answering the absence rather than the new set.
-            let replacement = family
-                .create(&router, &detector_id, row.create.clone(), case)
-                .await;
-            assert_ne!(
-                replacement, set_id,
-                "case {case:?}: the recreate must mint a resource of its own, got {set_id} again"
-            );
-            let read_back = family
-                .read(&router, &detector_id, &replacement, case)
-                .await;
-            assert_eq!(
-                read_back["name"], row.create["name"],
-                "case {case:?}: the recreated set must report the name it was created with, got \
-                 {read_back:?}"
-            );
-            let (status, body) = family.get(&router, &detector_id, &set_id).await;
-            let case = format!("{case}: the confirmed id after the recreate");
-            assert_entity_set_absent(&case, status, &body, &set_id);
+            family.delete(&router, &detector_id, &set_id, &case).await;
+            prepared.push(Prepared {
+                case,
+                family,
+                router,
+                detector_id,
+                set_id,
+                create: row.create,
+            });
         }
+    }
+
+    // Phase 2: rules 1 and 2 — the poll a client confirms a deletion with ends, on the
+    // absence of a deletion that completed, and everything it sees on the way reports
+    // the deletion itself.
+    for row in &prepared {
+        row.family
+            .read_until_deleted(&row.router, &row.detector_id, &row.set_id, &row.case)
+            .await;
+    }
+
+    // Phase 3: that ending does not move, and the set is no longer one the detector
+    // holds — every call that carries its id is refused.
+    for row in &prepared {
+        let Prepared {
+            case,
+            family,
+            router,
+            detector_id,
+            set_id,
+            create,
+        } = row;
+        for attempt in 1..=2 {
+            let (status, body) = family.get(router, detector_id, set_id).await;
+            assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, set_id);
+            let (status, body) = family
+                .update_raw(router, detector_id, set_id, json!({"name": "must-not-land"}))
+                .await;
+            assert_entity_set_absent(&format!("{case}: update {attempt}"), status, &body, set_id);
+            let (status, body) = family.delete_raw(router, detector_id, set_id).await;
+            assert_entity_set_absent(&format!("{case}: delete {attempt}"), status, &body, set_id);
+        }
+        let listing = family.listed(router, detector_id, case).await;
+        assert!(
+            !listing.contains(set_id),
+            "case {case:?}: the listing must not name the deleted {set_id}, got {listing:?}"
+        );
+
+        // Rule 3: the orchestration the poll gates proceeds — the same create is
+        // served again and mints a resource of its own, while the confirmed id goes
+        // on answering the absence rather than the new set.
+        let replacement = family
+            .create(router, detector_id, create.clone(), case)
+            .await;
+        assert_ne!(
+            &replacement, set_id,
+            "case {case:?}: the recreate must mint a resource of its own, got {set_id} again"
+        );
+        let read_back = family.read(router, detector_id, &replacement, case).await;
+        assert_eq!(
+            read_back["name"], create["name"],
+            "case {case:?}: the recreated set must report the name it was created with, got \
+             {read_back:?}"
+        );
+        let (status, body) = family.get(router, detector_id, set_id).await;
+        let case = format!("{case}: the confirmed id after the recreate");
+        assert_entity_set_absent(&case, status, &body, set_id);
     }
 }

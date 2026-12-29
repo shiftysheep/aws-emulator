@@ -366,8 +366,9 @@ async fn get_ice_server_config_issues_recorded_turn_credentials_per_channel_and_
     let (engine, router) = emulator();
     // Every call below is addressed to the emulator's OWN endpoint, the way a client that
     // resolves no AWS hostname reaches it, so the relay address the answer must carry is
-    // the address the test itself sent to.
-    let relay_authority = OWN_ENDPOINT.to_string();
+    // the address the test itself sent to — announced, as every address a client dials with
+    // its own wire protocol is, with that interface's reserved name in place of its literal.
+    let relay_authority = "localhost:9297".to_string();
     let mut relay_authorities: Vec<String> = Vec::new();
 
     for case in &cases {

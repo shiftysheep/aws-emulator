@@ -8,15 +8,16 @@
 //! `StartJobRun` "runs a DataBrew job" (model: `StartJobRun`), and a job's purpose
 //! is the objects it writes: once a run reports `SUCCEEDED`, the transformed dataset, or
 //! the profile of it, is in the output's Amazon S3 location. A run is ADMITTED first and
-//! performed afterwards, on a task of its own ([`perform_on_its_own_task`]) — so a
+//! performed afterwards, once the span the run is in flight for has passed
+//! ([`perform_work_that_is_due`], on a task of its own) — so a
 //! recipe that does not fit its dataset is never a refusal at the door: the run is
 //! admitted, runs, and ends `FAILED` carrying the diagnosis of the step that could not be
 //! applied. This module decides WHICH state a run reaches, by doing the work and answering
 //! the [`super::RunOutcome`] that was reached; the task that performed it records that
 //! state against the run the moment the work finishes
-//! ([`super::JobRunRecord::finish`]), and the run reports it at the first call that asks how
-//! it ended once the span a started run is in flight for has passed
-//! ([`super::JobRunRecord::advance_to`]). A
+//! ([`super::JobRunRecord::finish`]), and the run reports it from that very instant
+//! ([`super::JobRunRecord::advance_to`]), so what a run reports and what a run has written
+//! never disagree. A
 //! run
 //! whose dataset
 //! could not be read, whose recipe could not be applied, or whose output could not be
@@ -467,20 +468,103 @@ pub struct AdmittedRun {
     pub plan: RunPlan,
 }
 
+/// The work an admitted run still OWES, held against the run ([`super::JobRunRecord`])
+/// from the start that admitted it until the instant that work falls due.
+///
+/// `StartJobRun` resolves what the run is to be performed with — against the job and the
+/// recipe version as they stood when the run started — and records it here rather than
+/// performing it, so a run reported in flight has done nothing and written nothing. The
+/// Region is the one the start was signed for, narrowed to a Region label
+/// (`crate::state::request_region`), because that is the Region the run's own reads and
+/// writes are made in whenever they fall due.
+#[derive(Debug, Clone)]
+pub struct OwedWork {
+    /// The Region the run's reads and writes are made in.
+    pub region: String,
+    /// What the run reads, applies and writes.
+    pub plan: RunPlan,
+}
+
+/// One run's work, taken out of the run because the clock has made it due
+/// ([`ComAmazonawsDatabrewAwsgluedatabrewState::take_work_that_is_due`]).
+#[derive(Debug, Clone)]
+pub struct DueWork {
+    /// The run the work belongs to, as the store keys it.
+    pub run_id: String,
+    /// The job's `Timeout` in minutes, copied onto the run at start time.
+    pub timeout: i32,
+    /// The Region the run's reads and writes are made in.
+    pub region: String,
+    /// What the run reads, applies and writes.
+    pub plan: RunPlan,
+}
+
+/// Perform the work every run of `job_name` already owes by `now`, and record against each
+/// run what that work came to.
+///
+/// A run's work falls due at the end of the span the run is in flight for
+/// (`crate::state::RUN_COMPLETION_DUE_AFTER`) and is performed HERE, by whoever next
+/// touches that job's runs — the describe, the listing, the stop or the next start — so the
+/// state a run reports and the objects a run wrote never disagree: while the run is
+/// reported `STARTING` or `RUNNING` nothing of it has been written, and the first call that
+/// finds it in the terminal state its work settled is one whose artifact is already in
+/// Amazon S3. The work was owed at that instant whether or not anybody called, and nothing
+/// sleeps for it.
+///
+/// Each run's work is TAKEN out of the record under the store's lock
+/// ([`ComAmazonawsDatabrewAwsgluedatabrewState::take_work_that_is_due`]), so however many
+/// callers arrive at once a run is performed once, and the lock is released before anything
+/// is awaited.
+pub async fn perform_work_that_is_due(
+    callback: &EmbeddedEmulator,
+    state: &::engine::ServiceState<ComAmazonawsDatabrewAwsgluedatabrewState>,
+    job_name: &str,
+    now: ::std::time::SystemTime,
+) {
+    let due = { state.lock().take_work_that_is_due(job_name, now) };
+    for work in due {
+        // Performed on a TASK of its own, so the run belongs to the JOB rather than to the
+        // request that happened to find its work due: a caller that stops waiting for that
+        // answer does not take the run with it — the task still records what the run came
+        // to. The join failure is traced rather than swallowed, so a run whose work panicked
+        // is not invisible; such a run records no outcome and is given up on by the clock
+        // ([`super::JobRunRecord::advance_to`]).
+        let performing = perform_on_its_own_task(
+            callback,
+            state,
+            &work.region,
+            AdmittedRun {
+                job_name: job_name.to_string(),
+                run_id: work.run_id.clone(),
+                timeout: work.timeout,
+                plan: work.plan,
+            },
+        );
+        if let Err(error) = performing.await {
+            ::tracing::warn!(
+                job = %job_name,
+                run_id = %work.run_id,
+                %error,
+                "the task performing a DataBrew job run did not finish"
+            );
+        }
+    }
+}
+
 /// Perform `admitted` on a TASK OF ITS OWN and record what its work reached against the
 /// run, with the store NOT held — answering the handle that task is waited for by.
 ///
 /// A run's reported state is the state its own WORK has reached, and nothing else: the task
 /// reads the dataset, applies the recipe or computes the profile, writes what it produced,
 /// and records the terminal state that work settled against the run the moment the work
-/// finishes ([`super::JobRunRecord::finish`]). The run is reported there at the first call
-/// that asks how it ended ([`super::JobRunRecord::advance_to`]), owed from the instant the
-/// work answered, so a client that polls
-/// `DescribeJobRun` is told the state its work settled — and a `SUCCEEDED` run's object is
-/// in Amazon S3 by then, because the run is what put it there.
+/// finishes ([`super::JobRunRecord::finish`]). The run reports it from that very instant
+/// ([`super::JobRunRecord::advance_to`]) — the work is only performed once the run's end has
+/// fallen due ([`perform_work_that_is_due`]) — so a client that polls `DescribeJobRun` is
+/// told the state its work settled, and a `SUCCEEDED` run's object is in Amazon S3 by then,
+/// because the run is what put it there.
 ///
-/// The run is performed by a TASK rather than inside the call that admitted it, so the run
-/// belongs to the job rather than to one request: a caller that stops waiting for the start's
+/// The run is performed by a TASK rather than inside the call that found its work due, so the
+/// run belongs to the job rather than to one request: a caller that stops waiting for that
 /// answer does not take the run with it — the task still records what the run came to. A task
 /// that
 /// never gets to the end at all — the process was shutting down, the work panicked — records

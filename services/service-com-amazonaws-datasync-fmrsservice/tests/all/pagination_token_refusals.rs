@@ -12,10 +12,11 @@
 //!   group spells, read as a signed value). It is never one of the model's own client
 //!   errors, and no part of the token's text is echoed back.
 //! * RULE: a value outside a member's modelled `@pattern` keeps the validation layer's
-//!   envelope, with the expression quoted as the service ADVERTISES it — without the
-//!   `^`/`$` pair the model writes around it to demand a whole-value match — so a caller
-//!   can re-validate its own value with the expression the message carries. The CHECK is
-//!   still the model's pattern as written: every value below is refused.
+//!   envelope, with the expression quoted as the service PUBLISHES it — without the
+//!   `^`/`$` pair the model writes around it to demand a whole-value match — which is how
+//!   Smithy turns a find into a full match rather than part of the expression the service
+//!   advertises. The CHECK is still the model's pattern as written: every value below is
+//!   refused.
 //!
 //! The rows of the first table differ in which paginated list was called and in what the
 //! presented payload spells; those of the second in which operation and member carried the
@@ -37,9 +38,24 @@ const SIGNED_REGION: &str = "us-west-2";
 /// handler runs, travels under — not one of the shapes this service's model declares.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// The expression the modelled `NextToken` admits, as the model declares it and as a clause
-/// states it: `^[a-zA-Z0-9=_-]+$` (`smithy_query(query="shape",shape="NextToken")`).
+/// The expression the modelled `NextToken` admits, as the model declares it:
+/// `^[a-zA-Z0-9=_-]+$` (`smithy_query(query="shape",shape="NextToken")`). A clause quotes it
+/// without that anchor pair ([`published`]).
 const DECLARED_NEXT_TOKEN_PATTERN: &str = "^[a-zA-Z0-9=_-]+$";
+
+/// The expression a clause quotes for a member whose model declares `declared`: as this
+/// service PUBLISHES it, without the `^`/`$` pair the model wraps around the expression to
+/// turn a find into a whole-value match. Written here as the textual inverse of that
+/// wrapping, independently of the service, so a row pins the rendering rather than reading
+/// it back.
+///
+/// THE one copy for this crate's suites ([`crate::refusal_surface_rules`] reads it from here).
+pub(crate) fn published(declared: &str) -> &str {
+    declared
+        .strip_prefix('^')
+        .and_then(|body| body.strip_suffix('$'))
+        .unwrap_or(declared)
+}
 
 /// An activation key that satisfies `ActivationKey`'s modelled expression, so a row about
 /// ANOTHER member of `CreateAgent` is refused for that member alone.
@@ -257,8 +273,8 @@ async fn a_token_this_service_issued_is_still_resumed_from() {
 }
 
 /// RULE: a value outside a member's modelled `@pattern` is refused with the validation
-/// layer's envelope, quoting the expression as the MODEL declares it — the whole-value
-/// anchors it writes around the expression included.
+/// layer's envelope, quoting the expression as the service PUBLISHES it — without the
+/// whole-value anchors the model writes around it.
 ///
 /// The rows differ along what the rule generalises over: which operation and member carried
 /// the value (a pagination token of each paginated list, a key, an endpoint id and a name),
@@ -266,7 +282,7 @@ async fn a_token_this_service_issued_is_still_resumed_from() {
 /// a literal prefix. Every expression is the one the model declares for that member, cited
 /// beside it.
 #[tokio::test]
-async fn a_pattern_requirement_is_quoted_as_the_model_declares_it() {
+async fn a_pattern_requirement_is_quoted_as_the_service_publishes_it() {
     let router = service();
     let tagged = create_location(&router, "pattern-refusals-tagged", "a resource's tag set").await;
 
@@ -357,7 +373,8 @@ async fn a_pattern_requirement_is_quoted_as_the_model_declares_it() {
         );
         let expected = format!(
             "1 validation error detected: Value '{submitted}' at '{member_path}' failed to \
-             satisfy constraint: Member must satisfy regular expression pattern: {declared}"
+             satisfy constraint: Member must satisfy regular expression pattern: {}",
+            published(declared)
         );
         assert_eq!(
             parsed["message"].as_str(),
@@ -366,9 +383,12 @@ async fn a_pattern_requirement_is_quoted_as_the_model_declares_it() {
         );
         let message = parsed["message"].as_str().unwrap_or_default();
         assert!(
-            message.ends_with(declared) && declared.starts_with('^') && declared.ends_with('$'),
-            "case {case:?}: the expression must be quoted as the model declares it, anchors \
-             included, got {message:?}"
+            message.ends_with(published(declared))
+                && declared.starts_with('^')
+                && declared.ends_with('$')
+                && !message.ends_with(declared),
+            "case {case:?}: the expression must be quoted without the anchors the model \
+             declares, got {message:?}"
         );
     }
 }

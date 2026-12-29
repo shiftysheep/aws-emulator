@@ -25,108 +25,27 @@
 //! and that ACM's `DescribeAcmeEndpoint` resolves it.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::time::Instant;
 
-use bytes::Bytes;
-use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
+use serde_json::json;
 
 // The awsQuery form encoder and the XML element readers this crate writes ONCE
 // (`tests/all/query_wire.rs`): "Nothing new should write another one — call this module."
-use super::query_wire::{elements, form_encode, opt_element};
-
-/// Long enough for the stack's own clock-owed span (`STATUS_TRANSITION_DELAY`, 500 ms) and
-/// for the `CREATING` -> `ACTIVE` transition ACM owes a new ACME endpoint
-/// (`ACME_ENDPOINT_ACTIVATION_DELAY`, 500 ms) to come due.
-const PAST_BOTH_SPANS: Duration = Duration::from_millis(900);
+use super::query_wire::{elements, opt_element};
+// ...and the router these two services are mounted on, the two wires they are reached over and
+// the wait a stack operation is polled with, which this crate writes ONCE as well
+// (`tests/all/cloudformation_acm_acme_estate.rs`): every copy of a caller carries another copy of
+// the router's whole dispatch future into the one test binary this crate links.
+use super::cloudformation_acm_acme_estate::{
+    acm, build_router, cloudformation, settled_stack, stack_status, POLL_INTERVAL,
+    SETTLE_DEADLINE,
+};
 
 /// The account id every ARN this emulator mints carries.
 const ACCOUNT: &str = "000000000000";
 
 /// The `AcmeEndpointStatus` of an endpoint that is serving.
 const ACTIVE: &str = "ACTIVE";
-
-/// The emulator with the two services this suite exercises, mounted on ONE engine exactly
-/// as `core/router/src/lib.rs` mounts them. Request authentication is off, as in every
-/// other suite here; the in-process callback CloudFormation makes signs its request either
-/// way (the credential scope is what routes it).
-fn build_router() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_cloudformation_cloudformation::EmulatedService::new(Arc::clone(
-            &engine,
-        )),
-    );
-    router.register_service(
-        service_com_amazonaws_acm_certificatemanager::EmulatedService::new(engine),
-    );
-    router
-}
-
-/// A SigV4 `Authorization` header whose credential scope names `service` in `region`,
-/// which is what routes the request and what each handler reads its Region from. The
-/// signature is never checked: this router runs with request authentication off.
-fn authorization(service: &str, region: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{region}/{service}/aws4_request, \
-         SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000"
-    )
-}
-
-/// Call one CloudFormation operation over its awsQuery wire, signed for `region`.
-async fn cloudformation(
-    router: &MultiServiceRouter,
-    region: &str,
-    action: &str,
-    members: &[(&str, &str)],
-) -> (u16, String) {
-    let mut body = format!("Action={action}&Version=2010-05-15");
-    for (key, value) in members {
-        body.push('&');
-        body.push_str(&form_encode(key));
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("cloudformation.{region}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization("cloudformation", region))
-        .body(Bytes::from(body))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let payload = String::from_utf8_lossy(response.body()).to_string();
-    (status, payload)
-}
-
-/// Call one ACM operation over its awsJson1_1 wire, signed for `region`.
-async fn acm(
-    router: &MultiServiceRouter,
-    region: &str,
-    operation: &str,
-    body: &Value,
-) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("acm.{region}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("CertificateManager.{operation}"))
-        .header("authorization", authorization("acm", region))
-        .body(Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let payload: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    (status, payload)
-}
 
 /// A `DescribeStacks` answer's `Outputs`, as the key/value map a client reads it as. Each
 /// `member` of the list carries exactly one `OutputKey` and one `OutputValue`, so the two
@@ -293,18 +212,13 @@ async fn a_stack_provisions_the_acm_acme_endpoint_its_template_declares() {
             "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
         );
 
-        // The stack reports the template it deployed once the create COMPLETES.
-        tokio::time::sleep(PAST_BOTH_SPANS).await;
-        let (status, described) =
-            cloudformation(&router, region, "DescribeStacks", &[("StackName", &stack_name)]).await;
+        // The stack reports the template it deployed once the create COMPLETES. The wait is for
+        // that CONDITION — the stack settles on its own clock, and on the clock ACM owes the
+        // endpoint it creates — so it is polled for rather than slept out.
+        let described = settled_stack(&router, case, region, &stack_name).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with body \
-             {described}"
-        );
-        assert_eq!(
-            opt_element(&described, "StackStatus").as_deref(),
-            Some("CREATE_COMPLETE"),
+            stack_status(&described),
+            "CREATE_COMPLETE",
             "case {case:?}: expected the stack to reach CREATE_COMPLETE, got {described}"
         );
 
@@ -341,30 +255,38 @@ async fn a_stack_provisions_the_acm_acme_endpoint_its_template_declares() {
             );
         }
 
-        // And ACM itself resolves that ARN to the endpoint the template configured.
-        let (status, answer) = acm(
-            &router,
-            region,
-            "DescribeAcmeEndpoint",
-            &json!({ "AcmeEndpointArn": endpoint_arn }),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200 from DescribeAcmeEndpoint on the ARN the stack \
-             reported, got {status} with body {answer}"
-        );
+        // And ACM itself resolves that ARN to the endpoint the template configured, once that
+        // service has brought the endpoint up: the activation it owes a new endpoint falls due
+        // on ITS OWN clock, which starts when the create is served rather than when the stack
+        // settles, so the read is polled for that CONDITION rather than taken once.
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        let answer = loop {
+            let (status, answer) = acm(
+                &router,
+                region,
+                "DescribeAcmeEndpoint",
+                &json!({ "AcmeEndpointArn": endpoint_arn }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200 from DescribeAcmeEndpoint on the ARN the stack \
+                 reported, got {status} with body {answer}"
+            );
+            if answer["AcmeEndpoint"]["Status"].as_str() == Some(ACTIVE) {
+                break answer;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: expected the endpoint to reach {ACTIVE}, last saw {answer}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        };
         let endpoint = &answer["AcmeEndpoint"];
         assert_eq!(
             endpoint["AcmeEndpointArn"].as_str(),
             Some(endpoint_arn.as_str()),
             "case {case:?}: expected the endpoint to report its own ARN, got {answer}"
-        );
-        assert_eq!(
-            endpoint["Status"].as_str(),
-            Some(ACTIVE),
-            "case {case:?}: expected the endpoint to be {ACTIVE} once the stack completed, got \
-             {answer}"
         );
         assert_eq!(
             endpoint["AuthorizationBehavior"].as_str(),

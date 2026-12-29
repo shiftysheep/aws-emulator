@@ -150,7 +150,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use vpc_encryption_controls::{
             VPC_ENCRYPTION_CONTROL_ID_PREFIX, VPC_ENCRYPTION_CONTROL_TAGGABLE_RESOURCE,
             require_vpc_encryption_controls, vpc_already_has_a_configuration,
-            vpc_encryption_control_limit_exceeded,
         };
 
         // The configuration this mints is a fact of the VPC the request names (the modelled
@@ -187,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Minted here because the mint is the main store's monotonic counter. A create
             // the configuration store then refuses simply leaves this value unused: EC2
             // resource ids are unique, not contiguous, so a gap in them is not observable.
-            store.next_id(VPC_ENCRYPTION_CONTROL_ID_PREFIX)
+            store.mint_allotted_long_id(VPC_ENCRYPTION_CONTROL_ID_PREFIX)
         };
 
         let configurations = require_vpc_encryption_controls(&*self.engine)?;
@@ -201,13 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The store's record ceiling, asked HERE so the refusal names what is full and so a
         // dry run of a create the store has no room for is refused with that reason.
-        if !configurations.has_capacity() {
-            return Err(vpc_encryption_control_limit_exceeded(format!(
-                "This emulator holds {max} VPC Encryption Control configurations, which is as \
-                 many as it stores",
-                max = state::MAX_STORED_RECORDS_PER_STORE,
-            )));
-        }
+        configurations.require_capacity()?;
 
         // The request is one that would have succeeded, so a dry run stops HERE: "if you have
         // the required permissions, the error response is DryRunOperation"

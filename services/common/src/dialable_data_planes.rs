@@ -55,7 +55,10 @@ use ::emulator_server::{ListenerConn, NativeHandler, TlsUpgrader};
 /// perfectly, small enough that one connection holds a bounded amount of this process's
 /// memory. The CLIENT's own bounds on how much it may carry are the client's
 /// (`service_com_amazonaws_lambda_awsgirapiservice::state::execution::guest_socket`).
-const CONNECTION_BUFFER_BYTES: usize = 64 * 1024;
+///
+/// Read by the other in-process connection of this crate for the same reason
+/// ([`crate::guest_machine_listeners`]), so the two cannot drift.
+pub(crate) const CONNECTION_BUFFER_BYTES: usize = 64 * 1024;
 
 /// Which KINDS of connection a plane accepts, where it does not accept every kind.
 ///

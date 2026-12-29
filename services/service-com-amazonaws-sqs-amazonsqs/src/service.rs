@@ -602,7 +602,12 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryCompatibleErrors<Eng> 
             // this account authenticates nothing, so there is no identity to collect
             // documents for and the request is refused ahead of every operation rather than
             // answered with an authorization denial ([`credential_admission`]).
-            if let Some(refused) = credential_admission::refusal(&*self.engine, req, ctx) {
+            if let Some(refused) = credential_admission::refusal(
+                &*self.engine,
+                req,
+                ctx,
+                svc.definition().identity().signing_name(),
+            ) {
                 return refused;
             }
             // And the QUEUE the request addresses: a `QueueUrl` is the queue's whole address,

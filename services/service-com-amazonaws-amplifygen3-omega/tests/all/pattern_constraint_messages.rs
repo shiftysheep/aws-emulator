@@ -50,14 +50,16 @@ const BRANCH_ARN_EXPRESSION: &str = "arn:(aws|aws-cn|aws-us-gov):amplifygen3:[a-
                                      [0-9]{12}:app/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?\
                                      /environment/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?\
                                      /branch/[a-z0-9]([a-z0-9-]*[a-z0-9])?";
-const CUSTOM_DOMAIN_NAME_EXPRESSION: &str = r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.){1,31}[a-z]{2,}";
+pub(crate) const CUSTOM_DOMAIN_NAME_EXPRESSION: &str =
+    r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.){1,31}[a-z]{2,}";
 const HTTPS_URL_EXPRESSION: &str = "https://.*";
-const BRANCH_NAME_EXPRESSION: &str = "[a-z0-9]([a-z0-9-]*[a-z0-9])?";
+pub(crate) const BRANCH_NAME_EXPRESSION: &str = "[a-z0-9]([a-z0-9-]*[a-z0-9])?";
 const ENVIRONMENT_VARIABLE_KEY_EXPRESSION: &str = "[a-zA-Z]([a-zA-Z0-9_])*";
 const DOMAIN_CONNECT_CALLBACK_URL_EXPRESSION: &str = r"https://[^\s\p{C}]+";
 /// `smithy_query(query="shape", shape="SourceUploadId,NetworkConnectorName")`.
 const SOURCE_UPLOAD_ID_EXPRESSION: &str = "[a-zA-Z0-9-]+";
-const NETWORK_CONNECTOR_NAME_EXPRESSION: &str = "[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?";
+pub(crate) const NETWORK_CONNECTOR_NAME_EXPRESSION: &str =
+    "[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?";
 
 /// An emulator holding only this service, over one shared engine.
 fn emulator() -> MultiServiceRouter {

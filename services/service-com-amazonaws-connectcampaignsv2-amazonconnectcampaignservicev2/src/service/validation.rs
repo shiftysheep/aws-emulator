@@ -17,7 +17,7 @@
 //! A refusal that carries no clause at all reaches none of this: a member the request does
 //! not carry never became the input, so the layer that READS a request answers it
 //! ([`super::error_type_locator`]) and [`refusal`] hands that answer back before wording
-//! anything. Four things about a clause are this API's own, and they are all this module
+//! anything. Five things about a clause are this API's own, and they are all this module
 //! holds:
 //!
 //! * a `@pattern` is quoted as the expression BODY, without the anchors the model writes

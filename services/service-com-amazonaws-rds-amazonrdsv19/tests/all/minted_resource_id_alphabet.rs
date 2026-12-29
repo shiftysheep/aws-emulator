@@ -19,8 +19,9 @@
 //! `ab-` id is published in (`crate::automated_backup_id_token_form`). The model states no
 //! pattern for any of these members (`smithy_query` shape=DBClusterAutomatedBackup, member
 //! `DbClusterResourceId`: "The resource ID for the source DB cluster"), so the FORM is recorded
-//! behaviour, and whatever carries such an id — the `cluster-auto-backup` ARN both DB cluster
-//! automated backup operations publish — carries it in that form too.
+//! behaviour. The `cluster-auto-backup` ARN both DB cluster automated backup operations publish
+//! carries an id of its OWN instead (`crate::cluster_automated_backup_arn_resource_id`), which
+//! is what the second test below pins it against.
 //!
 //! The rows span what the rule generalises over: the KIND of resource the id belongs to (a DB
 //! cluster, a DB instance, a custom endpoint of a cluster), the engine it runs and the Region it
@@ -34,6 +35,8 @@
 use std::collections::BTreeSet;
 
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::cluster_automated_backup_arn_resource_id::assert_arn_form;
 
 use crate::db_instances::{
     call_in, emulator, expect_ok, optional_text, subtrees, text, REGION,
@@ -210,6 +213,23 @@ fn arn_resource_id(case: &str, arn: &str) -> String {
         .to_string()
 }
 
+/// Assert that the resource-id segment of the `cluster-auto-backup` ARN `arn` is NOT an id of
+/// the minted resource-id family this suite pins: it is the AUTOMATED BACKUP's own id, whose
+/// form `crate::cluster_automated_backup_arn_resource_id` asserts, written in another alphabet
+/// and behind another prefix.
+fn assert_not_a_minted_resource_id(case: &str, which: &str, arn: &str) {
+    let segment = arn_resource_id(case, arn);
+    assert!(
+        !segment.starts_with(CLUSTER_RESOURCE_ID_PREFIX)
+            || segment.strip_prefix(CLUSTER_RESOURCE_ID_PREFIX).is_some_and(|token| {
+                token.len() != RESOURCE_ID_TOKEN_LEN
+                    || token.chars().any(|character| !BASE32_ALPHABET.contains(character))
+            }),
+        "case {case:?}: expected {which} to be the backup's own id rather than a minted \
+         resource id, got {segment:?}"
+    );
+}
+
 #[tokio::test]
 async fn every_published_resource_id_is_written_in_the_base32_alphabet() {
     let router = emulator();
@@ -288,7 +308,7 @@ async fn every_published_resource_id_is_written_in_the_base32_alphabet() {
 }
 
 #[tokio::test]
-async fn a_cluster_automated_backups_arn_carries_a_base32_resource_id_on_both_envelopes() {
+async fn a_cluster_automated_backups_arn_carries_the_backups_own_id_on_both_envelopes() {
     let router = emulator();
 
     for row in ROWS {
@@ -297,12 +317,11 @@ async fn a_cluster_automated_backups_arn_carries_a_base32_resource_id_on_both_en
         // The automated backup of a cluster that is still here is named by the same ARN the
         // retained one is, so the report is read on both sides of the delete.
         let live = expect_ok(row.case, read_backup(&router, row.region, &cluster_id).await);
-        let live_arn = text(&live, "DBClusterAutomatedBackupsArn");
-        assert_minted_resource_id(
+        let live_arn = assert_arn_form(row.case, "the active backup", row.region, &live);
+        assert_not_a_minted_resource_id(
             row.case,
-            "the resource id a cluster-auto-backup ARN carries",
-            CLUSTER_RESOURCE_ID_PREFIX,
-            &arn_resource_id(row.case, &live_arn),
+            "the id a cluster-auto-backup ARN carries",
+            &live_arn,
         );
 
         expect_ok(
@@ -338,20 +357,19 @@ async fn a_cluster_automated_backups_arn_carries_a_base32_resource_id_on_both_en
             row.case
         );
 
-        // Envelope 1: the report's. The ARN's resource-id segment is a resource id of the
-        // published form, and it is the very id the same envelope reports beside it.
-        let retained_arn = text(&retained[0], "DBClusterAutomatedBackupsArn");
-        let segment = arn_resource_id(row.case, &retained_arn);
-        assert_minted_resource_id(
+        // Envelope 1: the report's. The ARN's resource-id segment is the BACKUP's own id — not
+        // a resource id of the minted form at all, and not the one the same envelope reports.
+        let retained_arn =
+            assert_arn_form(row.case, "the retained backup", row.region, &retained[0]);
+        assert_not_a_minted_resource_id(
             row.case,
-            "the resource id a reported cluster-auto-backup ARN carries",
-            CLUSTER_RESOURCE_ID_PREFIX,
-            &segment,
+            "the id a reported cluster-auto-backup ARN carries",
+            &retained_arn,
         );
-        assert_eq!(
-            segment,
+        assert_ne!(
+            arn_resource_id(row.case, &retained_arn),
             text(&retained[0], "DbClusterResourceId"),
-            "case {:?}: the ARN names the backup by the resource id the envelope reports, got \
+            "case {:?}: the ARN names the backup rather than the source cluster, got \
              {retained_arn:?}",
             row.case
         );
@@ -372,19 +390,16 @@ async fn a_cluster_automated_backups_arn_carries_a_base32_resource_id_on_both_en
             )
             .await,
         );
-        let removed_arn = text(&removed, "DBClusterAutomatedBackupsArn");
-        let removed_segment = arn_resource_id(row.case, &removed_arn);
-        assert_minted_resource_id(
+        let removed_arn = assert_arn_form(row.case, "the delete envelope", row.region, &removed);
+        assert_not_a_minted_resource_id(
             row.case,
-            "the resource id the delete's cluster-auto-backup ARN carries",
-            CLUSTER_RESOURCE_ID_PREFIX,
-            &removed_segment,
+            "the id the delete's cluster-auto-backup ARN carries",
+            &removed_arn,
         );
         assert_eq!(
-            removed_segment,
             text(&removed, "DbClusterResourceId"),
-            "case {:?}: the delete names the backup by the resource id it reports, got \
-             {removed_arn:?}",
+            cluster_id,
+            "case {:?}: the delete answers the source cluster's resource id, got {removed}",
             row.case
         );
         assert_eq!(

@@ -229,9 +229,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             |(_, queued)| queued_message(queued),
         );
 
+        // A device with nothing waiting for it is answered with neither a queue nor a token:
+        // there is no page to report and none to continue from. The members of this
+        // operation's output shape still reach the wire — with no value, which is what says
+        // the queue is empty (`crate::service::served_output_members`).
+        let next_token = crate::state::served_page_token(page.len(), next_token);
         Ok(ListQueuedMessagesOutput {
             next_token,
-            downlink_queue_messages_list: Some(page),
+            downlink_queue_messages_list: (!page.is_empty()).then_some(page),
         })
     }
 }
@@ -240,7 +245,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// shape, each read off the record the send stored.
 ///
 /// The frame itself (`PayloadData`) and a Sidewalk send's parameters are held by the queue
-/// but modelled on no member of this shape, so neither is reported.
+/// but modelled on no member of this shape, so neither is reported. The priority the message
+/// waits at is the other way round — the recorded wire carries it and this model snapshot
+/// declares it nowhere, so it is reported at the one seam that can write a member no
+/// generated shape has a field for (`crate::service::served_queued_message_priority`).
 fn queued_message(queued: &crate::state::QueuedDownlinkMessage) -> DownlinkQueueMessage {
     DownlinkQueueMessage {
         message_id: Some(queued.message_id.clone()),

@@ -17,14 +17,16 @@
 //! * a reference that names a namespace Cloud Map holds — by its name, by the `HttpName` its
 //!   instances are discovered under, or by the id a namespace ARN ends with — is that
 //!   namespace;
-//! * a NAME nothing holds is created, as the HTTP namespace Service Connect discovers
-//!   through `DiscoverInstances` ([`provision_service_connect_namespace`]);
+//! * a NAME nothing holds is one Amazon ECS asks Cloud Map to create, as the HTTP namespace
+//!   Service Connect discovers through `DiscoverInstances` — an ASYNCHRONOUS create, so the
+//!   call mints the identifier the cluster stores and the namespace follows on the clock
+//!   ([`provision_service_connect_namespace`], [`super::service_connect_namespace_creates`]);
 //! * an ARN nothing holds names a namespace that is not there to be defaulted to, and is
 //!   refused ([`ServiceConnectDefaultRefusal`]).
 //!
 //! Either way the cluster STORES the namespace's ARN, so every reader of the cluster is given
-//! an identifier that resolves in Cloud Map — and a service of that cluster that names no
-//! namespace of its own joins it, which is what its stored configuration then names
+//! the one identifier Cloud Map holds that namespace under — and a service of that cluster that
+//! names no namespace of its own joins it, which is what its stored configuration then names
 //! ([`stored_service_connect_configuration`]). The Cloud Map SERVICE each `services[]` entry of
 //! such a service is discovered as is the neighbouring module's
 //! ([`super::service_connect_registry`]).
@@ -42,19 +44,20 @@
 
 use super::*;
 
-/// The `NamespaceType` of the namespace Amazon ECS creates for a cluster default: the API-only
-/// kind, the one `CreateHttpNamespace` makes.
-const CLOUD_MAP_NAMESPACE_TYPE_HTTP: &str = "HTTP";
-
-/// The `OperationType` Cloud Map files for a namespace create, so the namespace Amazon ECS
-/// creates carries the same `CREATE_NAMESPACE` operation record a caller's own create files.
-const CREATE_NAMESPACE_OPERATION: &str = "CREATE_NAMESPACE";
-
-/// The `OperationTargetType` that operation names the namespace under.
-const NAMESPACE_OPERATION_TARGET: &str = "NAMESPACE";
-
 /// The prefix of a Cloud Map namespace id, as that service mints one.
 const NAMESPACE_ID_PREFIX: &str = "ns";
+
+/// The error code Cloud Map answers a namespace lookup that resolved nothing under —
+/// `NamespaceNotFound`, "No namespace exists with the specified ID" — which that service
+/// answers with no sentence of its own.
+const CLOUD_MAP_NAMESPACE_NOT_FOUND_CODE: &str = "NamespaceNotFound";
+
+/// The called service's name, as the SDK layer that relayed the lookup reports it — neither its
+/// endpoint prefix nor the casing of its `sdkId`.
+const CLOUD_MAP_RELAYED_SERVICE: &str = "ServiceDiscovery";
+
+/// The HTTP status that lookup is refused with.
+const CLOUD_MAP_RELAYED_STATUS: u16 = 400;
 
 /// How many (namespace id -> name) pairs this store remembers. EMULATOR-CHOSEN, and bounded
 /// for the reason every map here is: the memory lives in the process for its lifetime, so a
@@ -71,6 +74,12 @@ pub struct ServiceConnectNamespace {
     pub name: String,
     /// Its `Arn`, which is what a cluster stores as its Service Connect default.
     pub arn: String,
+    /// Whether Cloud Map is still CREATING this namespace — the create Amazon ECS filed for a
+    /// name nothing held, which has not settled yet
+    /// ([`super::service_connect_namespace_creates`]). The cluster stores the ARN either way:
+    /// the identifier is what the create was filed under, so every later reader resolves one
+    /// namespace, and Cloud Map answers for it from the instant the create settles.
+    pub pending_create: bool,
 }
 
 /// What resolving a cluster's `serviceConnectDefaults.namespace` answered.
@@ -99,7 +108,7 @@ pub enum ServiceConnectDefaultRefusal {
     Form(String),
     /// Nothing in this account holds the namespace the reference names — the condition both
     /// cluster writes model `NamespaceNotFoundException` for, "The specified namespace wasn't
-    /// found" ([`namespace_not_found_message`]).
+    /// found" ([`relayed_namespace_not_found_message`]).
     Missing(String),
     /// Cloud Map holds this emulator's quota of namespaces, so the name could not be created.
     Full(String),
@@ -141,7 +150,7 @@ pub fn service_connect_default_namespace<Eng: Send + Sync + 'static>(
     match provision_service_connect_namespace(engine, region, reference) {
         ServiceConnectDefault::Namespace(namespace) => Ok(Some(namespace)),
         ServiceConnectDefault::Missing => Err(ServiceConnectDefaultRefusal::Missing(
-            namespace_not_found_message(reference),
+            relayed_namespace_not_found_message(),
         )),
         ServiceConnectDefault::Full => Err(ServiceConnectDefaultRefusal::Full(format!(
             "the Cloud Map namespace {reference} could not be created: this emulator holds its \
@@ -191,21 +200,55 @@ macro_rules! refuse_service_connect_default {
     };
 }
 
-/// The namespace the Service Connect reference `reference` names, CREATING the HTTP namespace
-/// a name nothing holds asks for.
+/// `NamespaceNotFoundException$message` for a cluster default whose reference Cloud Map holds no
+/// namespace for: the refusal Amazon ECS was given, relayed.
+///
+/// Resolving a cluster's default is a CALL Amazon ECS makes to Cloud Map, so what it reports is
+/// that call's own refusal rather than a sentence of its own: the answer carried no message, which
+/// the SDK layer states as the code it answered under, followed by the envelope naming the call —
+/// which service answered, with what status, under which request id and after how many attempts
+/// ([`::service_common::relayed_refusal`], the workspace's one rendering of that envelope).
+///
+/// Nothing of the REQUEST is echoed: the reference named no namespace, and every part of the
+/// message belongs to the relayed call. The request id belongs to that call, so a fresh one is
+/// minted per refusal.
+fn relayed_namespace_not_found_message() -> String {
+    ::service_common::relayed_refusal::relayed_refusal_message(
+        &format!("Service returned error code {CLOUD_MAP_NAMESPACE_NOT_FOUND_CODE}"),
+        ::service_common::relayed_refusal::RelayedCall::once(
+            CLOUD_MAP_RELAYED_SERVICE,
+            CLOUD_MAP_RELAYED_STATUS,
+        ),
+    )
+}
+
+/// The namespace the Service Connect reference `reference` names, FILING the create of the HTTP
+/// namespace a name nothing holds asks for.
 ///
 /// `region` is the Region the call was signed for, which the ARN of a namespace created here
 /// carries.
 ///
-/// Called with NO guard of this service's store held (this module's header): it takes the
-/// Cloud Map store's lock, applies every transition that store's clock already owes — so a
-/// namespace whose delete has settled is gone before the reference is resolved against it —
-/// and hands back an owned answer.
+/// A name nothing holds is not created inside this call: Cloud Map creates a namespace
+/// asynchronously, so what happens here is what the request to it does — the identifier the
+/// namespace will be held under is minted and the create is filed on the clock
+/// ([`super::service_connect_namespace_creates`]), which is why such a namespace is answered with
+/// [`ServiceConnectNamespace::pending_create`] set. A name whose create is already in flight is
+/// that same namespace, so one name is created once however many clusters default to it.
+///
+/// Called with NO guard of this service's store held (this module's header): it takes this
+/// store's lock for the creates already in flight and RELEASES it, then takes the Cloud Map
+/// store's lock, applies every transition that store's clock already owes — so a namespace whose
+/// delete has settled is gone before the reference is resolved against it — and hands back an
+/// owned answer.
 fn provision_service_connect_namespace<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
     reference: &str,
 ) -> ServiceConnectDefault {
+    // What THIS store has already asked Cloud Map for, read under its lock alone and released
+    // before Cloud Map's is taken.
+    let filed = service_state(engine)
+        .and_then(|state| state.lock().filed_service_connect_namespace(reference));
     let Some(state) =
         ::service_com_amazonaws_servicediscovery_route53autonaming_v20170314::state::service_state(
             engine,
@@ -219,6 +262,11 @@ fn provision_service_connect_namespace<Eng: Send + Sync + 'static>(
     if let Some(found) = resolved_namespace(&store, reference) {
         return ServiceConnectDefault::Namespace(found);
     }
+    // A create Amazon ECS has already filed for this reference is the namespace it names: the
+    // namespace is on its way, under the identifier that create was filed with.
+    if let Some(filed) = filed {
+        return ServiceConnectDefault::Namespace(filed);
+    }
     // An ARN names ONE namespace: the one it carries the id of. Nothing of this account holds
     // it, so there is no namespace to default to and none to create under that identifier.
     if is_namespace_arn(reference) {
@@ -229,50 +277,22 @@ fn provision_service_connect_namespace<Eng: Send + Sync + 'static>(
     {
         return ServiceConnectDefault::Full;
     }
+    // The identifier is Cloud Map's to mint, so it comes off that store's own counter: the ARN
+    // the cluster stores names the namespace this create is filed for, and the record that create
+    // settles into is held under it ([`super::settle_service_connect_namespaces`]).
     let id = store.next_id(
         NAMESPACE_ID_PREFIX,
         ::service_com_amazonaws_servicediscovery_route53autonaming_v20170314::state::RESOURCE_ID_DIGITS,
-    );
-    // The namespace carries the id of the operation its create filed, exactly as one created
-    // over Cloud Map's own API does: a later create of the same name is answered against that
-    // operation rather than against nothing.
-    let operation_id = store.record_operation(
-        CREATE_NAMESPACE_OPERATION,
-        now,
-        [(NAMESPACE_OPERATION_TARGET.to_string(), id.clone())],
     );
     let arn = ::service_com_amazonaws_servicediscovery_route53autonaming_v20170314::state::service_arn(
         region,
         &format!("namespace/{id}"),
     );
-    let record =
-        ::service_com_amazonaws_servicediscovery_route53autonaming_v20170314::state::NamespaceRecord {
-            id: id.clone(),
-            arn: arn.clone(),
-            name: reference.to_string(),
-            namespace_type: CLOUD_MAP_NAMESPACE_TYPE_HTTP.to_string(),
-            // Nothing describes a namespace Amazon ECS created for a cluster: the caller
-            // named it and nothing else.
-            description: None,
-            create_date: now,
-            // This create is Amazon ECS's own rather than a client call being made
-            // idempotent, so it carries no `CreatorRequestId`.
-            creator_request_id: None,
-            // An HTTP namespace is discovered under its own name and holds no hosted zone.
-            http_name: Some(reference.to_string()),
-            hosted_zone_id: None,
-            soa_ttl: None,
-            create_operation_id: Some(operation_id),
-            tags: Vec::new(),
-        };
-    store
-        .namespace_ids_by_name
-        .insert(reference.to_string(), id.clone());
-    store.namespaces.insert(id.clone(), record);
     ServiceConnectDefault::Namespace(ServiceConnectNamespace {
         id,
         name: reference.to_string(),
         arn,
+        pending_create: true,
     })
 }
 
@@ -300,6 +320,9 @@ pub(crate) fn resolved_namespace(
         id: held.id.clone(),
         name: held.name.clone(),
         arn: held.arn.clone(),
+        // The namespace is HELD by the store that owns it, so there is no create outstanding
+        // for it.
+        pending_create: false,
     })
 }
 

@@ -13,8 +13,8 @@
 //! written: a refused create leaves no mapping at all and a refused
 //! update leaves the criteria the mapping already carried. A set at or under the ceiling is
 //! accepted, and an entry carrying no `Pattern` states no filter, so it does not count
-//! towards it — the same reading that makes criteria carrying only such entries no criteria
-//! at all.
+//! towards it — though criteria stating a list are criteria the mapping carries whatever that
+//! list holds, which only the empty criteria object (one stating no list at all) deletes.
 //!
 //! Every row drives real HTTP requests through the router and reads the outcome back —
 //! through `ListEventSourceMappings` for a refused create and `GetEventSourceMapping` for a
@@ -191,14 +191,14 @@ async fn a_create_refuses_more_filters_than_a_mapping_may_hold() {
             created.status,
             created.text()
         );
-        // Round trip: criteria made only of entries stating no filter are no criteria, so
-        // such a mapping reports the member not at all; every other accepted set is reported
-        // as it was stated.
+        // Round trip: criteria that STATE a list of filters are stored as stated, whatever
+        // that list holds — only the empty criteria object, which states no list at all,
+        // leaves a mapping with no criteria to report.
         let uuid = created
             .string("UUID")
             .unwrap_or_else(|| panic!("case {case:?}: no UUID in {}", created.text()));
         let held = held_criteria(&router, case, &uuid).await;
-        let expected = (row.patterns > 0).then(|| criteria(row.patterns, row.empty));
+        let expected = Some(criteria(row.patterns, row.empty));
         assert_eq!(
             held, expected,
             "case {case:?}: expected the mapping to hold {expected:?}, got {held:?}"
@@ -250,10 +250,11 @@ async fn an_update_refuses_more_filters_than_a_mapping_may_hold() {
             updated.status,
             updated.text()
         );
-        // "To delete the filter criteria, specify an empty FilterCriteria object": a set made
-        // only of entries stating no filter removes the criteria the mapping carried.
+        // The accepted set replaces the criteria the mapping carried, whatever its list of
+        // filters holds: "To delete the filter criteria, specify an empty FilterCriteria
+        // object" is the criteria object stating no list, not a list holding nothing.
         let held = held_criteria(&router, case, &uuid).await;
-        let expected = (row.patterns > 0).then(|| criteria(row.patterns, row.empty));
+        let expected = Some(criteria(row.patterns, row.empty));
         assert_eq!(
             held, expected,
             "case {case:?}: expected the mapping to hold {expected:?}, got {held:?}"

@@ -2576,6 +2576,29 @@ pub const CONNECTION_CURSOR_TAG: &str = "conn:";
 /// The tag `ListAttachPoints` stamps on the cursors it issues.
 pub const ATTACH_POINT_CURSOR_TAG: &str = "ap:";
 
+/// EVERY paginated operation this service binds, each with the output member it pages and
+/// the tag it stamps on the cursors it mints — the ONE census of the listings the shared
+/// page-cursor judgement ([`judge_cursor`]) answers for.
+///
+/// A listing is in here exactly when the model marks the operation `@paginated`, because
+/// that is what gives it a `nextToken` to judge; the tags are distinct, which is what keeps
+/// the scope of one listing from spelling the scope of another ([`encode_cursor`]).
+///
+/// Public so the census lives ONCE: a statement about "the listings" of this service — that
+/// none of them can classify or word the unissued-cursor fault differently from its
+/// neighbours, nor inherit a neighbour's cursors — is made over this array rather than over
+/// a hand-written copy of it that a listing can quietly drop out of.
+pub const PAGINATED_LISTINGS: [(&str, &str, &str); 4] = [
+    ("ListConnections", "connections", CONNECTION_CURSOR_TAG),
+    ("ListEnvironments", "environments", ENVIRONMENT_CURSOR_TAG),
+    ("ListAttachPoints", "attachPoints", ATTACH_POINT_CURSOR_TAG),
+    (
+        "ListPartnerAvailabilitySearches",
+        "items",
+        partner_availability::SEARCH_CURSOR_TAG,
+    ),
+];
+
 /// Separator between the fields of the payload a cursor authenticates: the DIGEST of the
 /// scope of the listing that issued it ([`encode_cursor`]), then the key the page it
 /// ended ran to.
@@ -2760,10 +2783,10 @@ pub fn decode_cursor(token_key: &PageTokenKey, token: &str, scope: &str) -> Opti
 /// whose cursors it would have had to be one of.
 ///
 /// The ONE wording every paginated operation of this service refuses an unknown cursor
-/// with ([`decode_cursor`] answering `None`), so the three listings cannot word the
-/// same fault differently. It is a fault in the request's own value, so it carries this
-/// service's [`REFUSAL_ENVELOPE`], and it reproduces nothing of the token the caller
-/// sent.
+/// with ([`decode_cursor`] answering `None`), so no listing of this service
+/// ([`PAGINATED_LISTINGS`]) can word the same fault differently from its neighbours. It is
+/// a fault in the request's own value, so it carries this service's [`REFUSAL_ENVELOPE`],
+/// and it reproduces nothing of the token the caller sent.
 pub fn cursor_not_issued_message(operation: &str) -> String {
     format!("{REFUSAL_ENVELOPE}nextToken is not a pagination token issued by {operation}")
 }

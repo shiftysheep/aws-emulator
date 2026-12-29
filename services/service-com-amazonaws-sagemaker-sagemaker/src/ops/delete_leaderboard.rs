@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteLeaderboard
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteLeaderboard`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteLeaderboard::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Releases one leaderboard of this account, and the tags it holds with it. After it, the
+//! family's readers resolve that ARN to nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -137,18 +131,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteLeaderboard` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteLeaderboardErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteLeaderboard"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // The Region the request signed for decides which ARNs resolve at all, exactly as it
+        // does for the family's reader: an ARN of another partition, Region or account names
+        // no leaderboard of this account, so a delete presenting one releases nothing.
+        let region = crate::state::request_region(ctx);
+        let mut store = state.lock();
+        // "You can't delete a leaderboard that has candidates. Delete its candidates first
+        // with DeleteCandidate. If the leaderboard still has candidates, DeleteLeaderboard
+        // returns a ConflictException error" — so the leaderboard is resolved first, then
+        // held against its candidates, and it SURVIVES the refusal: a later delete still
+        // releases it once the candidates are gone.
+        let Some(leaderboard_arn) = store
+            .leaderboard(&region, &input.arn)
+            .map(|leaderboard| leaderboard.arn.clone())
+        else {
+            // Nothing to delete, so never a 200: a caller cannot tell that from a delete
+            // that landed. This is also what a second delete of one leaderboard reads — the
+            // deletion is complete when this call answers, so none is ever in flight.
+            return Err(DeleteLeaderboardErrorModeled::ResourceNotFound(ResourceNotFound {
+                // The wording every operation over a leaderboard states this fact with,
+                // naming the ARN the request carried.
+                message: Some(crate::state::leaderboard_not_found(&input.arn)),
+            })
+            .into());
+        };
+        if store.leaderboard_holds_candidates(&leaderboard_arn) {
+            return Err(DeleteLeaderboardErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::leaderboard_has_candidates(&leaderboard_arn)),
+            })
+            .into());
+        }
+        // "Deletes a leaderboard and its tags": the tag set is a field of the record, so the
+        // one removal releases both. The resolve, the conflict and the removal all run under
+        // the one store guard, so of two callers racing on one ARN exactly one deletes it and
+        // the other reads the refusal above.
+        store.release_leaderboard(&region, &input.arn);
+        drop(store);
+
+        // The ARN the released leaderboard carried, as `CreateLeaderboard` minted it, rather
+        // than one rebuilt from this request.
+        crate::state::record_state_change(Self::NAME, &leaderboard_arn, ctx);
+        // The modelled output carries no member: there is nothing left to report about a
+        // leaderboard that no longer exists.
+        Ok(DeleteLeaderboardOutput {})
     }
 }

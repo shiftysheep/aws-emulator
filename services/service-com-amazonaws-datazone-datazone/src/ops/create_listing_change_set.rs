@@ -24,10 +24,13 @@
 //! `entityRevision` is resolved against the STORED entity: a request that pins none
 //! records the revision the entity is at, and one that pins a revision the entity does
 //! not have names no stored resource (the rule `GetAsset` applies to its `revision`).
-//! Only an ASSET is published through this handler — the catalog record of a data product
-//! is not served here yet, though `CreateDataProduct` now stores one — so
-//! `entityType=DATA_PRODUCT` answers with the operation's own `ResourceNotFoundException`
-//! rather than inventing an entity.
+//! Both kinds of entity the model declares are published through this handler
+//! (`EntityType`: ASSET | DATA_PRODUCT), each resolved against the domain's own records:
+//! an ASSET's listing records that asset, and a DATA PRODUCT's records the product at one
+//! of its revisions and GROUPS the catalog records of the data assets that revision
+//! packages — a member asset that has no record of its own gets one, in the catalog as
+//! part of the product rather than on its own terms
+//! ([`crate::state::data_product_listing_items`]).
 //!
 //! ## Shape of an operation
 //!
@@ -185,9 +188,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            acting_identity_arn, listing_glossary_terms, listing_name, now_ms, Listing,
-            ListingRevision,
-            ResourceKind, CHANGE_ACTION_PUBLISH, CHANGE_ACTION_UNPUBLISH, DOMAIN_STATUS_AVAILABLE,
+            acting_identity_arn, now_ms, Listing, ListingRevision, ResourceKind,
+            CHANGE_ACTION_PUBLISH, CHANGE_ACTION_UNPUBLISH, DOMAIN_STATUS_AVAILABLE,
             ENTITY_TYPE_ASSET, ENTITY_TYPE_DATA_PRODUCT, LIFECYCLE_SETTLE_MS,
             LISTING_STATUS_CREATING, LISTING_STATUS_INACTIVE, MAX_LISTINGS_PER_DOMAIN,
             MAX_LISTING_REVISIONS,
@@ -272,83 +274,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The entity the change set is about. This handler publishes an ASSET: a data
-        // product is stored (`CreateDataProduct`) but the catalog record of one is not
-        // served here yet, so a `DATA_PRODUCT` change set finds no entity to publish.
-        let entity = match entity_type {
-            ENTITY_TYPE_ASSET => domain.assets.get(&input.entity_identifier),
-            _ => None,
-        };
-        let entity = entity.ok_or_else(|| {
-            CreateListingChangeSetErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: if entity_type == ENTITY_TYPE_ASSET {
-                        ResourceKind::Asset.not_found_message()
-                    } else {
-                        ResourceKind::DataProduct.not_found_message()
-                    },
-                },
-            )
-        })?;
-        // "While a transfer is in progress, requests that change the asset or its listing
-        // fail with a ConflictException" (smithy_query query="doc"
-        // shape="UpdateAssetOwner"): a change set changes the entity's listing, so it
-        // waits for the transfer the clock owes to land.
-        if entity.transfer_in_progress() {
-            return Err(CreateListingChangeSetErrorModeled::ConflictException(
-                ConflictException {
-                    message: crate::state::transfer_in_progress_message(
-                        &entity.id,
-                        "published into the catalog or withdrawn from it",
-                    ),
-                },
-            )
-            .into());
-        }
-        // A revision the entity does not have names no stored resource, so there is
-        // nothing to record and nothing to take out of the catalog. A revision the
-        // entity DOES have — including one a later revision superseded — is a record
-        // this store holds, so the snapshot is taken from the revision addressed.
-        let entity_revision = match input.entity_revision.as_deref() {
-            Some(pinned) => entity.revision(pinned),
-            None => entity.latest_revision(),
-        };
-        let Some(entity_revision) = entity_revision else {
-            return Err(CreateListingChangeSetErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: ResourceKind::Asset.not_found_message(),
-                },
-            )
-            .into());
-        };
-        // The snapshot this change set would record, read off the stored entity before
-        // the store is borrowed mutably to mint into.
-        let snapshot = ListingRevision {
-            // Replaced below with the number the listing actually gets.
-            revision: 0,
-            entity_revision: entity_revision.revision_string(),
-            name: listing_name(&entity_revision.name),
-            description: entity_revision.description.clone(),
-            entity_type_name: entity.type_identifier.clone(),
-            owning_project_id: entity.owning_project_id.clone(),
-            // When the published ENTITY was created, which is the instant its FIRST
-            // revision was recorded, whichever revision this change set records.
-            entity_created_at_ms: entity
-                .first_revision()
-                .unwrap_or(entity_revision)
-                .created_at_ms,
-            // The entity's forms and glossary terms AS THEY ARE NOW: a listing is a
-            // record of the entity at a given time, so what this change set records is
-            // snapshotted here rather than resolved on every later read.
-            forms: entity_revision.forms.clone(),
-            glossary_terms: listing_glossary_terms(domain, &entity_revision.glossary_terms),
-            // Filled in at the write below, where the change is attributed to the DataZone
-            // user the acting principal is: resolving it may REGISTER that user's profile, so
-            // it is left until every refusal of this request is past.
-            created_by: String::new(),
-            created_at_ms: now,
-            client_token: input.client_token.clone(),
-        };
+        // The entity the change set is about, resolved against the domain's own records
+        // and snapshotted by the rule its KIND follows: an asset is recorded as the asset
+        // it is at the addressed revision, a data product as the product at the addressed
+        // revision together with the items that revision packages. Either way a request
+        // naming an entity this domain holds no record of — or a revision that entity has
+        // no record of — addresses nothing to publish, and is reported as a miss of that
+        // kind.
+        let snapshot = match entity_type {
+            ENTITY_TYPE_ASSET => asset_snapshot(domain, &input, now),
+            _ => data_product_snapshot(domain, &input, now),
+        }?;
 
         let existing = domain.listing_for_entity(entity_type, &input.entity_identifier);
         // `clientToken` is an `@idempotencyToken`: a replay of the change set that
@@ -463,6 +399,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The DataZone user this change is attributed to: the profile the domain holds for the
         // principal making it, materialised now when it holds none for it yet.
         let changed_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
+        // The items the published entity packages, kept before the snapshot is moved into
+        // the listing: publishing a data product publishes the data assets it packages,
+        // which is applied once this listing is stored.
+        let member_items = snapshot.member_items.clone();
         // The domain was proved present above, but the lookup is answered rather than
         // assumed: the response is built from the record that was actually stored, so
         // the answer can never report a listing this call did not persist.
@@ -504,18 +444,289 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         listing.status = LISTING_STATUS_CREATING.to_string();
         listing.status_due_ms = Some(now + LIFECYCLE_SETTLE_MS);
         listing.updated_at_ms = now;
-        listing.updated_by = changed_by;
+        listing.updated_by = changed_by.clone();
         // A listing that is published again is in the catalog on its own terms, so the
         // token of the unpublish that took it out no longer answers anything.
         listing.unpublish_client_token = None;
         // Built from the record that was actually stored, so the answer can never report
         // a listing revision this call did not persist.
-        let listing_revision = listing_revision_string(listing);
-        Ok(CreateListingChangeSetOutput {
+        let answered = CreateListingChangeSetOutput {
             listing_id: listing.id.clone(),
-            listing_revision,
+            listing_revision: listing_revision_string(listing),
             status: listing.status.clone(),
+        };
+        // A data product is published WITH the data assets it packages: each member asset
+        // the domain holds no catalog record for gets one here, so the record this listing
+        // groups is a listing that really exists.
+        record_member_asset_listings(
+            &mut store,
+            &input.domain_identifier,
+            &member_items,
+            &changed_by,
+            now,
+        );
+        Ok(answered)
+    }
+}
+
+/// The snapshot a PUBLISH of `entityType=ASSET` records: the addressed asset at the
+/// addressed revision.
+///
+/// A revision the asset does not have names no stored resource, so there is nothing to
+/// record and nothing to take out of the catalog. A revision it DOES have — including one a
+/// later revision superseded — is a record this store holds, so the snapshot is taken from
+/// the revision addressed.
+fn asset_snapshot(
+    domain: &crate::state::Domain,
+    input: &CreateListingChangeSetInput,
+    now: i64,
+) -> Result<crate::state::ListingRevision, CreateListingChangeSetErrorModeled> {
+    use crate::state::ResourceKind;
+
+    let entity = domain.assets.get(&input.entity_identifier).ok_or_else(|| {
+        CreateListingChangeSetErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+            message: ResourceKind::Asset.not_found_message(),
         })
+    })?;
+    // "While a transfer is in progress, requests that change the asset or its listing
+    // fail with a ConflictException" (smithy_query query="doc" shape="UpdateAssetOwner"):
+    // a change set changes the entity's listing, so it waits for the transfer the clock
+    // owes to land.
+    if entity.transfer_in_progress() {
+        return Err(CreateListingChangeSetErrorModeled::ConflictException(
+            ConflictException {
+                message: crate::state::transfer_in_progress_message(
+                    &entity.id,
+                    "published into the catalog or withdrawn from it",
+                ),
+            },
+        ));
+    }
+    let entity_revision = match input.entity_revision.as_deref() {
+        Some(pinned) => entity.revision(pinned),
+        None => entity.latest_revision(),
+    };
+    let Some(entity_revision) = entity_revision else {
+        return Err(CreateListingChangeSetErrorModeled::ResourceNotFoundException(
+            ResourceNotFoundException {
+                message: ResourceKind::Asset.not_found_message(),
+            },
+        ));
+    };
+    Ok(asset_listing_revision(
+        domain,
+        entity,
+        entity_revision,
+        input.client_token.clone(),
+        now,
+    ))
+}
+
+/// The catalog's record of one asset revision, as a change set recording it snapshots it.
+///
+/// Shared by the PUBLISH of an asset and the member records a published data product
+/// groups, so the catalog cannot record an asset two different ways.
+fn asset_listing_revision(
+    domain: &crate::state::Domain,
+    asset: &crate::state::Asset,
+    revision: &crate::state::AssetRevision,
+    client_token: Option<String>,
+    now: i64,
+) -> crate::state::ListingRevision {
+    use crate::state::{listing_glossary_terms, listing_name, ListingRevision};
+
+    ListingRevision {
+        // Replaced by the caller with the number the listing actually gets.
+        revision: 0,
+        entity_revision: revision.revision_string(),
+        name: listing_name(&revision.name),
+        description: revision.description.clone(),
+        entity_type_name: asset.type_identifier.clone(),
+        owning_project_id: asset.owning_project_id.clone(),
+        // When the published ENTITY was created, which is the instant its FIRST revision
+        // was recorded, whichever revision this change set records.
+        entity_created_at_ms: asset.first_revision().unwrap_or(revision).created_at_ms,
+        // The entity's forms and glossary terms AS THEY ARE NOW: a listing is a record of
+        // the entity at a given time, so what this change set records is snapshotted here
+        // rather than resolved on every later read.
+        forms: revision.forms.clone(),
+        glossary_terms: listing_glossary_terms(domain, &revision.glossary_terms),
+        // An asset packages nothing; only a data product's record groups members.
+        member_items: Vec::new(),
+        // Filled in by the caller, where the change is attributed to the DataZone user the
+        // acting principal is: resolving it may REGISTER that user's profile, so it is left
+        // until every refusal of this request is past.
+        created_by: String::new(),
+        created_at_ms: now,
+        client_token,
+    }
+}
+
+/// The snapshot a PUBLISH of `entityType=DATA_PRODUCT` records: the addressed data product
+/// at the addressed revision, with the items that revision packages.
+///
+/// A product is read at the revision the request pins, or at the revision it is at when it
+/// pins none — the rule [`asset_snapshot`] reads an asset's revision by — and a revision the
+/// product has no record of names nothing to publish. The snapshot carries the product
+/// revision's own metadata (its name, description, forms and glossary terms) and the items
+/// it packages, which is what a product listing groups the catalog records of.
+fn data_product_snapshot(
+    domain: &crate::state::Domain,
+    input: &CreateListingChangeSetInput,
+    now: i64,
+) -> Result<crate::state::ListingRevision, CreateListingChangeSetErrorModeled> {
+    use crate::state::{
+        listing_glossary_terms, listing_member_items, listing_name, ListingRevision, ResourceKind,
+    };
+
+    let product = domain
+        .data_products
+        .get(&input.entity_identifier)
+        .ok_or_else(|| {
+            CreateListingChangeSetErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::DataProduct.not_found_message(),
+                },
+            )
+        })?;
+    let product_revision = match input.entity_revision.as_deref() {
+        Some(pinned) => product.revision(pinned),
+        None => product.latest_revision(),
+    };
+    let Some(product_revision) = product_revision else {
+        return Err(CreateListingChangeSetErrorModeled::ResourceNotFoundException(
+            ResourceNotFoundException {
+                message: ResourceKind::DataProduct.not_found_message(),
+            },
+        ));
+    };
+    Ok(ListingRevision {
+        // Replaced below with the number the listing actually gets.
+        revision: 0,
+        entity_revision: product_revision.revision_string(),
+        name: listing_name(&product_revision.name),
+        description: product_revision.description.clone(),
+        // A data product is of no asset type, and nothing a product listing reports names
+        // one (smithy_query shape="DataProductListing").
+        entity_type_name: String::new(),
+        owning_project_id: product.owning_project_id.clone(),
+        entity_created_at_ms: product
+            .first_revision()
+            .unwrap_or(product_revision)
+            .created_at_ms,
+        forms: product_revision.forms.clone(),
+        glossary_terms: listing_glossary_terms(domain, &product_revision.glossary_terms),
+        // The data assets this revision of the product packages: the members whose catalog
+        // records the published listing groups, up to the ceiling
+        // [`crate::state::listing_member_items`] states.
+        member_items: listing_member_items(&product_revision.items),
+        created_by: String::new(),
+        created_at_ms: now,
+        client_token: input.client_token.clone(),
+    })
+}
+
+/// Record the catalog's own copy of every data asset a published data product packages that
+/// the domain holds no record of yet.
+///
+/// A data product is published WITH its assets, so each member that has no listing gets
+/// one, carrying the snapshot [`asset_listing_revision`] takes of the asset at the revision
+/// the item pins (or at the revision it is at when the item pins none). That record is in
+/// the catalog as PART OF THE PRODUCT rather than on its own terms, so it is minted
+/// [`crate::state::LISTING_STATUS_INACTIVE`] — a settled status, owing the clock nothing —
+/// and a member that is already published keeps the record and the status it has: this
+/// never takes an entity out of the catalog nor puts one in on its own.
+///
+/// Bounded by [`crate::state::MAX_LISTINGS_PER_DOMAIN`], the ceiling every listing this
+/// store mints is under, so a publish loop cannot grow the emulator's heap without limit.
+fn record_member_asset_listings(
+    store: &mut crate::state::ComAmazonawsDatazoneDatazoneState,
+    domain_id: &str,
+    items: &[crate::state::StoredDataProductItem],
+    changed_by: &str,
+    now: i64,
+) {
+    use crate::state::{
+        Listing, DATA_PRODUCT_ITEM_TYPE_ASSET, ENTITY_TYPE_ASSET, FIRST_REVISION_NUMBER,
+        LISTING_STATUS_INACTIVE, MAX_LISTINGS_PER_DOMAIN,
+    };
+
+    // The members whose catalog record this publish has to mint, settled in ONE pass over
+    // the domain: the assets the product packages that this domain holds and has no listing
+    // for, each at most once however often the product names it, and at most as many as the
+    // domain's listing ceiling still admits. Resolving them first is what bounds the work
+    // this does — the ids already published are read from a single walk of the listings
+    // rather than one walk per item, and the list it builds is no longer than the records
+    // that can be stored.
+    let mut pending: Vec<(String, Option<String>)> = Vec::new();
+    {
+        let Some(domain) = store.domains.get(domain_id) else {
+            return;
+        };
+        let published: std::collections::BTreeSet<&str> = domain
+            .listings
+            .values()
+            .filter(|listing| listing.entity_type == ENTITY_TYPE_ASSET)
+            .map(|listing| listing.entity_id.as_str())
+            .collect();
+        let room = MAX_LISTINGS_PER_DOMAIN.saturating_sub(domain.listings.len());
+        let mut chosen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for item in items {
+            if pending.len() >= room {
+                break;
+            }
+            let identifier = item.identifier.as_str();
+            if item.item_type != DATA_PRODUCT_ITEM_TYPE_ASSET
+                || published.contains(identifier)
+                || !domain.assets.contains_key(identifier)
+                || !chosen.insert(identifier)
+            {
+                continue;
+            }
+            pending.push((item.identifier.clone(), item.revision.clone()));
+        }
+    }
+
+    for (asset_id, pinned) in pending {
+        let Some(domain) = store.domains.get(domain_id) else {
+            return;
+        };
+        let Some(asset) = domain.assets.get(&asset_id) else {
+            continue;
+        };
+        let revision = match pinned.as_deref() {
+            Some(pinned) => asset.revision(pinned),
+            None => asset.latest_revision(),
+        };
+        let Some(revision) = revision else {
+            continue;
+        };
+        let recorded = crate::state::ListingRevision {
+            revision: FIRST_REVISION_NUMBER,
+            created_by: changed_by.to_string(),
+            ..asset_listing_revision(domain, asset, revision, None, now)
+        };
+        let id = store.mint_id(now);
+        let Some(domain) = store.domains.get_mut(domain_id) else {
+            return;
+        };
+        domain.listings.insert(
+            id.clone(),
+            Listing {
+                id: id.clone(),
+                domain_id: domain_id.to_string(),
+                entity_type: ENTITY_TYPE_ASSET.to_string(),
+                entity_id: asset_id,
+                status: LISTING_STATUS_INACTIVE.to_string(),
+                status_due_ms: None,
+                created_by: changed_by.to_string(),
+                created_at_ms: now,
+                updated_by: changed_by.to_string(),
+                updated_at_ms: now,
+                revisions: [(FIRST_REVISION_NUMBER, recorded)].into_iter().collect(),
+                unpublish_client_token: None,
+            },
+        );
     }
 }
 

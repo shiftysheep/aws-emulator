@@ -79,30 +79,58 @@ pub fn parse_portal_arn(arn: &str) -> Option<&str> {
     (!portal_id.is_empty() && !portal_id.contains('/')).then_some(portal_id)
 }
 
-/// The label that names the portal plane inside the host a portal is served on, between
-/// the portal's own id and the Region it lives in.
-const PORTAL_DEFAULT_DOMAIN_LABEL: &str = "portal";
-
 /// The default domain name assigned to a portal
-/// (`EndpointConfigurationResponse$portalDefaultDomainName`, `@required`):
-/// `{portalId}.portal.{region}.localhost`.
+/// (`EndpointConfigurationResponse$portalDefaultDomainName`, `@required`): the host this
+/// emulator ANSWERS on, read off the endpoint it is served at (`served_base`, which
+/// [`::smithy_server_runtime::OperationContext::endpoint`] reports).
 ///
-/// The member is a bare host matching `^(([a-z0-9-]+\.)+[a-z0-9-]+)$`
-/// (`smithy_query(query="shape", shape="PortalDomainName")`), the service ASSIGNS it, and
-/// it is the one address a reader of the portal is handed — so it names ONE portal and
-/// nothing else, and it is written in the zone a resolver answers with the interface this
-/// process is reached on (`service_common::data_plane_addressing::LOOPBACK_ZONE`). A name
-/// written in a zone of AWS's own would resolve nowhere near this process, or at genuine
-/// AWS infrastructure, so no name this emulator assigns may be written there.
+/// "The default domain name assigned to the portal" is the host a reader of the portal
+/// DIALS, carried as a bare name matching `^(([a-z0-9-]+\.)+[a-z0-9-]+)$` with no port
+/// (`smithy_query(query="shape", shape="PortalDomainName")`), so it has to be a host this
+/// process answers on: a name under a zone AWS serves resolves nowhere near this process,
+/// or at genuine AWS infrastructure, and a name COMPOSED under the loopback zone is no
+/// better, because a resolver answers the single label that zone reserves and not labels
+/// prepended to it. The workspace's one reading of which host this emulator may announce
+/// as a bare hostname answers that question
+/// ([`::service_common::data_plane_addressing::announced_dns_host`]).
+///
+/// That reading answers a host the member's own form may not admit — the ONE label RFC 6761
+/// reserves for the loopback interface, where this emulator is served on no port at all or
+/// at an address no client can dial a name at, and any single-label name an operator serves
+/// it under. For such a host the member carries the ADDRESS of the interface the core binds
+/// its listeners on instead ([`::service_common::data_plane_addressing::SERVED_LOOPBACK_ADDRESS`]),
+/// which `PortalDomainName` does admit: a name the member cannot carry is no address to
+/// publish, and that address is the spelling of this process left.
 ///
 /// Settled ONCE, by the create, and stored on the record, so every later reader of the
 /// portal reports that one value.
-pub fn portal_default_domain_name(region: &str, portal_id: &str) -> String {
-    format!(
-        "{portal_id}.{PORTAL_DEFAULT_DOMAIN_LABEL}.{}.{}",
-        ::service_common::data_plane_addressing::dns_label(region),
-        ::service_common::data_plane_addressing::LOOPBACK_ZONE
-    )
+pub fn portal_default_domain_name(served_base: &str) -> String {
+    use ::service_common::data_plane_addressing as addressing;
+    // A DNS name is case-insensitive and the member's pattern is lower case, so the host is
+    // written in the case the member admits rather than the case it was reached in.
+    let announced = addressing::announced_dns_host(served_base).to_ascii_lowercase();
+    match is_portal_domain_name(&announced) {
+        true => announced,
+        false => addressing::SERVED_LOOPBACK_ADDRESS.to_string(),
+    }
+}
+
+/// `PortalDomainName`'s `@length`, from
+/// `smithy_query(query="shape", shape="PortalDomainName")`.
+const PORTAL_DOMAIN_NAME_LENGTH: ::std::ops::RangeInclusive<usize> = 3..=256;
+
+/// Whether `host` is a value `PortalDomainName` admits: [`PORTAL_DOMAIN_NAME_LENGTH`]
+/// characters matching `^(([a-z0-9-]+\.)+[a-z0-9-]+)$` — two labels or more, each of
+/// lowercase letters, digits and hyphens.
+fn is_portal_domain_name(host: &str) -> bool {
+    PORTAL_DOMAIN_NAME_LENGTH.contains(&host.len())
+        && host.contains('.')
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
 }
 
 /// How many characters follow the leading `Z` of a hosted zone id, the width of the ids
@@ -113,8 +141,8 @@ const HOSTED_ZONE_ID_WIDTH: usize = 13;
 /// (`EndpointConfigurationResponse$portalDomainHostedZoneId`, `@required`): the zone a
 /// caller writes an alias record for a custom domain against.
 ///
-/// Every portal in a Region is served on the domain this service assigns there
-/// ([`portal_default_domain_name`]), so the zone is a fact about the REGION: one id per
+/// Every portal in a Region is served on the domain this service assigns there, so the
+/// zone is a fact about the REGION: one id per
 /// Region, the same for every portal created in it and for every read of one. AWS assigns
 /// such an id and publishes no formula for it, and this service cites none for API
 /// Portal, so the id is MINTED from the Region in the published `Z`-prefixed form — the
@@ -221,6 +249,36 @@ where
     None
 }
 
+/// The publish state of a portal that nothing has published: publishing is OFF for it.
+///
+/// `PublishStatus` spells the state a portal is in with respect to publishing —
+/// `PUBLISHED`, the two in-progress states, the two failure states and `DISABLED`
+/// (`smithy_query(query="shape", shape="PublishStatus")`) — and a portal whose
+/// documentation is not published is in the last of them: that is what a created portal
+/// reports on the wire, before any publish request is made, and `UpdatePortalPublishStatus`
+/// is what moves it. So the state is settled by the CREATE rather than left unset: a client
+/// that branches on the publish state of the portal it just created reads a state, not an
+/// absent member.
+pub const PUBLISH_STATUS_DISABLED: &str = "DISABLED";
+
+/// A preview the service is still building (`PreviewStatus`, `smithy_query(query="shape",
+/// shape="PreviewStatus")`).
+pub const PREVIEW_STATUS_IN_PROGRESS: &str = "PREVIEW_IN_PROGRESS";
+
+/// A preview whose build has finished, which is the state `previewUrl` is reported in —
+/// "present when `previewStatus` is `PREVIEW_READY`"
+/// (`smithy_query(query="shape", shape="Preview")`).
+pub const PREVIEW_STATUS_READY: &str = "PREVIEW_READY";
+
+/// How long after the write that STARTS a preview build the `PREVIEW_IN_PROGRESS` ->
+/// `PREVIEW_READY` transition falls due.
+///
+/// The same span this service gives every transition the clock owes
+/// ([`super::RULE_EVALUATION_MILLIS`], [`super::DISCOVERY_PROVISIONING_MILLIS`]): the span
+/// is never zero, so a caller polling straight after the write still observes the
+/// transient state the real service reports while the build runs.
+pub const PREVIEW_BUILD_MILLIS: i64 = 3_000;
+
 /// One portal, as the store holds it.
 #[derive(Debug, Clone)]
 pub struct Portal {
@@ -246,10 +304,10 @@ pub struct Portal {
     /// `rumAppMonitorName`, the CloudWatch RUM app monitor that collects reader
     /// telemetry. Absent until a write supplies one.
     pub rum_app_monitor_name: Option<String>,
-    /// A `PublishStatus`. `None` until a publish request moves it: the member is "absent
-    /// if the portal has never been published"
-    /// (`smithy_query(query="doc", shape="PortalSummary", member="publishStatus")`), and
-    /// `UpdatePortalPublishStatus` is the operation that publishes a portal.
+    /// A `PublishStatus`: the state this portal is in with respect to publishing. Settled
+    /// by the create at [`PUBLISH_STATUS_DISABLED`] — nothing has published the portal, so
+    /// publishing is off for it — and moved from there by
+    /// `UpdatePortalPublishStatus`, the operation that publishes a portal.
     pub publish_status: Option<String>,
     /// "The description supplied with the most recent publish request", so absent until
     /// one is made.
@@ -259,10 +317,21 @@ pub struct Portal {
     /// A `PortalStatusException`, the failure detail attached to a publish or preview
     /// status. Absent while nothing has failed.
     pub status_exception: Option<PortalStatusException>,
-    /// "The most recent preview of the portal. Absent if no preview has been created"
-    /// (`smithy_query(query="doc", shape="PortalSummary", member="preview")`), which
-    /// `CreatePortalPreview` is the operation that creates.
-    pub preview: Option<Preview>,
+    /// The `PreviewStatus` of the most recent preview build of this portal's content, or
+    /// `None` for a portal no build was ever started for.
+    ///
+    /// A preview is "the most recent preview of the portal"
+    /// (`smithy_query(query="doc", shape="PortalSummary", member="preview")`) and
+    /// `CreatePortalPreview` "starts building a preview of the portal's current content"
+    /// (`smithy_query(query="doc", shape="CreatePortalPreview")`) — so what the store holds
+    /// is the BUILD: the status it is in, and the instant it falls ready
+    /// ([`Portal::preview_ready_due_millis`]). The projection a response reports is
+    /// [`Portal::preview`].
+    pub preview_status: Option<String>,
+    /// When the `PREVIEW_IN_PROGRESS` -> `PREVIEW_READY` transition of the current build
+    /// falls due. Stored, never slept on: a reader materialises it once the clock has
+    /// passed it ([`Portal::settle`]).
+    pub preview_ready_due_millis: i64,
     pub updated_at_millis: i64,
     pub tags: BTreeMap<String, String>,
 }
@@ -286,11 +355,57 @@ impl Portal {
         super::reported_tags(&self.tags)
     }
 
-    /// This portal as one `ListPortals` item.
+    /// Start a preview build of this portal's content: the build is
+    /// [`PREVIEW_STATUS_IN_PROGRESS`] and falls ready [`PREVIEW_BUILD_MILLIS`] after the
+    /// write that started it.
+    ///
+    /// Called by every write that starts one, so two writers cannot differ about what a
+    /// started build reports.
+    pub fn start_preview(&mut self, now_millis: i64) {
+        self.preview_status = Some(PREVIEW_STATUS_IN_PROGRESS.to_string());
+        self.preview_ready_due_millis = now_millis + PREVIEW_BUILD_MILLIS;
+    }
+
+    /// Materialise the transition the clock has already made due at `now_millis`: a
+    /// preview build whose completion came due is ready from that instant onward whether
+    /// or not anybody called.
+    ///
+    /// The portal itself was not updated by its own build finishing, so `updatedAt` does
+    /// not move: what the clock owed is the build's status and nothing else.
+    pub fn settle(&mut self, now_millis: i64) {
+        if self.preview_status.as_deref() == Some(PREVIEW_STATUS_IN_PROGRESS)
+            && self.preview_ready_due_millis <= now_millis
+        {
+            self.preview_status = Some(PREVIEW_STATUS_READY.to_string());
+        }
+    }
+
+    /// The `Preview` this portal reports, for an emulator served at `endpoint_base`, or
+    /// `None` for a portal no preview build was ever started for.
+    ///
+    /// `previewUrl` is "the URL to view the preview. Present when `previewStatus` is
+    /// `PREVIEW_READY`" (`smithy_query(query="shape", shape="Preview")`), so it is reported
+    /// for a finished build and for no other \u2014 and it addresses the preview plane THIS
+    /// emulator serves the portal's page on ([`super::portal_preview_url`]), computed per
+    /// read so the address always leads back to the endpoint the reader is talking to.
+    pub fn preview(&self, endpoint_base: &str) -> Option<Preview> {
+        let preview_status = self.preview_status.clone()?;
+        let preview_url = (preview_status == PREVIEW_STATUS_READY)
+            .then(|| super::portal_preview_url(endpoint_base, &self.portal_id));
+        Some(Preview {
+            preview_url,
+            // A failure detail is attached to a build that FAILED, and nothing has failed
+            // for this one: the page is rendered from the portal's own stored content.
+            status_exception: ::std::option::Option::None,
+            preview_status,
+        })
+    }
+
+    /// This portal as one `ListPortals` item, for an emulator served at `endpoint_base`.
     ///
     /// `PortalSummary` carries every member `GetPortal` reports but the tags, so a
     /// listing and a read of one portal report the same record.
-    pub fn summary(&self) -> PortalSummary {
+    pub fn summary(&self, endpoint_base: &str) -> PortalSummary {
         PortalSummary {
             portal_id: self.portal_id.clone(),
             portal_arn: self.portal_arn.clone(),
@@ -304,8 +419,75 @@ impl Portal {
             published_at: self.published_at(),
             publish_description: self.publish_description.clone(),
             rum_app_monitor_name: self.rum_app_monitor_name.clone(),
-            preview: self.preview.clone(),
+            preview: self.preview(endpoint_base),
         }
+    }
+
+    /// Merge what an `UpdatePortal` request supplied into this record and bump
+    /// `updatedAt`.
+    ///
+    /// "Only the fields supplied in the request are changed"
+    /// (`smithy_query(query="doc", shape="UpdatePortal")`), so an absent member leaves the
+    /// stored value exactly as it was, and a supplied one REPLACES it \u2014 `portalContent` is
+    /// "the new display name, description, and theme", `includedProductArns` "replaces the
+    /// current list", and an empty `logoUri` "removes the logo"
+    /// (`smithy_query(query="operation", operation="UpdatePortal")`).
+    ///
+    /// Two things stay the SERVICE's whatever the request brought: `theme.logoUploadedAt`
+    /// is "when the portal logo was last uploaded" \u2014 a fact about an upload this service
+    /// performed, so it is taken from this call for a logo this call supplied, dropped with
+    /// a logo this call removed, and otherwise left standing \u2014 and the portal's own default
+    /// domain and hosted zone, which the create settled
+    /// ([`portal_endpoint_configuration`] reports the request's custom domain over them).
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_update(
+        &mut self,
+        portal_content: Option<PortalContent>,
+        endpoint_configuration: Option<&EndpointConfigurationRequest>,
+        authorization: Option<Authorization>,
+        rum_app_monitor_name: Option<String>,
+        included_product_arns: Option<Vec<String>>,
+        logo_uri: Option<String>,
+        now_millis: i64,
+    ) {
+        let (logo_uri, logo_uploaded_at) = match logo_uri {
+            // An empty string removes the logo, and with it the instant one was uploaded.
+            Some(uri) if uri.is_empty() => (::std::option::Option::None, None),
+            // A new location is a logo THIS call uploaded.
+            Some(uri) => (
+                Some(uri),
+                Some(::aws_smithy_types::DateTime::from_millis(now_millis)),
+            ),
+            // Omitted: the logo the portal already had, and its upload instant, stand.
+            None => (
+                self.logo_uri.clone(),
+                self.portal_content.theme.logo_uploaded_at,
+            ),
+        };
+        self.logo_uri = logo_uri;
+        if let Some(portal_content) = portal_content {
+            self.portal_content = portal_content;
+        }
+        self.portal_content.theme.logo_uploaded_at = logo_uploaded_at;
+        if let Some(authorization) = authorization {
+            self.authorization = authorization;
+        }
+        if let Some(rum_app_monitor_name) = rum_app_monitor_name {
+            self.rum_app_monitor_name = Some(rum_app_monitor_name);
+        }
+        if let Some(included_product_arns) = included_product_arns {
+            self.included_product_arns = included_product_arns;
+        }
+        if let Some(requested) = endpoint_configuration {
+            self.endpoint_configuration = portal_endpoint_configuration(
+                self.endpoint_configuration.portal_default_domain_name.clone(),
+                self.endpoint_configuration
+                    .portal_domain_hosted_zone_id
+                    .clone(),
+                requested,
+            );
+        }
+        self.updated_at_millis = now_millis;
     }
 }
 
@@ -385,42 +567,77 @@ mod tests {
         }
     }
 
-    /// The domain a portal is assigned names that portal, in the zone that resolves to
-    /// the interface this process is reached on, and satisfies `PortalDomainName`'s own
-    /// pattern — one row per Region shape the service mints an ARN in.
+    /// RULE: the domain a portal is assigned is the host this emulator ANSWERS on, read
+    /// off the endpoint it is served at — never a name composed under a zone no resolver
+    /// outside this process answers, and never one of AWS's own — and it satisfies
+    /// `PortalDomainName`'s length and pattern.
+    ///
+    /// The rows span the bases `OperationContext::endpoint` reports: a loopback address
+    /// literal with a port, the loopback NAME with one, a name an operator serves this
+    /// emulator under, that name in capitals, a SINGLE-LABEL name of its own, a routable
+    /// address, a bracketed IPv6 literal, a base in a zone AWS serves, and an emulator
+    /// served on no port at all.
     #[test]
-    fn the_assigned_portal_domain_names_the_portal_on_the_loopback_zone() {
-        for (region, portal) in [
-            ("us-west-2", "pt00000001"),
-            ("eu-central-1", "pt0000000a"),
-            ("us-gov-east-1", &"z".repeat(30)),
-        ] {
-            let domain = portal_default_domain_name(region, portal);
-            assert!(
-                domain.starts_with(&format!("{portal}.")),
-                "case {region:?}/{portal:?}: the domain must name the portal, got {domain}"
+    fn the_assigned_portal_domain_is_a_host_this_emulator_answers_on() {
+        use ::service_common::data_plane_addressing as addressing;
+        let loopback = addressing::SERVED_LOOPBACK_ADDRESS.to_string();
+        // (case, the base this emulator is served at, the domain a portal is assigned)
+        let rows: &[(&str, &str, &str)] = &[
+            ("a loopback literal", "https://127.0.0.1:9297", "127.0.0.1"),
+            ("the loopback name", "https://localhost:9297", &loopback),
+            (
+                "a name of its own",
+                "https://emulator.example.test:39355",
+                "emulator.example.test",
+            ),
+            (
+                "that name in capitals",
+                "https://Emulator.Example.Test:39355",
+                "emulator.example.test",
+            ),
+            (
+                "a single-label name of its own",
+                "http://emulator:8080",
+                &loopback,
+            ),
+            (
+                "a routable address",
+                "https://198.51.100.7:8443",
+                "198.51.100.7",
+            ),
+            ("a bracketed IPv6 literal", "https://[::1]:8443", &loopback),
+            (
+                "a base in a zone AWS serves",
+                "https://apiportal.us-west-2.amazonaws.com",
+                &loopback,
+            ),
+            (
+                "an emulator served on no port",
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+                &loopback,
+            ),
+        ];
+        for (case, served_base, expected) in rows {
+            let domain = portal_default_domain_name(served_base);
+            assert_eq!(
+                &domain, expected,
+                "case {case:?}: expected the domain {expected:?}, got {domain:?}"
             );
             assert!(
-                domain.ends_with(&format!(
-                    ".{}",
-                    ::service_common::data_plane_addressing::LOOPBACK_ZONE
-                )),
-                "case {region:?}/{portal:?}: the domain must sit in the zone that resolves \
-                 to this process, got {domain}"
+                !addressing::addresses_an_aws_endpoint(&domain),
+                "case {case:?}: the assigned domain must name no endpoint of AWS's own, got \
+                 {domain:?}"
             );
             assert!(
-                ::service_common::data_plane_addressing::names_the_loopback_interface(&domain),
-                "case {region:?}/{portal:?}: {domain} must resolve to this process"
+                addressing::is_announceable_host(&domain),
+                "case {case:?}: the assigned domain must be a host a client can dial, got \
+                 {domain:?}"
             );
-            let labelled = domain.split('.').all(|label| {
-                !label.is_empty()
-                    && label
-                        .bytes()
-                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-            });
+            // `PortalDomainName`: `@length(3, 256)` and `^(([a-z0-9-]+\.)+[a-z0-9-]+)$`
+            // (`smithy_query(query="shape", shape="PortalDomainName")`).
             assert!(
-                labelled && domain.contains('.'),
-                "case {region:?}/{portal:?}: {domain} must satisfy PortalDomainName's pattern"
+                is_portal_domain_name(&domain),
+                "case {case:?}: {domain:?} must satisfy PortalDomainName's length and pattern"
             );
         }
     }

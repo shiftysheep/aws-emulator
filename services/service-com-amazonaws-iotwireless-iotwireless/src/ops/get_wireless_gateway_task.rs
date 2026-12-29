@@ -173,11 +173,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A gateway that holds no task is not an error: every output member is optional,
-        // and the answer for a gateway with nothing to report is the empty one. The
-        // recording serves this call rather than refusing it.
+        // A gateway that holds no task is not an error: every output member is optional and
+        // the recording serves this call rather than refusing it. The answer still names the
+        // gateway the request addressed — the correlation a caller polling for a task's
+        // completion reads the answer by — and reports no task member, because there is no
+        // task to report.
         let Some(task) = store.wireless_gateway_tasks.get(&input.id) else {
-            return Ok(GetWirelessGatewayTaskOutput::default());
+            return Ok(GetWirelessGatewayTaskOutput {
+                wireless_gateway_id: Some(input.id.clone()),
+                ..GetWirelessGatewayTaskOutput::default()
+            });
         };
 
         Ok(GetWirelessGatewayTaskOutput {

@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! THE RULE UNDER TEST: a job run's progression is its own WORK's doing — the run is
-//! admitted, its work proceeds on a task of its own, and the run reaches the terminal
-//! `JobRunState` that work settled, with the `CompletedOn` and the `Outputs` that go with
-//! it. No call has to perform the run for it, and no call decides what it came to.
+//! THE RULE UNDER TEST: a job run's outcome is its own WORK's doing — the run is admitted,
+//! its work is performed on a task of its own once the run's end falls due, and the run
+//! reaches the terminal `JobRunState` that work settled, with the `CompletedOn` and the
+//! `Outputs` that go with it. No call DECIDES what the run came to, and nothing is ever
+//! reported for work that did not run.
 //!
-//! `StartJobRun` admits the run and hands it to a task of its own, which reads the dataset,
-//! applies the recipe or computes the profile, writes what it produced and records what it
-//! came to against the run. This suite asserts that where a read cannot be what did the
-//! work: in the very store the handlers serve from (`engine.state::<...>()`),
-//! inspected after the start — which already holds the outcome the run's work settled, with
-//! no `DescribeJobRun` or `ListJobRuns` call having been made — and in Amazon S3,
-//! where the artifact of a run that succeeds appears without any such call either. The run
-//! REPORTS that outcome once the span a started run is in flight for has passed, so only
-//! then is it read, and it reports exactly the state its work reached.
+//! `StartJobRun` admits the run and records the work it is to be performed with; that work
+//! falls due at the end of the span the run is in flight for and is then performed on a task
+//! of its own, which reads the dataset, applies the recipe or computes the profile, writes
+//! what it produced and records what it came to against the run. This suite asserts that in
+//! the very store the handlers serve from (`engine.state::<...>()`): right after the start it
+//! holds NO outcome and the run has written nothing, and once the run's end has fallen due it
+//! holds exactly the outcome that work settled — never a state a clock guessed — with the
+//! artifact of a run that succeeded in Amazon S3 and nothing at all for work that could not
+//! be done.
 //!
 //! Then the artifact itself: one `DescribeJobRun` reports exactly one `Outputs` entry naming
 //! the object the run wrote — in the job's bucket, a `.json` document under the job's own
@@ -196,8 +197,8 @@ fn stored_run(emulator: &Emulator, job: &str, run_id: &str) -> Option<StoredRun>
 ///
 /// The CONDITION is what is waited for — the object a run's work writes is there once that
 /// work has written it — so nothing here asserts on elapsed time and no case depends on how
-/// fast the host runs. NO read of the run is made in this loop: what puts the object there
-/// is the run's own task.
+/// fast the host runs. What puts the object there is the run's own task, performing the work
+/// the run owed.
 async fn poll_until_written(
     emulator: &Emulator,
     prefix: &str,
@@ -225,7 +226,7 @@ async fn poll_until_written(
 }
 
 #[tokio::test]
-async fn a_runs_own_work_settles_it_without_anything_reading_it() {
+async fn a_runs_own_work_settles_what_it_came_to() {
     for (nth, row) in rows().iter().enumerate() {
         let case = row.case;
         let emulator = Emulator::with_object_store_and_iam();
@@ -258,20 +259,16 @@ async fn a_runs_own_work_settles_it_without_anything_reading_it() {
         );
         let run_id = started.text("RunId");
 
-        // The store itself — no `DescribeJobRun`, no `ListJobRuns`, nothing that could have
-        // moved the run — already holds the outcome the run's own WORK settled: the work was
-        // performed by the run's task rather than by a read. The run is still IN FLIGHT,
-        // because the span a started run is in flight for has not passed, so nothing has
-        // completed yet.
+        // The store itself — no `DescribeJobRun`, no `ListJobRuns` — holds a run that is IN
+        // FLIGHT and has settled NOTHING: its work falls due at the end of the span the run
+        // is in flight for, so no outcome is recorded for it yet and nothing has completed.
         let admitted = stored_run(&emulator, &job, &run_id)
             .unwrap_or_else(|| panic!("case {case:?}: the started run must be recorded"));
         assert_eq!(
-            admitted.settled_outcome.as_deref(),
-            Some(row.expected),
-            "case {case:?}: expected the store to hold the outcome the run's work settled, \
-             got {:?} in state {:?}",
-            admitted.settled_outcome,
-            admitted.state
+            admitted.settled_outcome, None,
+            "case {case:?}: no outcome is recorded for work that has not run, got {:?} in state \
+             {:?}",
+            admitted.settled_outcome, admitted.state
         );
         assert!(
             !admitted.completed,
@@ -281,10 +278,13 @@ async fn a_runs_own_work_settles_it_without_anything_reading_it() {
 
         // What the run LEFT BEHIND, under the job's own output prefix: the artifact of work
         // that finished, and nothing at all for work that did not. The dataset's own object
-        // lives in the same bucket, so it is not one of the objects the run wrote. For a run
-        // that succeeds this is polled for BEFORE the run is read at all, so what wrote it
-        // is the run's own task and not a call.
+        // lives in the same bucket, so it is not one of the objects the run wrote.
         let expected_objects = usize::from(row.expected == "SUCCEEDED");
+
+        // Read until the run reports the state its own work settled: the read materialises
+        // what the clock already owed the run — the work due at the end of its window — and
+        // the outcome that work recorded is what the store then holds.
+        let described = poll_until_terminal(&emulator, &format!("/jobs/{job}/jobRun/{run_id}")).await;
         if expected_objects > 0 {
             let written = poll_until_written(&emulator, row.prefix, &key, expected_objects).await;
             assert_eq!(
@@ -294,11 +294,16 @@ async fn a_runs_own_work_settles_it_without_anything_reading_it() {
                 row.prefix
             );
         }
-
-        // Only now is the run read, and it reports the state its own work settled.
-        let described = poll_until_terminal(&emulator, &format!("/jobs/{job}/jobRun/{run_id}")).await;
         let stored = stored_run(&emulator, &job, &run_id)
             .unwrap_or_else(|| panic!("case {case:?}: the started run must be recorded"));
+        assert_eq!(
+            stored.settled_outcome.as_deref(),
+            Some(row.expected),
+            "case {case:?}: expected the store to hold the outcome the run's work settled, \
+             got {:?} in state {:?}",
+            stored.settled_outcome,
+            stored.state
+        );
         assert_eq!(
             stored.state, row.expected,
             "case {case:?}: expected the state the run's work settled, {:?}, got {:?}",

@@ -10,7 +10,11 @@
 //! `DirectoryDescriptions[].Stage`. A client that does nothing but poll that read therefore
 //! reaches the settled `Active` of the modelled `DirectoryStage` walk, having first read a
 //! transient stage of it; every stage it reads belongs to that walk, the walk only moves
-//! forwards, and `StageLastUpdatedDateTime` moves forwards with it.
+//! forwards, and `StageLastUpdatedDateTime` moves forwards with it. How that client RESOLVES
+//! the record makes no difference to any of it: the id its own create answered and the
+//! directory's NAME — which a client that adopts a directory rather than creating one can
+//! resolve only by walking the unfiltered PAGINATED listing, a walk that has to END — reach the
+//! one record and read the same walk off it.
 //!
 //! RULE 2 (the forwarder's representation round-trips): from that settled stage,
 //! `CreateConditionalForwarder` answers HTTP 200 with an EMPTY result body and
@@ -25,8 +29,9 @@
 //! The rows differ along what each rule generalises over: for RULE 1 the network the create
 //! placed the directory's servers in — subnets a client minted with `ec2:CreateSubnet` and
 //! subnets EC2 materialises for the account's default VPC, whose blocks this suite never
-//! writes — and for RULE 2 how many addresses the list carries, the order they are in and
-//! whether one of them is repeated.
+//! writes — and how the client resolves what it is waiting on (the id its create answered, or
+//! the directory's name through the paginated listing); and for RULE 2 how many addresses the
+//! list carries, the order they are in and whether one of them is repeated.
 //!
 //! A subnet is an Amazon EC2 resource, so EC2 is mounted beside this service on ONE engine
 //! (`crate::directory_dns_addresses::network`, the account network this crate's placement
@@ -73,19 +78,96 @@ struct Observed {
     stage_last_updated: f64,
 }
 
-/// The one description `DescribeDirectories` reports for `directory_id`.
-async fn described(router: &MultiServiceRouter, directory_id: &str, case: &str) -> Value {
-    let answer = ok(
-        router,
-        "DescribeDirectories",
-        json!({ "DirectoryIds": [directory_id] }),
-        case,
-    )
-    .await;
-    answer["DirectoryDescriptions"]
+/// How a client RESOLVES the directory it is waiting on.
+///
+/// Both are paths a client really takes, and a client that does nothing but poll the directory
+/// read has to reach the same record either way: the id its own create answered, or a NAME it
+/// was given — the directory it is to adopt rather than create — which it can resolve only by
+/// walking the unfiltered listing.
+#[derive(Debug, Clone, Copy)]
+enum Resolution {
+    /// Filter the read by the id the create answered.
+    ByIdFilter,
+    /// Walk the unfiltered PAGINATED listing and match on the `Name` each page reports.
+    ByNameThroughPages,
+}
+
+/// The most pages a walk of the account's directories may read before the listing counts as one
+/// that never ENDS.
+///
+/// Deliberately far above the directories an account's own Region quotas admit at all
+/// (`crate::state::MAX_DIRECTORIES`, 40), and the walk below asks for pages of ONE entry, so a
+/// walk that reaches this bound is a listing whose `NextToken` never runs out rather than a long
+/// one.
+const MAX_PAGES: usize = 500;
+
+/// The `DirectoryDescriptions` of one answered page.
+fn page_entries(page: &Value, case: &str) -> Vec<Value> {
+    page["DirectoryDescriptions"]
         .as_array()
-        .and_then(|page| page.first().cloned())
-        .unwrap_or_else(|| panic!("case {case:?}: expected one description, got {answer}"))
+        .unwrap_or_else(|| panic!("case {case:?}: expected DirectoryDescriptions, got {page}"))
+        .clone()
+}
+
+/// The description the account holds under `name`, found the way a client that was given a NAME
+/// finds it: page by page through the unfiltered listing, following the `NextToken` each page
+/// hands back, matching on the `Name` the page reports.
+///
+/// Pages of ONE entry, so the walk really is paginated — a client that cannot get past the first
+/// page of this listing cannot adopt a directory it did not create — and it must END, which is
+/// what [`MAX_PAGES`] is here to catch.
+async fn adopted_by_name(router: &MultiServiceRouter, name: &str, case: &str) -> Option<Value> {
+    let mut next_token: Option<String> = None;
+    for _ in 0..MAX_PAGES {
+        let mut request = json!({ "Limit": 1 });
+        if let Some(token) = next_token.as_deref() {
+            request["NextToken"] = json!(token);
+        }
+        let page = ok(router, "DescribeDirectories", request, case).await;
+        if let Some(found) = page_entries(&page, case)
+            .into_iter()
+            .find(|described| described["Name"] == json!(name))
+        {
+            return Some(found);
+        }
+        // The final page of a listing carries no token, and a client that has read it has read
+        // every directory the account holds: the name is not one of them.
+        next_token = Some(page["NextToken"].as_str()?.to_string());
+    }
+    panic!(
+        "case {case:?}: expected the walk of the account's directories to END, got a listing \
+         still handing out a NextToken after {MAX_PAGES} pages"
+    )
+}
+
+/// The one description of the directory, read the way `how` resolves it.
+async fn described(
+    router: &MultiServiceRouter,
+    how: Resolution,
+    directory_id: &str,
+    name: &str,
+    case: &str,
+) -> Value {
+    match how {
+        Resolution::ByIdFilter => {
+            let answer = ok(
+                router,
+                "DescribeDirectories",
+                json!({ "DirectoryIds": [directory_id] }),
+                case,
+            )
+            .await;
+            answer["DirectoryDescriptions"]
+                .as_array()
+                .and_then(|page| page.first().cloned())
+                .unwrap_or_else(|| panic!("case {case:?}: expected one description, got {answer}"))
+        }
+        Resolution::ByNameThroughPages => adopted_by_name(router, name, case)
+            .await
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the listing to hold a directory named {name:?}")
+            }),
+    }
 }
 
 /// Poll the directory read the way a client's waiter does — its only call is that read — until
@@ -95,13 +177,15 @@ async fn described(router: &MultiServiceRouter, directory_id: &str, case: &str) 
 /// fast the host runs.
 async fn polled_until_settled(
     router: &MultiServiceRouter,
+    how: Resolution,
     directory_id: &str,
+    name: &str,
     case: &str,
 ) -> Vec<Observed> {
     let mut observed: Vec<Observed> = Vec::new();
     let started = Instant::now();
     loop {
-        let description = described(router, directory_id, case).await;
+        let description = described(router, how, directory_id, name, case).await;
         let stage = string(&description, "Stage", case);
         let stage_last_updated = description["StageLastUpdatedDateTime"]
             .as_f64()
@@ -150,25 +234,34 @@ async fn created_in(
 async fn a_polling_client_reaches_the_settled_stage_whatever_network_holds_the_servers() {
     let account = network().await;
 
-    // The rows differ along the network the directory's servers were really placed in: two
+    // The rows differ along the network the directory's servers were really placed in — two
     // subnets a client minted in a VPC of its own, and two the account's default VPC carries,
-    // whose blocks and zones this suite never writes.
-    let rows: [(&str, Vec<AccountSubnet>); 2] = [
+    // whose blocks and zones this suite never writes — and along how the client RESOLVES what it
+    // is waiting on: the id its create answered, or the directory's NAME through the paginated
+    // listing, which is the path a client that adopts a directory rather than creating one takes.
+    let rows: [(&str, Vec<AccountSubnet>, Resolution); 3] = [
         (
             "the client's own subnets",
             vec![account.client[0].clone(), account.client[1].clone()],
+            Resolution::ByIdFilter,
         ),
         (
             "the account's default subnets",
             vec![account.default[0].clone(), account.default[1].clone()],
+            Resolution::ByIdFilter,
+        ),
+        (
+            "a directory resolved by NAME through the paginated listing",
+            vec![account.client[2].clone(), account.client[1].clone()],
+            Resolution::ByNameThroughPages,
         ),
     ];
 
-    for (case, subnets) in rows {
+    for (case, subnets, how) in rows {
         let name = format!("polled.{}.example.com", subnets[0].id);
         let directory_id = created_in(&account.router, &name, &subnets, case).await;
 
-        let observed = polled_until_settled(&account.router, &directory_id, case).await;
+        let observed = polled_until_settled(&account.router, how, &directory_id, &name, case).await;
 
         let first = observed
             .first()
@@ -234,16 +327,18 @@ async fn a_forwarders_dns_addresses_round_trip_in_the_submitted_order() {
     let account = network().await;
     let subnets = vec![account.client[0].clone(), account.client[1].clone()];
     let case = "a settled directory's forwarders";
-    let directory_id = created_in(
+    let name = "forwarders.placed.example.com";
+    let directory_id = created_in(&account.router, name, &subnets, case).await;
+    // Nothing but the documented client path reaches the write below: the stage is polled for,
+    // not slept through.
+    polled_until_settled(
         &account.router,
-        "forwarders.placed.example.com",
-        &subnets,
+        Resolution::ByIdFilter,
+        &directory_id,
+        name,
         case,
     )
     .await;
-    // Nothing but the documented client path reaches the write below: the stage is polled for,
-    // not slept through.
-    polled_until_settled(&account.router, &directory_id, case).await;
 
     // The rows differ along what the ordering rule generalises over: how many addresses the
     // list carries (one, three, six), the order they are in (out of sorted order, descending,

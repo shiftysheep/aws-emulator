@@ -288,6 +288,198 @@ async fn the_shares_are_read_back_by_the_family_that_wrote_them() {
     );
 }
 
+/// How this control plane names a consumer that reaches a datashare through its
+/// Glue Data Catalog rather than through a namespace of its own: the `VIA DATA
+/// CATALOG` form of the grant.
+fn data_catalog_consumer(account: &str) -> String {
+    format!("DataCatalog/{account}")
+}
+
+/// Call `AuthorizeDataShare` for one consumer of the datashare `arn` and answer
+/// the status and body.
+async fn authorize(harness: &Harness, arn: &str, consumer: &str) -> (u16, String) {
+    harness
+        .query(
+            "redshift",
+            "2012-12-01",
+            "AuthorizeDataShare",
+            &[("DataShareArn", arn), ("ConsumerIdentifier", consumer)],
+        )
+        .await
+}
+
+/// RULE, end to end: the consumer a producer's SQL granted is the consumer the
+/// control plane reports and authorizes, under the name THIS control plane knows
+/// that consumer by — an account reaching the share through its Glue Data Catalog
+/// is named `DataCatalog/<account>`, an account or a namespace reaching it
+/// directly by the identifier the grant wrote — so each FORM of a consumer is a
+/// consumer of its own, with an association of its own, and a form the producer
+/// has not granted is no consumer it can authorize.
+///
+/// The rows span the forms a grant names a consumer by (an account, the same
+/// account through its catalog, a namespace), each on ONE share, which is what
+/// makes the two forms of one account two associations rather than one.
+#[tokio::test]
+async fn every_form_of_a_granted_consumer_is_reported_and_authorized_on_its_own() {
+    let harness = Harness::new();
+    harness.create_cluster("datashare-consumer-forms").await;
+    let namespace = namespace_arn(&harness, "datashare-consumer-forms").await;
+    let arn = data_share_arn(&namespace, "consumerforms");
+    harness
+        .run_ok(
+            "the share every form is granted on",
+            "datashare-consumer-forms",
+            "CREATE DATASHARE consumerforms",
+        )
+        .await;
+
+    // A value that names no data consumer at all is refused on the REQUEST,
+    // before any datashare is resolved.
+    let (status, refused) = authorize(&harness, &arn, "12345").await;
+    assert_eq!(
+        status, 400,
+        "case a malformed consumer identifier: expected the parameter refusal, got {status} \
+         {refused}"
+    );
+    assert_eq!(
+        element(&refused, "Code").as_deref(),
+        Some("InvalidParameterValue"),
+        "case a malformed consumer identifier: expected the parameter refusal, got {refused}"
+    );
+    assert_eq!(
+        element(&refused, "Message")
+            .unwrap_or_default()
+            .replace("&apos;", "'"),
+        "The consumer identifier isn't valid.",
+        "case a malformed consumer identifier: expected the consumer-identifier sentence, got \
+         {refused}"
+    );
+
+    // (case, the consumer clause the grant names, the identifier the control
+    // plane names that consumer by, the status the grant leaves the association
+    // in)
+    let catalog = data_catalog_consumer(CONSUMER_ACCOUNT);
+    let forms: Vec<(&str, String, String, &str)> = vec![
+        (
+            "an account reaching the share directly",
+            format!("ACCOUNT '{CONSUMER_ACCOUNT}'"),
+            CONSUMER_ACCOUNT.to_string(),
+            "PENDING_AUTHORIZATION",
+        ),
+        (
+            "the same account reaching it through its Glue Data Catalog",
+            format!("ACCOUNT '{CONSUMER_ACCOUNT}' VIA DATA CATALOG"),
+            catalog.clone(),
+            "PENDING_AUTHORIZATION",
+        ),
+        (
+            "a namespace, which needs no authorization at all",
+            format!("NAMESPACE '{CONSUMER_NAMESPACE}'"),
+            CONSUMER_NAMESPACE.to_string(),
+            "ACTIVE",
+        ),
+    ];
+
+    for (case, clause, consumer, status) in &forms {
+        // Until the producer's own SQL grants that FORM its usage, it is no
+        // consumer the producer can authorize — asked of the forms the producer
+        // authorizes at all, which are the ones a grant leaves waiting for that
+        // authorization.
+        if *status == "PENDING_AUTHORIZATION" {
+            let (code, refused) = authorize(&harness, &arn, consumer).await;
+            assert_eq!(
+                code, 400,
+                "case {case}: an ungranted consumer must be refused, got {code} {refused}"
+            );
+            assert_eq!(
+                element(&refused, "Code").as_deref(),
+                Some("InvalidDataShareFault"),
+                "case {case}: expected the datashare's own fault, got {refused}"
+            );
+            assert_eq!(
+                element(&refused, "Message")
+                    .unwrap_or_default()
+                    .replace("&apos;", "'"),
+                "The data share isn't available because it doesn't exist.",
+                "case {case}: expected the datashare-availability sentence, got {refused}"
+            );
+        }
+
+        harness
+            .run_ok(
+                case,
+                "datashare-consumer-forms",
+                &format!("GRANT USAGE ON DATASHARE consumerforms TO {clause}"),
+            )
+            .await;
+        let described = harness
+            .redshift_ok("DescribeDataShares", &[("DataShareArn", arn.as_str())])
+            .await;
+        assert_eq!(
+            association_status(&described, consumer).as_deref(),
+            Some(*status),
+            "case {case}: expected the association with {consumer} to read {status}, got \
+             {described}"
+        );
+    }
+
+    // Each form the producer still has to authorize is authorized on its own, and
+    // the producer's own read agrees.
+    for (case, _clause, consumer, status) in &forms {
+        if *status != "PENDING_AUTHORIZATION" {
+            continue;
+        }
+        let (code, authorized) = authorize(&harness, &arn, consumer).await;
+        assert_eq!(
+            code, 200,
+            "case {case}: authorizing a granted consumer must succeed, got {code} {authorized}"
+        );
+        assert_eq!(
+            association_status(&authorized, consumer).as_deref(),
+            Some("AUTHORIZED"),
+            "case {case}: expected the consumer to be authorized, got {authorized}"
+        );
+        let block = authorized
+            .split("<member")
+            .find(|block| element(block, "ConsumerIdentifier").as_deref() == Some(consumer))
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            element(&block, "ProducerAllowedWrites").as_deref(),
+            Some("false"),
+            "case {case}: an authorization that asked for no writes allowed none, got {authorized}"
+        );
+        let for_producer = harness
+            .redshift_ok(
+                "DescribeDataSharesForProducer",
+                &[("ProducerArn", namespace.as_str())],
+            )
+            .await;
+        assert_eq!(
+            association_status(&for_producer, consumer).as_deref(),
+            Some("AUTHORIZED"),
+            "case {case}: the producer's own read reports that authorization, got {for_producer}"
+        );
+    }
+
+    // And the forms of one account stayed apart: the share carries one
+    // association per form, each naming its own consumer.
+    let described = harness
+        .redshift_ok("DescribeDataShares", &[("DataShareArn", arn.as_str())])
+        .await;
+    for (case, _clause, consumer, _status) in &forms {
+        let reported = described
+            .split("<member")
+            .filter(|block| element(block, "ConsumerIdentifier").as_deref() == Some(consumer))
+            .count();
+        assert_eq!(
+            reported, 1,
+            "case {case}: expected exactly one association with {consumer}, got {reported} in \
+             {described}"
+        );
+    }
+}
+
 /// RULE, end to end: the share a producer's database holds is a datashare of the
 /// account — the control plane reports it from the moment `CREATE DATASHARE`
 /// created it, carrying one association per consumer the producer GRANTED its

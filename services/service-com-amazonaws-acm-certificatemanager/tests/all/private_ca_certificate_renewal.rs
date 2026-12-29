@@ -53,7 +53,10 @@ const PASSPHRASE_MIN: usize = 4;
 const PASSPHRASE_MAX: usize = 128;
 
 /// `RenewCertificate` for `arn`, as `(status, body)`.
-async fn renew(emulator: &Emulator, arn: &str) -> (u16, Value) {
+///
+/// Visible to the suites beside this one so a suite that renews a certificate drives the
+/// renewal through one call rather than its own copy of it.
+pub(crate) async fn renew(emulator: &Emulator, arn: &str) -> (u16, Value) {
     emulator
         .acm("RenewCertificate", &json!({ "CertificateArn": arn }))
         .await

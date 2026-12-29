@@ -20,10 +20,15 @@
 //! removed.
 //!
 //! A request that names an `IterableFormName` targets an item inside one of the asset's
-//! iterable forms. Nothing writes an iterable form onto an asset — the model binds no operation
-//! that stores one — so such a request names an entity that does not exist and is refused the
-//! way the association refuses it; and the two members name ONE target together, so a request
-//! carrying one without the other is refused as invalid input.
+//! iterable forms. A name outside the set this catalog supports
+//! ([`crate::state::SUPPORTED_ITERABLE_FORMS`]) names no iterable form at all and is refused as
+//! invalid input naming that set; a SUPPORTED name is a target no asset carries — nothing writes
+//! an iterable form onto an asset, the model binds no operation that stores one — so such a
+//! request names an entity that does not exist and is refused the way the association refuses
+//! it; and the two members name ONE target together, so a request carrying one without the other
+//! is refused as invalid input. The `AssetIdentifier` carrying no value at all is refused the
+//! same way, because a value-less member names no asset
+//! ([`crate::state::asset_identifier_required_refusal`]).
 //!
 //! ## Shape of an operation
 //!
@@ -197,6 +202,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The asset the disassociation targets is the resource the request ADDRESSES, so a
+        // member carrying NO VALUE names no asset at all: a property of the request itself,
+        // judged with the request's other shape before the store is read, with the modelled
+        // `InvalidInputException` stating the parameter's requirement
+        // (`crate::state::asset_identifier_required_refusal`).
+        if let Some(message) = crate::state::asset_identifier_required_refusal(
+            crate::state::ASSET_IDENTIFIER_MEMBER,
+            &input.asset_identifier,
+        ) {
+            return Err(
+                DisassociateGlossaryTermsErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "The identifier of the item within the iterable form. Required when
         // iterableFormName is specified" (`ItemIdentifier`): the two name ONE target
         // together, so a request carrying one without the other names no target at all and is
@@ -254,8 +279,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // An item inside an iterable form is an entity no asset of this store carries, so
-        // such a target is the same modelled miss the association answers with.
+        // such a target is the same modelled miss the association answers with — once the form
+        // name is one this catalog HAS an iterable form for
+        // (`crate::state::is_supported_iterable_form`): a name outside that set names no
+        // iterable form at all and makes the request unservable, refused with the modelled
+        // `InvalidInputException` naming the supported set
+        // (`crate::state::unknown_iterable_form_message`), the one way every operation of this
+        // surface that reads the member answers an unsupported name.
         if let Some(iterable_form_name) = input.iterable_form_name.as_deref() {
+            if !crate::state::is_supported_iterable_form(iterable_form_name) {
+                return Err(
+                    DisassociateGlossaryTermsErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(crate::state::unknown_iterable_form_message(
+                                iterable_form_name,
+                            )),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
             return Err(
                 DisassociateGlossaryTermsErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {

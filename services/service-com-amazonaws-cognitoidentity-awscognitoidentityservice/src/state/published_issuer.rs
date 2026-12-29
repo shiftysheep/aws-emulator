@@ -5,29 +5,33 @@
 //! readings that recognise a value claiming that issuer and a `Logins` entry keyed by it.
 //!
 //! A token of this service is issued by the FEDERATED PROVIDER this service is, and that
-//! provider has ONE identity ([`super::OIDC_TOKEN_ISSUER`]): the `iss` claim of every token it
-//! mints is that fixed text, no part of which comes from the request, the identity pool, the
-//! Region or the address the mint was reached at. It is the very same name every consumer
-//! matches such a token by — the `Logins` entry it is redeemed under ("if the token is for
-//! cognito-identity.amazonaws.com, it will be passed through to Security Token Service",
-//! `GetCredentialsForIdentityInput$Logins`, which is that issuer's host), the service principal
-//! a role's trust policy grants the assume to, the condition-key prefix that policy is written
-//! against, and the `Provider` the Security Token Service reports for the session it vends — so
-//! the token a client holds and the session it exchanges that token for name one issuer, and a
-//! token minted here stays verifiable wherever it is carried.
+//! provider is KNOWN BY one documented name ([`super::COGNITO_IDENTITY_LOGIN_PROVIDER`], the
+//! host of [`super::OIDC_TOKEN_ISSUER`]): the `Logins` entry a minted token is redeemed under
+//! ("if the token is for cognito-identity.amazonaws.com, it will be passed through to Security
+//! Token Service", `GetCredentialsForIdentityInput$Logins`), the service principal a role's
+//! trust policy grants the assume to, the condition-key prefix that policy is written against,
+//! and the `Provider` the Security Token Service reports for the session it vends. That name
+//! is fixed text in every environment, and none of it is an address.
 //!
-//! The two documents a verifier dereferences that issuer for — it reads `iss`, fetches
-//! `<iss>/.well-known/openid-configuration`, reads the `jwks_uri` that document announces and
-//! checks the signature against the key the token's `kid` names there (OpenID Connect Discovery
-//! 1.0 §4, RFC 7515 §5.2) — are SERVED by this emulator at the well-known paths directly under
-//! that documented host, and under any address of this emulator a client dialled as well. The
-//! document a request is answered STATES the prefix it was retrieved under as its own issuer
+//! The `iss` claim of a minted token is a different thing from that name: it is the authority a
+//! verifier DEREFERENCES. It reads `iss`, fetches `<iss>/.well-known/openid-configuration`,
+//! reads the `jwks_uri` that document announces and checks the signature against the key the
+//! token's `kid` names there (OpenID Connect Discovery 1.0 §4, RFC 7515 §5.2) — so the issuer a
+//! mint announces has to be an authority THIS emulator answers on ([`minting_issuer`]: the
+//! endpoint the minting request reached, else the endpoint this process is served at), because
+//! only an address of this process leads back to the documents it publishes. An emulator served
+//! on no port at all has no such address and announces the documented issuer, which is the one
+//! name a caller resolving AWS's own hostnames can reach.
+//!
+//! Those two documents are SERVED at the well-known paths directly under any address of this
+//! emulator a client dialled, and under the documented host as well. The document a request is
+//! answered STATES the prefix it was retrieved under as its own issuer
 //! ([`issuer_addressed_at`]), which is what a relying party that bootstraps from the document
 //! checks before it reads anything else.
 //!
 //! One consequence reaches the `Logins` map: a client that takes the host off the token it
-//! holds names this service by that documented host, and a client configured with this
-//! emulator's endpoint names it by that address. Both spellings name this one issuer and this
+//! holds names this service by this emulator's address, and a client configured from AWS's own
+//! documentation names it by the documented host. Both spellings name this one issuer and this
 //! one provider ([`is_published_token_issuer`], [`names_cognito_identity_provider`]) — ONE
 //! reading decides which addresses are this emulator's ([`names_an_emulator_endpoint`], the
 //! shared composition the request-side reading is itself made of) — and the service PRINCIPAL
@@ -50,6 +54,35 @@ pub fn issuer_at(authority: &str) -> String {
     format!("{ISSUER_URL_SCHEME}{authority}")
 }
 
+/// The issuer a MINT reached through `parts` announces, for a process served at `served_base`:
+/// the address of this emulator that mint is reachable at, as a bare issuer URL.
+///
+/// A token's `iss` is the authority its holder dereferences to find the key that signed it
+/// (OpenID Connect Discovery 1.0 §4), so it has to be an authority this emulator answers on —
+/// the endpoint the minting request itself reached, which is the one address its caller is
+/// known to resolve, else the endpoint this process is served at, so a token minted by an
+/// in-process call of another service still names an address that service's caller can reach.
+/// Both readings are the workspace's shared ones
+/// ([`::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`] and
+/// [`::service_common::data_plane_addressing::served_endpoint_authority`]), so this service
+/// writes no second rule for which host is this process's.
+///
+/// An emulator served on no port at all has no address to announce, and its caller is the one
+/// that resolves AWS's own hostnames: such a mint announces the issuer AWS documents for this
+/// service ([`OIDC_TOKEN_ISSUER`]), whose documents this emulator serves as well. Either
+/// spelling is read back as this service's own ([`is_published_token_issuer`]), and neither
+/// moves the provider NAME every consumer matches such a token by
+/// ([`names_cognito_identity_provider`]).
+#[must_use]
+pub fn minting_issuer(parts: &::http::request::Parts, served_base: &str) -> String {
+    match ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(parts)
+        .or_else(|| ::service_common::data_plane_addressing::served_endpoint_authority(served_base))
+    {
+        Some(authority) => issuer_at(&authority),
+        None => OIDC_TOKEN_ISSUER.to_string(),
+    }
+}
+
 /// The issuer a request SENT TO `authority` dereferences this service's documents under: that
 /// address as a bare issuer URL, which is the very prefix such a request fetched a document
 /// at.
@@ -70,9 +103,9 @@ pub fn issuer_addressed_at(authority: Option<&str>) -> String {
     }
 }
 
-/// Whether `issuer` is an issuer THIS service publishes: the issuer AWS documents for it,
-/// which every token minted here names, and the address of this emulator a client configured
-/// with this endpoint builds an issuer from — each a bare issuer URL.
+/// Whether `issuer` is an issuer THIS service publishes: the address of this emulator a mint
+/// announces ([`minting_issuer`]) and the issuer AWS documents for this service — each a bare
+/// issuer URL.
 ///
 /// Both spellings name one issuer, so a value claiming either is read as a value of this
 /// service's own mint wherever a presented token is judged
@@ -327,18 +360,141 @@ mod tests {
         }
     }
 
-    /// RULE: the `iss` claim of every token this service mints is the FIXED identity of the
-    /// federated provider it is — the issuer AWS documents for it — whatever the mint was asked
-    /// for and wherever it was reached.
+    /// The request a mint was reached by, built as the server hands it to a handler: a target
+    /// in either form, and the two headers an address can arrive in.
+    fn mint_request(uri: &str, host: Option<&str>, forwarded: Option<&str>) -> ::http::request::Parts {
+        let mut request = ::http::Request::builder().method("POST").uri(uri);
+        if let Some(host) = host {
+            request = request.header(::http::header::HOST, host);
+        }
+        if let Some(forwarded) = forwarded {
+            request = request.header(
+                ::service_common::data_plane_addressing::FORWARDED_HOST_HEADER,
+                forwarded,
+            );
+        }
+        request
+            .body(())
+            .expect("the request builds")
+            .into_parts()
+            .0
+    }
+
+    /// One row of the table below: the case, the request target, the `Host` it states, the host
+    /// a forwarding front end states the client dialled, the base this process is served at,
+    /// and the issuer a mint reached that way announces.
+    type ReachedMint = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        Option<&'static str>,
+        &'static str,
+        &'static str,
+    );
+
+    /// RULE: the issuer a mint announces is an address of THIS emulator a holder of the token
+    /// can dereference — the endpoint the minting request reached, else the endpoint this
+    /// process is served at — and the issuer AWS documents for this service only where this
+    /// process is served at no address at all.
+    ///
+    /// The rows differ along what the rule generalises over: where the address a request
+    /// reached arrives (a `Host` header, an absolute-form target, a forwarding front end's
+    /// statement), the form that address takes (a loopback endpoint, an IPv6 literal, a name
+    /// under the loopback zone), a request that addressed one of AWS's own hostnames instead,
+    /// and what this process is itself served at.
+    #[test]
+    fn a_mint_announces_an_address_this_emulator_answers_on() {
+        // The base of a process served on no port at all, which is what the runtime reports
+        // for an emulator embedded in a host's process
+        // (`::smithy_server_runtime::UNSERVED_URL_BASE`).
+        let unserved = ::smithy_server_runtime::UNSERVED_URL_BASE;
+        let served = "https://127.0.0.1:9297";
+        // (the case, the request target, the `Host`, the forwarded host, the served base, the
+        // issuer announced)
+        let rows: &[ReachedMint] = &[
+            (
+                "a loopback endpoint stated in the Host header",
+                "/",
+                Some("127.0.0.1:41701"),
+                None,
+                served,
+                "https://127.0.0.1:41701",
+            ),
+            (
+                "an absolute-form target naming the endpoint",
+                "https://127.0.0.1:41701/",
+                None,
+                None,
+                served,
+                "https://127.0.0.1:41701",
+            ),
+            (
+                "an IPv6 literal endpoint",
+                "/",
+                Some("[::1]:9297"),
+                None,
+                served,
+                "https://[::1]:9297",
+            ),
+            (
+                "a name under the loopback zone",
+                "/",
+                Some("localhost.localdomain:9297"),
+                None,
+                served,
+                "https://localhost.localdomain:9297",
+            ),
+            (
+                "an address a forwarding front end states the client dialled",
+                "/",
+                Some("127.0.0.1:9297"),
+                Some("localhost:8443"),
+                served,
+                "https://localhost:8443",
+            ),
+            (
+                "a request addressing this service's own regional endpoint host",
+                "https://cognito-identity.us-east-1.amazonaws.com/",
+                Some("cognito-identity.us-east-1.amazonaws.com"),
+                None,
+                served,
+                served,
+            ),
+            (
+                "the same request on a process served on no port at all",
+                "https://cognito-identity.us-east-1.amazonaws.com/",
+                Some("cognito-identity.us-east-1.amazonaws.com"),
+                None,
+                unserved,
+                OIDC_TOKEN_ISSUER,
+            ),
+        ];
+        for (case, uri, host, forwarded, served_base, expected) in rows {
+            let parts = mint_request(uri, *host, *forwarded);
+            let actual = minting_issuer(&parts, served_base);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            assert!(
+                is_published_token_issuer(&actual),
+                "case {case:?}: the issuer a mint announces is one this service publishes, got \
+                 {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the issuer a mint is handed is the ONE thing the `iss` claim carries — nothing of
+    /// the pool, the identity, what authenticated it or the window the issue states reaches it,
+    /// and what the claim names is always an issuer this service publishes.
     ///
     /// The rows differ along everything a claim could wrongly be derived from: the pool (and so
     /// the Region a pool's id names, which is the Region whose key signs the token), the
-    /// identity, what authenticated it, and the window the issue states.
+    /// identity, what authenticated it, and the window the issue states — crossed with the two
+    /// issuers a mint announces (an address of this emulator, and the documented issuer a mint
+    /// reached at no such address announces).
     #[test]
-    fn a_mint_announces_the_fixed_provider_identity() {
-        // The issuer every one of these mints announces, spelled out as a literal so the
-        // wire-visible value is pinned here rather than read back out of the code under test.
-        const DOCUMENTED_ISSUER: &str = "https://cognito-identity.amazonaws.com";
+    fn a_mint_states_the_issuer_it_was_handed_and_nothing_of_the_request() {
         let issued_at = ::std::time::SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(1);
         // (the case, the pool, the identity, what authenticated it, the window in seconds)
         let rows: &[(&str, &str, &str, &[&str], u64)] = &[
@@ -365,30 +521,34 @@ mod tests {
             ),
         ];
         for (case, identity_pool_id, identity_id, authenticated_by, window) in rows {
-            let authenticated_by: Vec<String> =
-                authenticated_by.iter().map(|name| (*name).to_string()).collect();
-            let token = super::super::open_id_token(
-                identity_pool_id,
-                identity_id,
-                &authenticated_by,
-                &[],
-                issued_at,
-                issued_at + ::std::time::Duration::from_secs(*window),
-            )
-            .unwrap_or_else(|| panic!("case {case:?}: this service signs the token it mints"));
-            let read = ::service_common::jwt::read_unsecured(&token)
-                .unwrap_or_else(|defect| panic!("case {case:?}: the token reads: {defect:?}"));
-            let announced = read.claim_str("iss").unwrap_or_default();
-            assert_eq!(
-                announced, DOCUMENTED_ISSUER,
-                "case {case:?}: expected the documented issuer {DOCUMENTED_ISSUER:?}, got \
-                 {announced:?}"
-            );
-            assert!(
-                is_published_token_issuer(announced),
-                "case {case:?}: the issuer a mint announces is one this service publishes, got \
-                 {announced:?}"
-            );
+            for announced_issuer in ["https://127.0.0.1:41701", OIDC_TOKEN_ISSUER] {
+                let case = format!("{case} announcing {announced_issuer}");
+                let authenticated_by: Vec<String> =
+                    authenticated_by.iter().map(|name| (*name).to_string()).collect();
+                let token = super::super::open_id_token(
+                    announced_issuer,
+                    identity_pool_id,
+                    identity_id,
+                    &authenticated_by,
+                    &[],
+                    issued_at,
+                    issued_at + ::std::time::Duration::from_secs(*window),
+                )
+                .unwrap_or_else(|| panic!("case {case:?}: this service signs the token it mints"));
+                let read = ::service_common::jwt::read_unsecured(&token)
+                    .unwrap_or_else(|defect| panic!("case {case:?}: the token reads: {defect:?}"));
+                let announced = read.claim_str("iss").unwrap_or_default();
+                assert_eq!(
+                    announced, announced_issuer,
+                    "case {case:?}: expected the issuer the mint was handed \
+                     {announced_issuer:?}, got {announced:?}"
+                );
+                assert!(
+                    is_published_token_issuer(announced),
+                    "case {case:?}: the issuer a mint announces is one this service publishes, \
+                     got {announced:?}"
+                );
+            }
         }
     }
 }

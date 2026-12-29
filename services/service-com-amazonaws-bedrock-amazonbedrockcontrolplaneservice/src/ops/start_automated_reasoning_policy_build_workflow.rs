@@ -394,6 +394,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             Vec::new()
         };
+        // The definition this build will have PRODUCED when it completes, composed HERE out of
+        // what it runs on: the corrections a repair applies, on top of the definition the start
+        // was given ([`crate::state::built_policy_definition`]). Fixed by the START like
+        // everything else a build is run on, so what a completed build publishes is what it was
+        // started with built and a later write to the policy's draft leaves it as it was.
+        let definition = crate::state::built_policy_definition(
+            repair_annotations(&input.source_content),
+            definition.as_ref(),
+        );
         // The build runs after this call returns, so the workflow is reported as scheduled
         // now and the start arms every later transition at once: each status of the
         // progression is owed at an instant fixed HERE, on this start's own timeline, so the
@@ -572,6 +581,26 @@ fn repair_annotations_are_repairs(
             AutomatedReasoningPolicyAnnotation::ingestContent(_)
         )
     })
+}
+
+/// The repair annotations a start's `sourceContent` carries, in the order it states them, and
+/// NO annotation for a start carrying another form of content.
+///
+/// `policyRepairAssets$annotations` are "specific annotations or modifications to apply during
+/// the policy repair process"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildWorkflowRepairContent")`), so
+/// they are what the build APPLIES to the definition it emits
+/// ([`crate::state::built_policy_definition`]) — read off the content the same way the documents
+/// it runs on are ([`source_documents`]).
+fn repair_annotations(
+    source: &AutomatedReasoningPolicyBuildWorkflowSource,
+) -> &[AutomatedReasoningPolicyAnnotation] {
+    match source.workflow_content.as_ref() {
+        Some(AutomatedReasoningPolicyWorkflowTypeContent::policyRepairAssets(repair)) => {
+            &repair.annotations
+        }
+        _ => &[],
+    }
 }
 
 /// Whether the `workflowContent` form the `sourceContent` carries is the form the requested

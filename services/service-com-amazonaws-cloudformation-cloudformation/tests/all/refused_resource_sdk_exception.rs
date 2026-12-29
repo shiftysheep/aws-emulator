@@ -63,7 +63,11 @@ pub(crate) fn parts(case: &str, reason: &str) -> (String, String) {
 /// Hold one quoted exception to the SDK diagnostic Amazon S3's SDK appends: the service, the
 /// status, both ids and the attempt count — each present, and each of the FORM that service
 /// answers rather than one particular recorded value.
-fn assert_s3_diagnostic(case: &str, quoted: &str) {
+///
+/// `pub(crate)` for the reason [`parts`] is: more than one suite of this target asks what a
+/// bucket Amazon S3 refused to delete reported, and there is one reading of that diagnostic
+/// (`serverless_estate_removal_blocked_by_a_held_bucket.rs` holds the estate's buckets to it).
+pub(crate) fn assert_s3_diagnostic(case: &str, quoted: &str) {
     assert!(
         quoted.starts_with(BUCKET_NOT_EMPTY),
         "case {case:?}: expected the quoted text to open with the service's own message, got \

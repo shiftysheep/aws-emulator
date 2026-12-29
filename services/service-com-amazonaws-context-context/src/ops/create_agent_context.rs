@@ -279,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A connection whose cleanup the clock has already finished is gone, so a
         // mapping naming it is a reference to a connection this account no longer
         // holds rather than one that is still being deleted.
-        store.purge_deleted_connections(now);
+        store.advance_connections(now);
 
         // Each referenced connection "must exist, be owned by your account, and be
         // ACTIVE", and the mapping's `type` is read-only — both answered from the
@@ -363,7 +363,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // agent context is CREATING until the instant recorded below falls due.
             status: crate::state::STATUS_CREATING.to_string(),
             settles_at: Some(now + crate::state::STATUS_SETTLE_AFTER),
+            // The agent context has not been ACTIVE yet, so nothing is timed from it.
+            active_since: None,
             connection_mappings,
+            // No connected source has synced into this agent context yet.
+            ingested_watermarks: ::std::collections::BTreeMap::new(),
             encryption_config: crate::state::aws_owned_encryption(),
             trace_analysis_config: crate::state::stored_trace_analysis_config(
                 input.trace_analysis_config,

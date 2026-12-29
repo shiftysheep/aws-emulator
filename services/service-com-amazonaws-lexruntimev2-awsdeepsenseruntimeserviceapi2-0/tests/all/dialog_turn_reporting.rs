@@ -447,6 +447,7 @@ async fn the_intent_names_every_slot_it_declares() {
             vec!["chocolate"],
             json!({
                 FLAVOR: {
+                    "shape": "Scalar",
                     "value": {
                         "originalValue": "chocolate",
                         "interpretedValue": "chocolate",
@@ -462,6 +463,7 @@ async fn the_intent_names_every_slot_it_declares() {
             vec!["i would like a strawberry shake"],
             json!({
                 FLAVOR: {
+                    "shape": "Scalar",
                     "value": {
                         "originalValue": "strawberry",
                         "interpretedValue": "strawberry",

@@ -31,12 +31,14 @@
 //! deadline far beyond this emulator's own spans passes, so a loaded host cannot decide any
 //! outcome.
 //!
-//! Two further tests span the same rule along two axes the rows cannot: the REGION the estate is
-//! deployed in ([`a_deployed_export_estate_is_decided_the_same_way_in_whatever_region_it_was_deployed_in`]),
-//! and whether the front door VERIFIES the signature of every request
+//! Three further tests span the same rule along three axes the rows cannot: the REGION the estate
+//! is deployed in ([`a_deployed_export_estate_is_decided_the_same_way_in_whatever_region_it_was_deployed_in`]),
+//! whether the front door VERIFIES the signature of every request
 //! ([`a_deployed_export_estate_is_decided_the_same_way_on_a_verifying_front_door`]) — which is how
 //! the emulator is run, and the one configuration in which Amazon S3 judges the credential scope
-//! of the deployment's own in-process calls at all.
+//! of the deployment's own in-process calls at all — and how many reads of its own a client that
+//! drives the chain by POLLING spends on it
+//! ([`the_estate_is_decided_within_the_poll_budget_of_a_client_that_drives_it`]).
 
 use std::time::{Duration, Instant};
 
@@ -48,7 +50,9 @@ use crate::stack_lifecycle::{
     create_stack, form_encode, member, rds, rds_in, router, settled_stack, xml_blocks, xml_text,
     xml_texts, xml_unescape,
 };
-use service_com_amazonaws_cloudformation_cloudformation::state::{resource_status, status};
+use service_com_amazonaws_cloudformation_cloudformation::state::{
+    resource_status, status, IN_PROGRESS_SUFFIX,
+};
 
 /// The `Capabilities` a create whose template names an IAM role under a name of its own has to
 /// acknowledge ("if you have IAM resources with custom names, you must specify
@@ -948,7 +952,7 @@ async fn a_deployed_export_estate_is_decided_the_same_way_in_whatever_region_it_
 /// and the deployment's own in-process hops into the object store are never judged at all. The
 /// estate is exactly the one the rows above declare: what differs is that the front door
 /// authenticates, which is how the emulator is run.
-struct Verifying {
+pub(crate) struct Verifying {
     router: MultiServiceRouter,
     callback: ::smithy_server_runtime::EmbeddedEmulator,
 }
@@ -956,7 +960,7 @@ struct Verifying {
 impl Verifying {
     /// The services the rows above deploy into, on one engine, behind a verifying front door,
     /// with a callback into that same router so this suite signs the way an in-process call does.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (mut router, _engine) = crate::harness::router_with_engine();
         router.set_request_authentication(true);
         let callback = ::smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
@@ -1009,7 +1013,7 @@ impl Verifying {
     }
 
     /// One CloudFormation call (`version: 2010-05-15`).
-    async fn cloudformation(
+    pub(crate) async fn cloudformation(
         &self,
         region: &str,
         action: &str,
@@ -1020,7 +1024,12 @@ impl Verifying {
     }
 
     /// One Amazon RDS call (`version: 2014-10-31`).
-    async fn rds(&self, region: &str, action: &str, params: &[(&str, &str)]) -> (u16, String) {
+    pub(crate) async fn rds(
+        &self,
+        region: &str,
+        action: &str,
+        params: &[(&str, &str)],
+    ) -> (u16, String) {
         self.query("rds", "2014-10-31", region, action, params).await
     }
 
@@ -1303,6 +1312,405 @@ async fn a_deployed_export_estate_is_decided_the_same_way_on_a_verifying_front_d
             reported, EXPORT_FAILED,
             "case {case:?}: an export to the bucket the stack created, under the role and key it \
              created, must not fail; it reported {settled}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The POLL BUDGET a client that drives the estate by polling spends on it
+// ---------------------------------------------------------------------------
+
+/// How long the client's own poll loop waits between two reads of one phase, and how many reads
+/// of a phase the rule allows it.
+///
+/// The ONE bound stated tightly in this suite, because it is what the test below is about: every
+/// phase of the chain is started by a call whose conclusion this emulator's clock makes due a span
+/// later, so a client's FIRST read of a phase may find it in flight and the read after it must
+/// find it settled.
+///
+/// Five seconds is TEN TIMES the longest span any of these phases is held by: the span this
+/// service puts between a stack's own statuses is 500 ms
+/// (`service_com_amazonaws_cloudformation_cloudformation::state::STATUS_TRANSITION_DELAY`, which
+/// `crate::harness::wait_for_the_transition` waits out), Amazon RDS puts 300 ms on an instance's
+/// and a snapshot's (`state::published_values::STATUS_TRANSITION_DELAY` there) and 500 ms on the
+/// WHOLE of an export's progression (`state::export_tasks::EXPORT_PROGRESSION_SPAN`), and the
+/// deploy and the teardown walk a few of the first of those one after another. So for the second
+/// read of a phase to still find it in flight, this host would have to be running an order of
+/// magnitude slow — which is what keeps the count a measure of how many intervals of its own the
+/// chain costs that client rather than of how fast the host is.
+const CLIENT_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const READS_PER_PHASE: usize = 2;
+
+/// Which service's wire one phase of the chain is read on.
+#[derive(Clone, Copy, Debug)]
+enum Wire {
+    CloudFormation,
+    Rds,
+}
+
+/// What makes one phase SETTLED for the client reading it.
+#[derive(Clone, Copy, Debug)]
+enum Settled {
+    /// A `StackStatus` that is no longer an operation in flight, which is what a client's own
+    /// stack waiter accepts.
+    StackNotInFlight,
+    /// A status that is none of the ones the phase is still running in.
+    NotRunning(&'static [&'static str]),
+}
+
+/// One phase of the chain as the client polling it sees it: the read it learns where that phase
+/// has got from, and what makes the phase settled.
+struct Phase<'a> {
+    name: &'static str,
+    wire: Wire,
+    action: &'static str,
+    params: &'a [(&'a str, &'a str)],
+    tag: &'static str,
+    settled: Settled,
+}
+
+/// One read of a phase, on the wire of the service that decides it.
+async fn read_phase(router: &MultiServiceRouter, phase: &Phase<'_>) -> (u16, String) {
+    match phase.wire {
+        Wire::CloudFormation => {
+            let members: Vec<(String, String)> = phase
+                .params
+                .iter()
+                .map(|(key, value)| member(key, value))
+                .collect();
+            call_in(router, REGION, phase.action, &members).await
+        }
+        Wire::Rds => rds_in(router, REGION, phase.action, phase.params).await,
+    }
+}
+
+/// Poll one phase the way a client's own loop polls it — a read, then another one interval of its
+/// own later — and answer how many reads it took, the HTTP status of the read that found it
+/// settled, and that read's body.
+///
+/// A read the service no longer answers at all is settled too: that is what a concluded deletion
+/// leaves a client reading the stack by name.
+///
+/// Not [`read_until_settled`] and not [`crate::harness::settled_stack`], which the tests above
+/// poll with: those ask whether the condition EVER holds and look again as fast as they can, which
+/// is the right question for every other test here and makes the number of reads meaningless. This
+/// one asks the question this test is about — how many reads OF THE CLIENT'S OWN, spaced at the
+/// client's own interval, one phase costs — so the read count and the cap are what it answers, and
+/// the two wires are reached through [`read_phase`] because the chain's phases are decided by two
+/// different services.
+async fn polled_until_settled(
+    router: &MultiServiceRouter,
+    case: &str,
+    phase: &Phase<'_>,
+) -> (usize, u16, String) {
+    let name = phase.name;
+    let mut seen: Vec<String> = Vec::new();
+    for reads in 1..=READS_PER_PHASE {
+        let (code, body) = read_phase(router, phase).await;
+        if code != 200 {
+            return (reads, code, body);
+        }
+        let reported = xml_text(&body, phase.tag).unwrap_or_default();
+        let still_running = match phase.settled {
+            Settled::StackNotInFlight => reported.ends_with(IN_PROGRESS_SUFFIX),
+            Settled::NotRunning(running) => running.contains(&reported.as_str()),
+        };
+        if !still_running {
+            return (reads, code, body);
+        }
+        seen.push(reported);
+        if reads < READS_PER_PHASE {
+            tokio::time::sleep(CLIENT_POLL_INTERVAL).await;
+        }
+    }
+    panic!(
+        "case {case:?}: expected {name} to be settled within {READS_PER_PHASE} reads of a client \
+         polling every {CLIENT_POLL_INTERVAL:?}, it reported {seen:?}"
+    );
+}
+
+/// The DB instance statuses a NEW instance is still coming up in, of the ones "Viewing DB instance
+/// status" lists — what the client below is still waiting on when it reads the instance the deploy
+/// created.
+const COMING_UP_DB_INSTANCE_STATUSES: [&str; 3] = ["creating", "backing-up", "modifying"];
+
+/// `DBInstance$DBInstanceStatus` — the status an instance that is up reports.
+const DB_INSTANCE_AVAILABLE: &str = "available";
+
+/// The two rows the test below drives, by their index in [`ROWS`]: the estate carrying ONE optional
+/// property, and the one carrying every one of them at once, whose network, subnet group and alias
+/// put the deepest chain of declared dependencies between the template and the DB instance.
+///
+/// The axis is the LENGTH of that chain, which is what the client's budget must not grow with.
+const BUDGET_ROWS: [usize; 2] = [0, ROWS.len() - 1];
+
+/// The POLL BUDGET the chain costs the client that drives it: the axis the rows above cannot see,
+/// because every wait in them looks again as fast as it can.
+///
+/// RULE: **each phase of the chain — the deploy, the DB instance the owning service reports ready,
+/// the manual snapshot, the export, and the teardown — is carried to its settled state by this
+/// emulator's own clock within ONE interval of a client that polls on an interval of its own, so
+/// the budget such a client spends on the whole chain is a fixed number of its own intervals and
+/// does not grow with the chain of dependencies the template declares.**
+///
+/// Why it matters: a deploying client POLLS — a `DescribeStacks` loop, `aws cloudformation wait`,
+/// a CDK or SAM deploy — and every one of them runs under a budget of its own. A phase that takes
+/// more of that client's intervals than its budget holds is a phase it never sees conclude,
+/// whatever this emulator would eventually have reported: the call behind the phase is never made,
+/// so everything downstream of the deploy — here the export and its refusal — is unreachable,
+/// which is exactly where an unsettling stack leaves that client.
+///
+/// What the rule does NOT say is that a transient status is skipped: this emulator owes a caller
+/// reading straight after a call the in-flight status and the state errors that go with it, which
+/// the suites above pin. What is bounded here is how long such a status lasts, not whether it is
+/// reported.
+///
+/// Two worker threads: the declared instance brings its own data plane up in this process, so the
+/// suite must not be the only thing the runtime can poll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_estate_is_decided_within_the_poll_budget_of_a_client_that_drives_it() {
+    for index in BUDGET_ROWS {
+        let row = &ROWS[index];
+        let case = row.case;
+        let names = Names::of(index);
+        let router = router();
+        // Where the client's budget went, phase by phase, for the message a failure carries.
+        let mut spent: Vec<(&str, usize)> = Vec::new();
+
+        // ---- the deploy: started by CreateStack, carried by this service's own clock ----
+        let (code, created) = create_stack(
+            &router,
+            &names.stack,
+            &template(row, &names),
+            &[member("Capabilities.member.1", NAMED_IAM)],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: CreateStack must answer 200, got {code} {created}"
+        );
+        let stack_params = [("StackName", names.stack.as_str())];
+        let deploy = Phase {
+            name: "the deploy",
+            wire: Wire::CloudFormation,
+            action: "DescribeStacks",
+            params: &stack_params,
+            tag: "StackStatus",
+            settled: Settled::StackNotInFlight,
+        };
+        let (reads, code, described) = polled_until_settled(&router, case, &deploy).await;
+        spent.push((deploy.name, reads));
+        assert_eq!(
+            code, 200,
+            "case {case:?}: DescribeStacks must answer 200 for the stack being created, got {code} \
+             {described}"
+        );
+        let reached = xml_text(&described, "StackStatus").unwrap_or_default();
+        assert_eq!(
+            reached,
+            status::CREATE_COMPLETE,
+            "case {case:?}: expected the deploy to complete within the client's budget, got \
+             {reached:?} with the resources {:?}",
+            resource_statuses(&router, REGION, &names.stack).await
+        );
+        let outputs = outputs_of(case, &described);
+
+        // ---- the DB instance the deploy was waiting on, as its owning service reports it ----
+        let instance_params = [("DBInstanceIdentifier", names.instance.as_str())];
+        let instance = Phase {
+            name: "the DB instance",
+            wire: Wire::Rds,
+            action: "DescribeDBInstances",
+            params: &instance_params,
+            tag: "DBInstanceStatus",
+            settled: Settled::NotRunning(&COMING_UP_DB_INSTANCE_STATUSES),
+        };
+        let (reads, code, held) = polled_until_settled(&router, case, &instance).await;
+        spent.push((instance.name, reads));
+        assert_eq!(
+            code, 200,
+            "case {case:?}: expected Amazon RDS to hold the deployed instance, got {code} {held}"
+        );
+        assert_eq!(
+            xml_text(&held, "DBInstanceStatus").as_deref(),
+            Some(DB_INSTANCE_AVAILABLE),
+            "case {case:?}: expected the deployed instance to be available within the client's \
+             budget, got {held}; the budget went on {spent:?}"
+        );
+
+        // ---- the manual snapshot the export reads ----
+        let (code, taken) = rds(
+            &router,
+            "CreateDBSnapshot",
+            &[
+                ("DBInstanceIdentifier", &names.instance),
+                ("DBSnapshotIdentifier", &names.snapshot),
+            ],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: CreateDBSnapshot must answer 200 for the deployed instance, got {code} \
+             {taken}"
+        );
+        let snapshot_params = [("DBSnapshotIdentifier", names.snapshot.as_str())];
+        let snapshot_phase = Phase {
+            name: "the manual snapshot",
+            wire: Wire::Rds,
+            action: "DescribeDBSnapshots",
+            params: &snapshot_params,
+            tag: "Status",
+            settled: Settled::NotRunning(&[SNAPSHOT_CREATING]),
+        };
+        let (reads, code, snapshot) = polled_until_settled(&router, case, &snapshot_phase).await;
+        spent.push((snapshot_phase.name, reads));
+        assert_eq!(
+            code, 200,
+            "case {case:?}: DescribeDBSnapshots must answer 200 for the snapshot just taken, got \
+             {code} {snapshot}"
+        );
+        assert_eq!(
+            xml_text(&snapshot, "Status").as_deref(),
+            Some(SNAPSHOT_AVAILABLE),
+            "case {case:?}: expected the manual snapshot to settle available within the client's \
+             budget, got {snapshot}; the budget went on {spent:?}"
+        );
+        let snapshot_arn = xml_text(&snapshot, "DBSnapshotArn").unwrap_or_default();
+        // The identities the stack PUBLISHED, which is where a deploying client takes the export's
+        // role and key from: asserted present, so neither export below can be decided against an
+        // empty ARN this test substituted for one the stack did not publish.
+        let published = |key: &str| {
+            let value = outputs.get(key).cloned().unwrap_or_default();
+            assert!(
+                !value.is_empty(),
+                "case {case:?}: expected the stack to publish {key}, got {outputs:?}"
+            );
+            value
+        };
+        let role_arn = published("ExportRoleArn");
+        let key_arn = published("ExportKmsKeyArn");
+        assert!(
+            !snapshot_arn.is_empty(),
+            "case {case:?}: expected the settled snapshot to report its ARN, got {snapshot}"
+        );
+
+        // ---- the decision the client deployed the estate to make, taken ON the call ----
+        let absent = format!("{}-absent", names.bucket);
+        let refused_task = format!("{}-absent-task", names.stack);
+        let (code, refused) = rds(
+            &router,
+            "StartExportTask",
+            &[
+                ("ExportTaskIdentifier", &refused_task),
+                ("SourceArn", &snapshot_arn),
+                ("S3BucketName", &absent),
+                ("IamRoleArn", &role_arn),
+                ("KmsKeyId", &key_arn),
+            ],
+        )
+        .await;
+        assert_eq!(
+            code, INVALID_BUCKET_STATUS,
+            "case {case:?}: expected the export to a destination nobody holds to be refused on the \
+             call, costing the client no read of its own, got {code} {refused}; the budget went on \
+             {spent:?}"
+        );
+        assert_eq!(
+            xml_text(&refused, "Code").as_deref(),
+            Some(INVALID_BUCKET_CODE),
+            "case {case:?}: expected the fault that reports an impossible destination, got \
+             {refused}"
+        );
+        assert_eq!(
+            xml_text(&refused, "Message")
+                .map(|message| xml_unescape(&message))
+                .as_deref(),
+            Some(invalid_bucket_sentence(&absent).as_str()),
+            "case {case:?}: expected the sentence that fault carries for the bucket the request \
+             named, got {refused}"
+        );
+
+        // ---- and the same export to the bucket the stack created ----
+        let control = format!("{}-task", names.stack);
+        let (code, accepted) = rds(
+            &router,
+            "StartExportTask",
+            &[
+                ("ExportTaskIdentifier", &control),
+                ("SourceArn", &snapshot_arn),
+                ("S3BucketName", &names.bucket),
+                ("IamRoleArn", &role_arn),
+                ("KmsKeyId", &key_arn),
+            ],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: expected the export to the stack's own destination to be accepted, got \
+             {code} {accepted}"
+        );
+        let export_params = [("ExportTaskIdentifier", control.as_str())];
+        let export = Phase {
+            name: "the export",
+            wire: Wire::Rds,
+            action: "DescribeExportTasks",
+            params: &export_params,
+            tag: "Status",
+            settled: Settled::NotRunning(&RUNNING_EXPORT_STATUSES),
+        };
+        let (reads, code, settled) = polled_until_settled(&router, case, &export).await;
+        spent.push((export.name, reads));
+        assert_eq!(
+            code, 200,
+            "case {case:?}: DescribeExportTasks must answer 200 for the accepted export, got \
+             {code} {settled}"
+        );
+        assert_ne!(
+            xml_text(&settled, "Status").unwrap_or_default(),
+            EXPORT_FAILED,
+            "case {case:?}: an export to the bucket the stack created, under the role and key it \
+             created, must not fail; it reported {settled}"
+        );
+
+        // ---- and the teardown the client ends with ----
+        let (code, asked) = call_in(
+            &router,
+            REGION,
+            "DeleteStack",
+            &[member("StackName", &names.stack)],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: DeleteStack must answer 200, got {code} {asked}"
+        );
+        let teardown = Phase {
+            name: "the teardown",
+            wire: Wire::CloudFormation,
+            action: "DescribeStacks",
+            params: &stack_params,
+            tag: "StackStatus",
+            settled: Settled::StackNotInFlight,
+        };
+        let (reads, code, concluded) = polled_until_settled(&router, case, &teardown).await;
+        spent.push((teardown.name, reads));
+        // A deletion CONCLUDES within the budget: either the stack is resolvable by name no longer
+        // — the `ValidationError` the reads of a stack refuse an unresolvable name with — or it
+        // reports a terminal status, which for this estate is the one its own export earns it,
+        // since Amazon S3 refuses to delete the destination the export wrote objects into (pinned,
+        // with both documented ways past that refusal, by
+        // `core/router/tests/all/cloudformation_rds_export_estate_teardown.rs`). Either answer is
+        // one a client's waiter branches on; a status still in flight is not, and neither is a
+        // read that failed for any other reason.
+        let reported = xml_text(&concluded, "StackStatus").unwrap_or_default();
+        let gone = code == 400
+            && xml_text(&concluded, "Code").as_deref() == Some("ValidationError")
+            && xml_text(&concluded, "Message")
+                .is_some_and(|message| message.contains("does not exist"));
+        assert!(
+            gone || (code == 200 && !reported.ends_with(IN_PROGRESS_SUFFIX)),
+            "case {case:?}: expected the deletion to conclude within the client's budget, got \
+             {code} reporting {reported:?} in {concluded}; the budget went on {spent:?}"
         );
     }
 }

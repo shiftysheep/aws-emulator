@@ -16,6 +16,14 @@
 //! below states BOTH windows its place can give and the case holds the domain to the one
 //! the published time-zone database puts in force at the instant of the case.
 //!
+//! The window the service chose is the DOMAIN'S OWN state from that moment on, so it is
+//! asserted through every projection of the domain that carries it: the live
+//! `OffPeakWindowOptions` of a `DomainStatus`, the `PendingValue` document
+//! `ModifyingProperties` publishes for the `OffPeakWindowOptions` property (what a client
+//! diffs to learn what the service is about to apply, so it must carry the same window and
+//! not a second one), and the `Options` of a `DomainConfig` — which a configuration change
+//! naming a different part of the configuration leaves exactly where it is.
+//!
 //! Beside it, the container the same reads report for a domain nobody asked a data-catalog
 //! integration of: `CatalogOptions` declares a required `Enabled` ("whether the domain
 //! publishes data to the catalog") beside an optional `Catalog` ("the catalog that the
@@ -43,7 +51,10 @@
 use ::chrono_tz::Tz;
 use serde_json::{json, Value};
 
-use crate::domain_lifecycle::{window_start_in, Answer, Emulator, PREFIX};
+use crate::domain_lifecycle::{
+    create_baseline, region_window_start, settled_domain, window_start_in, Answer, Emulator,
+    PREFIX,
+};
 
 /// One Region to create a domain in: the name a failure reports the case by, the Region, the
 /// time zone whose clocks the place that Region is in keeps, and the time of the UTC day ten
@@ -160,6 +171,34 @@ fn window_start(status: &Value) -> Option<(i64, i64)> {
     Some((start["Hours"].as_i64()?, start["Minutes"].as_i64()?))
 }
 
+/// The same start time as a `DomainConfig` reports it — under the property's `Options`,
+/// which is the configuration the domain holds.
+fn configured_window_start(config: &Value) -> Option<(i64, i64)> {
+    let start = &config["OffPeakWindowOptions"]["Options"]["OffPeakWindow"]["WindowStartTime"];
+    Some((start["Hours"].as_i64()?, start["Minutes"].as_i64()?))
+}
+
+/// The `PendingValue` document a `DomainStatus`'s `ModifyingProperties` publishes for the
+/// property `name`, or `None` when that list names no such property.
+fn pending_value(status: &Value, name: &str) -> Option<String> {
+    status["ModifyingProperties"]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["Name"].as_str() == Some(name))
+        .and_then(|entry| entry["PendingValue"].as_str())
+        .map(str::to_owned)
+}
+
+/// The compact document the service publishes as the pending value of the
+/// `OffPeakWindowOptions` property of a domain whose window opens at `hours`:`minutes`.
+fn pending_window_document(hours: i64, minutes: i64) -> String {
+    json!({
+        "Enabled": true,
+        "OffPeakWindow": { "WindowStartTime": { "Hours": hours, "Minutes": minutes } },
+    })
+    .to_string()
+}
+
 /// `CreateDomain` for `name` in `region`, carrying `extra` on top of the domain name,
 /// asserting it was accepted.
 async fn created(emulator: &Emulator, region: &str, name: &str, extra: Value) -> Value {
@@ -188,6 +227,18 @@ async fn described(emulator: &Emulator, region: &str, name: &str) -> Answer {
             region,
             "GET",
             &format!("{PREFIX}/opensearch/domain/{name}"),
+            None,
+        )
+        .await
+}
+
+/// `DescribeDomainConfig` for `name`, signed for `region`.
+async fn config(emulator: &Emulator, region: &str, name: &str) -> Answer {
+    emulator
+        .call_in_region(
+            region,
+            "GET",
+            &format!("{PREFIX}/opensearch/domain/{name}/config"),
             None,
         )
         .await
@@ -253,7 +304,89 @@ async fn an_unspecified_off_peak_window_opens_at_ten_at_night_region_local() {
                  got {:?}",
                 status["OffPeakWindowOptions"]
             );
+            // The pending value is the document the service is about to apply for the
+            // property, so it carries the window the live member reports and not a second
+            // one.
+            let pending = pending_value(status, "OffPeakWindowOptions");
+            assert_eq!(
+                pending,
+                Some(pending_window_document(hours, minutes)),
+                "case {case:?} ({reader}): expected the pending OffPeakWindowOptions \
+                 document to carry the same {hours:02}:{minutes:02} UTC window, got \
+                 {pending:?}"
+            );
         }
+
+        // The domain's CONFIGURATION reports the same window the status does: one stored
+        // window, whichever projection of the domain is read.
+        let configured = config(&emulator, region, &name).await;
+        assert_eq!(
+            configured.status, 200,
+            "case {case:?}: expected 200 from DescribeDomainConfig, got {} with {:?}",
+            configured.status, configured.body
+        );
+        let reported = configured_window_start(&configured.body["DomainConfig"]);
+        assert_eq!(
+            reported, expected,
+            "case {case:?} (DescribeDomainConfig): expected the window to open at \
+             {hours:02}:{minutes:02} UTC, got {reported:?} from {:?}",
+            configured.body["DomainConfig"]["OffPeakWindowOptions"]
+        );
+    }
+}
+
+/// RULE, the third part: the window the service chose is the DOMAIN'S state, so a
+/// configuration change that names a different part of the configuration leaves it exactly
+/// where it is — the write's own answer and every read after it report the window the domain
+/// came up with, never one derived afresh.
+#[tokio::test]
+async fn a_change_that_does_not_name_the_window_leaves_it_where_it_is() {
+    let emulator = Emulator::new();
+    let name = "window-survives-a-change";
+    let (hours, minutes) = region_window_start();
+    let expected = Some((hours, minutes));
+
+    create_baseline(&emulator, name).await;
+    settled_domain(&emulator, name).await;
+
+    // A change to a part of the configuration that has nothing to do with the window: the
+    // TLS policy the domain's endpoint applies.
+    let changed = emulator
+        .update_config(
+            name,
+            json!({
+                "DomainName": name,
+                "DomainEndpointOptions": { "TLSSecurityPolicy": "Policy-Min-TLS-1-0-2019-07" },
+            }),
+        )
+        .await;
+    assert_eq!(
+        changed.status, 200,
+        "case UpdateDomainConfig({name:?}): expected 200, got {} with {:?}",
+        changed.status, changed.body
+    );
+
+    let after = emulator.describe_config(name).await;
+    let described = emulator.describe(name).await;
+    for (reader, reported) in [
+        (
+            "UpdateDomainConfig",
+            configured_window_start(&changed.body["DomainConfig"]),
+        ),
+        (
+            "DescribeDomainConfig",
+            configured_window_start(&after.body["DomainConfig"]),
+        ),
+        (
+            "DescribeDomain",
+            window_start(&described.body["DomainStatus"]),
+        ),
+    ] {
+        assert_eq!(
+            reported, expected,
+            "case a change that does not name the window ({reader}): expected the domain's \
+             own {hours:02}:{minutes:02} UTC window, got {reported:?}"
+        );
     }
 }
 

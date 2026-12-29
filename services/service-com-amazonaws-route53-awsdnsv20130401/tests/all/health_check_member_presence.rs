@@ -62,7 +62,7 @@ const SEARCH_STRINGS: &[SearchStringRow] = &[
         // The facet's own minimum: `SearchString` is `@length` min 0, so the empty string is
         // inside it and names the string this check searches for.
         case: "an HTTP_STR_MATCH check carrying an empty SearchString",
-        config: "<Type>HTTP_STR_MATCH</Type><IPAddress>192.0.2.70</IPAddress><Port>443</Port>\
+        config: "<Type>HTTP_STR_MATCH</Type><IPAddress>8.8.8.70</IPAddress><Port>443</Port>\
                  <ResourcePath>/</ResourcePath><SearchString></SearchString>",
         reported: "",
     },
@@ -75,14 +75,14 @@ const SEARCH_STRINGS: &[SearchStringRow] = &[
     },
     SearchStringRow {
         case: "an HTTP_STR_MATCH check carrying a SearchString of one character",
-        config: "<Type>HTTP_STR_MATCH</Type><IPAddress>192.0.2.72</IPAddress><Port>80</Port>\
+        config: "<Type>HTTP_STR_MATCH</Type><IPAddress>8.8.8.72</IPAddress><Port>80</Port>\
                  <SearchString>K</SearchString>",
         reported: "K",
     },
     SearchStringRow {
         // The facet's own maximum, 255 characters, so the other end of the range is a row too.
         case: "an HTTP_STR_MATCH check carrying a SearchString at the length maximum",
-        config: "<Type>HTTP_STR_MATCH</Type><IPAddress>192.0.2.73</IPAddress><Port>80</Port>\
+        config: "<Type>HTTP_STR_MATCH</Type><IPAddress>8.8.8.73</IPAddress><Port>80</Port>\
                  <SearchString>\
                  KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK\
                  KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK\
@@ -135,7 +135,7 @@ async fn a_string_match_check_carrying_no_search_string_at_all_is_refused() {
     let rows = [
         (
             "an HTTP_STR_MATCH check with no SearchString",
-            "<Type>HTTP_STR_MATCH</Type><IPAddress>192.0.2.74</IPAddress><Port>80</Port>",
+            "<Type>HTTP_STR_MATCH</Type><IPAddress>8.8.8.74</IPAddress><Port>80</Port>",
         ),
         (
             "an HTTPS_STR_MATCH check with no SearchString",
@@ -173,13 +173,13 @@ async fn a_member_carried_empty_is_still_a_member_the_type_must_have_a_behaviour
     let rows = [
         (
             "a TCP check carrying an empty ResourcePath",
-            "<Type>TCP</Type><IPAddress>192.0.2.75</IPAddress><Port>22</Port>\
+            "<Type>TCP</Type><IPAddress>8.8.8.75</IPAddress><Port>22</Port>\
              <ResourcePath></ResourcePath>",
             "TCP health checks must not have a resource path specified.",
         ),
         (
             "an HTTP check carrying an empty SearchString",
-            "<Type>HTTP</Type><IPAddress>192.0.2.76</IPAddress><Port>80</Port>\
+            "<Type>HTTP</Type><IPAddress>8.8.8.76</IPAddress><Port>80</Port>\
              <SearchString></SearchString>",
             "HTTP health checks must not have a search string specified.",
         ),
@@ -218,7 +218,7 @@ async fn an_update_may_clear_the_search_string_of_a_string_match_check() {
     let created = create_health_check(
         &router,
         "search-string-updated",
-        "<Type>HTTP_STR_MATCH</Type><IPAddress>192.0.2.77</IPAddress><Port>80</Port>\
+        "<Type>HTTP_STR_MATCH</Type><IPAddress>8.8.8.77</IPAddress><Port>80</Port>\
          <SearchString>SERVING</SearchString>",
     )
     .await;

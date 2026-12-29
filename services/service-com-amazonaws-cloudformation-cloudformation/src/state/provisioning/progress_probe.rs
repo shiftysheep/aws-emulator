@@ -95,4 +95,13 @@ impl Scope {
             None => true,
         }
     }
+
+    /// Whether this pass is for ONE stack rather than for every stack of the Region.
+    ///
+    /// Read by the pass itself to decide whether it may re-arm this service's own carrier for
+    /// the Region ([`crate::state::stack_progress::carry_region_again`]): a read made from
+    /// INSIDE a carrier's own pass must not start a second one.
+    pub(crate) fn narrowed(&self) -> bool {
+        self.only.is_some()
+    }
 }

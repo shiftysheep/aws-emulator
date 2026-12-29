@@ -279,19 +279,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `Mode` and `Privacy` default to what the Chime SDK Messaging model documents
-        // for an omitted member: an unrestricted, publicly discoverable channel.
+        // for an omitted member: an unrestricted, publicly discoverable channel. A value
+        // outside either `@enum` catalog is refused by the boundary validator before this
+        // handler runs, so the only reading left here is what an ABSENT member means.
         let mode = input.mode.unwrap_or_else(|| "UNRESTRICTED".to_string());
-        if !CHANNEL_MODE_VALUES.contains(&mode.as_str()) {
-            return Err(bad_request(format!(
-                "Mode must be one of {CHANNEL_MODE_VALUES:?}; got {mode:?}"
-            )));
-        }
         let privacy = input.privacy.unwrap_or_else(|| "PUBLIC".to_string());
-        if !CHANNEL_PRIVACY_VALUES.contains(&privacy.as_str()) {
-            return Err(bad_request(format!(
-                "Privacy must be one of {CHANNEL_PRIVACY_VALUES:?}; got {privacy:?}"
-            )));
-        }
 
         // An ELASTIC channel keeps its messages in its sub-channels, so it has no
         // last-message instant to expire on: a create that pairs that criterion with an
@@ -386,9 +378,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
-        // `DeleteChannel` is the only way a channel leaves the store and calling it is
-        // the caller's option, so the store carries a cap of its own; past it this is a
-        // quota refusal, which is the modelled error for exceeding a resource limit.
+        // A channel leaves the store when `DeleteChannel` reclaims it or when the deletion
+        // its own `ExpirationSettings` owe falls due, so a channel given no settings leaves
+        // only when a caller asks and asking is the caller's option: the store carries a cap
+        // of its own; past it this is a quota refusal, which is the modelled error for
+        // exceeding a resource limit.
         if store.channels.len() >= crate::state::MAX_STORED_CHANNELS {
             return Err(CreateChannelErrorModeled::ResourceLimitExceededException(
                 ResourceLimitExceededException {
@@ -475,7 +469,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `AssociateChannelFlow` is what associates one.
             channel_flow_arn: None,
             messages: Vec::new(),
-            message_idempotency: std::collections::HashMap::new(),
+            message_idempotency: crate::state::MessageIdempotencyLedger::default(),
             // The starting memberships are placed below, each in the sub-channel the
             // channel's own configuration puts it in, so the channel is stored with the
             // sub-channels its starting members need and with none otherwise.

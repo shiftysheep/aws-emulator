@@ -157,15 +157,34 @@ impl Caller {
     }
 }
 
-/// The principal this request speaks for, with the identity-based policies in force on it.
+/// WHO a request speaks for, before anything is read about what it may do.
+#[derive(Debug, Clone)]
+pub struct Principal {
+    /// The principal's ARN, as `sts:GetCallerIdentity` reports it — or, for a credential that
+    /// speaks for nobody, what was presented instead (see [`Principal::nobody`]).
+    pub arn: String,
+    /// Set when the request presents the account's own published credential, which holds no
+    /// IAM policies (see the module docs).
+    pub account_credential: bool,
+    /// Set for a credential that speaks for NOBODY: an expired session, whose `arn` names
+    /// what was presented rather than a principal.
+    pub nobody: bool,
+}
+
+/// The principal this request speaks for: the identity `sts:GetCallerIdentity` reports for
+/// the access key id it signed with.
 ///
-/// Resolving the caller goes through STS's own `resolve_caller`, which materialises the
-/// session expiries the clock has already made due before it answers: that write is owed at
-/// the same instant whether or not anybody called.
-fn caller<Eng: Send + Sync + 'static>(
+/// Resolving it goes through STS's own `resolve_caller`, which materialises the session
+/// expiries the clock has already made due before it answers: that write is owed at the same
+/// instant whether or not anybody called.
+///
+/// `pub`, because WHO made a call is read for two different decisions — whether IAM allows it
+/// ([`caller`]) and what a build records as the entity that started it
+/// ([`super::build_initiator`]) — and the two must not resolve a credential differently.
+pub fn request_principal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-) -> Caller {
+) -> Principal {
     let access_key_id = ::emulator_server::extract_akid(&ctx.parts().headers);
     let identity = match sts_store::service_state(engine) {
         Some(sts) => sts_store::resolve_caller(
@@ -184,19 +203,20 @@ fn caller<Eng: Send + Sync + 'static>(
     let identity = match identity {
         Ok(identity) => identity,
         Err(expired) => {
-            return Caller {
+            return Principal {
                 arn: format!("an expired session credential ({})", expired.access_key_id),
-                ..Caller::default()
+                account_credential: false,
+                nobody: true,
             }
         }
     };
-    let mut caller = Caller {
+    let mut principal = Principal {
         account_credential: identity.arn == sts_store::ambient_identity().arn,
         arn: identity.arn,
-        ..Caller::default()
+        nobody: false,
     };
     let Some(iam) = iam_store::service_state(engine) else {
-        return caller;
+        return principal;
     };
     let store = iam.lock();
     // A LONG-TERM access key: STS's store holds SESSIONS, so its answer for a key it never
@@ -204,16 +224,40 @@ fn caller<Eng: Send + Sync + 'static>(
     // the user that owns it (the map `iam:GetUser` resolves a caller through), so a request
     // signed with one speaks for THAT user and is judged on the user's policies. A key the
     // IAM store does not hold either really is the account's own published credential.
-    if caller.account_credential {
+    if principal.account_credential {
         if let Some(user) = store
             .access_keys
             .get(&access_key_id)
             .and_then(|record| store.users.get(&record.user_key))
         {
-            caller.account_credential = false;
-            caller.arn = user.arn.clone();
+            principal.account_credential = false;
+            principal.arn = user.arn.clone();
         }
     }
+    principal
+}
+
+/// The principal this request speaks for, with the identity-based policies in force on it.
+fn caller<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Caller {
+    let principal = request_principal(engine, ctx);
+    if principal.nobody {
+        return Caller {
+            arn: principal.arn,
+            ..Caller::default()
+        };
+    }
+    let mut caller = Caller {
+        arn: principal.arn,
+        account_credential: principal.account_credential,
+        ..Caller::default()
+    };
+    let Some(iam) = iam_store::service_state(engine) else {
+        return caller;
+    };
+    let store = iam.lock();
     // Which IAM identity the principal's policies are held under is read through the tree's
     // shared readings of a principal ARN.
     if let Some(role_name) = ::service_common::iam_role::assumed_role_session_role_name(&caller.arn)

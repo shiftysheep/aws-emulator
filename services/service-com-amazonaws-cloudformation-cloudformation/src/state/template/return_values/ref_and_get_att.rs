@@ -111,6 +111,10 @@ mod emr_serverless;
 /// The three Security Hub V2 rows — the subscription, the aggregator and the automation rule
 /// — carried in a file of their own for the same reason.
 mod securityhub_v2_rows;
+/// The four AWS Global Accelerator rows — the accelerator, one of its listeners, one of that
+/// listener's endpoint groups and a cross-account attachment — carried in a file of their own
+/// for the same reason.
+mod global_accelerator_rows;
 /// The four Amazon Transcribe CUSTOM-INPUT rows — the custom vocabulary, the medical custom
 /// vocabulary, the vocabulary filter and the Call Analytics category — carried in a file of
 /// their own for the same reason.

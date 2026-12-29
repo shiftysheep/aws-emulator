@@ -955,8 +955,12 @@ async fn a_conditional_write_is_judged_before_anything_is_written() {
     }
 }
 
-/// Every refusal of this API answers the status, the code and the sentence the API
-/// publishes for it — one row per way a request can be wrong.
+/// Every refusal a request earns on its FACE — an action, a version, a parameter or a
+/// name this API does not admit — answers the status, the code and the sentence the API
+/// publishes for it: one row per way a request can be wrong before it is judged against
+/// the state it would leave. The refusals of the CEILINGS this surface enforces are the
+/// rows of `published_ceiling_refusals`, and those of a conditional write the rows of
+/// `one_expected_condition_per_write`.
 #[tokio::test]
 async fn every_refusal_names_the_published_code_and_sentence() {
     let router = emulator();

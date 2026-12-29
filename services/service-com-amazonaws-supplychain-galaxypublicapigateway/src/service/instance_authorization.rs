@@ -78,13 +78,21 @@
 //! authorized before they are judged, which is the order this module exists for.
 //!
 //! The routes this covers are the ones that ask step 2 and address a resource of the
-//! authorized instance BY NAME: the four data-integration flow routes and the two
-//! flow-execution routes (`DataIntegrationFlowName`), the four data-lake namespace routes
-//! (`DataLakeNamespaceName`), and the five data-lake dataset routes, whose URI carries BOTH
-//! the namespace the dataset lives in (`DataLakeNamespaceName`) and the dataset's own name
-//! (`DataLakeDatasetName`) — every one of them asks step 2, so every one of them judges its
+//! authorized instance BY NAME, each holding back exactly the name labels ITS OWN URI
+//! carries: the four data-integration flow routes and the two flow-execution routes
+//! (`DataIntegrationFlowName`), the four data-lake namespace routes
+//! (`DataLakeNamespaceName`), and the five data-lake dataset routes — of which the four
+//! addressing ONE dataset carry both the namespace it lives in (`DataLakeNamespaceName`) and
+//! the dataset's own name (`DataLakeDatasetName`), while the listing of a namespace's
+//! datasets names no single dataset and so carries the namespace label alone
+//! (`DataLakeNamespaceName`). Every one of them asks step 2, so every one of them judges its
 //! name labels after it. A route whose only labels are identifiers the service mints (an
-//! `instanceId`, an `executionId`, an `eventId`) has no name to hold back.
+//! `instanceId`, an `executionId`, an `eventId`) has no name to hold back; that each row of
+//! the census below lists exactly the name labels the model's own `@http` URI spells for that
+//! route is held by
+//! [`tests::every_route_holds_back_exactly_the_name_labels_its_own_uri_carries`], and that no
+//! route this model publishes outside that census carries one at all by
+//! [`tests::a_route_whose_uri_names_no_resource_holds_nothing_back`].
 //!
 //! The TAGGING routes address their resource by an `AscResourceArn` rather than by URI
 //! labels, and an ARN of this service spells the instance the resource lives in — so they
@@ -579,6 +587,159 @@ mod tests {
                      carrying its constraint traits"
                 );
             }
+        }
+    }
+
+    /// The URI labels of this service that identify a resource without NAMING one: the
+    /// values the service itself mints for a caller to address a resource by — an instance,
+    /// a flow run, an event and an import job — rather than a name a caller chose. A route
+    /// whose only labels are these holds nothing back, because there is no resource name in
+    /// its URI to judge after the instance is authorized.
+    ///
+    /// Nothing on a generated schema tells a minted identifier from a name, so this list is
+    /// stated here and belongs with the routes of this model: a refresh that publishes a
+    /// route addressed by a new minted identifier adds it here, and one that publishes a new
+    /// resource name leaves it alone.
+    const MINTED_IDENTIFIER_LABELS: &[&str] = &["instanceId", "executionId", "eventId", "jobId"];
+
+    /// The `@httpLabel` placeholders of one route's URI, in the order the model's own `@http`
+    /// pattern spells them: each `{member}` segment of that pattern's path, with the braces
+    /// and a greedy `+` dropped, and the query literal a pattern may pin left out of it.
+    fn uri_labels(schema: &'static ::aws_smithy_schema::Schema) -> Vec<String> {
+        let binding = schema.http().expect("the route publishes its @http binding");
+        let uri = binding.uri();
+        // Only the pattern's PATH carries labels; a query literal a pattern pins selects
+        // between routes sharing a path and names no member.
+        let path = uri.split_once('?').map_or(uri, |(path, _)| path);
+        path.split('/')
+            .filter_map(|segment| {
+                let label = segment.strip_prefix('{')?.strip_suffix('}')?;
+                Some(label.trim_end_matches('+').to_string())
+            })
+            .collect()
+    }
+
+    /// RULE: a route holds back exactly the resource NAME labels its own URI carries — every
+    /// label of its `@http` pattern that is not an identifier this service mints
+    /// ([`MINTED_IDENTIFIER_LABELS`]), in the order that pattern spells them — so the census
+    /// can neither claim a label a route's URI does not address its resource by nor drop one
+    /// it does.
+    ///
+    /// One row per listed route, so the cases span every name-label shape of this surface and
+    /// both label counts a URI of it carries: the routes addressing a resource directly under
+    /// an instance carry one, the four addressing a single data-lake dataset carry the
+    /// namespace they live in beside their own name, and the listing of a namespace's datasets
+    /// — which names no single dataset — carries the namespace alone. The expectation is read
+    /// off the generated schema of THAT operation, so a model refresh that moves a label fails
+    /// here rather than leaving the census behind.
+    #[test]
+    fn every_route_holds_back_exactly_the_name_labels_its_own_uri_carries() {
+        for (operation, schema, labels) in NAME_LABELS_KEPT_OFF_THE_WALK {
+            let carried: Vec<String> = uri_labels(schema)
+                .into_iter()
+                .filter(|label| !MINTED_IDENTIFIER_LABELS.contains(&label.as_str()))
+                .collect();
+            let held: Vec<String> = labels
+                .iter()
+                .map(|(path, _)| (*path).to_string())
+                .collect();
+            assert_eq!(
+                held, carried,
+                "case {operation:?}: expected the name labels this route's URI carries \
+                 ({carried:?}), got {held:?}"
+            );
+            // The same census, asked the way every caller of this module asks it.
+            let answered: Vec<String> = name_labels_kept_off_the_walk(operation)
+                .iter()
+                .map(|(path, _)| (*path).to_string())
+                .collect();
+            assert_eq!(
+                answered, carried,
+                "case {operation:?}: expected the reader to answer the labels this route's \
+                 URI carries ({carried:?}), got {answered:?}"
+            );
+        }
+    }
+
+    /// The label an ARN-addressed route carries: a whole `AscResourceArn`, which SPELLS the
+    /// instance the resource lives in rather than naming a resource of an instance already
+    /// addressed, so those routes ask step 2 through [`arn_instance_refusal`] and hold no name
+    /// label back.
+    const ARN_LABEL: &str = "resourceArn";
+
+    /// Every route of this service the census does NOT list, with its own input schema: the
+    /// routes addressed only by identifiers the service mints and the three addressed by an
+    /// `AscResourceArn`.
+    const ROUTES_OUTSIDE_THE_CENSUS: &[(&str, &::aws_smithy_schema::Schema)] = &[
+        ("CreateInstance", crate::ops::types::CREATE_INSTANCE_INPUT_SCHEMA),
+        ("GetInstance", crate::ops::types::GET_INSTANCE_INPUT_SCHEMA),
+        ("UpdateInstance", crate::ops::types::UPDATE_INSTANCE_INPUT_SCHEMA),
+        ("DeleteInstance", crate::ops::types::DELETE_INSTANCE_INPUT_SCHEMA),
+        ("ListInstances", crate::ops::types::LIST_INSTANCES_INPUT_SCHEMA),
+        (
+            "CreateBillOfMaterialsImportJob",
+            crate::ops::types::CREATE_BILL_OF_MATERIALS_IMPORT_JOB_INPUT_SCHEMA,
+        ),
+        (
+            "GetBillOfMaterialsImportJob",
+            crate::ops::types::GET_BILL_OF_MATERIALS_IMPORT_JOB_INPUT_SCHEMA,
+        ),
+        (
+            "SendDataIntegrationEvent",
+            crate::ops::types::SEND_DATA_INTEGRATION_EVENT_INPUT_SCHEMA,
+        ),
+        (
+            "GetDataIntegrationEvent",
+            crate::ops::types::GET_DATA_INTEGRATION_EVENT_INPUT_SCHEMA,
+        ),
+        (
+            "ListDataIntegrationEvents",
+            crate::ops::types::LIST_DATA_INTEGRATION_EVENTS_INPUT_SCHEMA,
+        ),
+        (
+            "ListDataIntegrationFlows",
+            crate::ops::types::LIST_DATA_INTEGRATION_FLOWS_INPUT_SCHEMA,
+        ),
+        (
+            "ListDataLakeNamespaces",
+            crate::ops::types::LIST_DATA_LAKE_NAMESPACES_INPUT_SCHEMA,
+        ),
+        ("TagResource", crate::ops::types::TAG_RESOURCE_INPUT_SCHEMA),
+        ("UntagResource", crate::ops::types::UNTAG_RESOURCE_INPUT_SCHEMA),
+        (
+            "ListTagsForResource",
+            crate::ops::types::LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
+        ),
+    ];
+
+    /// RULE, the other direction of the one above: a route holds a name label back only
+    /// because its URI carries one, so every route whose URI carries NO resource name — one
+    /// addressed solely by identifiers the service mints, or by a whole `AscResourceArn` —
+    /// holds nothing back, and the census enumerates every route of this model that does.
+    ///
+    /// The rows are every route the census leaves out, so the two tests together hold all 30
+    /// routes this model publishes against their own `@http` URIs: a refresh that publishes a
+    /// name-labelled route would have to be listed in one table or the other, and listing it
+    /// here fails this test until the census covers it.
+    #[test]
+    fn a_route_whose_uri_names_no_resource_holds_nothing_back() {
+        for (operation, schema) in ROUTES_OUTSIDE_THE_CENSUS {
+            let named: Vec<String> = uri_labels(schema)
+                .into_iter()
+                .filter(|label| {
+                    !MINTED_IDENTIFIER_LABELS.contains(&label.as_str()) && label != ARN_LABEL
+                })
+                .collect();
+            assert!(
+                named.is_empty(),
+                "case {operation:?}: expected a URI naming no resource of an addressed \
+                 instance, got the name labels {named:?}"
+            );
+            let held = name_labels_kept_off_the_walk(operation);
+            assert!(
+                held.is_empty(),
+                "case {operation:?}: expected no held-back label, got {held:?}"
+            );
         }
     }
 

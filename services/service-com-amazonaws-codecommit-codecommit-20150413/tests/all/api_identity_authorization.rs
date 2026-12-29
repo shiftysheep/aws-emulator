@@ -147,7 +147,11 @@ pub(crate) fn assume_role_with_policy(engine: &engine::InMemoryEngine, document:
 }
 
 /// A policy allowing `actions` on `resources`.
-fn allow(actions: &[&str], resources: &[&str]) -> String {
+///
+/// `pub(crate)` for the sibling suites that judge the same gate
+/// (`crate::arn_scoped_grant_follows_the_rename`), so one spelling of a grant serves them
+/// all.
+pub(crate) fn allow(actions: &[&str], resources: &[&str]) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -162,7 +166,9 @@ fn allow(actions: &[&str], resources: &[&str]) -> String {
 /// The sentence IAM refuses `action` on `resource` with for `principal`, for a request no
 /// readable statement allows: the resource clause is stated for every resource but IAM's
 /// own wildcard, which names nothing to put in one.
-fn not_authorized(principal: &str, action: &str, resource: &str) -> String {
+///
+/// `pub(crate)` for the sibling suites that judge the same gate, as [`allow`] is.
+pub(crate) fn not_authorized(principal: &str, action: &str, resource: &str) -> String {
     let clause = if resource == "*" {
         String::new()
     } else {

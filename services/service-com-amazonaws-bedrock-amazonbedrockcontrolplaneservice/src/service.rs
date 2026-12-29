@@ -388,10 +388,16 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // answered here because the router consults this seam before it authenticates
         // anything, which is how such a document is opened: by a browser, probe or test
         // holding the address, with no credential of its own and no modelled operation named.
-        // What stands in for the read that handed the address out is the ADDRESS itself: the
-        // path carries the authenticator this process minted for the document
-        // (`crate::state`), which is verified before anything is served, so a path a caller
-        // assembled out of this plane's layout is answered by nothing.
+        // What stands in for the read that handed the address out is the ADDRESS itself, as a
+        // CAPABILITY: the path carries the authenticator this process's own secret produces
+        // over the document it names AND over the window of time it was published in
+        // (`crate::state::agreement_legal_term`), verified under that same secret with a
+        // constant-time comparison BEFORE anything is served. So a path a caller assembled out
+        // of this plane's layout, one another process minted, one minted for another document
+        // and one older than the capability lives are each answered by nothing — which
+        // [`agreement_legal_term_page`]'s own unit tests drive through this very function. The
+        // document itself is published data: one contract for the whole class of offers,
+        // nothing account-specific behind it, and no state a fetch of it can reach.
         agreement_legal_term_page::answer(req)
     }
 
@@ -755,6 +761,17 @@ fn serve<'r, Eng: Send + Sync + 'static>(
             &region,
             &refused,
         );
+        // The value's own LENGTH, read before any field inside it: this control plane reads a
+        // submitted ARN only up to [`crate::state::ARN_READ_MAX_LENGTH`] characters, and a
+        // longer value is one it could not read AT ALL — so neither the region nor the
+        // partition it spells places anything, and the family whose form the member declares
+        // answers with its own sentence for an identifier it could not read. The member's own
+        // `@length` admits longer values than that
+        // ([`crate::state::AUTOMATED_REASONING_POLICY_ARN_MAX_LENGTH`] is 2048), which is why
+        // this is read here rather than left to the modelled walk.
+        if let Some((path, value, sentence)) = read.too_long_to_read {
+            return rejection(svc, req, path, value, readings.input_schema, sentence);
+        }
         if let Some((path, value)) = read.cross_region {
             return rejection(
                 svc,
@@ -914,6 +931,15 @@ struct RequestArns {
     /// the model declares for the shape reached there) and whose value it could not read, as
     /// its member path, the value it carried and the sentence that family answers.
     unreadable_identifier: Option<(String, String, &'static str)>,
+    /// The first member whose identifier this service reads itself
+    /// ([`crate::state::SELF_READ_IDENTIFIER_SHAPES`]) carrying a value LONGER than any ARN this
+    /// control plane reads ([`crate::state::ARN_READ_MAX_LENGTH`]), as its member path, the
+    /// value it carried and the sentence that family answers for an identifier it could not
+    /// read.
+    ///
+    /// Read of the value's own length, ahead of every field inside it: a value no ARN of that
+    /// length could be is one this service could not read, so nothing in it places a resource.
+    too_long_to_read: Option<(String, String, &'static str)>,
 }
 
 /// The strings a request carries at an operation's own top-level members, each with the
@@ -990,6 +1016,21 @@ fn request_arns(
             let declared = declared_pattern(input_schema, member_path)?;
             let sentence = crate::state::unreadable_addressed_identifier(declared, value)?;
             Some((member_path.clone(), value.clone(), sentence))
+        }),
+        too_long_to_read: leaves.iter().find_map(|(member_path, value)| {
+            if value.len() <= crate::state::ARN_READ_MAX_LENGTH {
+                return None;
+            }
+            let declared = declared_pattern(input_schema, member_path)?;
+            let identifier = crate::state::self_read_identifier_for(declared, Some(operation))?;
+            // Only an entry that NAMES this operation: those are the operations the corpus
+            // records answering this family's own sentence ahead of the modelled walk, and an
+            // operation the catalog words by its fall-through entry keeps the refusal the
+            // model's own constraints state.
+            identifier
+                .operations
+                .contains(&operation)
+                .then(|| (member_path.clone(), value.clone(), identifier.sentence))
         }),
         named_resource: leaves
             .iter()
@@ -1228,6 +1269,7 @@ fn gated_table<Eng: Send + Sync + 'static>(
         };
     }
     register!(
+        archive_project::ArchiveProject,
         batch_delete_advanced_prompt_optimization_job::BatchDeleteAdvancedPromptOptimizationJob,
         batch_delete_evaluation_job::BatchDeleteEvaluationJob,
         cancel_automated_reasoning_policy_build_workflow::CancelAutomatedReasoningPolicyBuildWorkflow,
@@ -1247,8 +1289,10 @@ fn gated_table<Eng: Send + Sync + 'static>(
         create_model_customization_job::CreateModelCustomizationJob,
         create_model_import_job::CreateModelImportJob,
         create_model_invocation_job::CreateModelInvocationJob,
+        create_project::CreateProject,
         create_prompt_router::CreatePromptRouter,
         create_provisioned_model_throughput::CreateProvisionedModelThroughput,
+        delete_account_data_retention_storage::DeleteAccountDataRetentionStorage,
         delete_automated_reasoning_policy::DeleteAutomatedReasoningPolicy,
         delete_automated_reasoning_policy_build_workflow::DeleteAutomatedReasoningPolicyBuildWorkflow,
         delete_automated_reasoning_policy_test_case::DeleteAutomatedReasoningPolicyTestCase,
@@ -1261,12 +1305,15 @@ fn gated_table<Eng: Send + Sync + 'static>(
         delete_inference_profile::DeleteInferenceProfile,
         delete_marketplace_model_endpoint::DeleteMarketplaceModelEndpoint,
         delete_model_invocation_logging_configuration::DeleteModelInvocationLoggingConfiguration,
+        delete_organization_data_retention_storage::DeleteOrganizationDataRetentionStorage,
+        delete_project_data_retention_storage::DeleteProjectDataRetentionStorage,
         delete_prompt_router::DeletePromptRouter,
         delete_provisioned_model_throughput::DeleteProvisionedModelThroughput,
         delete_resource_policy::DeleteResourcePolicy,
         deregister_marketplace_model_endpoint::DeregisterMarketplaceModelEndpoint,
         export_automated_reasoning_policy_version::ExportAutomatedReasoningPolicyVersion,
         get_account_data_retention::GetAccountDataRetention,
+        get_account_data_retention_storage::GetAccountDataRetentionStorage,
         get_advanced_prompt_optimization_job::GetAdvancedPromptOptimizationJob,
         get_automated_reasoning_policy::GetAutomatedReasoningPolicy,
         get_automated_reasoning_policy_annotations::GetAutomatedReasoningPolicyAnnotations,
@@ -1289,9 +1336,16 @@ fn gated_table<Eng: Send + Sync + 'static>(
         get_model_import_job::GetModelImportJob,
         get_model_invocation_job::GetModelInvocationJob,
         get_model_invocation_logging_configuration::GetModelInvocationLoggingConfiguration,
+        get_organization_data_retention_storage::GetOrganizationDataRetentionStorage,
+        get_project::GetProject,
+        get_project_data_retention_storage::GetProjectDataRetentionStorage,
         get_prompt_router::GetPromptRouter,
         get_provisioned_model_throughput::GetProvisionedModelThroughput,
         get_resource_policy::GetResourcePolicy,
+        get_trusted_access_program::GetTrustedAccessProgram,
+        get_trusted_access_program_account_enrollment::GetTrustedAccessProgramAccountEnrollment,
+        get_trusted_access_program_organization_enrollment::GetTrustedAccessProgramOrganizationEnrollment,
+        get_trusted_access_program_project_enrollment::GetTrustedAccessProgramProjectEnrollment,
         get_use_case_for_model_access::GetUseCaseForModelAccess,
         list_advanced_prompt_optimization_jobs::ListAdvancedPromptOptimizationJobs,
         list_automated_reasoning_policies::ListAutomatedReasoningPolicies,
@@ -1312,17 +1366,28 @@ fn gated_table<Eng: Send + Sync + 'static>(
         list_model_customization_jobs::ListModelCustomizationJobs,
         list_model_import_jobs::ListModelImportJobs,
         list_model_invocation_jobs::ListModelInvocationJobs,
+        list_projects::ListProjects,
         list_prompt_routers::ListPromptRouters,
         list_provisioned_model_throughputs::ListProvisionedModelThroughputs,
         list_tags_for_resource::ListTagsForResource,
+        list_trusted_access_programs::ListTrustedAccessPrograms,
         put_account_data_retention::PutAccountDataRetention,
+        put_account_data_retention_storage::PutAccountDataRetentionStorage,
         put_enforced_guardrail_configuration::PutEnforcedGuardrailConfiguration,
         put_model_invocation_logging_configuration::PutModelInvocationLoggingConfiguration,
+        put_organization_data_retention_storage::PutOrganizationDataRetentionStorage,
+        put_project_data_retention_storage::PutProjectDataRetentionStorage,
         put_resource_policy::PutResourcePolicy,
+        put_trusted_access_program_account_enrollment::PutTrustedAccessProgramAccountEnrollment,
+        put_trusted_access_program_organization_enrollment::PutTrustedAccessProgramOrganizationEnrollment,
+        put_trusted_access_program_project_enrollment::PutTrustedAccessProgramProjectEnrollment,
         put_use_case_for_model_access::PutUseCaseForModelAccess,
         register_marketplace_model_endpoint::RegisterMarketplaceModelEndpoint,
         start_automated_reasoning_policy_build_workflow::StartAutomatedReasoningPolicyBuildWorkflow,
         start_automated_reasoning_policy_test_workflow::StartAutomatedReasoningPolicyTestWorkflow,
+        start_trusted_access_program_account_application::StartTrustedAccessProgramAccountApplication,
+        start_trusted_access_program_organization_application::StartTrustedAccessProgramOrganizationApplication,
+        start_trusted_access_program_project_application::StartTrustedAccessProgramProjectApplication,
         stop_advanced_prompt_optimization_job::StopAdvancedPromptOptimizationJob,
         stop_evaluation_job::StopEvaluationJob,
         stop_model_customization_job::StopModelCustomizationJob,
@@ -1335,7 +1400,48 @@ fn gated_table<Eng: Send + Sync + 'static>(
         update_custom_model_deployment::UpdateCustomModelDeployment,
         update_guardrail::UpdateGuardrail,
         update_marketplace_model_endpoint::UpdateMarketplaceModelEndpoint,
+        update_project::UpdateProject,
         update_provisioned_model_throughput::UpdateProvisionedModelThroughput,
     );
     wrappers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gated_table, EmulatedService, Service};
+
+    /// RULE: EVERY operation the generated routing table serves is served BEHIND the wrapper —
+    /// which is what this file's own account of [`gated_table`] states, and what an operation
+    /// left out of it quietly undoes: its ARN reads, its authorization decision and the
+    /// per-operation wording of its refusals are all taken there, so one missing name answers
+    /// the framework's generic envelope and skips the gates.
+    ///
+    /// Checked against the MODEL rather than against a list written out here, so an operation
+    /// the model adds is covered the moment it is generated: every operation shape the embedded
+    /// model declares that the routing table actually serves must have an entry. An operation
+    /// the model declares but binds to no route is not served at all, so it is not one this
+    /// wrapper could stand in front of.
+    #[test]
+    fn every_operation_the_routing_table_serves_is_served_behind_the_wrapper() {
+        let engine = ::std::sync::Arc::new(::engine::InMemoryEngine::new());
+        let service = EmulatedService::new(::std::sync::Arc::clone(&engine));
+        let table = gated_table::<::engine::InMemoryEngine>(&engine);
+        let mut served = 0_usize;
+        for name in super::validation::modelled_operation_names() {
+            if service.definition().routing_table().get(&name).is_none() {
+                continue;
+            }
+            served += 1;
+            assert!(
+                table.contains_key(name.as_str()),
+                "case {name:?}: the routing table serves this operation, so the wrapper table \
+                 must carry it too"
+            );
+        }
+        assert!(
+            served > 100,
+            "case the model: this service serves far more than a handful of operations, got \
+             {served}"
+        );
+    }
 }

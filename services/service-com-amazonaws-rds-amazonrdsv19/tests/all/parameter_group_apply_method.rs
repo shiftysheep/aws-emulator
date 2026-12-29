@@ -87,8 +87,11 @@ async fn create_db_group(
 }
 
 /// Create a DB cluster parameter group of `family` and answer the name the store keys it
-/// under.
-async fn create_cluster_group(
+/// under (every group name "is stored as a lowercase string").
+///
+/// `pub(crate)` because a suite that needs a group of a family to read its inherited
+/// parameters from calls this one rather than growing a second copy of the same create.
+pub(crate) async fn create_cluster_group(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,

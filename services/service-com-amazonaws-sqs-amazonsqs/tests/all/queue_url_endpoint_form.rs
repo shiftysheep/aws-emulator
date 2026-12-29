@@ -942,7 +942,8 @@ async fn an_address_resolves_in_the_region_the_call_was_made_in() {
 /// another account's id is refused naming that url's endpoint ROOT, the path it carried
 /// dropped; a `SetQueueAttributes` whose `QueueUrl` is the queue's ARN is refused naming
 /// that ARN verbatim; a `ListQueueTags` whose `QueueUrl` is a path whose first segment
-/// is a word is refused naming the service endpoint the request reached; and a `SendMessage`
+/// is a word, and one whose `QueueUrl` is this emulator's own endpoint root, are each refused
+/// naming the regional Amazon SQS endpoint; and a `SendMessage`
 /// whose `QueueUrl` is an endpoint root is refused for the queue rather than for the address.
 fn is_no_queue_address_this_endpoint_serves(
     held: &str,
@@ -950,6 +951,7 @@ fn is_no_queue_address_this_endpoint_serves(
 ) -> Vec<(&'static str, String, String, bool)> {
     let endpoint = host_in(REGION);
     let root = format!("https://{endpoint}/");
+    let root2 = root.clone();
     vec![
         (
             "a url carrying a path prefix but no account segment",
@@ -970,9 +972,9 @@ fn is_no_queue_address_this_endpoint_serves(
             false,
         ),
         (
-            "a url on another scheme and endpoint with a one-segment path",
+            "a url on another scheme and address of this emulator with a one-segment path",
             format!("http://127.0.0.1:40193/{held}"),
-            "http://127.0.0.1:40193/".to_string(),
+            root.clone(),
             false,
         ),
         (
@@ -1006,9 +1008,9 @@ fn is_no_queue_address_this_endpoint_serves(
             true,
         ),
         (
-            "another endpoint's root, on another scheme and port",
+            "another address of this emulator, on another scheme and port",
             "http://127.0.0.1:40193/".to_string(),
-            "http://127.0.0.1:40193/".to_string(),
+            root2,
             true,
         ),
         (

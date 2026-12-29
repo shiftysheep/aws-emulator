@@ -681,9 +681,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // UpdateHostedZoneFeatures is what configures it afterwards.
             accelerated_recovery: None,
             // "Specifies whether to enable public DNS fallback for the hosted zone"
-            // (`CreateHostedZone$EnablePublicDNSFallback`): the posture the create asks for,
-            // and off for a request that asks for nothing.
-            public_dns_fallback_enabled: input.enable_public_dns_fallback.unwrap_or(false),
+            // (`CreateHostedZone$EnablePublicDNSFallback`): the setting the create asks for,
+            // and no setting at all for a request that asks for nothing — such a zone has no
+            // status of the feature to report.
+            public_dns_fallback: input.enable_public_dns_fallback,
             // `CreateHostedZone` carries no deletion-protection input, so a zone is
             // created with the protection off.
             deletion_protection_enabled: false,

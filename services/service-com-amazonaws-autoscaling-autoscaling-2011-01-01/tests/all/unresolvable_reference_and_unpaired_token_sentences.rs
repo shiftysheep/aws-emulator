@@ -94,13 +94,13 @@ async fn groups_named(router: &MultiServiceRouter, name: &str) -> Vec<String> {
 /// Launch template id FORMS the mint cannot have produced, from that service's own screen of
 /// the member: an id of that service is an obfuscated identifier it decodes before it resolves
 /// anything, printed as `lt-` and 17 lowercase hexadecimal digits under a leading `0`, so a
-/// value above the one its counter has reached — and the all-zero placeholder a counter
-/// starting at one can never write — is an identifier it never issued. Each reads like a
+/// value above the run its mint allots out of — and the all-zero placeholder no mint of it can
+/// write — is an identifier it never issued. Each reads like a
 /// printed id and names no launch template.
 const UNISSUED_IDS: &[(&str, &str)] = &[
     (
         "a printed id far above every value the mint can reach",
-        "lt-000000000000fffff",
+        "lt-00099999000000000",
     ),
     (
         "an id whose digits do not fit the width the mint counts in",

@@ -3,27 +3,28 @@
 //! WHERE the line runs between a resume token a read can resume from and one it cannot.
 //!
 //! RULE: a refusal of an `ExclusiveStartKey` that is no key of the schema being paged states the
-//! fixed invalid-token sentence
+//! fixed invalid-token lead-in followed by the reason clause the KEY SCHEMA states for a key that
+//! is not the one it declares
 //!
-//! > "The provided starting key is invalid"
+//! > "The provided starting key is invalid: The provided key element does not match the schema"
 //!
-//! and nothing after it — however the token differs from that schema: one naming an attribute
+//! however the token differs from that schema: one naming an attribute
 //! that schema declares no key for (a spare attribute beside the key included), one SHORT of an
 //! element it declares, one naming only its key attributes while stating one of them in a type
 //! other than the table's `AttributeDefinitions` declare for it, and one that states no element
 //! at all. Both reads state it, for a cursor of the table's own order and for an INDEX cursor
-//! alike: a caller does not compose a resume token, so what it is told is that the token cannot
-//! be resumed from, never which element of which key schema the service compared it against.
-//! The key schema's own mismatch clause belongs to a `Key` MEMBER and never behind this
-//! sentence.
+//! alike: a caller does not compose a resume token, so what it is told is the CLASS of the fault
+//! (the token is no key of the schema it was read through) and never which element of which key
+//! schema the service compared it against, so no attribute, type or index name reaches the
+//! message.
 //!
 //! The rows span what the rule generalises over: whether the schema declares ONE key attribute
 //! or two, WHICH element the token is short of or types against the schema, the declared and
 //! supplied type pair (`S` against `N`, `N` against `S`, and a scalar against a set), the
 //! shapes that state no element of the schema at all, the read carrying the token (`Query` and
 //! `Scan`) and the `Select` it asks for (the projection each read defaults to, and the `COUNT`
-//! that projects nothing). Each row asserts the WHOLE message, and that the mismatch clause
-//! stands nowhere in it.
+//! that projects nothing). Each row asserts the WHOLE message, and that nothing of the token
+//! stands in it.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
 //! doors use, and each table is waited for by POLLING the reader for the status the clock owes
@@ -39,8 +40,8 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// held to.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The clause the key schema states for a `Key` member that is not the table's primary key,
-/// which a refused resume token never carries.
+/// The clause the key schema states for a key that is not the one it declares, which stands
+/// behind that lead-in as the REASON the token is no key of the schema being paged.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The table of ONE key attribute (`pk`, declared `S`).
@@ -127,9 +128,10 @@ struct Row {
 }
 
 impl Row {
-    /// The whole message `operation` states for this token: the invalid-token sentence, alone.
+    /// The whole message `operation` states for this token: the invalid-token lead-in over the
+    /// schema's own mismatch clause.
     fn stated_by(&self, _operation: &str) -> String {
-        START_KEY_INVALID.to_string()
+        format!("{START_KEY_INVALID}: {KEY_SCHEMA_MISMATCH}")
     }
 }
 
@@ -253,7 +255,7 @@ fn rows() -> Vec<Row> {
 }
 
 #[tokio::test]
-async fn only_a_token_that_states_a_mismatched_key_element_states_the_schema_mismatch() {
+async fn a_token_that_is_no_key_of_the_paged_schema_states_the_mismatch_reason() {
     let router = seeded().await;
 
     for row in rows() {
@@ -287,15 +289,7 @@ async fn only_a_token_that_states_a_mismatched_key_element_states_the_schema_mis
                     (400, "ValidationException", expected.as_str()),
                     "case {case:?}: expected the refusal {expected:?}, got {status} with {body}"
                 );
-                // The mismatch clause stands nowhere in it: the key schema's own sentence
-                // belongs to a `Key` member rather than behind the invalid-token sentence.
-                assert!(
-                    !answered.contains(KEY_SCHEMA_MISMATCH),
-                    "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} belongs to a `Key` \
-                     member rather than behind the sentence, got {answered:?}"
-                );
-                // Whichever half it states, the message is fixed text: nothing the token named
-                // reaches it.
+                // The message is fixed text for the class: nothing the token named reaches it.
                 for named in ["pk", "sk", "gpk", "spare", "other", INDEX] {
                     assert!(
                         !answered.contains(named),

@@ -15,8 +15,7 @@
 //! * whether its clients are INTERNAL ONLY — `internal` is "addressable for internal clients
 //!   only" while `internet-facing` is "addressable for both internet-facing and internal
 //!   clients", so a proxy is internal exactly when some family is on and none of them is
-//!   internet-facing ([`is_internal`]). That is the scheme the published DNS name states
-//!   (`published_dns_name`).
+//!   internet-facing ([`is_internal`]).
 
 use crate::ops::types::ProxyIpAddressingConfiguration;
 

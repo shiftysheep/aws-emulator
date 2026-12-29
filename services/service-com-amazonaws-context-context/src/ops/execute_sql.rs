@@ -175,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A connection whose cleanup the clock has already finished is gone: this
             // materialises the removal the store was already owed, never a change this
             // call caused.
-            store.purge_deleted_connections(now);
+            store.advance_connections(now);
 
             // The query runs over "the tables of a connection in an agent context", so a
             // reference this account does not hold is the modelled 404.

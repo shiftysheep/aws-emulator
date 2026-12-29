@@ -561,9 +561,15 @@ async fn the_job_reports_the_object_it_wrote_and_what_it_hashed() {
     );
     let hash = settled["checksum"]["hash"].as_str().unwrap_or_default();
     assert_eq!(
-        hash.len(),
-        32,
-        "the hash is the 32 characters the model's `Hash` admits, got {settled:?}"
+        hash,
+        {
+            use ::sha2::Digest as _;
+            ::aws_smithy_types::base64::encode(
+                ::sha2::Sha256::digest(enriched.as_bytes()).as_slice(),
+            )
+        },
+        "the hash is the base64 of the whole SHA-256 digest of the bytes the store took, so a \
+         client that hashes what it downloaded compares two equal strings, got {settled:?}"
     );
     assert!(
         settled["statusDetails"].is_null(),

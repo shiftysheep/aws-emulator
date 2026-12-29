@@ -311,12 +311,16 @@ async fn a_quoted_address_expression_is_the_text_the_whole_value_pair_encloses()
 }
 
 #[tokio::test]
-async fn the_same_shape_is_published_the_same_way_in_another_binding() {
-    // What a service publishes belongs to the SHAPE, not to the operation or the binding the
-    // value arrived in: `HealthCheckConfig$IPAddress` targets the same `IPAddress`
-    // (`smithy_query(query="shape",shape="HealthCheckConfig")`) and arrives in a request
-    // BODY rather than in the query string, so a value outside the expression is quoted the
-    // same expression back.
+async fn the_same_shape_is_held_to_its_schema_type_when_the_body_carries_it() {
+    // The same shape, carried the other way round: `HealthCheckConfig$IPAddress` targets the
+    // same `IPAddress` (`smithy_query(query="shape",shape="HealthCheckConfig")`) and arrives
+    // in a request BODY rather than in the query string — and a body is read against this
+    // service's request SCHEMA while it is parsed, so a value there never reaches the
+    // parameter validation these rows are about. The schema declares that type as a UNION of
+    // an IPv4 and an IPv6 member type, so a value neither admits is refused as no value of
+    // the union at all: the refusal names the TYPE, where the parameter clause names the
+    // member and quotes the expression. Both layers refuse the same values; which one answers
+    // is decided by where the value was carried.
     let router = router();
     let refused = call(
         &router,
@@ -337,15 +341,18 @@ async fn the_same_shape_is_published_the_same_way_in_another_binding() {
         refused.body
     );
     let message = refused.first("Error/Message").unwrap_or_default();
-    let quoted = message
-        .split_once("Member must satisfy regular expression pattern: ")
-        .map(|(_, expression)| expression)
-        .unwrap_or_default();
-    assert_eq!(
-        quoted,
-        published_pattern(),
-        "the expression published for the shape does not depend on which member carried the \
-         value, got {quoted:?} in {message:?}"
+    assert!(
+        message.starts_with("Invalid XML ;")
+            && message.ends_with(
+                "cvc-datatype-valid.1.2.3: 'not-an-address' is not a valid value of union \
+                 type 'IPAddress'."
+            ),
+        "a value the body carried is refused by the parse, naming the union type it is no \
+         value of, got {message:?}"
+    );
+    assert!(
+        !message.contains("Member must satisfy regular expression pattern"),
+        "the parameter clause is the other layer's and names no body element, got {message:?}"
     );
 }
 

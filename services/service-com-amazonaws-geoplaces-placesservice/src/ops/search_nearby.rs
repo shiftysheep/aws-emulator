@@ -5,6 +5,16 @@
 //! pages the matches nearest first — the same records GetPlace, Geocode,
 //! ReverseGeocode and SearchText answer from.
 //!
+//! `AdditionalFeatures` (TimeZone | Phonemes | Access | Contact | CrossReferences)
+//! asks for the members this result gates behind it, each reported only when the
+//! request named its value and the record holds something for it
+//! ([`crate::state::RequestedFeatures`]): `TimeZone`, `Access` and `Contact`
+//! report the time zone, the access points and the contact methods the place's
+//! record holds, `Phonemes` how the result's own name and the components of the
+//! address it reports are pronounced ([`crate::state::pronunciation`]), and
+//! `CrossReferences` the third-party suppliers' identifiers for the place
+//! ([`crate::state::CrossReferenceRecord`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -384,6 +394,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     contacts: features.contacts(place),
                     access_points: features.access_points(place),
                     time_zone: features.time_zone(place),
+                    phonemes: features.phonemes(place, view, language),
+                    cross_references: features.cross_references(place),
                     political_view: political_view.clone(),
                     ..SearchNearbyResultItem::default()
                 }

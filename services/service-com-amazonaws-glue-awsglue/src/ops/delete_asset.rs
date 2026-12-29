@@ -18,7 +18,9 @@
 //! * It reports no miss. `GetAsset` models `EntityNotFoundException` and this operation
 //!   does not model it at all, so an identifier this account holds no asset under is
 //!   answered as the delete of something already absent — the reading `DeleteFormType`
-//!   takes of the same error list.
+//!   takes of the same error list. An identifier carrying NO VALUE is a different thing: it
+//!   names no asset at all, so the request is refused as invalid input stating the parameter's
+//!   requirement ([`crate::state::asset_identifier_required_refusal`]).
 //!
 //! ## Shape of an operation
 //!
@@ -164,6 +166,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
+        // "The unique identifier of the asset to delete" is the whole address of this delete, so
+        // a member carrying NO VALUE names no asset at all: a property of the request itself,
+        // judged before anything is removed, with the modelled `InvalidInputException` stating
+        // the parameter's requirement (`crate::state::asset_identifier_required_refusal`). It is
+        // the one refusal this delete states: an identifier that RESOLVES to nothing still
+        // removes nothing and is served, because this operation models no miss.
+        if let Some(message) = crate::state::asset_identifier_required_refusal(
+            crate::state::ASSET_OWN_IDENTIFIER_MEMBER,
+            &input.identifier,
+        ) {
+            return Err(DeleteAssetErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         // The record is removed through the one accessor that resolves an `AssetId`, and
         // ONLY that record. An identifier that resolves to nothing removes nothing and is
         // still served: this operation models no miss.

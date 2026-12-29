@@ -91,8 +91,8 @@ pub const RUN_TERMINAL: &str = "RUN_TERMINAL: the run has ended or is ending";
 /// with a ConflictException (RUN_ID_DELETED)". FIXED text, for the same reason
 /// [`RUN_TERMINAL`] is.
 pub const RUN_ID_DELETED: &str =
-    "RUN_ID_DELETED: a run with this runId was deleted and its records are kept, so the id \
-     cannot be reused. Report the cases under a new runId";
+    "RUN_ID_DELETED: a deleted run had this run id, and run ids are never reused. Use a new \
+     runId";
 
 /// The whole text a report whose `run` block differs from the one the run was created with
 /// carries.
@@ -106,11 +106,12 @@ pub const RUN_DEFINITION_MISMATCH: &str =
 
 /// The whole text a creating report that carries no `run` block carries.
 ///
-/// `PutExperimentRunResults`: "The first call with a new runId creates the run and must
-/// include the run block."
-pub const RUN_DEFINITION_REQUIRED: &str =
-    "RUN_DEFINITION_REQUIRED: the first call for a runId creates the run and must carry the \
-     run block";
+/// `PutExperimentRunResultsInput$run`: "Required on the call that creates the run; optional
+/// afterwards, and must match the run when present." FIXED text naming the input member and
+/// the operation whose creating call needs it; nothing of the request appears in it.
+pub const RUN_INFO_REQUIRED: &str =
+    "RUN_INFO_REQUIRED: run is required on the PutExperimentRunResults call that creates the \
+     run";
 
 /// The whole text a creating report whose `run` block declares no evaluators carries.
 ///

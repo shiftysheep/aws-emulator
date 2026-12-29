@@ -4,21 +4,23 @@
 //! entry's document in, driven over HTTP through the same router the production emulator
 //! serves with.
 //!
-//! RULE: the document a catalogue entry publishes sits in the documentation set of the
-//! team that PUBLISHES that entry — a page of Launch Wizard's own user guide for an
-//! application Launch Wizard deploys itself, and the solution's own implementation guide
-//! in the AWS Solutions Library for a solution entry it deploys for its owner — never a
-//! third documentation set keyed to the entry. A document outside its publisher's set
-//! answers 200 and still deep-links every client that renders the catalogue to a page that
-//! publisher does not serve.
+//! RULE: the document a catalogue entry publishes sits in the documentation set that
+//! entry's own row names, and that set is one the team which PUBLISHES the entry serves —
+//! Launch Wizard's own guides for an application Launch Wizard deploys itself (its general
+//! user guide, and the guide it publishes for one application of its own), and the
+//! solution's own implementation guide in the AWS Solutions Library for a solution entry it
+//! deploys for its owner — never a documentation set no publisher of this catalogue serves.
+//! A document outside the set its entry is documented in answers 200 and still deep-links
+//! every client that renders the catalogue to a page that publisher does not serve.
 //!
 //! Which page inside the set an entry is documented at is `tests/all/
 //! catalogue_published_documents.rs` (the address published with each entry, verbatim);
 //! this suite is about the SET that address resolves inside, over every entry the
 //! catalogue publishes rather than the one entry a report cites: the rows span both kinds
-//! of publisher, the four applications Launch Wizard documents in its own guide (whose
-//! page names follow no one template) and the three solutions documented in guides of
-//! their own, one of them addressed at its guide's root rather than at a page inside it.
+//! of publisher, the four applications Launch Wizard documents in guides of its own (in
+//! two different sets, whose page names follow no one template) and the three solutions
+//! documented in guides of their own, one of them addressed at its guide's root rather
+//! than at a page inside it.
 
 use serde_json::{json, Value};
 
@@ -32,9 +34,14 @@ const WORKLOADS_PATH: &str = "/listWorkloads";
 /// The host every publisher of this catalogue serves its documentation on.
 const DOCUMENTATION_HOST: &str = "https://docs.aws.amazon.com/";
 
-/// The documentation set Launch Wizard publishes the applications it deploys ITSELF in:
-/// its own user guide.
+/// The documentation set Launch Wizard publishes most of the applications it deploys
+/// ITSELF in: its general user guide.
 const USER_GUIDE: &str = "https://docs.aws.amazon.com/launchwizard/latest/userguide/";
+
+/// The other documentation set Launch Wizard serves an application entry's guide in: the
+/// guide it publishes for ONE application of its own, beside [`USER_GUIDE`]. Which set an
+/// entry is documented in is data of that entry, not of its publisher.
+const APPLICATION_GUIDE: &str = "https://docs.aws.amazon.com/launchwizard-sap/latest/userguide/";
 
 /// The documentation set the AWS Solutions Library publishes a solution's own
 /// implementation guide in: one guide per solution under this root.
@@ -52,31 +59,47 @@ enum Publisher {
 }
 
 impl Publisher {
-    /// The documentation set this publisher serves its guides in.
-    fn documentation_set(self) -> &'static str {
+    /// The documentation sets this publisher serves its guides in.
+    fn documentation_sets(self) -> &'static [&'static str] {
         match self {
-            Self::LaunchWizard => USER_GUIDE,
-            Self::SolutionsLibrary => SOLUTIONS_LIBRARY,
+            Self::LaunchWizard => &[USER_GUIDE, APPLICATION_GUIDE],
+            Self::SolutionsLibrary => &[SOLUTIONS_LIBRARY],
         }
     }
 }
 
-/// Who publishes each entry of the catalogue this service answers from.
+/// Every documentation set a publisher of this catalogue serves, which is where every
+/// published document must resolve.
+fn served_sets() -> Vec<&'static str> {
+    [Publisher::LaunchWizard, Publisher::SolutionsLibrary]
+        .into_iter()
+        .flat_map(|publisher| publisher.documentation_sets().iter().copied())
+        .collect()
+}
+
+/// Which documentation set each entry of the catalogue this service answers from is
+/// documented in, beside the publisher that serves that set.
 ///
 /// Source: the entries `state::CATALOGUE` publishes — the applications Launch Wizard
-/// deploys itself (`GetWorkload`'s `documentationUrl` for each resolves inside Launch
-/// Wizard's own user guide) and the AWS Solutions Library solutions it deploys as
-/// workloads of their own, each documented in that solution's own implementation guide.
-/// Every published entry must appear here, so an entry added to the catalogue names its
-/// publisher rather than slipping through with a document in a set nobody serves.
-const PUBLISHERS: &[(&str, Publisher)] = &[
-    ("MicrosoftActiveDirectory", Publisher::LaunchWizard),
-    ("SAP", Publisher::LaunchWizard),
-    ("SQL", Publisher::LaunchWizard),
-    ("RDGW", Publisher::LaunchWizard),
-    ("SO0023", Publisher::SolutionsLibrary),
-    ("SO0062", Publisher::SolutionsLibrary),
-    ("SO0310", Publisher::SolutionsLibrary),
+/// deploys itself, documented in a guide of its own (its general user guide, or the guide
+/// it publishes for that one application), and the AWS Solutions Library solutions it
+/// deploys as workloads of their own, each documented in that solution's own
+/// implementation guide. The SET is stated per ENTRY, not per publisher: an entry
+/// documented in the wrong one of its publisher's sets is refused here. Every published
+/// entry must appear, so an entry added to the catalogue names the set it is documented in
+/// rather than slipping through with a document in a set nobody serves.
+const DOCUMENTED_IN: &[(&str, Publisher, &str)] = &[
+    (
+        "MicrosoftActiveDirectory",
+        Publisher::LaunchWizard,
+        USER_GUIDE,
+    ),
+    ("SAP", Publisher::LaunchWizard, APPLICATION_GUIDE),
+    ("SQL", Publisher::LaunchWizard, USER_GUIDE),
+    ("RDGW", Publisher::LaunchWizard, USER_GUIDE),
+    ("SO0023", Publisher::SolutionsLibrary, SOLUTIONS_LIBRARY),
+    ("SO0062", Publisher::SolutionsLibrary, SOLUTIONS_LIBRARY),
+    ("SO0310", Publisher::SolutionsLibrary, SOLUTIONS_LIBRARY),
 ];
 
 /// The `workloadName`s the catalogue listing publishes, with the `documentationUrl` each
@@ -113,7 +136,7 @@ async fn document_of_entry(harness: &Harness, name: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn every_entry_is_documented_in_the_documentation_set_of_the_team_that_publishes_it() {
+async fn every_entry_is_documented_in_the_documentation_set_its_own_row_names() {
     let harness = Harness::new();
     let listed = published_documents(&harness).await;
     assert!(
@@ -125,14 +148,25 @@ async fn every_entry_is_documented_in_the_documentation_set_of_the_team_that_pub
     let mut per_publisher: Vec<(String, Publisher)> = Vec::new();
     for (workload, listed_document) in &listed {
         let case = workload.as_str();
-        let publisher = PUBLISHERS
+        let (publisher, expected_set) = DOCUMENTED_IN
             .iter()
-            .find(|(name, _)| name == workload)
-            .map(|(_, publisher)| *publisher)
+            .find(|(name, _, _)| name == workload)
+            .map(|(_, publisher, set)| (*publisher, *set))
             .unwrap_or_else(|| {
-                panic!("case {case:?}: a published entry must name who publishes it, got {listed:?}")
+                panic!(
+                    "case {case:?}: a published entry must name the set it is documented in, \
+                     got {listed:?}"
+                )
             });
-        let expected_set = publisher.documentation_set();
+        // The set an entry names is one its publisher serves, so the two statements cannot
+        // drift apart: an entry documented in a set no publisher of this catalogue serves
+        // fails here before a document is even read.
+        assert!(
+            publisher.documentation_sets().contains(&expected_set),
+            "case {case:?}: expected a set the {publisher:?} publisher serves ({:?}), got \
+             {expected_set:?}",
+            publisher.documentation_sets()
+        );
 
         // Both views read the one record, so the set is judged on the address a client
         // gets from either of them.
@@ -150,8 +184,8 @@ async fn every_entry_is_documented_in_the_documentation_set_of_the_team_that_pub
 
         assert!(
             document.starts_with(expected_set),
-            "case {case:?}: expected a document inside the {publisher:?} documentation set \
-             {expected_set:?}, got {document:?}"
+            "case {case:?}: expected the document to resolve in the set this entry is \
+             documented in {expected_set:?}, got {document:?}"
         );
 
         // And the address names a guide of that set rather than the set's own root: a page
@@ -178,14 +212,14 @@ async fn every_entry_is_documented_in_the_documentation_set_of_the_team_that_pub
 }
 
 #[tokio::test]
-async fn no_entry_is_documented_in_a_documentation_set_keyed_to_the_entry() {
+async fn no_entry_is_documented_outside_the_sets_this_catalogues_publishers_serve() {
     let harness = Harness::new();
+    let served = served_sets();
 
     // Every document the catalogue publishes resolves in one of the sets its publishers
     // serve — read off the listing itself, so an entry added to the catalogue is covered
-    // here without this suite being edited. A set named after the entry (the service's own
-    // set with the application appended, say) is therefore refused by this assertion even
-    // though it is served on the same host.
+    // here without this suite being edited. A set no publisher of this catalogue serves is
+    // therefore refused by this assertion even though it is served on the same host.
     for (workload, document) in published_documents(&harness).await {
         let case = workload.as_str();
         let Some(document) = document else {
@@ -196,18 +230,24 @@ async fn no_entry_is_documented_in_a_documentation_set_keyed_to_the_entry() {
             "case {case:?}: a published document must be absolute on {DOCUMENTATION_HOST:?}, \
              got {document:?}"
         );
-        let set = document[DOCUMENTATION_HOST.len()..]
-            .split('/')
-            .next()
-            .unwrap_or_default()
-            .to_string();
         assert!(
-            [USER_GUIDE, SOLUTIONS_LIBRARY].iter().any(|served| {
-                served[DOCUMENTATION_HOST.len()..].split('/').next() == Some(set.as_str())
-            }),
-            "case {case:?}: expected the document to resolve in a documentation set its \
-             publisher serves ({USER_GUIDE:?} or {SOLUTIONS_LIBRARY:?}), got the set {set:?} \
-             in {document:?}"
+            served.iter().any(|set| document.starts_with(set)),
+            "case {case:?}: expected the document to resolve in a documentation set one of \
+             this catalogue's publishers serves ({served:?}), got {document:?}"
         );
     }
+
+    // And the sets are not one set the whole catalogue shares: the entries differ in which
+    // of them documents them, so the set is read off the entry rather than assumed.
+    let sets: std::collections::BTreeSet<&&str> = published_documents(&harness)
+        .await
+        .iter()
+        .filter_map(|(_, document)| document.clone())
+        .filter_map(|document| served.iter().find(|set| document.starts_with(**set)))
+        .collect();
+    assert!(
+        sets.len() >= 2,
+        "the published catalogue must span more than one documentation set for this rule to \
+         be about a set per entry, got {sets:?}"
+    );
 }

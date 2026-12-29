@@ -8,8 +8,6 @@
 
 use super::*;
 
-use ::smithy_server_runtime::EndpointUrl;
-
 /// One of the application providers IAM Identity Center publishes ITSELF.
 ///
 /// An application provider is not a caller-created resource: the model's
@@ -57,7 +55,7 @@ pub struct BuiltInApplicationProvider {
     /// provider's id or display name. Every entry of the catalog publishes an icon
     /// ([`Self::icon_asset_id`]), so an entry no recorded address names is published under the
     /// asset id derived from its own id ([`derived_icon_asset_id`]), addressed in the same form
-    /// every other entry's asset is addressed in ([`provider_icon_path`]).
+    /// every other entry's asset is addressed in ([`published_icon_url`]).
     pub recorded_icon_asset_id: Option<&'static str>,
 }
 
@@ -167,21 +165,21 @@ impl BuiltInApplicationProvider {
         }
     }
 
-    /// This provider's `DisplayData$IconUrl`: the plain, unsigned address on the endpoint this
-    /// emulator is published on at which it serves the icon of the entry's own asset
-    /// ([`Self::icon_asset_id`], [`provider_icon_url`]) — a static asset reference a portal
-    /// fetches next, caches and compares between reads, so it leads back to the endpoint that
-    /// portal is already talking to and is the same text on every read.
-    pub fn icon_url(&self, endpoint: &EndpointUrl) -> String {
-        provider_icon_url(endpoint, &self.icon_asset_id())
+    /// This provider's `DisplayData$IconUrl`: the address the published catalog addresses the
+    /// icon of the entry's own asset at ([`Self::icon_asset_id`], [`published_icon_url`]) — a
+    /// static asset reference a portal fetches next, caches and compares between reads, so it
+    /// is catalog data, the same text for every reader and on every read, rather than an
+    /// address of whichever endpoint a read arrived on.
+    pub fn icon_url(&self) -> String {
+        published_icon_url(&self.icon_asset_id())
     }
 
     /// This provider's `DisplayData`: the display name from the record, the description
-    /// composed from it, and the address this emulator serves the entry's own portal icon at.
-    pub fn display_data(&self, endpoint: &EndpointUrl) -> DisplayData {
+    /// composed from it, and the address the catalog publishes the entry's own portal icon at.
+    pub fn display_data(&self) -> DisplayData {
         DisplayData {
             display_name: Some(self.display_name.to_string()),
-            icon_url: Some(self.icon_url(endpoint)),
+            icon_url: Some(self.icon_url()),
             description: Some(self.description()),
         }
     }
@@ -243,8 +241,8 @@ impl BuiltInApplicationProvider {
     /// projection `ListApplicationProviders` reports, holding exactly what
     /// `DescribeApplicationProvider` reports for the same entry, under this provider's ARN
     /// in the `aws` partition.
-    pub fn to_shape(&self, endpoint: &EndpointUrl) -> ApplicationProvider {
-        self.to_shape_under_arn(endpoint, self.arn())
+    pub fn to_shape(&self) -> ApplicationProvider {
+        self.to_shape_under_arn(self.arn())
     }
 
     /// This provider as the modeled `ApplicationProvider` shape, reported under
@@ -254,15 +252,11 @@ impl BuiltInApplicationProvider {
     /// ([`built_in_application_provider`] matches on the id alone), so a read that was
     /// ASKED about one partition reports the entry under the ARN it was asked about; an
     /// enumeration, which is asked about no ARN at all, reports [`Self::arn`].
-    pub fn to_shape_under_arn(
-        &self,
-        endpoint: &EndpointUrl,
-        application_provider_arn: String,
-    ) -> ApplicationProvider {
+    pub fn to_shape_under_arn(&self, application_provider_arn: String) -> ApplicationProvider {
         ApplicationProvider {
             application_provider_arn,
             federation_protocol: Some(self.federation_protocol.to_string()),
-            display_data: Some(self.display_data(endpoint)),
+            display_data: Some(self.display_data()),
             resource_server_config: self.resource_server_config(),
         }
     }
@@ -400,17 +394,23 @@ const fn published_consent_text(
 /// provider, `catalog/AdobeConnect`, `catalog/CMNTY`, `catalog/Dmarcian`,
 /// `catalog/Buildkite`, the Athena provider, `catalog/Jamf`, the `codewhisperer`
 /// provider a portal displays as `Kiro`, `catalog/Accredible`, `catalog/AdobeSign`,
-/// `catalog/Panorama9` and the `transfer-webapp` provider), so the first page a client
+/// `catalog/Panorama9`, the `transfer-webapp` provider, `catalog/TargetProcess`, the
+/// CUSTOM provider, the `appstudio` provider, `catalog/TalentLMS`,
+/// `catalog/BMCRemedyforce` and `catalog/Honeycombio`), so the first page a client
 /// sees is the
 /// published one; the entries after them are the ones this emulator publishes, in the order
 /// written here, which is not the published order of any larger catalog.
+/// An entry's POSITION is published data like the rest of its record: a provider is written
+/// where the published catalog publishes it, whichever of the groups below it belongs to —
+/// which is why the custom provider is written among the entries above rather than beside the
+/// other OAuth providers.
 /// An entry's DISPLAY NAME is per-entry published data too — the label a portal shows,
 /// written out as the catalog publishes it (`Athena`, `Kiro`) and never composed from the
 /// entry's id — and so is the asset its icon is published under.
 /// What IS a rule — every entry carries a `DisplayData` whose `Description` is its display
 /// name as an application ([`BuiltInApplicationProvider::description`]) and whose `IconUrl`
-/// is the icon of the entry's own asset, addressed for EVERY entry on the base URL this
-/// emulator serves that asset's icon at ([`BuiltInApplicationProvider::icon_url`]); an id of one
+/// is the icon of the entry's own asset, addressed for EVERY entry on the static asset host the
+/// catalog publishes its icons on ([`BuiltInApplicationProvider::icon_url`]); an id of one
 /// of the
 /// two forms above; and a `ResourceServerConfig` exactly when it publishes access scopes,
 /// each scope reported with the consent text the catalog records for it, or the trusted
@@ -431,7 +431,8 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     // entry's under `app-e033e0abe6cf11d2`, the Athena provider's under
     // `app-ef2b73498322a6ec`, the Jamf entry's under `app-6609afc77952eb2a`, the Kiro
     // provider's under `app-2c5d6d7f36b1cdfa`, the Accredible entry's under
-    // `app-4ab34e9999a1985f` and the custom provider's under
+    // `app-4ab34e9999a1985f`, the TargetProcess entry's under `app-bc7e47720a0ae23a` and the
+    // custom provider's under
     // `app-efbe0dd582ec4f87`. An asset
     // id is per-entry data, so an entry whose published asset id is not written out here is
     // published under the asset derived from its own id
@@ -556,6 +557,34 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     ),
     catalog_application("catalog/Panorama9", "Panorama9"),
     aws_managed_provider("transfer-webapp", "AWS Transfer Family Web App", &[]),
+    // The three entries the recorded catalog publishes immediately after the Transfer Family
+    // web app provider: one more pre-integrated application of the catalog, published under the
+    // asset id written out here, then the CUSTOM provider — the published catalog carries it at
+    // this position, among the entries it publishes first, and not after the Amazon Web
+    // Services managed providers — and then the App Studio provider, which the recorded page
+    // reports by ARN alone, so its label is the one that product is published under and its
+    // protocol the one every Amazon Web Services managed provider federates over.
+    recorded_icon(
+        catalog_application("catalog/TargetProcess", "TargetProcess"),
+        "bc7e47720a0ae23a",
+    ),
+    recorded_icon(
+        customer_managed_provider("custom", "SSO Custom Application Provider", &[]),
+        "efbe0dd582ec4f87",
+    ),
+    aws_managed_provider("appstudio", "AWS App Studio", &[]),
+    // The three entries the recorded catalog publishes immediately after the App Studio
+    // provider: three more pre-integrated applications of the catalog, the first of them
+    // published under the asset id written out here (`app-2ac36751420def3d`). Their display
+    // names are the labels the published catalog carries for them, which is why one of them
+    // keeps the dot its product name has while the ARN id it is published under does not (the
+    // modelled `ApplicationProviderArn` admits `[a-zA-Z0-9-/]+` after `applicationProvider/`).
+    recorded_icon(
+        catalog_application("catalog/TalentLMS", "TalentLMS"),
+        "2ac36751420def3d",
+    ),
+    catalog_application("catalog/BMCRemedyforce", "BMC Remedyforce"),
+    catalog_application("catalog/Honeycombio", "Honeycomb.io"),
     // ---- AWS managed providers -------------------------------------------------------
     aws_managed_provider("emr", "Amazon EMR", &[]),
     aws_managed_provider("emr-serverless", "Amazon EMR Serverless", &[]),
@@ -575,33 +604,48 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
         "Amazon S3",
         &[propagation_scope("s3:access_grants:read_write", "S3")],
     ),
-    // ---- The custom (customer managed) provider ---------------------------------------
-    recorded_icon(
-        customer_managed_provider("custom", "SSO Custom Application Provider", &[]),
-        "efbe0dd582ec4f87",
-    ),
     // ---- The application catalog -----------------------------------------------------
+    // The pre-integrated SAML 2.0 applications of the IAM Identity Center application catalog,
+    // in the alphabetical order the catalog lists them under, each published under the asset
+    // derived from its own id because no recorded address names theirs.
     catalog_application("catalog/15Five", "15Five"),
+    catalog_application("catalog/4me", "4me"),
     catalog_application("catalog/AbsorbLMS", "Absorb LMS"),
     catalog_application("catalog/Adobe", "Adobe"),
+    catalog_application("catalog/Aha", "Aha!"),
     catalog_application("catalog/Airtable", "Airtable"),
+    catalog_application("catalog/AlertOps", "AlertOps"),
+    catalog_application("catalog/Amplitude", "Amplitude"),
+    catalog_application("catalog/Anaplan", "Anaplan"),
+    catalog_application("catalog/AppDynamics", "AppDynamics"),
+    catalog_application("catalog/Appian", "Appian"),
+    catalog_application("catalog/Aptible", "Aptible"),
     catalog_application("catalog/Asana", "Asana"),
     catalog_application("catalog/AtlassianCloud", "Atlassian Cloud"),
+    catalog_application("catalog/Automox", "Automox"),
     catalog_application("catalog/BambooHR", "BambooHR"),
+    catalog_application("catalog/Beekeeper", "Beekeeper"),
     catalog_application("catalog/BetterCloud", "BetterCloud"),
+    catalog_application("catalog/BetterWorks", "BetterWorks"),
+    catalog_application("catalog/Bitbucket", "Bitbucket"),
+    catalog_application("catalog/BlueJeans", "BlueJeans"),
     catalog_application("catalog/Bonusly", "Bonusly"),
     catalog_application("catalog/Box", "Box"),
     catalog_application("catalog/Bugsnag", "Bugsnag"),
     catalog_application("catalog/Calendly", "Calendly"),
     catalog_application("catalog/Canva", "Canva"),
+    catalog_application("catalog/Celoxis", "Celoxis"),
     catalog_application("catalog/CircleCI", "CircleCI"),
     catalog_application("catalog/CiscoWebex", "Cisco Webex"),
     catalog_application("catalog/CitrixShareFile", "Citrix ShareFile"),
     catalog_application("catalog/ClickUp", "ClickUp"),
     catalog_application("catalog/Cloudflare", "Cloudflare"),
+    catalog_application("catalog/Code42", "Code42"),
     catalog_application("catalog/Confluence", "Confluence"),
+    catalog_application("catalog/Convo", "Convo"),
     catalog_application("catalog/Coupa", "Coupa"),
     catalog_application("catalog/CultureAmp", "Culture Amp"),
+    catalog_application("catalog/Darwinbox", "Darwinbox"),
     catalog_application("catalog/Databricks", "Databricks"),
     catalog_application("catalog/Datadog", "Datadog"),
     catalog_application("catalog/Deputy", "Deputy"),
@@ -614,40 +658,59 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     catalog_application("catalog/Egnyte", "Egnyte"),
     catalog_application("catalog/Envoy", "Envoy"),
     catalog_application("catalog/Expensify", "Expensify"),
+    catalog_application("catalog/FederatedDirectory", "Federated Directory"),
     catalog_application("catalog/Figma", "Figma"),
     catalog_application("catalog/Freshdesk", "Freshdesk"),
     catalog_application("catalog/Freshservice", "Freshservice"),
+    catalog_application("catalog/Front", "Front"),
+    catalog_application("catalog/Fuze", "Fuze"),
+    catalog_application("catalog/Gearset", "Gearset"),
     catalog_application("catalog/GitHub", "GitHub"),
     catalog_application("catalog/GitLab", "GitLab"),
     catalog_application("catalog/Gong", "Gong"),
     catalog_application("catalog/GoogleWorkspace", "Google Workspace"),
     catalog_application("catalog/Greenhouse", "Greenhouse"),
     catalog_application("catalog/Gusto", "Gusto"),
+    catalog_application("catalog/Harness", "Harness"),
+    catalog_application("catalog/HelpScout", "Help Scout"),
     catalog_application("catalog/Hootsuite", "Hootsuite"),
     catalog_application("catalog/HubSpot", "HubSpot"),
+    catalog_application("catalog/Humanity", "Humanity"),
+    catalog_application("catalog/Hyperproof", "Hyperproof"),
     catalog_application("catalog/Igloo", "Igloo"),
     catalog_application("catalog/Intercom", "Intercom"),
     catalog_application("catalog/JFrogArtifactory", "JFrog Artifactory"),
     catalog_application("catalog/JamfPro", "Jamf Pro"),
     catalog_application("catalog/JiraCloud", "Jira Cloud"),
+    catalog_application("catalog/Jostle", "Jostle"),
+    catalog_application("catalog/Kantata", "Kantata"),
     catalog_application("catalog/KeeperSecurity", "Keeper Security"),
     catalog_application("catalog/Kisi", "Kisi"),
+    catalog_application("catalog/Klaviyo", "Klaviyo"),
+    catalog_application("catalog/Kudos", "Kudos"),
     catalog_application("catalog/Lattice", "Lattice"),
     catalog_application("catalog/LaunchDarkly", "LaunchDarkly"),
+    catalog_application("catalog/Leapsome", "Leapsome"),
     catalog_application("catalog/Lessonly", "Lessonly"),
     catalog_application("catalog/Lever", "Lever"),
+    catalog_application("catalog/LogicMonitor", "LogicMonitor"),
     catalog_application("catalog/Looker", "Looker"),
     catalog_application("catalog/Lucid", "Lucid"),
     catalog_application("catalog/Mailchimp", "Mailchimp"),
     catalog_application("catalog/Marketo", "Marketo"),
     catalog_application("catalog/Microsoft365", "Microsoft 365"),
+    catalog_application("catalog/Mimecast", "Mimecast"),
     catalog_application("catalog/Miro", "Miro"),
+    catalog_application("catalog/Mixpanel", "Mixpanel"),
     catalog_application("catalog/Mode", "Mode"),
     catalog_application("catalog/MongoDBAtlas", "MongoDB Atlas"),
+    catalog_application("catalog/NICEinContact", "NICE inContact"),
     catalog_application("catalog/Namely", "Namely"),
     catalog_application("catalog/Netskope", "Netskope"),
     catalog_application("catalog/NewRelic", "New Relic"),
     catalog_application("catalog/Notion", "Notion"),
+    catalog_application("catalog/Nulab", "Nulab"),
+    catalog_application("catalog/Officevibe", "Officevibe"),
     catalog_application("catalog/OneTrust", "OneTrust"),
     catalog_application("catalog/Opsgenie", "Opsgenie"),
     catalog_application("catalog/PagerDuty", "PagerDuty"),
@@ -655,14 +718,21 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     catalog_application("catalog/Pipedrive", "Pipedrive"),
     catalog_application("catalog/Pluralsight", "Pluralsight"),
     catalog_application("catalog/Postman", "Postman"),
+    catalog_application("catalog/PractiTest", "PractiTest"),
     catalog_application("catalog/Proxyclick", "Proxyclick"),
     catalog_application("catalog/Qualtrics", "Qualtrics"),
+    catalog_application("catalog/Rallyware", "Rallyware"),
+    catalog_application("catalog/Redbooth", "Redbooth"),
+    catalog_application("catalog/Rippling", "Rippling"),
     catalog_application("catalog/Rollbar", "Rollbar"),
     catalog_application("catalog/SAPConcur", "SAP Concur"),
     catalog_application("catalog/Salesforce", "Salesforce"),
+    catalog_application("catalog/Samsara", "Samsara"),
+    catalog_application("catalog/ScreenSteps", "ScreenSteps"),
     catalog_application("catalog/Sentry", "Sentry"),
     catalog_application("catalog/ServiceNow", "ServiceNow"),
     catalog_application("catalog/Showpad", "Showpad"),
+    catalog_application("catalog/Sisense", "Sisense"),
     catalog_application("catalog/Slack", "Slack"),
     catalog_application("catalog/Smartsheet", "Smartsheet"),
     catalog_application("catalog/Snowflake", "Snowflake"),
@@ -673,24 +743,31 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     catalog_application("catalog/Talkdesk", "Talkdesk"),
     catalog_application("catalog/Tanium", "Tanium"),
     catalog_application("catalog/Teamwork", "Teamwork"),
+    catalog_application("catalog/Templafy", "Templafy"),
     catalog_application("catalog/TerraformCloud", "Terraform Cloud"),
+    catalog_application("catalog/Thinkific", "Thinkific"),
     catalog_application("catalog/Tipalti", "Tipalti"),
     catalog_application("catalog/Torii", "Torii"),
     catalog_application("catalog/Trello", "Trello"),
+    catalog_application("catalog/Tulip", "Tulip"),
     catalog_application("catalog/Twilio", "Twilio"),
     catalog_application("catalog/Udemy", "Udemy"),
     catalog_application("catalog/UserTesting", "UserTesting"),
     catalog_application("catalog/Vanta", "Vanta"),
+    catalog_application("catalog/Velpic", "Velpic"),
     catalog_application("catalog/Vonage", "Vonage"),
     catalog_application("catalog/Webflow", "Webflow"),
+    catalog_application("catalog/Workable", "Workable"),
     catalog_application("catalog/Workday", "Workday"),
     catalog_application("catalog/WorkplaceByFacebook", "Workplace by Facebook"),
     catalog_application("catalog/Wrike", "Wrike"),
     catalog_application("catalog/Xero", "Xero"),
     catalog_application("catalog/Zendesk", "Zendesk"),
+    catalog_application("catalog/Zenefits", "Zenefits"),
     catalog_application("catalog/Zoho", "Zoho"),
     catalog_application("catalog/Zoom", "Zoom"),
     catalog_application("catalog/Zscaler", "Zscaler"),
+    catalog_application("catalog/Zuora", "Zuora"),
 ];
 
 /// The provider id an `ApplicationProviderArn` names, or `None` when the ARN is not an
@@ -713,18 +790,4 @@ pub fn built_in_application_provider(
     BUILT_IN_APPLICATION_PROVIDERS
         .iter()
         .find(|provider| provider.id == id)
-}
-
-/// The catalog entry whose portal icon is published under the asset `asset_id`
-/// ([`BuiltInApplicationProvider::icon_asset_id`]), or `None` when no entry is.
-///
-/// The inverse of the per-entry asset: the address a provider read hands out carries the asset
-/// ([`provider_icon_path`]), so the fetch of that address resolves back to the entry whose icon
-/// it is ([`provider_icon`]) through the one catalog both reads report.
-pub fn provider_published_under_icon_asset(
-    asset_id: &str,
-) -> Option<&'static BuiltInApplicationProvider> {
-    BUILT_IN_APPLICATION_PROVIDERS
-        .iter()
-        .find(|provider| provider.icon_asset_id() == asset_id)
 }

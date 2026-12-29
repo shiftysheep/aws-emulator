@@ -229,7 +229,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )),
             ),
         ]);
-        let outcome = self.mint(input).await;
+        // The issuer the minted token ANNOUNCES is read from THIS request, so the mint itself
+        // is handed it: a holder of the token dereferences that claim, so it names the address
+        // of this emulator the request reached ([`crate::state::minting_issuer`]).
+        let issuer = crate::state::minting_issuer(ctx.parts(), ctx.endpoint().as_str());
+        let outcome = self.mint(input, &issuer).await;
         crate::state::data_events::hold_data_event(
             &*self.engine,
             ctx.parts(),
@@ -255,10 +259,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<Eng> {
-    /// The call itself: resolve the identity and mint its OpenID token.
+    /// The call itself: resolve the identity and mint its OpenID token, announcing `issuer`.
     async fn mint(
         &self,
         input: GetOpenIdTokenInput,
+        issuer: &str,
     ) -> Result<GetOpenIdTokenOutput, GetOpenIdTokenError> {
         // "This is a public API. You do not need any credentials to call this API" (this
         // operation's own doc), so no principal is resolved and no identity-based policy is
@@ -537,11 +542,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
         // set of principal tags. A pool that maps none carries none rather than an empty map.
         let mapped_tags = store.requested_session_tags(&identity_pool_id, &logins);
         // A token is either SIGNED or not issued: a claim set nothing could sign is a server
-        // failure of this service, not a token. The issuer it ANNOUNCES is the fixed identity of
-        // the federated provider this service is, which is the name every consumer MATCHES the
-        // token by ([`crate::state::OIDC_TOKEN_ISSUER`]), so no part of it comes from this
-        // request or from the address it reached.
+        // failure of this service, not a token. The issuer it ANNOUNCES is the authority a
+        // holder of the token DEREFERENCES to find the key that signed it, so it is an address
+        // this emulator answers on — the endpoint this mint was reached at
+        // ([`crate::state::minting_issuer`]) — rather than the service's documented provider
+        // name, which is what every consumer MATCHES the token by and is no address at all.
         let Some(token) = crate::state::open_id_token(
+            issuer,
             &identity_pool_id,
             &identity_id,
             &authenticated_by,

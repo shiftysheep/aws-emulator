@@ -49,9 +49,10 @@ const HELD_TEMPLATE_NAME: &str = "dangling-held-template";
 const DELETED_TEMPLATE_NAME: &str = "dangling-deleted-template";
 
 /// A name nothing in this suite creates, and an id of the published form (`lt-` and 17 hex
-/// digits) no template of the account carries: either names a template that never existed.
+/// digits) whose identifier is above the whole run Amazon EC2's mint allots out of, so no
+/// template of the account carries it: either names a template that never existed.
 const NEVER_CREATED_NAME: &str = "dangling-template-never-created";
-const NEVER_CREATED_ID: &str = "lt-00000000000000999";
+const NEVER_CREATED_ID: &str = "lt-00099999000000000";
 
 /// The group every update and refresh row drives, created from the held template.
 const GROUP: &str = "dangling-template-group";

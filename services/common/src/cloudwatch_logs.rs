@@ -138,14 +138,22 @@ pub fn is_reserved_log_group_name(value: &str) -> bool {
     value.starts_with(RESERVED_LOG_GROUP_NAME_PREFIX)
 }
 
-/// What CloudWatch Logs states for a create whose name is in that prefix: the member and the
-/// string it may not start with.
+/// What CloudWatch Logs states for a create whose name is in that prefix: ONE sentence for
+/// every such name, naming the reserved prefix and nothing the request chose — what is refused
+/// is the namespace itself, so the sentence carries no name, and it states the prefix in the
+/// casing the service names it by rather than the lower-case spelling the naming guideline
+/// above is written in.
 ///
 /// The sentence lives here, once, so the service that owns log groups and any other service
 /// that creates one on a caller's behalf cannot word the same refusal differently.
 pub fn reserved_log_group_name_message() -> String {
-    format!("logGroupName must not start with the string '{RESERVED_LOG_GROUP_NAME_PREFIX}'")
+    RESERVED_LOG_GROUP_NAME_MESSAGE.to_string()
 }
+
+/// The whole of that sentence, for a caller comparing a refusal against it without building
+/// one.
+pub const RESERVED_LOG_GROUP_NAME_MESSAGE: &str =
+    "Log groups starting with AWS/ are reserved for AWS.";
 
 /// The suffix the ARN of a log group carries when it names the group TOGETHER with
 /// everything under it, which is the form `DescribeLogGroups` reports a group's `arn` in.

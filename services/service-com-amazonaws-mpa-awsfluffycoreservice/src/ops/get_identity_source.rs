@@ -278,18 +278,17 @@ fn detail(source: &crate::state::IdentitySource) -> GetIdentitySourceOutput {
             })
         }
     };
+    // The status detail is the ONE decision both identity-source reads answer from
+    // ([`crate::state::IdentitySource::status_report`]), so this read and
+    // `ListIdentitySources` cannot report different detail for one source.
+    let (status_code, status_message) = source.status_report();
     GetIdentitySourceOutput {
         identity_source_type: Some(source.source_type.as_wire().to_string()),
         identity_source_parameters: Some(parameters),
         identity_source_arn: Some(source.arn.clone()),
         creation_time: Some(::aws_smithy_types::DateTime::from(source.creation_time)),
         status: Some(source.status.as_wire().to_string()),
-        // Every `IdentitySourceStatusCode` the model declares is a FAILURE reason
-        // (`ACCESS_DENIED`, `DELETION_FAILED`, `IDC_INSTANCE_NOT_FOUND`,
-        // `IDC_INSTANCE_NOT_VALID`) and `StatusMessage` explains one, so a source in a
-        // status this service reaches on its own (`CREATING`, `ACTIVE`, `DELETING`)
-        // carries neither — the same rendering `ListIdentitySources` reports.
-        status_code: None,
-        status_message: None,
+        status_code,
+        status_message,
     }
 }

@@ -56,33 +56,83 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         self.cluster(region, &name)
     }
 
-    /// Whether the store already holds as many clusters as it may ([`MAX_CLUSTERS`]) — the
+    /// How many clusters this account HOLDS: the records a delete has not taken away.
+    ///
+    /// A tombstone is not one of them — `DeleteCluster` answers a `clusterCount` that no
+    /// longer counts the cluster it deleted — so it is not what the store's bound is over
+    /// either ([`Self::cluster_capacity_reached`]).
+    ///
+    /// The count is over the WHOLE map, every Region's clusters together, so making a call
+    /// under another Region's credential scope adds a KEY to this one budget rather than a
+    /// budget of its own.
+    pub fn held_cluster_count(&self) -> usize {
+        self.clusters
+            .values()
+            .filter(|cluster| cluster.status != CLUSTER_INACTIVE)
+            .count()
+    }
+
+    /// Whether this store already HOLDS as many clusters as it may ([`MAX_CLUSTERS`]) — the
     /// bound a caller cannot grow the store past, asked before a cluster is written.
     ///
-    /// The count is over the WHOLE map, every Region's clusters together (the same
-    /// `clusters.len()` the create asks about before it writes), so making a call under
-    /// another Region's credential scope adds a KEY to this one budget rather than a budget of
-    /// its own: the number of stored records is bounded however many Regions a caller signs
-    /// for. Reads never write, so no Region a caller names materialises anything on its own
-    /// either ([`Self::cluster`] and its neighbours all take `&self`).
+    /// What is counted is what the account holds ([`Self::held_cluster_count`]) and never the
+    /// tombstones a delete left behind: a client that creates one cluster, deletes it and
+    /// creates the next is holding one cluster at a time however many it has been through, so
+    /// the create it makes after the bound's worth of deletes is one this emulator serves.
+    /// The MAP stays bounded all the same — a write that needs the room takes it from the
+    /// longest-dead tombstone ([`Self::release_a_cluster_tombstone`]).
+    ///
+    /// Reads never write, so no Region a caller names materialises anything on its own either
+    /// ([`Self::cluster`] and its neighbours all take `&self`).
     pub fn cluster_capacity_reached(&self) -> bool {
-        self.clusters.len() >= MAX_CLUSTERS
+        self.held_cluster_count() >= MAX_CLUSTERS
+    }
+
+    /// Give the record about to be written the room the map's own bound needs, by dropping
+    /// the tombstone that has been INACTIVE LONGEST — `Cluster$status`: "Clusters with an
+    /// INACTIVE status may remain discoverable in your account for a period of time", so the
+    /// one that has been dead longest is the one whose period ends first.
+    ///
+    /// A tombstone is held by nothing else in this store: `DeleteCluster` already took away
+    /// the services, task sets, tasks and container instances that cluster had, so dropping
+    /// the record leaves no reader resolving a cluster that is half there. Every record whose
+    /// status still says the account holds the cluster is left alone, whatever the bound.
+    fn release_a_cluster_tombstone(&mut self) {
+        while self.clusters.len() >= MAX_CLUSTERS {
+            let Some(key) = self
+                .clusters
+                .iter()
+                .filter(|(_, record)| record.status == CLUSTER_INACTIVE)
+                // The longest-dead first, and by key where two carry the same instant, so two
+                // stores that were called the same way drop the same record.
+                .min_by(|(left_key, left), (right_key, right)| {
+                    left.tombstoned_at
+                        .cmp(&right.tombstoned_at)
+                        .then_with(|| left_key.cmp(right_key))
+                })
+                .map(|(key, _)| key.clone())
+            else {
+                return;
+            };
+            self.clusters.remove(&key);
+        }
     }
 
     /// Store `record` as the cluster of `region` it names. The one write of the map, so the
     /// key a cluster is stored under is always the Region the ARN on the record carries, and
-    /// nothing is stored once the store holds its bound ([`Self::cluster_capacity_reached`]),
+    /// nothing is stored once the account HOLDS its bound ([`Self::cluster_capacity_reached`]),
     /// whichever Region the write is for.
     pub fn insert_cluster(&mut self, region: &str, record: ClusterRecord) {
-        if self.cluster_capacity_reached()
-            && !self
-                .clusters
-                .contains_key(&(region.to_string(), record.name.clone()))
-        {
-            return;
+        let key = (region.to_string(), record.name.clone());
+        if !self.clusters.contains_key(&key) {
+            if self.cluster_capacity_reached() {
+                return;
+            }
+            // The account holds fewer clusters than its bound, so this write is one this
+            // emulator serves: the room it needs comes off the tombstones.
+            self.release_a_cluster_tombstone();
         }
-        self.clusters
-            .insert((region.to_string(), record.name.clone()), record);
+        self.clusters.insert(key, record);
     }
 
     /// Every cluster of `region`, whatever its status — what a listing of that Region's

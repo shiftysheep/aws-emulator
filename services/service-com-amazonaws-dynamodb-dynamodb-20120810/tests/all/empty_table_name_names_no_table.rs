@@ -23,9 +23,9 @@
 //! one that states no value for a member its input requires — is a different refusal: that
 //! reading reports every bound the body broke, the absent member among them, in the envelope
 //! that counts them, and the name is reported there by the 3..255 form a table NAME takes —
-//! one clause per rule of that form the value breaks — except on the operations whose refusal
-//! of such a request masks that form (the keyed WRITE), which report it by the FLOOR their own
-//! member declares. And a name INSIDE the bound is no
+//! ONE clause, for the first rule of that form the value breaks — except on the operations
+//! whose refusal of such a request masks that form (the keyed WRITE), which report it by the
+//! FLOOR their own member declares. And a name INSIDE the bound is no
 //! constraint violation at all, whether or not a table answers to it.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
@@ -162,14 +162,12 @@ async fn a_request_the_reader_could_not_build_reports_every_bound_it_broke() {
     // keyed WRITE masks the name form for such a request and reports the name by the FLOOR
     // the ARN-accepting member declares (`@length` min 1 on `TableArn`, the one bound a value
     // of no characters can break); every other operation states the 3..255 form a table NAME
-    // takes, one clause per rule of it the value breaks — for the empty name, the floor of 3
-    // AND the pattern, since the expression admits one or more characters.
+    // takes, by the first rule of it the value breaks — for the empty name the floor of 3,
+    // which answers for the expression the same value is also outside of.
     let below_the_floor = "Value '' at 'tableName' failed to satisfy constraint: Member must \
                            have length greater than or equal to 1";
     let below_the_form = "Value '' at 'tableName' failed to satisfy constraint: Member must \
                           have length greater than or equal to 3";
-    let outside_the_pattern = "Value '' at 'tableName' failed to satisfy constraint: Member \
-                               must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
     let capacity = "Value 'BOGUS_RCC' at 'returnConsumedCapacity' failed to satisfy constraint: \
                     Member must satisfy enum value set: [INDEXES, TOTAL, NONE]";
     let rows: Vec<(&str, &str, Value, String)> = vec![
@@ -186,13 +184,12 @@ async fn a_request_the_reader_could_not_build_reports_every_bound_it_broke() {
         (
             // The keyed READ states its own members in the order the model declares them,
             // which is not the order the keyed WRITE above states the same three in — and it
-            // states the name FORM, both of whose rules the empty name breaks.
+            // states the name FORM, by the first rule of it the empty name breaks.
             "a keyed read with no key, beside the empty name",
             "GetItem",
             json!({"TableName": "", "ReturnConsumedCapacity": "BOGUS_RCC"}),
             validation_envelope(&[
                 below_the_form.to_string(),
-                outside_the_pattern.to_string(),
                 absent_clause("key"),
                 capacity.to_string(),
             ]),

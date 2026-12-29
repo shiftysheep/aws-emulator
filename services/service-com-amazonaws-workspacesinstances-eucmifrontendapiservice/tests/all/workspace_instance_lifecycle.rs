@@ -34,9 +34,14 @@ pub(crate) const ACCOUNT_SUBNETS: &[&str] =
     &["subnet-abc123", "subnet-0a1b2c3d", "subnet-0e1f2a3b"];
 
 /// The security groups those fixtures name, of [`ACCOUNT_VPC`], for the same reason.
+///
+/// Each id is `sg-` followed by 8 lowercase hexadecimal digits — EC2's short id form, which
+/// is what `ec2:RunInstances` reads a security group id as (it refuses a value of any other
+/// form as a malformed group id), so a fixture that names a group names one EC2 could have
+/// issued.
 pub(crate) const ACCOUNT_SECURITY_GROUPS: &[&str] = &[
-    "sg-111111",
-    "sg-222222",
+    "sg-11111111",
+    "sg-22222222",
     "sg-0000000a",
     "sg-0000000b",
     "sg-00000001",

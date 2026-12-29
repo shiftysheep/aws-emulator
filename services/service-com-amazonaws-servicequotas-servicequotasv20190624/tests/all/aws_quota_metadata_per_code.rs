@@ -657,7 +657,9 @@ const ROWS: &[Row] = &[
         quota_name: "Rate of records",
         value: 500_000.0,
         unit: "None",
-        adjustable: false,
+        // A capacity of ONE delivery stream, which this service publishes as raisable for an
+        // individual stream.
+        adjustable: true,
         description: Some(
             "The maximum capacity in records per second for a delivery stream in the \
              current Region.",
@@ -671,7 +673,7 @@ const ROWS: &[Row] = &[
         quota_name: "Rate of Put requests",
         value: 2000.0,
         unit: "None",
-        adjustable: false,
+        adjustable: true,
         description: Some(
             "The maximum number of combined PutRecord and PutRecordBatch requests per \
              second for a delivery stream in the current Region.",
@@ -685,7 +687,7 @@ const ROWS: &[Row] = &[
         quota_name: "Rate of data",
         value: 5.0,
         unit: "None",
-        adjustable: false,
+        adjustable: true,
         description: Some(
             "The maximum capacity in mebibyte per second for a delivery stream in the \
              current Region.",

@@ -114,11 +114,20 @@ const CHANNEL_RESOURCE_PREFIX: &str = "channel/";
 /// builds rather than written here as a literal, so the partition a channel ARN is held
 /// to has one source of truth. A reference built in another partition names a resource
 /// no call to this emulator can reach.
-pub fn emulator_partition() -> String {
-    let minted = ::engine::emulator_arn(CHANNEL_ARN_VENDOR, "", CHANNEL_RESOURCE_PREFIX);
-    ::service_common::arn::parse(&minted)
-        .map(|arn| arn.partition.to_string())
-        .unwrap_or_default()
+///
+/// The partition every ARN this emulator mints carries is the same for the life of the
+/// process, so the minting and its parse are done ONCE and the answer is held: this is
+/// read on every channel reference a request names, and a per-call mint-and-parse would
+/// charge a second and a third ARN parse to the one reading a reference takes
+/// ([`parse_channel_arn`]).
+pub fn emulator_partition() -> &'static str {
+    static PARTITION: ::std::sync::OnceLock<String> = ::std::sync::OnceLock::new();
+    PARTITION.get_or_init(|| {
+        let minted = ::engine::emulator_arn(CHANNEL_ARN_VENDOR, "", CHANNEL_RESOURCE_PREFIX);
+        ::service_common::arn::parse(&minted)
+            .map(|arn| arn.partition.to_string())
+            .unwrap_or_default()
+    })
 }
 
 /// True when `value` is written the way CloudTrail writes a channel id: the canonical
@@ -147,12 +156,20 @@ fn is_channel_id(value: &str) -> bool {
 /// ([`is_channel_id`]). Every other `arn:` value — another partition, another service,
 /// another CloudTrail resource type, a missing field, a resource suffix that is not a
 /// channel id — is not a channel ARN.
+///
+/// ONE parse means one: `value` is split into its fields once, and every field this
+/// reader judges is judged on THAT parse. The Region field is held to the Region-label
+/// grammar through the predicate that module publishes for exactly that grammar
+/// (`::service_common::arn::region_label`) — the piece
+/// `::service_common::arn::region_of` adds to a parse it takes itself — so reading the
+/// label off the parse already in hand gives, by construction, the verdict `region_of`
+/// gives, without splitting the same value a second time.
 pub fn parse_channel_arn(value: &str) -> Option<ChannelArn> {
     let arn = ::service_common::arn::parse_of(value, CHANNEL_ARN_VENDOR)?;
     if arn.partition != emulator_partition() {
         return None;
     }
-    let region = ::service_common::arn::region_of(value, CHANNEL_ARN_VENDOR)?;
+    let region = ::service_common::arn::region_label(arn.region)?;
     if !::service_common::arn::is_account_id(arn.account) {
         return None;
     }
@@ -701,3 +718,8 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 /// The control-plane seams above, exercised through the served operation.
 #[cfg(test)]
 mod control_plane_seam;
+
+/// The one ARN parse a channel reference is read through, exercised through the served
+/// operation.
+#[cfg(test)]
+mod one_arn_parse;

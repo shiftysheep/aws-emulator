@@ -275,7 +275,7 @@ const ROWS: &[Row] = &[
                 "    Properties:",
                 "      HealthCheckConfig:",
                 "        Type: HTTP",
-                "        IPAddress: 192.0.2.44",
+                "        IPAddress: 8.8.8.44",
                 "        Port: 80",
                 "        ResourcePath: /status",
                 "        Inverted: false",
@@ -299,7 +299,7 @@ const ROWS: &[Row] = &[
                 "    Properties:",
                 "      HealthCheckConfig:",
                 "        Type: HTTP",
-                "        IPAddress: 192.0.2.44",
+                "        IPAddress: 8.8.8.44",
                 "        Port: 8080",
                 "        Inverted: true",
                 "        FailureThreshold: 5",
@@ -320,7 +320,7 @@ const ROWS: &[Row] = &[
         derived_outputs: &[],
         created_config: &[
             ("Type", "HTTP"),
-            ("IPAddress", "192.0.2.44"),
+            ("IPAddress", "8.8.8.44"),
             ("Port", "80"),
             ("ResourcePath", "/status"),
             ("Inverted", "false"),
@@ -409,7 +409,7 @@ fn calculated_stack_template(threshold: i64) -> String {
                 "Properties": {
                     "HealthCheckConfig": {
                         "Type": "TCP",
-                        "IPAddress": "192.0.2.60",
+                        "IPAddress": "8.8.8.60",
                         "Port": 443
                     }
                 }

@@ -559,6 +559,37 @@ impl Emulator {
     }
 }
 
+/// `count` distinct monitor resource entries of one type, identified by `prefix`
+/// plus an index — the caller-chosen free text an entry's `identifier` is. The
+/// types are the ones the model declares for `MonitorLocalResourceType` /
+/// `MonitorRemoteResourceType`.
+pub fn monitor_resources(resource_type: &str, prefix: &str, count: usize) -> Value {
+    Value::Array(
+        (0..count)
+            .map(|index| json!({ "type": resource_type, "identifier": format!("{prefix}-{index}") }))
+            .collect(),
+    )
+}
+
+/// `count` scope targets in `region`, each naming its own account, numbered from
+/// `first` so two lists of one test name disjoint accounts. The account ids match
+/// `AccountId`'s own pattern `^[0-9]{12}$`.
+pub fn distinct_targets(count: usize, first: usize, region: &str) -> Value {
+    let accounts: Vec<String> = (first..first + count)
+        .map(|seed| format!("{:012}", 100_000_000_000u64 + seed as u64))
+        .collect();
+    let pairs: Vec<(&str, &str)> = accounts
+        .iter()
+        .map(|account| (account.as_str(), region))
+        .collect();
+    targets(&pairs)
+}
+
+/// How many entries a response's list member carries.
+pub fn count_of(list: &Value) -> usize {
+    list.as_array().map_or(0, Vec::len)
+}
+
 /// Whether `value` is one of the UUID-shaped ids this service mints: 8-4-4-4-12
 /// lowercase hex.
 ///

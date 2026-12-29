@@ -6,9 +6,9 @@
 //! `Target$EventBridgeParameters` is "the templated target type for the EventBridge
 //! `PutEvents` API operation", and that parameter block is where the published event's
 //! `Source` and `DetailType` come from — both REQUIRED members of it
-//! (`EventBridgeParameters$Source`, `$DetailType`). A target may state them in
-//! `Target$EventBridgePutEventsV2Parameters` instead, which declares the same two members
-//! for the `PutEvents` of the event bus v2 API, so what identifies the published event is
+//! (`EventBridgeParameters$Source`, `$DetailType`). `Target$EventBridgePutEventsV2Parameters`
+//! declares the same two members for the `PutEvents` of the event bus v2 API, whose own bus
+//! it stands on ([`super::target_parameters`]), so what identifies the published event is
 //! read from whichever block states it ([`event_identity`]) and every rule below holds for
 //! both.
 //!
@@ -49,7 +49,17 @@ pub(crate) const EVENTS_ARN_NAMESPACE: &str = "events";
 /// That service's ARNs name several kinds of resource (a rule, an archive, an API
 /// destination), and `PutEvents` publishes onto a BUS alone, so the type is what decides
 /// whether such an ARN names a templated EventBridge target.
-const EVENT_BUS_RESOURCE_TYPE: &str = "event-bus";
+pub(crate) const EVENT_BUS_RESOURCE_TYPE: &str = "event-bus";
+
+/// The resource TYPE the same service's ARNs carry when the bus is one of the EVENT BUS V2
+/// API (`event-busv2/<name>/<id>`), whose `PutEvents` and `PutRawEvents` are the operations
+/// the two v2 parameter blocks of a target template
+/// (`smithy_query(query="shape", shape="com.amazonaws.scheduler#Target")`).
+///
+/// A bus of that API is a resource of its own: the type the ARN names is what tells it from
+/// a bus of the API modelled before it, whose `PutEvents` is another operation on another
+/// resource ([`super::target_parameters`]).
+pub(crate) const EVENT_BUS_V2_RESOURCE_TYPE: &str = "event-busv2";
 
 /// The modelled `@pattern` of `EventBridgeParameters$Source`
 /// (`smithy_query(query="shape", shape="com.amazonaws.scheduler#EventBridgeParameters")`).
@@ -117,9 +127,10 @@ const SOURCE_PATHS: [&str; 2] = [SOURCE_PATH, PUT_EVENTS_V2_SOURCE_PATH];
 ///
 /// Both blocks a schedule may state them in — `Target$EventBridgeParameters` and
 /// `Target$EventBridgePutEventsV2Parameters` — declare the same two REQUIRED members for
-/// the same `PutEvents` call, so what identifies the published event is read here once
-/// and the dispatch half ([`super::invocation`]) carries it without caring which block
-/// stated it.
+/// the `PutEvents` of their own API, so what identifies the published event is read here
+/// once and the dispatch half ([`super::invocation`]) carries it without caring which block
+/// stated it. WHICH block a target may state is the bus's own kind
+/// ([`super::target_parameters`]).
 pub(crate) struct EventIdentity<'a> {
     /// `EventBridgeParameters$Source` / `EventBridgePutEventsV2Parameters$Source`.
     pub(crate) source: &'a str,
@@ -149,6 +160,15 @@ pub(crate) fn event_identity(target: &Target) -> Option<EventIdentity<'_>> {
 /// target addresses.
 pub(crate) fn names_event_bus(parsed: &::service_common::arn::Arn<'_>) -> bool {
     parsed.vendor == EVENTS_ARN_NAMESPACE && parsed.resource_type() == EVENT_BUS_RESOURCE_TYPE
+}
+
+/// Whether `parsed` names an event bus of the EVENT BUS V2 API, the resource that API's own
+/// `PutEvents` and `PutRawEvents` publish onto ([`EVENT_BUS_V2_RESOURCE_TYPE`]).
+///
+/// Stated beside [`names_event_bus`] rather than anywhere else, so the one place that says
+/// what an event bus is says which API's bus it is too.
+pub(crate) fn names_event_bus_v2(parsed: &::service_common::arn::Arn<'_>) -> bool {
+    parsed.vendor == EVENTS_ARN_NAMESPACE && parsed.resource_type() == EVENT_BUS_V2_RESOURCE_TYPE
 }
 
 /// Whether an operation's input declares the member the parameter blocks carrying a

@@ -1321,10 +1321,14 @@ impl Owner {
                 appsync_event_and_merged_apis::removal(ctx, region, kind, physical_resource_id)
                     .await
             }
-            // `DeleteNamespace`, `DeleteService` and `DeregisterInstance` each take the resource
-            // away as they answer, so there is nothing to wait for
+            // `DeleteService` and `DeregisterInstance` each take the resource away as they
+            // answer, so neither is asked about; `DeleteNamespace` answers an `OperationId` and
+            // the namespace goes on being reported while that operation runs, so that arm asks
+            // until Cloud Map no longer holds the namespace
             // ([`service_discovery::removal`]).
-            Self::ServiceDiscovery(_) => Ok(service_discovery::removal()),
+            Self::ServiceDiscovery(kind) => {
+                service_discovery::removal(ctx, region, kind, physical_resource_id).await
+            }
             // `DeleteWorkGroup`, `DeleteDataCatalog`, `DeleteNamedQuery` and
             // `DeletePreparedStatement` each take the
             // resource away as they answer, so there is nothing to wait for; a CAPACITY

@@ -30,6 +30,30 @@
 
 use super::{decode_next_token, encode_next_token, NextTokenRefusal};
 
+/// The largest page any listing of this service reports, which is also the page size an
+/// omitted `MaxResults` takes.
+///
+/// Every paginated listing of this model binds its page size to the ONE `MaxResults` shape
+/// (`smithy_query(query="shape", shape="MaxResults")`: `range 1..50`), so the bound is
+/// stated here once rather than per listing.
+pub const MAX_RESULTS_MAX: i32 = 50;
+
+/// How many rows the page a listing reports holds: the `MaxResults` the request carries, or
+/// [`MAX_RESULTS_MAX`] when it carries none, so a caller that asks for no size still gets a
+/// bounded page.
+///
+/// A size OUTSIDE the modelled range never reaches a listing — a member whose value breaks
+/// its own declared `@range` is refused by the request boundary ahead of every handler — so
+/// the only reading left to this layer is what an ABSENT page size means. A value that
+/// somehow did arrive is held to the modelled bounds rather than served as an empty page,
+/// which is the one answer a page size can take that no `MaxResults` asks for.
+pub fn page_size(max_results: Option<i32>) -> usize {
+    let bounded = max_results
+        .unwrap_or(MAX_RESULTS_MAX)
+        .clamp(1, MAX_RESULTS_MAX);
+    usize::try_from(bounded).unwrap_or(1)
+}
+
 /// One page of an ordered view: the rows to report, and the token the caller resumes with.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Page<Item> {
@@ -269,6 +293,34 @@ mod tests {
     /// shapes in no way at all still has an identity, and it is the same one every time.
     fn identity() -> String {
         view_identity(&[Some("rows")])
+    }
+
+    /// RULE: the page size a listing reports is the `MaxResults` the request carries, and
+    /// the modelled maximum when it carries none — the one reading every paginated listing
+    /// of this service shares.
+    ///
+    /// The cases span the sizes a request can carry inside the modelled range: both
+    /// published bounds, a size between them, and the absent member.
+    #[test]
+    fn an_absent_page_size_takes_the_modelled_maximum() {
+        // (the case, what the request carried, the rows the page then holds)
+        let cases: [(&str, Option<i32>, usize); 4] = [
+            ("absent", None, MAX_RESULTS_MAX as usize),
+            ("the modelled minimum", Some(1), 1),
+            ("between the bounds", Some(25), 25),
+            (
+                "the modelled maximum",
+                Some(MAX_RESULTS_MAX),
+                MAX_RESULTS_MAX as usize,
+            ),
+        ];
+        for (case, carried, expected) in cases {
+            let reported = page_size(carried);
+            assert_eq!(
+                reported, expected,
+                "case {case}: expected a page of {expected} rows, got {reported}"
+            );
+        }
     }
 
     /// RULE: walking a view page by page under the tokens it hands out reports the whole

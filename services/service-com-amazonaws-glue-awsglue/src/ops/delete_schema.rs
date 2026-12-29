@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteSchema
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteSchema`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteSchema::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! Accepts the delete of one schema set: the record enters
+//! [`crate::state::SCHEMA_STATUS_DELETING`] and its removal — "the entire schema set,
+//! including the schema set and all of its versions" — falls due
+//! [`crate::state::REGISTRY_DELETE_SETTLES_AFTER`] later, the span a registry's own delete is
+//! owed after. Until then the record is still read, in that status, which is what "to get the
+//! status of the delete operation, you can call the GetSchema API after the asynchronous
+//! call" points a caller at; from the due instant the store holds no such set.
+//!
+//! The schema set this delete addresses is the one its `SchemaId` names — by the registry and
+//! schema names or by the set's own ARN — and a reference that names neither is a bad
+//! parameter rather than a miss. A set this endpoint does not hold, one inside a registry it
+//! does not hold, and one of another account or Region are each `EntityNotFoundException`; a
+//! set a delete has already accepted is draining, so the write this request asks for is the
+//! one already under way and it is refused with `ConcurrentModificationException` rather than
+//! restarting the span.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +160,123 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteSchema` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteSchemaErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteSchema"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models no server fault. An unreachable store is a write that
+            // cannot be made right now, which is what its modelled
+            // `ConcurrentModificationException` describes.
+            return Err(concurrent_modification(
+                "the Glue schema registry store is unavailable".to_string(),
+            ));
+        };
+        let region = crate::state::request_region(ctx.parts());
+
+        // The schema set this delete addresses is resolved first: `SchemaId` may name it by the
+        // registry-and-schema pair or by its own ARN, and a reference that names neither is a
+        // bad parameter rather than a miss. The ONE resolution every schema operation shares.
+        let reference = match crate::state::schema_reference(&input.schema_id, &region) {
+            Ok(reference) => reference,
+            Err(message) => return Err(invalid_input(message)),
+        };
+        // A schema ARN of another account or another Region names a schema set of an estate
+        // this endpoint does not serve, so it names none here whatever this store holds under
+        // that name.
+        let (registry_name, schema_name) = match reference {
+            crate::state::Reference::Local(names) => names,
+            crate::state::Reference::Elsewhere(_) => return Err(schema_not_found(&input)),
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // Everything the clock already owed the stored registries and schema sets is
+        // materialised first, so a set whose own removal had already fallen due is gone rather
+        // than deleted a second time: this delete decides against what the store still holds.
+        store.settle_due_registry_removals(now);
+        // The container is resolved before what it holds, so the two misses are told apart: a
+        // registry this endpoint holds none of — a registry a delete is draining among them — is
+        // reported as the REGISTRY being absent, and only a registry that exists but holds no
+        // such schema set is the schema miss.
+        if store.live_registry(&registry_name).is_none() {
+            return Err(registry_not_found(&registry_name));
+        }
+        let Some(schema) = store
+            .registry_mut(&registry_name)
+            .and_then(|registry| registry.schemas.get_mut(&schema_name))
+        else {
+            return Err(schema_not_found(&input));
+        };
+        // A set a delete has already accepted is draining, so the write this request asks for is
+        // the one already under way: it is refused rather than restarting the span that
+        // delete's removal is owed after.
+        if schema.is_deleting() {
+            return Err(concurrent_modification(
+                crate::state::messages::schema_is_being_deleted(&schema_name),
+            ));
+        }
+
+        schema.begin_deletion(now);
+        let status = schema.status.clone();
+        ::tracing::info!(
+            operation = "DeleteSchema",
+            registry = %registry_name,
+            schema = %schema_name,
+            "accepted the delete of a Glue schema set"
+        );
+
+        Ok(DeleteSchemaOutput {
+            // "The Amazon Resource Name (ARN) of the schema being deleted" and "the name of the
+            // schema being deleted": the record this write landed in, addressed the way every
+            // other schema-registry answer addresses it.
+            schema_arn: Some(crate::state::schema_arn(
+                &region,
+                &registry_name,
+                &schema_name,
+            )),
+            schema_name: Some(schema_name),
+            // The status this delete put the record in.
+            status: Some(status),
+        })
     }
+}
+
+/// This operation's modelled refusal for a request member it cannot act on: "The input provided
+/// was not valid."
+fn invalid_input(message: String) -> DeleteSchemaError {
+    DeleteSchemaErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// This operation's modelled refusal for a `SchemaId` that resolves to a schema set this
+/// endpoint holds none of — the same wording, stating the same address, every schema miss
+/// answers.
+fn schema_not_found(input: &DeleteSchemaInput) -> DeleteSchemaError {
+    DeleteSchemaErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(crate::state::schema_miss(&input.schema_id)),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// The same refusal where the REGISTRY the reference resolved to is the one this endpoint holds
+/// none of, worded exactly as every other reader of a schema set words that miss
+/// ([`crate::state::ComAmazonawsGlueAwsglueState::schema_or_miss`]).
+fn registry_not_found(registry_name: &str) -> DeleteSchemaError {
+    DeleteSchemaErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(crate::state::messages::registry_not_found_for_schema(
+            registry_name,
+        )),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// This operation's modelled refusal for a write it cannot make right now: "Two processes are
+/// trying to modify a resource simultaneously."
+fn concurrent_modification(message: String) -> DeleteSchemaError {
+    DeleteSchemaErrorModeled::ConcurrentModificationException(ConcurrentModificationException {
+        message: Some(message),
+    })
+    .into()
 }

@@ -67,6 +67,7 @@
 
 use std::time::SystemTime;
 
+use ::heck::ToKebabCase;
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 use ::service_common::iam_authorization::{self as iam, Decision};
@@ -100,16 +101,10 @@ pub fn action_for(operation: &str) -> String {
 
 /// The modelled URI `operation` is bound to: `/control/` plus the operation name with each
 /// word lowercased and hyphen-separated, which is how this service's model spells every one
-/// of its ten `@http` URIs (`smithy_query(query="digest")`).
+/// of its ten `@http` URIs (`smithy_query(query="digest")`). The word-splitting itself is the
+/// casing library's reading of that convention, not one kept here.
 fn control_path(operation: &str) -> String {
-    let mut path = String::from(CONTROL_PATH_PREFIX);
-    for (index, character) in operation.char_indices() {
-        if character.is_ascii_uppercase() && index != 0 {
-            path.push('-');
-        }
-        path.extend(character.to_lowercase());
-    }
-    path
+    format!("{CONTROL_PATH_PREFIX}{}", operation.to_kebab_case())
 }
 
 /// The ARN of the resource `operation` acts on, for a request signed for `region`: this

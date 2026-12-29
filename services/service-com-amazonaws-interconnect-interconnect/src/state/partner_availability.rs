@@ -597,7 +597,9 @@ pub fn search_token_reused_message(client_token: &str, search_id: &str) -> Strin
 
 /// The tag `ListPartnerAvailabilitySearches` stamps on the cursors it issues, beside
 /// the tags the service's other listings stamp on theirs
-/// ([`super::ENVIRONMENT_CURSOR_TAG`]).
+/// ([`super::ENVIRONMENT_CURSOR_TAG`]), and named with them in the census of the
+/// paginated listings the shared cursor judgement answers for
+/// ([`super::PAGINATED_LISTINGS`]).
 pub const SEARCH_CURSOR_TAG: &str = "pas:";
 
 /// The scope a `ListPartnerAvailabilitySearches` cursor is issued under: this

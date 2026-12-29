@@ -4,17 +4,18 @@
 //! where a client reads them: over the same `MultiServiceRouter` the emulator serves from
 //! (the shared `kafka_harness`).
 //!
-//! RULE: a refusal the REPLICATOR surface makes about one of its OWN parameters states that
-//! parameter behind the `Invalid parameter <member>: ` framing, the reference it was handed
-//! included. So `DELETE /replication/v1/replicators/{ReplicatorArn}` answers a well-formed
+//! RULE: a reference a DELETE resolves no resource for is reported as the ABSENCE it is, and
+//! this service states an absence in ONE sentence and nothing else. So
+//! `DELETE /replication/v1/replicators/{ReplicatorArn}` answers a well-formed
 //! replicator ARN this endpoint holds no replicator under with HTTP 404 `NotFoundException`
-//! whose WHOLE message is that framing of `replicatorArn` — the wire name of the required
-//! `@httpLabel` `ReplicatorArn` — in front of the service's one absence sentence, with that
-//! same member named in `invalidParameter` (`NotFoundException$InvalidParameter`, "The
-//! parameter that caused the error"). The DELETEs of the cluster-keyed families state that
-//! sentence BARE and name their own member, and the configuration family states its own
-//! sentence as a `BadRequestException`. The wording follows the SURFACE that refused: never
-//! the reason the reference resolves to nothing, and never anything else the request carries.
+//! whose WHOLE message is that sentence, with `replicatorArn` — the wire name of the required
+//! `@httpLabel` `ReplicatorArn` — named in `invalidParameter`
+//! (`NotFoundException$InvalidParameter`, "The
+//! parameter that caused the error") and nowhere else. The DELETEs of the cluster-keyed
+//! families state that same sentence and name their own member, and the configuration family
+//! states its own sentence as a `BadRequestException`. The wording follows the CONDITION:
+//! never the reason the reference resolves to nothing, and never anything else the request
+//! carries.
 //!
 //! The rows differ along what the rule generalises over: HOW the endpoint comes to hold no
 //! replicator under the ARN (one it never minted, and one it minted here and released — the
@@ -40,8 +41,8 @@ const ABSENT_SENTENCE: &str = "The requested resource doesn\u{2019}t exist.";
 /// resolves to nothing — a different class of refusal, written out for the same reason.
 const CONFIGURATION_ABSENT_SENTENCE: &str = "Configuration ARN does not exist.";
 
-/// The framing the replicator surface states what it refuses about one of its own parameters
-/// behind, an absence included, and which no other family of this service carries.
+/// The framing the replicator surface states what it refuses about the VALUE of one of its
+/// own parameters behind, which an ABSENCE carries on no family of this service.
 const PARAMETER_FAULT_FRAMING: &str = "Invalid parameter";
 
 /// The wire name of the member every replicator operation carries its target's ARN in.
@@ -98,10 +99,9 @@ fn replicator_arn(
 }
 
 /// The WHOLE message the replicator surface answers a reference it resolves no replicator for
-/// with: the service's sentence behind that surface's framing of the member at fault, spelled
-/// out here rather than imported.
+/// with: the service's absence sentence, spelled out here rather than imported.
 fn framed_absence() -> String {
-    format!("{PARAMETER_FAULT_FRAMING} {REPLICATOR_ARN_MEMBER}: {ABSENT_SENTENCE}")
+    ABSENT_SENTENCE.to_string()
 }
 
 /// `DELETE /replication/v1/replicators/{ReplicatorArn}` at `region`'s endpoint, quoting a
@@ -155,7 +155,8 @@ fn assert_refused(
     }
 }
 
-/// Assert the delete of `arn` at `region`'s endpoint is the framed absence, whether or not it
+/// Assert the delete of `arn` at `region`'s endpoint is the absence sentence whole, whether or
+/// not it
 /// also quotes a version — the one assertion every row of this suite's replicator rule makes.
 async fn assert_delete_frames_the_member(emulator: &Emulator, case: &str, region: &str, arn: &str) {
     for quotes_version in [false, true] {
@@ -178,21 +179,21 @@ async fn assert_delete_frames_the_member(emulator: &Emulator, case: &str, region
             &framed_absence(),
         );
         assert!(
-            reply.error_message().ends_with(ABSENT_SENTENCE),
-            "case {case:?}: expected the message to close on the service's one sentence \
-             {ABSENT_SENTENCE:?}, got {:?}",
+            !reply.error_message().contains(PARAMETER_FAULT_FRAMING),
+            "case {case:?}: expected the service's one sentence {ABSENT_SENTENCE:?} with no \
+             {PARAMETER_FAULT_FRAMING:?} framing, got {:?}",
             reply.error_message()
         );
     }
 }
 
 /// RULE, on a reference this endpoint never minted: whatever a well-formed replicator ARN
-/// spells and whichever Region's endpoint answers it, the delete states this surface's
-/// framing of `replicatorArn` in front of the service's absence sentence and names that
-/// member in the attribution — and quoting a `currentVersion` beside the reference changes
+/// spells and whichever Region's endpoint answers it, the delete states the service's absence
+/// sentence whole and names `replicatorArn` in the attribution — and quoting a
+/// `currentVersion` beside the reference changes
 /// nothing, since the reference is resolved before any version is looked at.
 #[tokio::test]
-async fn a_delete_of_a_replicator_reference_that_resolves_to_nothing_frames_the_member() {
+async fn a_delete_of_a_replicator_reference_that_resolves_to_nothing_states_the_sentence() {
     let emulator = Emulator::new();
 
     // The rows differ along the ARN's own segments and the endpoint that answers, as
@@ -331,11 +332,10 @@ async fn a_released_replicator_is_deleted_again_in_the_same_words() {
     .await;
 }
 
-/// RULE, at its edge: the DELETE of every OTHER family resolves its own reference and reports
-/// the absence in its own words — the service's sentence BARE on the cluster-keyed families,
-/// the configuration family's own sentence as a `BadRequestException` — so the framing is
-/// what tells a replicator miss from a miss of any other family, and this edit cannot have
-/// spread it.
+/// RULE, across the families: the DELETE of every OTHER family resolves its own reference and
+/// reports the absence in its own words — the service's one sentence on the cluster-keyed
+/// families, the configuration family's own sentence as a `BadRequestException` — and none of
+/// them states the parameter-fault framing either.
 #[tokio::test]
 async fn the_other_families_deletes_keep_their_own_wording() {
     let emulator = Emulator::new();
@@ -423,8 +423,7 @@ async fn the_other_families_deletes_keep_their_own_wording() {
         assert_refused(&reply, case, *status, code, member, reference, message);
         assert!(
             !reply.error_message().starts_with(PARAMETER_FAULT_FRAMING),
-            "case {case:?}: the replicator surface's framing {PARAMETER_FAULT_FRAMING:?} \
-             belongs to no other family, got {:?}",
+            "case {case:?}: an absence carries no {PARAMETER_FAULT_FRAMING:?} framing, got {:?}",
             reply.error_message()
         );
     }

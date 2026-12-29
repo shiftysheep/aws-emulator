@@ -20,9 +20,11 @@ use super::*;
 /// ([`ENVIRONMENT_INFO_RETENTION`]).
 #[derive(Debug, Clone)]
 pub struct EnvironmentInfoCompilation {
-    /// The information compiled, one of
-    /// [`crate::ops::types::ENVIRONMENT_INFO_TYPE_VALUES`] — the `InfoType` the
-    /// request asked for and the one a retrieve of it reports.
+    /// The information compiled: the `InfoType` the request asked for, and the
+    /// one a retrieve of it reports. Not held to
+    /// [`crate::ops::types::ENVIRONMENT_INFO_TYPE_VALUES`], because that value
+    /// set is the one requirement this service does not apply on the wire
+    /// ([`crate::service::unapplied_environment_info_type`]).
     pub info_type: String,
     /// When the compile finishes, one [`ENVIRONMENT_INFO_COMPILE_SPAN`] after
     /// the call that started it. Until then there is nothing to retrieve.

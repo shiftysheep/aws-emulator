@@ -425,7 +425,7 @@ async fn every_form_of_health_check_publishes_the_status_series_its_type_documen
         &router,
         "a child that goes unhealthy",
         "child-unhealthy",
-        "<Type>TCP</Type><IPAddress>192.0.2.10</IPAddress><Port>443</Port>\
+        "<Type>TCP</Type><IPAddress>8.8.8.10</IPAddress><Port>443</Port>\
          <RequestInterval>10</RequestInterval><FailureThreshold>1</FailureThreshold>",
     )
     .await;
@@ -433,7 +433,7 @@ async fn every_form_of_health_check_publishes_the_status_series_its_type_documen
         &router,
         "a child that stays healthy",
         "child-healthy",
-        "<Type>TCP</Type><IPAddress>192.0.2.11</IPAddress><Port>443</Port>\
+        "<Type>TCP</Type><IPAddress>8.8.8.11</IPAddress><Port>443</Port>\
          <RequestInterval>10</RequestInterval><FailureThreshold>1</FailureThreshold>\
          <Disabled>true</Disabled>",
     )
@@ -487,7 +487,7 @@ async fn every_form_of_health_check_publishes_the_status_series_its_type_documen
         },
         Row {
             case: "an HTTPS check at the published minimum threshold",
-            config: "<Type>HTTPS</Type><IPAddress>192.0.2.20</IPAddress><Port>443</Port>\
+            config: "<Type>HTTPS</Type><IPAddress>8.8.8.20</IPAddress><Port>443</Port>\
                      <RequestInterval>10</RequestInterval><FailureThreshold>1</FailureThreshold>"
                 .to_string(),
             period: 10,
@@ -495,7 +495,7 @@ async fn every_form_of_health_check_publishes_the_status_series_its_type_documen
         },
         Row {
             case: "a TCP check at the published maximum threshold",
-            config: "<Type>TCP</Type><IPAddress>192.0.2.21</IPAddress><Port>22</Port>\
+            config: "<Type>TCP</Type><IPAddress>8.8.8.21</IPAddress><Port>22</Port>\
                      <RequestInterval>10</RequestInterval><FailureThreshold>10</FailureThreshold>"
                 .to_string(),
             period: 10,
@@ -503,7 +503,7 @@ async fn every_form_of_health_check_publishes_the_status_series_its_type_documen
         },
         Row {
             case: "a string-matching check at the fast interval",
-            config: "<Type>HTTP_STR_MATCH</Type><IPAddress>192.0.2.22</IPAddress><Port>80</Port>\
+            config: "<Type>HTTP_STR_MATCH</Type><IPAddress>8.8.8.22</IPAddress><Port>80</Port>\
                      <SearchString>SERVING</SearchString>\
                      <RequestInterval>10</RequestInterval><FailureThreshold>2</FailureThreshold>"
                 .to_string(),
@@ -512,7 +512,7 @@ async fn every_form_of_health_check_publishes_the_status_series_its_type_documen
         },
         Row {
             case: "an inverted endpoint check",
-            config: "<Type>HTTPS_STR_MATCH</Type><IPAddress>192.0.2.23</IPAddress>\
+            config: "<Type>HTTPS_STR_MATCH</Type><IPAddress>8.8.8.23</IPAddress>\
                      <Port>443</Port><SearchString>SERVING</SearchString>\
                      <RequestInterval>30</RequestInterval><FailureThreshold>3</FailureThreshold>\
                      <Inverted>true</Inverted>"
@@ -524,7 +524,7 @@ async fn every_form_of_health_check_publishes_the_status_series_its_type_documen
         },
         Row {
             case: "a disabled endpoint check",
-            config: "<Type>TCP</Type><IPAddress>192.0.2.24</IPAddress><Port>443</Port>\
+            config: "<Type>TCP</Type><IPAddress>8.8.8.24</IPAddress><Port>443</Port>\
                      <RequestInterval>30</RequestInterval><FailureThreshold>3</FailureThreshold>\
                      <Disabled>true</Disabled>"
                 .to_string(),
@@ -533,7 +533,7 @@ async fn every_form_of_health_check_publishes_the_status_series_its_type_documen
         },
         Row {
             case: "a disabled and inverted endpoint check",
-            config: "<Type>TCP</Type><IPAddress>192.0.2.25</IPAddress><Port>443</Port>\
+            config: "<Type>TCP</Type><IPAddress>8.8.8.25</IPAddress><Port>443</Port>\
                      <RequestInterval>30</RequestInterval><FailureThreshold>3</FailureThreshold>\
                      <Disabled>true</Disabled><Inverted>true</Inverted>"
                 .to_string(),
@@ -673,7 +673,7 @@ async fn the_status_series_is_identified_by_the_health_check_it_assesses() {
         &router,
         "a check that flips",
         "identity-flips",
-        "<Type>TCP</Type><IPAddress>192.0.2.30</IPAddress><Port>443</Port>\
+        "<Type>TCP</Type><IPAddress>8.8.8.30</IPAddress><Port>443</Port>\
          <RequestInterval>10</RequestInterval><FailureThreshold>3</FailureThreshold>",
     )
     .await;
@@ -681,7 +681,7 @@ async fn the_status_series_is_identified_by_the_health_check_it_assesses() {
         &router,
         "a check that stays healthy",
         "identity-healthy",
-        "<Type>TCP</Type><IPAddress>192.0.2.31</IPAddress><Port>443</Port>\
+        "<Type>TCP</Type><IPAddress>8.8.8.31</IPAddress><Port>443</Port>\
          <RequestInterval>10</RequestInterval><FailureThreshold>3</FailureThreshold>\
          <Disabled>true</Disabled>",
     )

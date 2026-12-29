@@ -186,10 +186,14 @@ struct LabelRow {
 }
 
 /// One row per way a key spells its words: a credential key that camel-cases a word in lower
-/// case, a second one spelled the same way, the same credential spelled in capitals, a
-/// camel-cased key ending in an abbreviation, a single upper-case word, a lower-case option
-/// key, two dotted option keys, an option whose first word is an abbreviation, and a
-/// snake-cased key spelling its abbreviations in lower case.
+/// case, the same credential spelled in capitals, a camel-cased key ending in an abbreviation,
+/// a single upper-case word, a lower-case option key, two dotted option keys, an option whose
+/// first word is an abbreviation, and a snake-cased key spelling its abbreviations in lower
+/// case.
+///
+/// A key whose own row records the label the catalog publishes it under is published under THAT
+/// label and composes none (`crate::connection_type_regional_endpoint_catalog` reads those), so
+/// no row here is one of them.
 const LABEL_ROWS: &[LabelRow] = &[
     LabelRow {
         case: "a credential key that spells a word in lower case",
@@ -198,14 +202,6 @@ const LABEL_ROWS: &[LabelRow] = &[
         authentication: true,
         key: "apiToken",
         display_name: "Api Token",
-    },
-    LabelRow {
-        case: "a second credential key spelled the same way",
-        connection_type: "FRESHSALES",
-        member: "CustomAuthenticationProperties",
-        authentication: true,
-        key: "apiKey",
-        display_name: "Api Key",
     },
     LabelRow {
         case: "the same credential with its abbreviation spelled in capitals",
@@ -264,12 +260,13 @@ const LABEL_ROWS: &[LabelRow] = &[
         display_name: "API Version",
     },
     LabelRow {
-        case: "a snake-cased property spelling two abbreviations in lower case",
-        connection_type: "HBASE",
-        member: "AthenaConnectionProperties",
+        case: "a dotted key of an environment's own driver spelling an abbreviation in lower \
+               case",
+        connection_type: "MONGODB",
+        member: "PythonConnectionProperties",
         authentication: false,
-        key: "hbase_rpc_protection",
-        display_name: "Hbase Rpc Protection",
+        key: "connection.uri",
+        display_name: "Connection Uri",
     },
 ];
 

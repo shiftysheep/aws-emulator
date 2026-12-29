@@ -247,6 +247,12 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
                     // account's rules and delivers it to each of their targets, and a target
                     // may call back into this service (see `crate::state::bus_events`).
                     crate::state::publish_recorded_events(&*self.engine, ctx.callback()).await;
+                    // And every notification an event subscription of this account is owed,
+                    // handed over at the same point and for the same reason: Amazon SNS fans
+                    // the message out to each subscriber of the topic, and a subscriber may
+                    // call back into this service (see `crate::state::event_notifications`).
+                    crate::state::publish_event_notifications(&*self.engine, ctx.callback())
+                        .await;
                     resp
                 }
                 // Unreachable through `Service::override_operation`, which claims a

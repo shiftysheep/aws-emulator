@@ -4,13 +4,16 @@
 //!
 //! RULE: every operation that takes a `ResourceArn` resolves it against the resources
 //! this service holds. An ARN that addresses a broker or a configuration of this
-//! service's namespace the service does not hold is a MISSING RESOURCE on every tag
+//! service's namespace the service NEVER held is a MISSING RESOURCE on every tag
 //! operation, read and write alike: the modelled `NotFoundException` — HTTP 404,
 //! `x-amzn-errortype: NotFoundException` and the fixed sentence "Resource was not
 //! found" — refused before anything is written, while a value addressing no taggable
 //! resource of this service at all stays the modelled `BadRequestException` (HTTP 400,
 //! `errorAttribute` naming the ARN member, the sentence naming the value the request
-//! sent). An ARN that resolves is served, whichever kind of resource it names: the tags
+//! sent). The ARN of a resource this service MINTED and has since deleted is answered on
+//! the ARN itself: the two mutations take that same `BadRequestException` naming the
+//! value, and the read reports the empty tag set the deletion left, at the modelled 200.
+//! An ARN that resolves is served, whichever kind of resource it names: the tags
 //! are recorded on (or removed from) that resource, so the next read reports exactly
 //! what the writes left behind.
 //!
@@ -38,7 +41,7 @@ use crate::broker_lifecycle::{create_body, string_at, Mq};
 use crate::configuration_name::configuration_body;
 
 /// A tag map as the wire carries it.
-fn tag_object(pairs: &[(&str, &str)]) -> Value {
+pub(crate) fn tag_object(pairs: &[(&str, &str)]) -> Value {
     json!(pairs
         .iter()
         .map(|(key, value)| ((*key).to_string(), json!(value)))
@@ -46,7 +49,7 @@ fn tag_object(pairs: &[(&str, &str)]) -> Value {
 }
 
 /// The tags an answer reports, as a comparable map; an absent member reads as none.
-fn tags_of(answer: &Value) -> BTreeMap<String, String> {
+pub(crate) fn tags_of(answer: &Value) -> BTreeMap<String, String> {
     answer
         .pointer("/tags")
         .and_then(Value::as_object)
@@ -58,7 +61,7 @@ fn tags_of(answer: &Value) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-fn expected_tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+pub(crate) fn expected_tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
         .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
@@ -97,14 +100,14 @@ impl Mq {
 
 /// Every kind of resource of this service a caller can create and tag today.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Taggable {
+pub(crate) enum Taggable {
     Broker,
     Configuration,
 }
 
 /// The ARN of a freshly created resource of this kind, and the path its own describe
 /// reads it back from.
-async fn create_taggable(
+pub(crate) async fn create_taggable(
     mq: &Mq,
     kind: Taggable,
     name: &str,
@@ -134,11 +137,25 @@ async fn create_taggable(
     (arn, describe_path)
 }
 
+/// Which class the rule puts a `ResourceArn` that resolves to no resource of this
+/// service in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unresolved {
+    /// This service minted the ARN and has since deleted the resource behind it.
+    Deleted,
+    /// A broker or a configuration of this service's namespace it never held.
+    NeverHeld,
+    /// A value addressing no taggable resource of this service at all.
+    Unaddressed,
+}
+
 /// RULE, refusal half: on EVERY tag operation — the two mutations and the read — an ARN
-/// addressing a broker or a configuration of this service that the service does not hold
-/// is answered `NotFoundException` with the fixed not-found sentence, a value addressing
+/// addressing a broker or a configuration of this service that the service never held is
+/// answered `NotFoundException` with the fixed not-found sentence, a value addressing
 /// no taggable resource of this service at all is answered `BadRequestException` naming
-/// that value, and the resource that DOES exist is left alone.
+/// that value, the ARN of a resource this service deleted is answered on the ARN (the
+/// mutations with that same `BadRequestException`, the read with an empty tag set at
+/// 200), and the resource that DOES exist is left alone.
 #[tokio::test]
 async fn an_arn_naming_no_resource_is_refused_on_every_tag_operation() {
     let mq = Mq::new("us-east-1");
@@ -160,31 +177,39 @@ async fn an_arn_naming_no_resource_is_refused_on_every_tag_operation() {
     let other_account = arn.replace("000000000000", "123456789012");
     let deleted_configuration = deleted_resource(&mq, Taggable::Configuration, "tags-deleted-c").await;
     let deleted_broker = deleted_resource(&mq, Taggable::Broker, "tags-deleted-b").await;
-    // Each row carries the class the rule puts that value in: a taggable resource of this
-    // service that is not held is MISSING, anything else is the request's own fault.
-    let rows: Vec<(&str, bool)> = vec![
-        (unknown_configuration, true),
-        (unknown_broker, true),
-        (&deleted_configuration, true),
-        (&deleted_broker, true),
-        (&other_region, true),
-        (&other_account, true),
-        ("not-an-arn", false),
-        ("arn:aws:somethingelse:us-east-1:000000000000:broker:b-0", false),
-        ("arn:aws:mq:us-east-1:000000000000:user:b-0:admin", false),
+    // Each row carries the class the rule puts that value in: an ARN this service minted
+    // for a resource it deleted is answered on the ARN, a taggable resource of this
+    // service it never held is MISSING, anything else is the request's own fault.
+    let rows: Vec<(&str, Unresolved)> = vec![
+        (unknown_configuration, Unresolved::NeverHeld),
+        (unknown_broker, Unresolved::NeverHeld),
+        (&deleted_configuration, Unresolved::Deleted),
+        (&deleted_broker, Unresolved::Deleted),
+        (&other_region, Unresolved::NeverHeld),
+        (&other_account, Unresolved::NeverHeld),
+        ("not-an-arn", Unresolved::Unaddressed),
+        (
+            "arn:aws:somethingelse:us-east-1:000000000000:broker:b-0",
+            Unresolved::Unaddressed,
+        ),
+        (
+            "arn:aws:mq:us-east-1:000000000000:user:b-0:admin",
+            Unresolved::Unaddressed,
+        ),
     ];
 
-    for (resource_arn, addresses_a_taggable_resource) in rows {
-        // What EVERY tag operation of this service must answer for that value: the
-        // missing resource it names, or the bad request the value itself is.
-        let (expected_status, expected_code, expected_message) = if addresses_a_taggable_resource {
-            (404, "NotFoundException", RESOURCE_NOT_FOUND_MESSAGE.to_string())
-        } else {
-            (
+    for (resource_arn, unresolved) in rows {
+        // What the two MUTATIONS must answer for that value: the missing resource it
+        // names, or the bad request the value itself is.
+        let (expected_status, expected_code, expected_message) = match unresolved {
+            Unresolved::NeverHeld => {
+                (404, "NotFoundException", RESOURCE_NOT_FOUND_MESSAGE.to_string())
+            }
+            Unresolved::Deleted | Unresolved::Unaddressed => (
                 400,
                 "BadRequestException",
                 resource_arn_does_not_exist_message(resource_arn),
-            )
+            ),
         };
 
         let refusals: Vec<(&str, (u16, String, Value))> = vec![
@@ -193,7 +218,6 @@ async fn an_arn_naming_no_resource_is_refused_on_every_tag_operation() {
                 mq.create_tags(resource_arn, tag_object(&[("k", "v")])).await,
             ),
             ("DeleteTags", mq.delete_tags(resource_arn, &["k"]).await),
-            ("ListTags", mq.list_tags(resource_arn).await),
         ];
         for (operation, (status, code, answer)) in refusals {
             let case = format!("{operation} on {resource_arn:?}");
@@ -216,6 +240,31 @@ async fn an_arn_naming_no_resource_is_refused_on_every_tag_operation() {
                 "case {case:?}: expected the sentence {expected_message:?}, got {answer:?}"
             );
         }
+
+        // The READ answers the deleted resource's ARN with the empty tag set its deletion
+        // left, and refuses the other two classes exactly as the mutations do.
+        let case = format!("ListTags on {resource_arn:?}");
+        let (status, code, answer) = mq.list_tags(resource_arn).await;
+        if unresolved == Unresolved::Deleted {
+            assert_eq!(
+                (status, tags_of(&answer)),
+                (200, BTreeMap::new()),
+                "case {case:?}: a deleted resource's ARN must read as an empty tag set, got \
+                 {status} {code:?} {answer:?}"
+            );
+        } else {
+            assert_eq!(
+                (status, code.as_str(), string_at(&answer, "/message")),
+                (expected_status, expected_code, expected_message.clone()),
+                "case {case:?}: expected {expected_status} {expected_code} \
+                 {expected_message:?}, got {answer:?}"
+            );
+            assert_eq!(
+                answer.pointer("/errorAttribute").and_then(Value::as_str),
+                Some("resource-arn"),
+                "case {case:?}: the refusal must name the member at fault, got {answer:?}"
+            );
+        }
     }
 
     // A refused tag operation changed nothing on the resource that does exist.
@@ -233,7 +282,7 @@ async fn an_arn_naming_no_resource_is_refused_on_every_tag_operation() {
 
 /// The ARN of a resource of this kind that was created, tagged and then DELETED — the
 /// ARN a client keeps holding after the resource behind it is gone.
-async fn deleted_resource(mq: &Mq, kind: Taggable, name: &str) -> String {
+pub(crate) async fn deleted_resource(mq: &Mq, kind: Taggable, name: &str) -> String {
     let (arn, describe_path) = create_taggable(mq, kind, name, &[("before", "deletion")]).await;
     let (status, answer) = mq.call("DELETE", &describe_path, None).await;
     assert_eq!(

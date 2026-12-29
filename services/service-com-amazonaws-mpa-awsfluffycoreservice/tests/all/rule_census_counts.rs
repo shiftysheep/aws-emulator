@@ -103,7 +103,7 @@ fn source_modules() -> Vec<String> {
 /// neither a bullet nor the continuation of one — the indentation tells them apart, since a
 /// continuation is indented past the bullet marker and the prose that follows a list is
 /// not.
-fn census(source: &str) -> Option<(usize, Vec<String>)> {
+pub(crate) fn census(source: &str) -> Option<(usize, Vec<String>)> {
     let mut lines = source.lines();
     let mut count = None;
     for line in lines.by_ref() {

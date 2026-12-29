@@ -129,10 +129,13 @@ async fn queued(
             "case device={device_id} maxResults={max_results}: expected 200, got {status} \
              {body}"
         );
-        let page = body["DownlinkQueueMessagesList"]
-            .as_array()
-            .unwrap_or_else(|| panic!("DownlinkQueueMessagesList must be a list, got {body}"))
-            .clone();
+        // A device with nothing waiting for it is served the member with no value at all,
+        // which is an empty queue rather than a page of entries.
+        let page = match &body["DownlinkQueueMessagesList"] {
+            Value::Null => Vec::new(),
+            Value::Array(entries) => entries.clone(),
+            other => panic!("DownlinkQueueMessagesList must be a list or unset, got {other}"),
+        };
         if max_results > 0 {
             assert!(
                 page.len() as i64 <= max_results,
@@ -141,7 +144,12 @@ async fn queued(
             );
         }
         messages.extend(page);
-        token = body["NextToken"].as_str().map(str::to_string);
+        // The queue read reports the token on every page it serves, EMPTY when no further
+        // page follows, so an empty token ends the walk exactly as an absent one does.
+        token = body["NextToken"]
+            .as_str()
+            .filter(|next| !next.is_empty())
+            .map(str::to_string);
         if token.is_none() {
             break;
         }

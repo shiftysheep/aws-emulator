@@ -810,6 +810,9 @@ pub(crate) fn reports_no_attempt(reading: &Answer) -> bool {
 /// `SendMessage` of `body` to the queue `url` addresses, carrying `group` as its
 /// `MessageGroupId` when there is one — which a FIFO queue requires and a standard queue
 /// takes no notice of.
+///
+/// The send naming no deduplication id of its own, which is [`send_identified_message`] with
+/// that member left out: the group member is written in ONE place for both.
 pub(crate) async fn send_message(
     router: &MultiServiceRouter,
     case: &str,
@@ -817,11 +820,7 @@ pub(crate) async fn send_message(
     body: &str,
     group: Option<&str>,
 ) {
-    let mut request = json!({ "QueueUrl": url, "MessageBody": body });
-    if let Some(group) = group {
-        request["MessageGroupId"] = json!(group);
-    }
-    dispatch_send(router, case, &request).await;
+    send_identified_message(router, case, url, body, group, None).await;
 }
 
 /// `SendMessage` of `body` to the queue `url` addresses, carrying the `MessageAttributes` map
@@ -839,6 +838,32 @@ pub(crate) async fn send_attributed_message(
         "MessageBody": body,
         "MessageAttributes": attributes,
     });
+    dispatch_send(router, case, &request).await;
+}
+
+/// `SendMessage` of `body` to the queue `url` addresses, carrying `group` as its
+/// `MessageGroupId` and `deduplication_id` as its `MessageDeduplicationId` where there is one —
+/// the pair of FIFO members a suite over the IDENTITY a queue admits a message under needs, and
+/// the only thing this adds to the send above.
+///
+/// A send that names no deduplication id leaves the member out, so a FIFO queue with
+/// `ContentBasedDeduplication` derives one ("Amazon SQS uses a SHA-256 hash to generate the
+/// MessageDeduplicationId using the body of the message").
+pub(crate) async fn send_identified_message(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    body: &str,
+    group: Option<&str>,
+    deduplication_id: Option<&str>,
+) {
+    let mut request = json!({ "QueueUrl": url, "MessageBody": body });
+    if let Some(group) = group {
+        request["MessageGroupId"] = json!(group);
+    }
+    if let Some(token) = deduplication_id {
+        request["MessageDeduplicationId"] = json!(token);
+    }
     dispatch_send(router, case, &request).await;
 }
 

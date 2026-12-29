@@ -211,8 +211,9 @@ fn rows() -> Vec<Row> {
             unit: Some("Bytes"),
             adjustable: false,
             description: Some(
-                "The maximum combined size of all partition key columns. Up to 3 bytes of \
-                 additional storage are added to the raw size of each partition key column for \
+                "The maximum size of the compound partition key. Up to 3 bytes of \
+                 additional storage are added to the raw size of each column included in the \
+                 partition key for \
                  metadata. For more information, see \
                  https://docs.aws.amazon.com/keyspaces/latest/devguide/quotas.html",
             ),

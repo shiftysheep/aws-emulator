@@ -101,17 +101,25 @@ fn badge_types(body: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-/// The seller profile an offer is sold by.
-fn seller_profile(offer: &Value) -> String {
-    offer
-        .get("sellerOfRecord")
+/// The seller profile the `member` of `record` names — `sellerOfRecord` for an offer, and the
+/// `publisher`/`manufacturer` a record names elsewhere — all of them a `SellerInformation`
+/// (`smithy_query(query="shape",shape="SellerInformation")`).
+///
+/// Shared with the suite whose subject is WHICH entity each role names
+/// ([`crate::offer_seller_of_record`]).
+pub(crate) fn seller_profile(record: &Value, member: &str) -> String {
+    record
+        .get(member)
         .map(|seller| text(seller, "sellerProfileId"))
         .unwrap_or_default()
 }
 
 /// The compliance documents an offer reports, as `(countryCode, documents)` pairs, and `None`
 /// when the offer carries no map at all.
-fn compliance_documents(offer: &Value) -> Published {
+///
+/// Shared with [`crate::offer_seller_of_record`], which projects the same map onto the triples
+/// it orders and compares.
+pub(crate) fn compliance_documents(offer: &Value) -> Published {
     let map = offer.get("sellerComplianceDocuments")?.as_object()?.clone();
     Some(
         map.into_iter()
@@ -127,7 +135,7 @@ fn compliance_documents(offer: &Value) -> Published {
 
 /// The compliance documents one offer reports: the countries they are keyed by and the
 /// documents published under each, and `None` for an offer that carries no map at all.
-type Published = Option<BTreeMap<String, Vec<Value>>>;
+pub(crate) type Published = Option<BTreeMap<String, Vec<Value>>>;
 
 /// RULE 1: an offer reports the agreement it would amend off its own record, and the
 /// `AMENDMENT` badge appears exactly where that record names one — in the detail read and in
@@ -279,7 +287,7 @@ async fn an_offers_compliance_documents_are_the_ones_its_seller_published() {
 
         for (offer_id, offer) in every_offer(&router).await {
             let case = format!("{base} {offer_id}");
-            let seller = seller_profile(&offer);
+            let seller = seller_profile(&offer, "sellerOfRecord");
             let reported = compliance_documents(&offer);
 
             if let Some(documents) = &reported {

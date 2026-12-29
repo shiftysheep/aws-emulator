@@ -39,7 +39,6 @@ fn log_group_model(name: &str) -> Value {
         "LogGroupName": name,
         "LogGroupClass": "STANDARD",
         "Arn": engine::emulator_arn("logs", super::emulator::SIGNING_REGION, &format!("log-group:{name}:*")),
-        "LogGroupArn": engine::emulator_arn("logs", super::emulator::SIGNING_REGION, &format!("log-group:{name}")),
         "DataProtectionPolicy": {},
         "FieldIndexPolicies": [],
         "DeletionProtectionEnabled": false,

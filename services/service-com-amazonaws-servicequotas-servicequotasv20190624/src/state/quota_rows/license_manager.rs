@@ -7,12 +7,48 @@ use super::*;
 /// The sentence this service publishes for a COUNTED plane: `Total number of <the plane the
 /// row counts>.`
 ///
-/// SOURCE: the recorded default-quota listing of this service code, which words the
-/// instances a license asset group aggregates, the license configurations of an account and
-/// the rules of one custom license asset ruleset in exactly this form around that plane's own
-/// counted phrase — this service counts a TOTAL where most services publish a maximum.
+/// SOURCE: the recorded default-quota listing of this service code, which words the rules of
+/// one custom license asset ruleset in exactly this form around that plane's own counted
+/// phrase — this service counts a TOTAL where most services publish a maximum.
 fn total_number_description(counted: &str) -> String {
     format!("Total number of {counted}.")
+}
+
+/// The sentence this service publishes for a plane counted on the ACCOUNT, worded by what may
+/// be CREATED there: `Total number of <counted> that can be created per account.`
+///
+/// SOURCE: the recorded default-quota listing of this service code, which publishes the custom
+/// license asset RULESETS of an account and its license asset GROUPS in exactly this form
+/// around each plane's own counted phrase.
+fn created_per_account_description(counted: &str) -> String {
+    format!("Total number of {counted} that can be created per account.")
+}
+
+/// The sentence this service publishes for the instances one license asset group AGGREGATES
+/// usage data for, on the plane the row is counted on.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which publishes the
+/// per-organization and the per-account aggregation planes in exactly this form around the
+/// scope each is counted on.
+fn aggregation_description(scope: &str) -> String {
+    format!(
+        "Total number of instances each license asset group can aggregate usage data for each \
+         {scope}."
+    )
+}
+
+/// The sentence this service publishes for the instances one license asset group TRACKS AND
+/// EVALUATES in a Region, on the plane the row is counted on.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which publishes the
+/// per-organization tracking plane in exactly this form; the per-account plane of the same
+/// class, whose own sentence is not among the data available here, carries it around the scope
+/// its own name states (see the module header of [`super`]).
+fn tracking_description(scope: &str) -> String {
+    format!(
+        "Total number of instances each license asset group can track and evaluate for each \
+         {scope} in a region."
+    )
 }
 
 /// AWS License Manager's published default-quota catalog.
@@ -31,18 +67,21 @@ fn total_number_description(counted: &str) -> String {
 /// of those codes is published here.
 pub(in crate::state) fn license_manager_quotas() -> Vec<QuotaRow> {
     vec![
-        // The instances one license asset group aggregates across an ORGANIZATION, the
-        // largest limit of this catalog's rows, worded by what each group does with the
-        // instances rather than by the counted phrase its name states.
+        // The instances one license asset group aggregates, across an ORGANIZATION and for one
+        // ACCOUNT: one class worded by what each group does with the instances rather than by
+        // the counted phrase its name states, published at the scope's own limit.
         quota(
             "Number of instances aggregated per license asset group per organization",
             50_000.0,
         )
         .code("L-30F617EC")
-        .describe(
-            "Total number of instances each license asset group can aggregate usage data for \
-             each organization.",
-        ),
+        .describe(&aggregation_description("organization")),
+        quota(
+            "Number of instances aggregated per license asset group per account",
+            10_000.0,
+        )
+        .code("L-252E35E9")
+        .describe(&aggregation_description("account")),
         // The license configurations of the account, worded by what may be CREATED in one.
         quota("License configurations", 25.0)
             .code("L-CDB75D7A")
@@ -56,31 +95,34 @@ pub(in crate::state) fn license_manager_quotas() -> Vec<QuotaRow> {
                 "rules per custom license asset ruleset",
             )),
         // The RULESETS of the account, published as a hard limit beside the rules of one of
-        // them, and the license asset GROUPS of the account. Neither row's own sentence is
-        // among the data available here, so each carries this service's counted-plane form
-        // around the plane its own name states, and is replaced the moment its own sentence can
-        // be sourced (see the module header).
+        // them, and the license asset GROUPS of the account, which AWS publishes as a hard
+        // limit too: both are worded by what may be created per account.
         quota("Custom license asset rulesets per account", 25.0)
             .code("L-9FC671A7")
             .fixed()
-            .describe(&total_number_description(
-                "custom license asset rulesets per account",
+            .describe(&created_per_account_description(
+                "custom license asset rulesets",
             )),
+        quota("License asset groups per account", 25.0)
+            .code("L-D603D41E")
+            .fixed()
+            .describe(&created_per_account_description("license asset groups")),
+        // The instances one group TRACKS AND EVALUATES in a Region, per ORGANIZATION and per
+        // ACCOUNT. The per-organization sentence is the one the recorded listing states under
+        // its code; the per-account row's own sentence is not among the data available here, so
+        // it carries that class around the scope its own name states and is replaced the moment
+        // its own sentence can be sourced (see the module header).
         quota(
             "Number of instances tracked per license asset group per organization per region",
             25_000.0,
         )
         .code("L-46604BA1")
-        // The instances one group TRACKS per organization per Region, the plane counted
-        // alongside the aggregation plane above. Its own sentence is not among the data
-        // available here (three candidate wordings were tried against the recorded listing and
-        // none is its text), so it carries that plane's form around what its own name states.
-        .describe(
-            "Total number of instances each license asset group can track usage data for each \
-             organization for each region.",
-        ),
-        quota("License asset groups per account", 25.0)
-            .code("L-D603D41E")
-            .describe(&total_number_description("license asset groups per account")),
+        .describe(&tracking_description("organization")),
+        quota(
+            "Number of instances tracked per license asset group per account per region",
+            5_000.0,
+        )
+        .code("L-F6FC7130")
+        .describe(&tracking_description("account")),
     ]
 }

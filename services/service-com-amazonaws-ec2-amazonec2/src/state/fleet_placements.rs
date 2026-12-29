@@ -406,7 +406,11 @@ pub struct LaunchOverrides<'a> {
 /// does not — network interface specifications and an IAM instance profile — are left off
 /// rather than copied onto an instance nothing would apply them to. Nothing a caller set is
 /// lost by that: a fleet that names one of those override members is refused rather than
-/// answered with an instance that does not carry it.
+/// answered with an instance that does not carry it. What a version declares ON its interfaces
+/// about the instance ITSELF is read, not dropped: its security groups and the SUBNET its
+/// primary interface names ([`crate::state::launch_template_subnet_id`]) — a version carries
+/// no subnet member of its own, so that is the whole of what it says about where its instances
+/// run, and an override's `SubnetId` is the nearer source.
 ///
 /// The SECURITY GROUPS a version declares are carried whichever of the two places it declares
 /// them in, read through the one reading of that pair this crate has
@@ -449,7 +453,10 @@ pub fn launch_from_template_data(
             .key_name
             .map(str::to_string)
             .or_else(|| data.key_name.clone()),
-        subnet_id: over.subnet_id.map(str::to_string),
+        subnet_id: over
+            .subnet_id
+            .map(str::to_string)
+            .or_else(|| crate::state::launch_template_subnet_id(data)),
         user_data: data.user_data.clone(),
         addressing_type: None,
         kernel_id: data.kernel_id.clone(),

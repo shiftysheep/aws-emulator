@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchPutPolicyAssignmentByPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchPutPolicyAssignmentByPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Assigns one governance policy to several principals, each entry succeeding or failing
+//! independently, and persists every assignment it made.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchPutPolicyAssignmentByPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An entry is applied exactly as `PutPolicyAssignment` applies its request — the same
+//! store, the same conditions on `ExistingPolicyArn` and `Revision`, the same revision
+//! arithmetic — so a batch write and a single write cannot disagree about what a principal
+//! holds. An entry whose conditions do not hold is reported in `Errors` with the
+//! `ConflictException` code rather than failing the request, and the assignments the other
+//! entries made still stand.
 //!
 //! ## Shape of an operation
 //!
@@ -163,18 +163,111 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchPutPolicyAssignmentByPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchPutPolicyAssignmentByPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchPutPolicyAssignmentByPolicy"))
+        let request_id = crate::state::next_request_id();
+        let _ = ctx;
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                BatchPutPolicyAssignmentByPolicyErrorModeled::InternalFailureException(
+                    InternalFailureException {
+                        message: Some("the QuickSight store is unavailable".to_string()),
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The policy is named once for the whole request, so a value naming no governance
+        // policy of this service refuses the request rather than every entry of it.
+        let Some(policy) = crate::state::parse_governance_policy(&input.policy_arn) else {
+            return Err(
+                BatchPutPolicyAssignmentByPolicyErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::policy_arn_invalid_message(
+                            "PolicyArn",
+                            &input.policy_arn,
+                        ),
+                        request_id: Some(request_id),
+                        field_list: None,
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Each principal ARN is unique within the request, so a list that names one twice
+        // is refused rather than applying its second entry against what its first entry
+        // just wrote.
+        if let Some(duplicate) = first_duplicate_principal(&input.assignments) {
+            return Err(
+                BatchPutPolicyAssignmentByPolicyErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::duplicate_principal_message(
+                            "Assignments",
+                            duplicate,
+                        ),
+                        request_id: Some(request_id),
+                        field_list: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        let mut success: Vec<BatchPutPolicyAssignmentSuccess> = Vec::new();
+        let mut errors: Vec<BatchPutPolicyAssignmentError> = Vec::new();
+        // The entry count is bounded by the model (`length 1..50`), and each entry is
+        // applied by the store under the same conditions and the same ceiling a single
+        // write is: an entry the store refuses is reported as a failed entry, so the
+        // entries beside it stand.
+        for entry in &input.assignments {
+            match store.assign_policy(
+                &input.account_id,
+                &entry.principal_arn,
+                &policy,
+                entry.existing_policy_arn.as_deref(),
+                entry.revision,
+                now,
+            ) {
+                Ok(assigned) => success.push(BatchPutPolicyAssignmentSuccess {
+                    principal_arn: entry.principal_arn.clone(),
+                    replaced_policy_arn: assigned.replaced_policy_arn,
+                    revision: assigned.revision,
+                }),
+                Err(refusal) => errors.push(BatchPutPolicyAssignmentError {
+                    principal_arn: entry.principal_arn.clone(),
+                    error_code: refusal.batch_error_code().to_string(),
+                    error_message: refusal.message(),
+                }),
+            }
+        }
+
+        Ok(BatchPutPolicyAssignmentByPolicyOutput {
+            policy_arn: input.policy_arn,
+            success,
+            errors,
+        })
     }
+}
+
+/// The first principal ARN `assignments` names more than once, or `None` when every entry
+/// names a different principal.
+///
+/// The model documents each principal ARN as unique within the request, and the list's
+/// schema cannot state that, so it is checked here.
+/// Source: smithy_query(query="doc", shape="BatchPutPolicyAssignmentByPolicyRequest",
+/// member="Assignments").
+fn first_duplicate_principal(assignments: &[PutAssignmentEntry]) -> Option<&str> {
+    let mut seen: Vec<&str> = Vec::with_capacity(assignments.len());
+    for entry in assignments {
+        if seen.contains(&entry.principal_arn.as_str()) {
+            return Some(&entry.principal_arn);
+        }
+        seen.push(&entry.principal_arn);
+    }
+    None
 }

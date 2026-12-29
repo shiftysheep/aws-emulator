@@ -366,7 +366,7 @@ async fn a_lookup_filters_on_every_attribute_it_carries() {
         },
         // A value AT the bound the member publishes is a filter the lookup reads, counted
         // either way: in plain characters, or in the characters the member documents as
-        // weighing two. (A value PAST it is refused —
+        // weighing two. (A value PAST it is read as a filter too —
         // `tests/all/lookup_attribute_value_measure.rs`.)
         FilterCase {
             case: "a value of exactly the published limit in plain characters",

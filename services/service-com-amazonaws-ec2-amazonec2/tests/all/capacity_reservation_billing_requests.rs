@@ -30,7 +30,7 @@ use ec2::ops::types::{
 use ec2::state::ComAmazonawsEc2Amazonec2State as Ec2State;
 use ec2::state::{
     CALLER_ROLE_ODCR_OWNER, CALLER_ROLE_UNUSED_RESERVATION_BILLING_OWNER,
-    CapacityReservationBillingRequestSpec, iso8601_utc,
+    CapacityReservationBillingRequestSpec,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -375,7 +375,7 @@ async fn every_member_of_a_stored_request_is_reported() {
             ("status", fixture.status.to_string()),
             (
                 "lastUpdateTime",
-                iso8601_utc(seeded.last_update_times[index]),
+                super::ec2_query::reported_system_instant(seeded.last_update_times[index]),
             ),
         ];
         if let Some(message) = fixture.status_message {

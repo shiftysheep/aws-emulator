@@ -6,7 +6,9 @@
 //! modelled `ResourceNotFoundException`. A group that still holds child controls is refused
 //! with the modelled `ConflictException` and left exactly as it was; a group the framework
 //! version no longer holds is this operation's empty success, and an environment or a framework
-//! version the store does not hold is the modelled not-found.
+//! version the store does not hold is the modelled not-found. A framework version that has been
+//! published holds the definition the publish released, so removing a group from it is refused as
+//! the modelled `ConflictException` as well.
 //!
 //! ## Shape of an operation
 //!
@@ -181,6 +183,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             })?;
+
+        // A published framework version is a released one: what it holds is the definition the
+        // publish released, so removing a group from it would change that definition and is
+        // refused before the group's own precondition is asked about.
+        if framework.is_published() {
+            return Err(DeleteControlGroupErrorModeled::ConflictException(
+                ConflictException {
+                    message: crate::state::framework_published_message(
+                        &input.framework,
+                        &input.framework_version,
+                    ),
+                },
+            )
+            .into());
+        }
 
         // "The group must be empty (no child controls) before you delete it": a group that
         // still holds leaf controls is refused as a conflict, BEFORE anything is removed, so a

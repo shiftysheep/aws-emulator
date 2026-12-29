@@ -86,7 +86,8 @@ targets)
 
 `Property$PropertyType`, `Property$DisplayName`, `Property$DataType`, `Property$Phase`,
 `Property$Order`, `Property$DocumentationUrl`, `Property$Format`, `Property$Validations` (and the
-`Validation` shape it targets), `AllowedValue$DisplayName`
+`Validation` shape it targets), `Property$Reference`, `Property$Updatable`,
+`AllowedValue$DisplayName`
 
 - **What AWS does**: `DescribeConnectionType` answers each property descriptor with the
   PRIMARY property type beside the `PropertyTypes` list, with the human-readable label a
@@ -118,7 +119,13 @@ targets)
   records one for and for no other, and carried across from a registration's own declaration
   (`ConnectorProperty$Format`) for a type an account registered; and
   `Validations` is the empty list for a property whose value has no form of its own, an
-  address, an ARN and a tenant key being the ones that have.
+  address, an ARN and a tenant key being the ones that have; `Reference` is the create property
+  the catalog records the descriptor's value is read from where the caller states none under its
+  own key (`crate::state::PropertySpec::referencing`, reported for a driver's option for the
+  database or the schema a job works in and for nothing the catalog records no reference for);
+  and `Updatable` is whether a later update may still rewrite the value
+  (`crate::state::PropertySpec::fixed_once_created`, reported for a value the service itself
+  fills in for its own authorization exchange and for nothing the catalog records it of).
 
 ## The compute-environment members the connection-type document carries beside the modelled ones
 

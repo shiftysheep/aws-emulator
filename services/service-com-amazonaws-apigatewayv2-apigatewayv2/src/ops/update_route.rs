@@ -403,6 +403,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
+        // And the same requirement the create holds a route's SCOPES to, read off the MERGED
+        // route: listing scopes on a route whose type decides without a token, and switching
+        // a scoped route to such a type without clearing them, are both refused
+        // (`crate::state::validate_route_authorization_scopes`).
+        if let Err(message) = crate::state::validate_route_authorization_scopes(
+            &updated.authorization_type,
+            &updated.authorization_scopes,
+        ) {
+            return Err(bad_request(message));
+        }
+
         // And the same narrowing of WHERE a WEBSOCKET api's authorization may sit that the
         // create applies, read off the MERGED route: setting an authorization type on a
         // route that is not the connection request's, and moving an authorized route onto

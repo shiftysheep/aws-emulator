@@ -476,6 +476,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let record = crate::state::StoredExecution {
                 plan_arn: input.plan_arn.clone(),
                 execution_id: execution_id.clone(),
+                // The seed this execution's id was minted from is also where it sits in the
+                // order the plan's executions were started, which is the identity
+                // `ListPlanExecutions` pages that history by.
+                sequence: seed,
                 plan_version,
                 plan: pinned_plan,
                 comment: input.comment,
@@ -492,6 +496,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 step_states,
                 planned_steps,
                 events: Vec::new(),
+                // Its timeline has dropped nothing yet, so its first event is the first
+                // event it ever appended.
+                events_evicted: 0,
                 outcome_due_at: Some(now + crate::state::EXECUTION_START_SPAN),
                 // Nothing has paused it, so there is no state to put it back into and no
                 // remainder to serve: both are what `UpdatePlanExecution`'s `pause`

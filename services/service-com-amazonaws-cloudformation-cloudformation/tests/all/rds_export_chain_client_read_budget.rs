@@ -32,7 +32,16 @@
 //! deployment has to walk is before the DB instance can come up — an estate whose instance reads
 //! only the key and the role, and one placed in a DB subnet group of the stack's own VPC, so the
 //! instance sits four levels down — since a deployment that cost a client a read per level rather
-//! than per status would be settled by this budget in the first and not in the second.
+//! than per status would be settled by this budget in the first and not in the second; WHICH
+//! Region the estate is deployed in, every service the chain spans being Regional; and whether the
+//! front door the client reads it over VERIFIES every request's signature, which is how the
+//! emulator is run and which is the only state in which the deployment's own hops into the
+//! services that own the declared resources are judged on the credential scope they carry
+//! (Amazon S3 holds a request's scope Region against the endpoint it reached only for a credential
+//! this process can read). A chain that costs one read per status on a router that waves
+//! signatures through in the default Region, and an interval more per status — or a rollback —
+//! outside it or behind a verifying door, leaves the deploying client exactly where an unsettled
+//! stack does.
 //!
 //! Every wait here is a READ of the condition the next step needs, taken again after an interval
 //! far wider than every span this emulator gives these transitions; what each case asserts is the
@@ -45,9 +54,11 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::stack_lifecycle::{
-    call_in, create_stack, member, rds_in, router, xml_blocks, xml_text, xml_texts, xml_unescape,
-    REGION,
+    call_in, member, rds_in, router, xml_blocks, xml_text, xml_texts, xml_unescape, REGION,
 };
+// The front door that verifies every request's signature, written once for this target by the
+// suite that asserts the VALUES this estate produces, reused rather than built a second time.
+use crate::rds_s3_export_estate_stack::Verifying;
 
 /// The `Capabilities` a create whose template names an IAM role under a name of its own has to
 /// acknowledge ("if you have IAM resources with custom names, you must specify
@@ -67,12 +78,17 @@ const MASTER_PASSWORD: &str = "budget-Secret-99";
 /// what observing one transition costs: the read taken straight after the call that starts it,
 /// which may still find the transient value, and the next one, which has to find the terminal
 /// value whatever happened in between.
-const CLIENT_INTERVAL: Duration = Duration::from_secs(5);
-const READS_ALLOWED: usize = 2;
+pub(crate) const CLIENT_INTERVAL: Duration = Duration::from_secs(5);
+/// See [`CLIENT_INTERVAL`].
+pub(crate) const READS_ALLOWED: usize = 2;
 
 /// Which service's wire one polled status is read over.
+///
+/// `pub(crate)` for the reason [`Door`] is: the sibling budget suite
+/// ([`crate::rds_cluster_role_chain_client_read_budget`]) measures another chain of this same
+/// estate over the same two wires, so there is ONE calling convention for both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Wire {
+pub(crate) enum Wire {
     CloudFormation,
     Rds,
 }
@@ -80,20 +96,20 @@ enum Wire {
 /// One status this chain puts a polling client through: how it is read, what the answer reports it
 /// in, and the values it carries while it is still on its way.
 #[derive(Debug, Clone, Copy)]
-struct PolledStatus {
+pub(crate) struct PolledStatus {
     /// What the status is about, for the message a failing case carries.
-    stage: &'static str,
-    wire: Wire,
-    action: &'static str,
+    pub(crate) stage: &'static str,
+    pub(crate) wire: Wire,
+    pub(crate) action: &'static str,
     /// The element of the answer that reports the status.
-    tag: &'static str,
+    pub(crate) tag: &'static str,
     /// The values the status carries while the work behind it is still owed.
-    transient: &'static [&'static str],
+    pub(crate) transient: &'static [&'static str],
 }
 
 /// `StackStatus` — the value a create carries while it is running, from the modelled
 /// `StackStatus` enum.
-const STACK: PolledStatus = PolledStatus {
+pub(crate) const STACK: PolledStatus = PolledStatus {
     stage: "the stack's own status",
     wire: Wire::CloudFormation,
     action: "DescribeStacks",
@@ -123,7 +139,7 @@ const EXPORT: PolledStatus = PolledStatus {
 };
 
 /// The terminal `StackStatus` a create that deployed everything reaches.
-const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
+pub(crate) const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 /// `DBInstance$DBInstanceStatus` / `DBSnapshot$Status` — what each reports once it is up.
 const AVAILABLE: &str = "available";
 /// `ExportTask$Status` — the terminal status an export that did not finish its work carries.
@@ -145,24 +161,87 @@ fn invalid_bucket_sentence(bucket: &str) -> String {
     )
 }
 
-/// One row: how deep the dependency chain the deployment walks before the instance can come up.
+/// One row: how deep the dependency chain the deployment walks before the instance can come up,
+/// which Region the estate is deployed in, and whether the front door it is read over verifies
+/// every request's signature.
 struct Row {
     case: &'static str,
     /// Whether the instance sits in a DB subnet group of the stack's own VPC, which puts three
     /// more levels (the VPC, its subnets, the group over them) in front of it.
     subnet_group: bool,
+    /// The Region every call of the row is signed for and the estate is deployed in.
+    region: &'static str,
+    /// Whether the emulator the row drives verifies every request's signature.
+    verifying: bool,
 }
 
 const ROWS: &[Row] = &[
     Row {
         case: "an estate whose instance reads only the key and the role",
         subnet_group: false,
+        region: REGION,
+        verifying: false,
     },
     Row {
         case: "an estate whose instance sits four levels down, in the stack's own subnet group",
         subnet_group: true,
+        region: REGION,
+        verifying: false,
+    },
+    Row {
+        case: "an estate deployed outside the default Region, read over a verifying front door",
+        subnet_group: false,
+        region: "us-west-2",
+        verifying: true,
     },
 ];
+
+/// The front door one row's client reaches the emulator through, and the ONE call shape every
+/// read below is taken over — so a row that drives a verifying door asserts the same statuses as
+/// one that does not.
+pub(crate) enum Door {
+    /// The router this crate's suites drive, which waves signatures through.
+    Open(MultiServiceRouter),
+    /// The same services behind a front door that verifies every request's signature, each call
+    /// carrying the signature this process's own key pair produces.
+    Verifying(Verifying),
+}
+
+impl Door {
+    /// The door the row asks for, over services of its own: every row is an estate of its own, so
+    /// no row can be decided by what another left behind.
+    pub(crate) fn of(verifying: bool) -> Self {
+        if verifying {
+            Self::Verifying(Verifying::new())
+        } else {
+            Self::Open(router())
+        }
+    }
+
+    /// One call to `wire` in `region`, answered with the HTTP status and the XML body.
+    pub(crate) async fn call(
+        &self,
+        wire: Wire,
+        region: &str,
+        action: &str,
+        params: &[(&str, &str)],
+    ) -> (u16, String) {
+        match (self, wire) {
+            (Self::Open(router), Wire::CloudFormation) => {
+                let members: Vec<(String, String)> = params
+                    .iter()
+                    .map(|(name, value)| member(name, value))
+                    .collect();
+                call_in(router, region, action, &members).await
+            }
+            (Self::Open(router), Wire::Rds) => rds_in(router, region, action, params).await,
+            (Self::Verifying(door), Wire::CloudFormation) => {
+                door.cloudformation(region, action, params).await
+            }
+            (Self::Verifying(door), Wire::Rds) => door.rds(region, action, params).await,
+        }
+    }
+}
 
 /// The names one row's resources are declared under, each derived from the row's own stack so
 /// every row is an estate of its own.
@@ -332,7 +411,7 @@ fn template(row: &Row, names: &Names) -> String {
 
 /// The stack's outputs, keyed by `OutputKey`: the answer carries one `OutputValue` per key, so the
 /// two parallel lists zip.
-fn outputs_of(case: &str, described: &str) -> BTreeMap<String, String> {
+pub(crate) fn outputs_of(case: &str, described: &str) -> BTreeMap<String, String> {
     let keys = xml_texts(described, "OutputKey");
     let values = xml_texts(described, "OutputValue");
     assert_eq!(
@@ -346,14 +425,19 @@ fn outputs_of(case: &str, described: &str) -> BTreeMap<String, String> {
 
 /// The `(LogicalResourceId, ResourceStatus)` pairs the stack reports, for a failure message that
 /// names the resource that did not come up.
-async fn resource_statuses(router: &MultiServiceRouter, stack: &str) -> Vec<(String, String)> {
-    let (_, body) = call_in(
-        router,
-        REGION,
-        "DescribeStackResources",
-        &[member("StackName", stack)],
-    )
-    .await;
+pub(crate) async fn resource_statuses(
+    door: &Door,
+    region: &str,
+    stack: &str,
+) -> Vec<(String, String)> {
+    let (_, body) = door
+        .call(
+            Wire::CloudFormation,
+            region,
+            "DescribeStackResources",
+            &[("StackName", stack)],
+        )
+        .await;
     xml_blocks(&body, "member")
         .iter()
         .map(|entry| {
@@ -371,24 +455,16 @@ async fn resource_statuses(router: &MultiServiceRouter, stack: &str) -> Vec<(Str
 /// The budget is the thing under test, so it is the one bound stated tightly: a status still
 /// transient on the last read this allows is one that costs its reader another whole interval,
 /// which is the failure this suite exists to report.
-async fn settled_within_the_read_budget(
-    router: &MultiServiceRouter,
+pub(crate) async fn settled_within_the_read_budget(
+    door: &Door,
+    region: &str,
     case: &str,
     polled: &PolledStatus,
     params: &[(&str, &str)],
 ) -> String {
     let mut seen: Vec<String> = Vec::new();
     for read in 1..=READS_ALLOWED {
-        let (code, body) = match polled.wire {
-            Wire::CloudFormation => {
-                let members: Vec<(String, String)> = params
-                    .iter()
-                    .map(|(name, value)| member(name, value))
-                    .collect();
-                call_in(router, REGION, polled.action, &members).await
-            }
-            Wire::Rds => rds_in(router, REGION, polled.action, params).await,
-        };
+        let (code, body) = door.call(polled.wire, region, polled.action, params).await;
         assert_eq!(
             code, 200,
             "case {case:?}: {} must answer 200, got {code} {body}",
@@ -411,27 +487,36 @@ async fn settled_within_the_read_budget(
     unreachable!("the read budget is asserted inside the loop")
 }
 
-#[tokio::test]
+// Two worker threads: a declared DB instance brings its own data plane up in this process, so the
+// suite must not be the only thing the runtime can poll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_export_chain_reaches_its_verdict_within_a_polling_clients_read_budget() {
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
+        let region = row.region;
         let names = Names::of(index);
-        let router = router();
+        let door = Door::of(row.verifying);
 
         // ---- the deploy: settled within the reads a client on its own interval takes ----
-        let (code, created) = create_stack(
-            &router,
-            &names.stack,
-            &template(row, &names),
-            &[member("Capabilities.member.1", NAMED_IAM)],
-        )
-        .await;
+        let (code, created) = door
+            .call(
+                Wire::CloudFormation,
+                region,
+                "CreateStack",
+                &[
+                    ("StackName", &names.stack),
+                    ("TemplateBody", &template(row, &names)),
+                    ("Capabilities.member.1", NAMED_IAM),
+                ],
+            )
+            .await;
         assert_eq!(
             code, 200,
             "case {case:?}: CreateStack must answer 200, got {code} {created}"
         );
         let described = settled_within_the_read_budget(
-            &router,
+            &door,
+            region,
             case,
             &STACK,
             &[("StackName", &names.stack)],
@@ -442,7 +527,7 @@ async fn the_export_chain_reaches_its_verdict_within_a_polling_clients_read_budg
             reached, CREATE_COMPLETE,
             "case {case:?}: expected the deploy to complete, got {reached:?} with the resources \
              {:?}",
-            resource_statuses(&router, &names.stack).await
+            resource_statuses(&door, region, &names.stack).await
         );
         let outputs = outputs_of(case, &described);
 
@@ -450,13 +535,14 @@ async fn the_export_chain_reaches_its_verdict_within_a_polling_clients_read_budg
         // client's FIRST read of it: a resource reported created before its owning service will
         // report it ready costs that client an interval of its own that the stack's own status
         // already spent ----
-        let (code, instance) = rds_in(
-            &router,
-            REGION,
-            "DescribeDBInstances",
-            &[("DBInstanceIdentifier", &names.instance)],
-        )
-        .await;
+        let (code, instance) = door
+            .call(
+                Wire::Rds,
+                region,
+                "DescribeDBInstances",
+                &[("DBInstanceIdentifier", &names.instance)],
+            )
+            .await;
         assert_eq!(
             code, 200,
             "case {case:?}: expected Amazon RDS to hold the deployed instance, got {code} \
@@ -470,22 +556,24 @@ async fn the_export_chain_reaches_its_verdict_within_a_polling_clients_read_budg
         );
 
         // ---- the manual snapshot the export reads, settled within the same budget ----
-        let (code, taken) = rds_in(
-            &router,
-            REGION,
-            "CreateDBSnapshot",
-            &[
-                ("DBInstanceIdentifier", &names.instance),
-                ("DBSnapshotIdentifier", &names.snapshot),
-            ],
-        )
-        .await;
+        let (code, taken) = door
+            .call(
+                Wire::Rds,
+                region,
+                "CreateDBSnapshot",
+                &[
+                    ("DBInstanceIdentifier", &names.instance),
+                    ("DBSnapshotIdentifier", &names.snapshot),
+                ],
+            )
+            .await;
         assert_eq!(
             code, 200,
             "case {case:?}: CreateDBSnapshot must answer 200, got {code} {taken}"
         );
         let snapshot = settled_within_the_read_budget(
-            &router,
+            &door,
+            region,
             case,
             &SNAPSHOT,
             &[("DBSnapshotIdentifier", &names.snapshot)],
@@ -503,19 +591,20 @@ async fn the_export_chain_reaches_its_verdict_within_a_polling_clients_read_budg
         // ---- the DECISION the estate was deployed to make, taken on the call ----
         let absent = format!("{}-absent", names.bucket);
         let task = format!("{}-absent-task", names.stack);
-        let (code, refused) = rds_in(
-            &router,
-            REGION,
-            "StartExportTask",
-            &[
-                ("ExportTaskIdentifier", &task),
-                ("SourceArn", &snapshot_arn),
-                ("S3BucketName", &absent),
-                ("IamRoleArn", &role_arn),
-                ("KmsKeyId", &key_arn),
-            ],
-        )
-        .await;
+        let (code, refused) = door
+            .call(
+                Wire::Rds,
+                region,
+                "StartExportTask",
+                &[
+                    ("ExportTaskIdentifier", &task),
+                    ("SourceArn", &snapshot_arn),
+                    ("S3BucketName", &absent),
+                    ("IamRoleArn", &role_arn),
+                    ("KmsKeyId", &key_arn),
+                ],
+            )
+            .await;
         assert_eq!(
             code, INVALID_BUCKET_STATUS,
             "case {case:?}: expected the export to a destination nobody holds to be refused on \
@@ -535,29 +624,50 @@ async fn the_export_chain_reaches_its_verdict_within_a_polling_clients_read_budg
             "case {case:?}: expected the sentence that fault carries for the bucket the request \
              named, got {refused}"
         );
+        // ...and the refusal is a decision about the REQUEST, so it costs the client no read at
+        // all: a report narrowed to the identifier it named carries no task, on the first read.
+        let (code, after_refusal) = door
+            .call(
+                Wire::Rds,
+                region,
+                "DescribeExportTasks",
+                &[("ExportTaskIdentifier", &task)],
+            )
+            .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: DescribeExportTasks must be served after the refusal, got {code} \
+             {after_refusal}"
+        );
+        assert!(
+            xml_blocks(&after_refusal, "ExportTask").is_empty(),
+            "case {case:?}: a refused export records no task, got {after_refusal}"
+        );
 
         // ---- and the control, whose own progression costs the client one read too ----
         let control = format!("{}-task", names.stack);
-        let (code, accepted) = rds_in(
-            &router,
-            REGION,
-            "StartExportTask",
-            &[
-                ("ExportTaskIdentifier", &control),
-                ("SourceArn", &snapshot_arn),
-                ("S3BucketName", &names.bucket),
-                ("IamRoleArn", &role_arn),
-                ("KmsKeyId", &key_arn),
-            ],
-        )
-        .await;
+        let (code, accepted) = door
+            .call(
+                Wire::Rds,
+                region,
+                "StartExportTask",
+                &[
+                    ("ExportTaskIdentifier", &control),
+                    ("SourceArn", &snapshot_arn),
+                    ("S3BucketName", &names.bucket),
+                    ("IamRoleArn", &role_arn),
+                    ("KmsKeyId", &key_arn),
+                ],
+            )
+            .await;
         assert_eq!(
             code, 200,
             "case {case:?}: expected the export to the bucket the stack created to be accepted, \
              got {code} {accepted}"
         );
         let exported = settled_within_the_read_budget(
-            &router,
+            &door,
+            region,
             case,
             &EXPORT,
             &[("ExportTaskIdentifier", &control)],

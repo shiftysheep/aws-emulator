@@ -40,11 +40,13 @@
 //! the connector catalog described above.
 //!
 //! INCOMPLETE per connector, deliberately: what a row records is the type's own name, and the
-//! per-connector detail the catalog publishes beside the shared document — the header name the
-//! provider takes its key under and the REST configuration its requests and responses are
-//! interpreted by — is recorded for none of them, because the corpus discloses it for none. A
-//! connector whose own published detail becomes available records it as a profile of its own
-//! ([`CONNECTOR_PROFILES`](super::CONNECTOR_PROFILES)) rather than having one written for it.
+//! per-connector detail the catalog publishes beside the shared document — the key a provider takes
+//! its credential under, the template the value is written into and the REST configuration its
+//! requests and responses are interpreted by — is recorded in the connector's own profile
+//! ([`PROVIDER_API_CONNECTORS`](super::provider_api_connectors::PROVIDER_API_CONNECTORS)) for the
+//! connectors the corpus discloses it for, and for no other. A connector whose own published detail
+//! becomes available records it as a profile of its own there rather than having one written for
+//! it.
 
 use std::collections::HashMap;
 
@@ -230,13 +232,18 @@ const REST_CONNECTOR_CREDENTIAL_DESCRIPTION: &str =
      request it makes.";
 
 /// The credentials a connection of such a type is created with, keyed as a create states them:
-/// the key the provider issues, supplied as a secret and sent in a request header.
+/// the key the provider issues, supplied as a secret and sent in a request header, published
+/// under the key AS THE CONNECTOR WRITES IT — the connector's own name for the credential,
+/// which the catalog publishes unchanged rather than as a label composed from the key's words,
+/// the same way a connector whose own catalog the service records publishes its key
+/// ([`provider_api_connectors`](super::provider_api_connectors)).
 #[must_use]
 pub fn rest_connector_credential_descriptors() -> HashMap<String, Property> {
     let mut credential = secret_property(
         REST_CONNECTOR_CREDENTIAL_KEY,
         REST_CONNECTOR_CREDENTIAL_DESCRIPTION,
     );
+    credential.display_name = Some(REST_CONNECTOR_CREDENTIAL_KEY.to_string());
     credential.property_location = Some(PROPERTY_LOCATION_HEADER.to_string());
     property_map(vec![credential])
 }

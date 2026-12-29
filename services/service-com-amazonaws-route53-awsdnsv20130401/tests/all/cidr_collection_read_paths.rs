@@ -63,9 +63,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    DEFAULT_PAGE_SIZE, PUBLIC_DNS_FALLBACK_DISABLED,
-};
+use service_com_amazonaws_route53_awsdnsv20130401::state::DEFAULT_PAGE_SIZE;
 
 use crate::cidr_collection_blocks::{change, change_collection, create_collection, DELETE_IF_EXISTS, PUT};
 use crate::cidr_collections::create_collection as create_collection_under;
@@ -1284,16 +1282,11 @@ fn assert_listed_zone(case: &str, zone: &str) -> (String, String) {
          zone {zone:?}"
     );
     // `Features` is "the features configuration for the hosted zone": a STRUCTURE of feature
-    // statuses, so a listed zone's container carries the statuses it has — never a scalar and
-    // never an empty element.
+    // statuses, so a listed zone's container carries the statuses the zone HAS — never a
+    // scalar, and the empty element exactly where the zone has no feature to report.
     let features = element_text(zone, "Features").unwrap_or_else(|| {
         panic!("case {case:?}: a listed zone reports its features configuration; zone {zone:?}")
     });
-    assert!(
-        !features.trim().is_empty(),
-        "case {case:?}: Features is the structure of the zone's feature statuses, so it must \
-         carry them as child elements, got the empty element; zone {zone:?}"
-    );
     for element in element_names(&features) {
         assert!(
             FEATURES_MEMBERS.contains(&element)
@@ -1303,19 +1296,23 @@ fn assert_listed_zone(case: &str, zone: &str) -> (String, String) {
              {features:?}"
         );
     }
-    // Public DNS fallback is "supported only for private hosted zones", so the row of a
-    // private zone reports the posture it is in — the off status, nothing this API version
-    // models having turned the feature on — and the row of a public one reports none. The
-    // kind is read off the row's own `Config`.
+    // Which features a zone HAS follows from its kind: a public zone reports the statuses of
+    // the features of such a zone, and a private one — visible only in the VPCs it names —
+    // reports a status only once something configures a feature on it, which nothing here
+    // did. The kind is read off the row's own `Config`.
     let private = element_text(&config, "PrivateZone").as_deref() == Some("true");
     if private {
-        let fallback = filled_member(case, &features, PUBLIC_DNS_FALLBACK_STATUS);
-        assert_eq!(
-            fallback, PUBLIC_DNS_FALLBACK_DISABLED,
-            "case {case:?}: expected the off posture in the Features container, got \
-             {fallback:?}; container {features:?}"
+        assert!(
+            features.trim().is_empty(),
+            "case {case:?}: a private zone nothing configured a feature on reports the empty \
+             container, got {features:?}"
         );
     } else {
+        assert!(
+            !features.trim().is_empty(),
+            "case {case:?}: a public zone's container carries the statuses of the features \
+             such a zone has, got the empty element; zone {zone:?}"
+        );
         assert!(
             element_text(&features, PUBLIC_DNS_FALLBACK_STATUS).is_none(),
             "case {case:?}: a public zone has no public-DNS fallback status to report, got \

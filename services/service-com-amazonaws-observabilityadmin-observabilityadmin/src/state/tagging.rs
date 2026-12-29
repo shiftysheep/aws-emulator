@@ -28,13 +28,18 @@
 //! reading of a caller-supplied ARN, so this service and its siblings agree on what an
 //! ARN's fields are.
 //!
-//! An ARN no record answers is the modelled `ResourceNotFoundException`, worded as the
-//! READ of that resource kind words it ([`TaggedResourceKind::not_found`]): a tag listing
-//! is a read of the resource the ARN names, so it reports the resource as absent in the
-//! same sentence that resource's own Get does, rather than in a second sentence about the
-//! same resource. An ARN that addresses no resource kind of this service at all is the
-//! absent-resource sentence that names the ARN itself
-//! ([`resource_does_not_exist_message`]), there being no resource kind to name.
+//! An ARN no record answers is the modelled `ResourceNotFoundException`, and WHICH
+//! sentence it carries follows what the call was doing. A tag LISTING is a read of the
+//! resource the ARN names, so it reports the resource as absent in the same sentence that
+//! resource kind's own Get does ([`TaggedResourceKind::not_found`]), rather than in a
+//! second sentence about the same resource. A tag WRITE is a MUTATION of that resource, so
+//! it names the resource it would have changed by the ARN the request carried
+//! ([`tagged_resource_write_not_found`]) — the sentence a telemetry rule's own update and
+//! delete report ([`crate::state::resource_does_not_exist_message`]) — and it does so for
+//! every kind an ARN can address, in ONE voice: the write takes a `ResourceARN` and nothing
+//! else, so there is no per-kind identifier for a refusal of it to be worded around. An ARN
+//! that addresses no resource kind of this service at all carries that same ARN-naming
+//! sentence on either path, there being no resource kind to name.
 //!
 //! Single-homed here because this service's three tagging operations address the same
 //! ARNs against the same records: three copies of that resolution are three readings
@@ -184,7 +189,7 @@ impl TaggedResourceKind {
     }
 }
 
-/// What a tag read answers for an ARN that addresses no resource this store holds.
+/// What a tag READ answers for an ARN that addresses no resource this store holds.
 ///
 /// The ARN is reported as `ResourceId` — the member modelled for the resource that was
 /// asked about — and the sentence is the one the kind the ARN addresses words its absent
@@ -206,6 +211,27 @@ fn tagged_resource_not_found(
     }
 }
 
+/// What a tag WRITE answers for an ARN that addresses no resource this store holds.
+///
+/// A tagging write MUTATES the resource its `ResourceARN` addresses, so it reports the
+/// resource it would have changed by that ARN: [`resource_does_not_exist_message`], the
+/// sentence a telemetry rule's own update and delete report for a resource nothing answers,
+/// whose one variable part is the ARN the request itself carried. One wording for every
+/// kind, because the write addresses every kind the same way — by `ResourceARN` alone. The
+/// same ARN is reported as `ResourceId`, the member modelled for the resource that was
+/// asked about, and `ResourceType` names the addressed resource kind in the API's own words
+/// whenever the ARN addresses one of this service's kinds at all.
+fn tagged_resource_write_not_found(
+    kind: Option<TaggedResourceKind>,
+    arn: &str,
+) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(resource_does_not_exist_message(arn)),
+        resource_id: Some(arn.to_string()),
+        resource_type: kind.map(|kind| kind.resource_type().to_string()),
+    }
+}
+
 /// The most tags one resource of this service holds.
 ///
 /// `TagMapInput`'s own `@length` admits at most 50 tags in ONE write
@@ -217,8 +243,8 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 /// Why a tagging WRITE was refused.
 ///
 /// The two refusals the write surface can report: the ARN names no resource this store
-/// holds in the caller's own region, which is the read's own refusal
-/// ([`TaggedResourceKind::not_found`]), or the write would take the addressed resource
+/// holds in the caller's own region, which a write words by naming that ARN
+/// ([`tagged_resource_write_not_found`]), or the write would take the addressed resource
 /// past [`MAX_TAGS_PER_RESOURCE`]. Each operation lifts these into the error its own
 /// model declares for them.
 #[derive(Debug)]
@@ -357,8 +383,8 @@ impl ComAmazonawsObservabilityadminObservabilityadminState {
     ) -> Result<(), TagWriteRefusal> {
         let kind = TaggedResourceKind::of_arn(arn);
         let Some(held) = self.resource_tags_mut(region, arn, now_ms) else {
-            return Err(TagWriteRefusal::NotFound(tagged_resource_not_found(
-                kind, region, arn,
+            return Err(TagWriteRefusal::NotFound(tagged_resource_write_not_found(
+                kind, arn,
             )));
         };
         // Only a key the resource does not already carry grows its tag set, so a write
@@ -400,7 +426,7 @@ impl ComAmazonawsObservabilityadminObservabilityadminState {
     ) -> Result<(), ResourceNotFoundException> {
         let kind = TaggedResourceKind::of_arn(arn);
         let Some(held) = self.resource_tags_mut(region, arn, now_ms) else {
-            return Err(tagged_resource_not_found(kind, region, arn));
+            return Err(tagged_resource_write_not_found(kind, arn));
         };
         for key in keys {
             held.remove(key);
@@ -549,6 +575,112 @@ mod tests {
                 "case {case:?}: expected the ResourceType {resource_type:?}, got {:?}",
                 refused.resource_type
             );
+        }
+    }
+
+    /// RULE: a tagging WRITE of an ARN no record answers reports the resource it would
+    /// have changed by that ARN — the absent-resource sentence a telemetry rule's own
+    /// mutations report ([`resource_does_not_exist_message`]) — with the requested ARN as
+    /// `ResourceId` and the addressed kind's own API name as `ResourceType`, whatever kind
+    /// the ARN addresses and whether it addresses one at all.
+    ///
+    /// The rows span what the rule generalises over: every resource kind this service
+    /// tags, an ARN of a resource type it does not tag, and another vendor's ARN — each
+    /// driven through BOTH tagging writes, which refuse in one voice. The same rule over
+    /// the wire, including an ARN naming a resource that IS stored at another endpoint, is
+    /// `tests/all/success_response_projection.rs`.
+    #[test]
+    fn a_tagging_write_of_an_unheld_resource_names_the_requested_arn() {
+        let mut store = ComAmazonawsObservabilityadminObservabilityadminState::default();
+
+        let rows: [(&str, String, Option<&str>); 9] = [
+            (
+                "a telemetry rule",
+                rule_arn("us-west-2", "audit-logs"),
+                Some("Rule"),
+            ),
+            (
+                "a telemetry pipeline",
+                pipeline_arn("us-west-2", "0123456789abcdef0123456789abcdef"),
+                Some("Pipeline"),
+            ),
+            (
+                "an organization centralization rule",
+                centralization_rule_arn("us-west-2", "central"),
+                Some(CENTRALIZATION_RULE_RESOURCE_TYPE),
+            ),
+            (
+                "an S3 Table integration",
+                s3_table_integration_arn("us-west-2", "0123456789abcdef0123456789abcdef"),
+                Some("Integration"),
+            ),
+            (
+                "the account's dataset integration",
+                singleton_dataset_integration_arn("us-west-2"),
+                Some(DATASET_INTEGRATION_RESOURCE_TYPE),
+            ),
+            (
+                "a connector",
+                arn("us-west-2", "connector/azure/abc123"),
+                Some(CONNECTOR_RESOURCE_TYPE),
+            ),
+            (
+                "a third-party telemetry enrichment",
+                arn("us-west-2", "telemetry-enrichments/e0123456"),
+                Some(ENRICHMENT_RESOURCE_TYPE),
+            ),
+            (
+                "a resource type this service does not tag",
+                arn("us-west-2", "managed-view/abc123"),
+                None,
+            ),
+            (
+                "another vendor's ARN",
+                "arn:aws:logs:us-west-2:000000000000:log-group:/aws/telemetry".to_string(),
+                None,
+            ),
+        ];
+
+        for (case, value, resource_type) in rows {
+            let expected = format!("Resource {value} does not exist.");
+            let attached: HashMap<String, String> =
+                [("env".to_string(), "prod".to_string())].into_iter().collect();
+            let refusals = [
+                (
+                    "TagResource",
+                    match store.tag_resource("us-west-2", &value, &attached, 0) {
+                        Err(TagWriteRefusal::NotFound(refused)) => refused,
+                        other => panic!("case {case:?}: expected a not-found refusal, got {other:?}"),
+                    },
+                ),
+                (
+                    "UntagResource",
+                    store
+                        .untag_resource("us-west-2", &value, &["env".to_string()], 0)
+                        .expect_err("no record of this endpoint answers the ARN"),
+                ),
+            ];
+            for (operation, refused) in refusals {
+                let case = format!("{operation} of {case}");
+                assert_eq!(
+                    refused.message.as_deref(),
+                    Some(expected.as_str()),
+                    "case {case:?}: expected the message {expected:?}, got {:?}",
+                    refused.message
+                );
+                assert_eq!(
+                    refused.resource_id.as_deref(),
+                    Some(value.as_str()),
+                    "case {case:?}: expected the requested ARN as ResourceId, got {:?}",
+                    refused.resource_id
+                );
+                assert_eq!(
+                    refused.resource_type.as_deref(),
+                    resource_type,
+                    "case {case:?}: expected the ResourceType {resource_type:?}, got {:?}",
+                    refused.resource_type
+                );
+            }
         }
     }
 }

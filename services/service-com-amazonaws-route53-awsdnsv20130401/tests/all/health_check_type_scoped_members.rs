@@ -97,32 +97,32 @@ struct ForeignMemberRow {
 const FOREIGN_MEMBERS: &[ForeignMemberRow] = &[
     ForeignMemberRow {
         case: "a TCP check carrying a ResourcePath",
-        config: "<Type>TCP</Type><IPAddress>192.0.2.10</IPAddress><Port>22</Port>\
+        config: "<Type>TCP</Type><IPAddress>8.8.8.10</IPAddress><Port>22</Port>\
                  <ResourcePath>/healthz</ResourcePath>",
         message: "TCP health checks must not have a resource path specified.",
     },
     ForeignMemberRow {
         case: "an HTTP check carrying a SearchString",
-        config: "<Type>HTTP</Type><IPAddress>192.0.2.11</IPAddress><Port>80</Port>\
+        config: "<Type>HTTP</Type><IPAddress>8.8.8.11</IPAddress><Port>80</Port>\
                  <SearchString>SERVING</SearchString>",
         message: "HTTP health checks must not have a search string specified.",
     },
     ForeignMemberRow {
         case: "an HTTPS check carrying a SearchString",
-        config: "<Type>HTTPS</Type><IPAddress>192.0.2.12</IPAddress><Port>443</Port>\
+        config: "<Type>HTTPS</Type><IPAddress>8.8.8.12</IPAddress><Port>443</Port>\
                  <SearchString>SERVING</SearchString>",
         message: "HTTPS health checks must not have a search string specified.",
     },
     ForeignMemberRow {
         case: "an HTTP check carrying a HealthThreshold",
-        config: "<Type>HTTP</Type><IPAddress>192.0.2.13</IPAddress><Port>80</Port>\
+        config: "<Type>HTTP</Type><IPAddress>8.8.8.13</IPAddress><Port>80</Port>\
                  <HealthThreshold>1</HealthThreshold>",
         message: "Invalid parameter : Only calculated health checks can have a health threshold \
                   specified.",
     },
     ForeignMemberRow {
         case: "a TCP check carrying ChildHealthChecks",
-        config: "<Type>TCP</Type><IPAddress>192.0.2.14</IPAddress><Port>22</Port>\
+        config: "<Type>TCP</Type><IPAddress>8.8.8.14</IPAddress><Port>22</Port>\
                  <ChildHealthChecks><ChildHealthCheck>abcdef01-2345-6789-abcd-ef0123456789\
                  </ChildHealthCheck></ChildHealthChecks>",
         message: "Invalid parameter : Only calculated health checks can have child health checks \
@@ -130,7 +130,7 @@ const FOREIGN_MEMBERS: &[ForeignMemberRow] = &[
     },
     ForeignMemberRow {
         case: "an HTTP check carrying an AlarmIdentifier",
-        config: "<Type>HTTP</Type><IPAddress>192.0.2.15</IPAddress><Port>80</Port>\
+        config: "<Type>HTTP</Type><IPAddress>8.8.8.15</IPAddress><Port>80</Port>\
                  <AlarmIdentifier><Region>us-east-1</Region><Name>unhealthy</Name>\
                  </AlarmIdentifier>",
         message: "Invalid parameter : Basic health checks must not have an metric region \
@@ -138,7 +138,7 @@ const FOREIGN_MEMBERS: &[ForeignMemberRow] = &[
     },
     ForeignMemberRow {
         case: "an HTTP check carrying an InsufficientDataHealthStatus",
-        config: "<Type>HTTP</Type><IPAddress>192.0.2.16</IPAddress><Port>80</Port>\
+        config: "<Type>HTTP</Type><IPAddress>8.8.8.16</IPAddress><Port>80</Port>\
                  <InsufficientDataHealthStatus>Healthy</InsufficientDataHealthStatus>",
         message: "Invalid parameter : Basic health checks must not have an insufficient data \
                   health state specified.",
@@ -156,13 +156,13 @@ const FOREIGN_MEMBERS: &[ForeignMemberRow] = &[
     },
     ForeignMemberRow {
         case: "an HTTP check asking for SNI",
-        config: "<Type>HTTP</Type><IPAddress>192.0.2.17</IPAddress><Port>80</Port>\
+        config: "<Type>HTTP</Type><IPAddress>8.8.8.17</IPAddress><Port>80</Port>\
                  <EnableSNI>true</EnableSNI>",
         message: "Invalid parameter : Health checks with HTTP type must not enable SNI support.",
     },
     ForeignMemberRow {
         case: "a TCP check asking for SNI",
-        config: "<Type>TCP</Type><IPAddress>192.0.2.18</IPAddress><Port>22</Port>\
+        config: "<Type>TCP</Type><IPAddress>8.8.8.18</IPAddress><Port>22</Port>\
                  <EnableSNI>true</EnableSNI>",
         message: "Invalid parameter : Health checks with TCP type must not enable SNI support.",
     },
@@ -174,7 +174,7 @@ const FOREIGN_MEMBERS: &[ForeignMemberRow] = &[
     ForeignMemberRow {
         case: "a CALCULATED check carrying an IPAddress",
         config: "<Type>CALCULATED</Type><HealthThreshold>0</HealthThreshold>\
-                 <IPAddress>192.0.2.19</IPAddress>",
+                 <IPAddress>8.8.8.19</IPAddress>",
         message: "Calculated health checks must not have an IP address specified.",
     },
     ForeignMemberRow {
@@ -249,7 +249,7 @@ async fn the_member_is_judged_before_the_caller_reference_conflict() {
     let held = create_health_check(
         &router,
         "foreign-before-conflict",
-        "<Type>TCP</Type><IPAddress>192.0.2.20</IPAddress><Port>22</Port>",
+        "<Type>TCP</Type><IPAddress>8.8.8.20</IPAddress><Port>22</Port>",
     )
     .await;
     assert_eq!(
@@ -265,7 +265,7 @@ async fn the_member_is_judged_before_the_caller_reference_conflict() {
     let reply = create_health_check(
         &router,
         "foreign-before-conflict",
-        "<Type>TCP</Type><IPAddress>192.0.2.20</IPAddress><Port>22</Port>\
+        "<Type>TCP</Type><IPAddress>8.8.8.20</IPAddress><Port>22</Port>\
          <ResourcePath>/healthz</ResourcePath>",
     )
     .await;
@@ -287,7 +287,7 @@ async fn the_member_is_judged_before_the_caller_reference_conflict() {
     let repeated = create_health_check(
         &router,
         "foreign-before-conflict",
-        "<Type>TCP</Type><IPAddress>192.0.2.20</IPAddress><Port>22</Port>",
+        "<Type>TCP</Type><IPAddress>8.8.8.20</IPAddress><Port>22</Port>",
     )
     .await;
     assert_eq!(
@@ -304,7 +304,7 @@ async fn an_update_that_would_leave_a_foreign_member_is_refused_in_the_same_word
     let created = create_health_check(
         &router,
         "foreign-member-update",
-        "<Type>TCP</Type><IPAddress>192.0.2.21</IPAddress><Port>22</Port>",
+        "<Type>TCP</Type><IPAddress>8.8.8.21</IPAddress><Port>22</Port>",
     )
     .await;
     assert_eq!(
@@ -377,14 +377,14 @@ async fn the_same_member_is_served_on_a_type_that_has_it() {
     let rows = [
         (
             "a resource path on an HTTP check",
-            "<Type>HTTP</Type><IPAddress>192.0.2.30</IPAddress><Port>80</Port>\
+            "<Type>HTTP</Type><IPAddress>8.8.8.30</IPAddress><Port>80</Port>\
              <ResourcePath>/healthz</ResourcePath>",
             "HealthCheckConfig/ResourcePath",
             "/healthz",
         ),
         (
             "a search string on a string-match check",
-            "<Type>HTTP_STR_MATCH</Type><IPAddress>192.0.2.31</IPAddress><Port>80</Port>\
+            "<Type>HTTP_STR_MATCH</Type><IPAddress>8.8.8.31</IPAddress><Port>80</Port>\
              <SearchString>SERVING</SearchString>",
             "HealthCheckConfig/SearchString",
             "SERVING",

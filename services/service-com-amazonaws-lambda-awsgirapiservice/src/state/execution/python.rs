@@ -1807,6 +1807,10 @@ impl Session {
         // ... and the API endpoint of this emulator, which is the destination a client library
         // the deployment package ships dials ([`super::guest_service_endpoint`]).
         let api = access.api_endpoint();
+        // ... and the servers of the MACHINE this run's program is inside, where it is inside one
+        // ([`::service_common::guest_machine_listeners`]): a connection it opens to an address of
+        // that machine is answered by whatever of the machine is listening on the port.
+        let listening = access.machine_listeners();
         Some(self.sockets.answered(
             super::guest_socket::Reachable {
                 dialing: dialing.as_ref(),
@@ -1814,6 +1818,7 @@ impl Session {
                 inside: inside.as_ref(),
                 api: Some(&api),
                 region: Some(access.region()),
+                listening: listening.as_ref(),
             },
             &access.runtime(),
             verb,

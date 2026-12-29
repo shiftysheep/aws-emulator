@@ -715,14 +715,16 @@ async fn an_associate_the_service_cannot_satisfy_is_refused_and_writes_nothing()
             ),
         ),
         (
+            // The feature is not offered for a group the service created with the VPC. That
+            // is a refusal of the VALUE the request named, worded in the same fixed sentence
+            // as the primary-VPC refusal below and carrying no value of the request.
             "a default security group",
             home_default_group.clone(),
             other.clone(),
-            "OperationNotPermitted",
-            format!(
-                "The security group '{home_default_group}' is a default security group, which \
-                 cannot be associated with another VPC"
-            ),
+            "InvalidParameterValue",
+            "Security Group VPC association functionality is not supported for a default or \
+             legacy security group."
+                .to_string(),
         ),
         (
             // The feature exists to make a group usable in ANOTHER VPC; it is not offered

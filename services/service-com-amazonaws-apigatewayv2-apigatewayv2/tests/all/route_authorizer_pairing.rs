@@ -61,10 +61,17 @@ async fn create_authorizer(
     protocol_type: &str,
     authorizer_type: &str,
 ) -> String {
+    // Each protocol spells its identity sources its own way
+    // (`crate::websocket_identity_source_grammar`).
+    let identity_source = if protocol_type == "WEBSOCKET" {
+        "route.request.header.Authorization"
+    } else {
+        "$request.header.Authorization"
+    };
     let mut request = json!({
         "name": format!("pairing-{}", authorizer_type.to_ascii_lowercase()),
         "authorizerType": authorizer_type,
-        "identitySource": ["$request.header.Authorization"]
+        "identitySource": [identity_source]
     });
     if authorizer_type == "JWT" {
         request["jwtConfiguration"] = json!({ "issuer": "https://pairing-issuer.test/oauth2" });

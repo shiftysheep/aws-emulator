@@ -89,9 +89,16 @@ impl Read {
     /// The read itself, at `page_size` items a page and resuming from `token` when one is
     /// given. Each operation's own wire form: the three `GET` reads bind their paging
     /// members to the query string, `ListWorkloads` carries them in the body.
+    ///
+    /// A token bound to the query string is percent-encoded, the way a client encodes any
+    /// query value, so what is under test is the token's content and not which of its
+    /// characters happen to need escaping on the way back.
     async fn list(&self, client: &Client, page_size: usize, token: Option<&str>) -> Answer {
         let query = match token {
-            Some(token) => format!("MaxResults={page_size}&NextToken={token}"),
+            Some(token) => format!(
+                "MaxResults={page_size}&NextToken={}",
+                encode_path_segment(token)
+            ),
             None => format!("MaxResults={page_size}"),
         };
         match self {

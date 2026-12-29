@@ -81,6 +81,7 @@ pub mod trust_policy_principal_types;
 pub mod trust_policy_principals;
 pub mod trust_policy_web_identity_audience;
 pub mod virtual_mfa_devices;
+pub mod workload_identity_provider_signers;
 pub mod workload_identity_providers;
 pub mod workload_identity_templates;
 mod managed_policy_catalog;
@@ -139,6 +140,7 @@ pub use trust_policy_principal_types::*;
 pub use trust_policy_principals::*;
 pub use trust_policy_web_identity_audience::*;
 pub use virtual_mfa_devices::*;
+pub use workload_identity_provider_signers::*;
 pub use workload_identity_providers::*;
 pub use workload_identity_templates::*;
 

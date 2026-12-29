@@ -602,12 +602,12 @@ async fn one_name_in_two_regions_publishes_two_addresses() {
 }
 
 /// RULE, the STORE half: the region and the name of a load balancer select a record WITHIN one
-/// store — this service's own on the engine the control plane wrote to — and never globally. Each
-/// emulator opens a socket of its OWN for its own record and publishes that socket's address, so
-/// two emulators of one process holding the same name in the same region publish two addresses;
-/// each answers out of its OWN records, on a socket that hands what it accepts back to the
-/// emulator that opened it, and one holding no such record answers for the other's address not at
-/// all.
+/// store — this service's own on the engine the control plane wrote to — and never globally. The
+/// NAME a load balancer publishes is minted from its account, region, name and scheme, so two
+/// emulators of one process holding the same name in the same region publish the same name; each
+/// opens a socket of its OWN for its own record and answers that name out of its OWN records, on a
+/// socket that hands what it accepts back to the emulator that opened it, and one holding no such
+/// record answers for the other's name not at all.
 #[tokio::test]
 async fn a_published_address_is_answered_only_out_of_the_store_that_minted_it() {
     let row = NameRow {
@@ -621,9 +621,10 @@ async fn a_published_address_is_answered_only_out_of_the_store_that_minted_it() 
     let (router_elsewhere, engine_elsewhere) = emulator_with_engine();
     let here = create_named(&router_here, &row).await;
     let elsewhere = create_named(&router_elsewhere, &row).await;
-    assert_ne!(
+    assert_eq!(
         here, elsewhere,
-        "case {:?}: each emulator publishes the address of the socket it opened itself",
+        "case {:?}: one account, region, name and scheme mint one name, whichever store holds \
+         the record",
         row.what
     );
 

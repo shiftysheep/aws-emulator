@@ -178,22 +178,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(now);
 
         // A page belongs to a product, so a request naming a product this store does
-        // not hold names no product to publish it under.
-        if !store.products.contains_key(&input.product_id) {
-            return Err(CreateProductPageErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::PRODUCT_NOT_FOUND_MESSAGE.to_string(),
-                },
-            )
-            .into());
-        }
+        // not hold names no product to publish it under: the parent is resolved first
+        // and the refusal names it.
+        let product = store.product(&input.product_id).map_err(|message| {
+            CreateProductPageErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: message.to_string(),
+            })
+        })?;
 
         // "A product can have up to 40 pages."
-        if store
-            .products
-            .get(&input.product_id)
-            .is_some_and(|product| product.pages.len() >= crate::state::MAX_PAGES_PER_PRODUCT)
-        {
+        if product.pages.len() >= crate::state::MAX_PAGES_PER_PRODUCT {
             return Err(CreateProductPageErrorModeled::LimitExceededException(
                 LimitExceededException {
                     message: format!(
@@ -219,7 +213,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         // The response is the record that is about to be stored, so a later read of the
-        // same page answers exactly what this create reported.
+        // same page answers exactly what this create reported — which holds only if the
+        // page really is stored, so the write goes through the SAME resolution the
+        // refusal above does rather than being skipped when it finds nothing.
         let output = CreateProductPageOutput {
             product_page_id: page.product_page_id.clone(),
             product_page_arn: page.product_page_arn.clone(),
@@ -227,8 +223,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_at: page.updated_at(),
             tags: page.tags(),
         };
-        if let Some(product) = store.products.get_mut(&input.product_id) {
-            product.insert_page(page);
+        match store.product_mut(&input.product_id) {
+            Ok(product) => product.insert_page(page),
+            // The product resolved under this same lock a few lines above, so a store
+            // that no longer holds it is a fault of the store and never a client error.
+            Err(_) => {
+                return Err(CreateProductPageErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "The service encountered an internal error. Try the request again."
+                            .to_string(),
+                    },
+                )
+                .into())
+            }
         }
         Ok(output)
     }

@@ -682,7 +682,7 @@ fn parse_stage(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), 
         expression::compile_pattern(literal.trim_end_matches('/'))
             .map_err(ExecutionFailure::new)?
     } else {
-        let glob = super::trim_identifier(rest);
+        let glob = super::literal_text(rest);
         expression::compile_pattern(&glob_to_pattern(glob)).map_err(ExecutionFailure::new)?
     };
     let names: Vec<String> = if aliases.is_empty() {
@@ -727,16 +727,17 @@ fn parse_stage(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), 
 /// The regular expression one glob pattern stands for: every `*` captures the text it
 /// stands in for, and everything else matches itself.
 ///
-/// A `*` that the pattern writes LITERAL TEXT after stands in for one run of the field's text,
-/// which the literal after it ends: the run carries no white space, so such a capture covers the
-/// value standing at that place and not the words written after it. A `*` the pattern writes
-/// NOTHING after stands in for the REST OF THE LINE — there is no literal left to end its run,
-/// so it reaches to the end of the text it was matched against, white space and all. That is
-/// what makes the common "prefix, then the rest of the line" extraction carry the whole tail
-/// rather than its first word.
+/// EVERY literal the pattern writes has to be present in the text, the one standing after the
+/// last `*` included and whether it is a word or a single space, and a `*` the pattern writes
+/// such a literal after stands in for the SHORTEST run of characters that still lets the rest of
+/// the pattern match. So a capture ends where the literal written after it begins, rather than
+/// running on into the text behind it, and a value carrying white space is covered as readily as
+/// one word is.
 ///
-/// A value a bounded `*` may not cover is extracted by the OTHER form the command takes, the
-/// regular expression whose named groups say for themselves what each one matches.
+/// A `*` the pattern writes NOTHING after stands in for the REST OF THE LINE — there is no
+/// literal left to end its run, so it reaches to the end of the text it was matched against,
+/// white space and all. That is what makes the common "prefix, then the rest of the line"
+/// extraction carry the whole tail rather than its first word.
 fn glob_to_pattern(glob: &str) -> String {
     let parts: Vec<&str> = glob.split('*').collect();
     // Which wildcard has nothing written after it: the last one, and only when the pattern ends
@@ -760,9 +761,10 @@ fn glob_to_pattern(glob: &str) -> String {
 }
 
 /// What one `*` of a glob pattern compiles to where the pattern writes literal text after it: a
-/// captured run of characters that carries no white space, which is the extent of one value in a
-/// field's text ([`glob_to_pattern`]).
-const GLOB_WILDCARD: &str = r"(\S*)";
+/// captured run of the shortest extent that still lets the literal after it — and the rest of the
+/// pattern behind that — match, which is where one value standing at that place ends
+/// ([`glob_to_pattern`]).
+const GLOB_WILDCARD: &str = r"(.*?)";
 
 /// What the LAST `*` of a glob pattern compiles to when the pattern writes nothing after it: the
 /// captured remainder of the line, white space and all ([`glob_to_pattern`]).
@@ -2231,7 +2233,95 @@ fn split_on_keyword(text: &str, keyword: &str) -> (String, Option<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{split_alias, split_items};
+    use super::{expression, glob_to_pattern, split_alias, split_items};
+
+    /// RULE: every literal a glob pattern writes has to be present in the text — the one after
+    /// the pattern's last `*` included — and a `*` such a literal follows stands in for the
+    /// SHORTEST run of characters that still lets the rest of the pattern match; only a `*` the
+    /// pattern writes nothing after runs to the end of the text.
+    #[test]
+    fn a_glob_wildcard_ends_where_the_literal_written_after_it_begins() {
+        // (case, the glob, the text it is matched against, the captures it extracts — `None`
+        // where the pattern matches the text nowhere at all)
+        let cases: Vec<(&str, &str, &str, Option<Vec<&str>>)> = vec![
+            (
+                "a trailing literal of one space, which ends the last capture",
+                "seq=* path=* ",
+                "GET seq=1 path=/api/v1/users/ana served",
+                Some(vec!["1", "/api/v1/users/ana"]),
+            ),
+            (
+                "a trailing literal word",
+                "svc=* lat=* ms",
+                "svc=auth lat=12 ms done",
+                Some(vec!["auth", "12"]),
+            ),
+            (
+                "nothing written after the last star, which takes the rest of the line",
+                "svc=* lat=*",
+                "svc=auth lat=12 ms done",
+                Some(vec!["auth", "12 ms done"]),
+            ),
+            (
+                "a value carrying white space, which the literal after it ends",
+                "[*] *: *",
+                "[ERROR] A fatal error occurred: disk full",
+                Some(vec!["ERROR", "A fatal error occurred", "disk full"]),
+            ),
+            (
+                "a literal occurring more than once, so the run is the shortest of them",
+                "x=*;",
+                "x=1;2;3;",
+                Some(vec!["1"]),
+            ),
+            (
+                "a wildcard at the head of the pattern",
+                "* [*]",
+                "alice [WARN] boom",
+                Some(vec!["alice", "WARN"]),
+            ),
+            (
+                "the trailing literal absent from the text, so the pattern matches nothing",
+                "seq=* path=* ",
+                "GET seq=9 path=/only/this",
+                None,
+            ),
+            (
+                "a glob of literal text alone, which captures nothing",
+                "ready",
+                "node ready",
+                Some(Vec::new()),
+            ),
+            (
+                "a glob of literal text the text does not carry",
+                "ready",
+                "node starting",
+                None,
+            ),
+        ];
+        for (case, glob, text, expected) in cases {
+            let compiled = glob_to_pattern(glob);
+            let pattern = expression::compile_pattern(&compiled)
+                .unwrap_or_else(|error| panic!("case {case:?}: {compiled:?} compiles, got {error}"));
+            let captured: Option<Vec<String>> = pattern.captures(text).map(|captures| {
+                captures
+                    .iter()
+                    .skip(1)
+                    .map(|group| group.map(|group| group.as_str().to_string()).unwrap_or_default())
+                    .collect()
+            });
+            let wanted: Option<Vec<String>> = expected.as_ref().map(|values| {
+                values
+                    .iter()
+                    .map(|value| (*value).to_string())
+                    .collect::<Vec<String>>()
+            });
+            assert_eq!(
+                captured, wanted,
+                "case {case:?}: {glob:?} over {text:?} extracts {wanted:?}, got {captured:?}"
+            );
+        }
+    }
 
     /// RULE: a quoted string a command's argument text carries is read the way the expression
     /// tokenizer reads it, so a quote the string ESCAPES is part of the string and separates

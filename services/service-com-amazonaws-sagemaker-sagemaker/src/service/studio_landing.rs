@@ -11,7 +11,8 @@
 //! instead of landing anywhere. `CreateDomain` therefore addresses it on the endpoint the
 //! request arrived on, with the DOMAIN's own half of the address in its PATH
 //! ([`crate::state::studio_domain_url`]), and this module serves it, and a
-//! space's own address — derived from its domain's ([`crate::state::studio_space_url`]) — is
+//! space's own address — that same address with the space named in its query
+//! ([`crate::state::studio_space_url`]) — is
 //! served the same way.
 //!
 //! Studio is reached by SIGNING IN, so this plane serves nothing to a fetch that carries no
@@ -286,12 +287,15 @@ impl Landing {
     }
 }
 
-/// One landing address, as its path names it: a domain's own, or a space's under it.
+/// One landing address, as it names what it addresses: a domain's own, or a space's under
+/// it.
 #[derive(Debug, PartialEq, Eq)]
 enum Addressed {
     /// The domain's own landing address, `/_aws/sagemaker/domain/<DomainId>/studio`.
     Domain(String),
-    /// A space's address under it, `…/studio/space/<SpaceName>`.
+    /// A space's address under it: that same address with the space's name in its query
+    /// (`…/studio?spaceName=<SpaceName>`), as [`crate::state::studio_space_url`] publishes it
+    /// and as the hand-off of a presigned domain URL naming a space carries it.
     Space {
         domain_id: String,
         space_name: String,
@@ -313,14 +317,17 @@ impl Addressed {
 /// route serves.
 ///
 /// The path is read the way the mint wrote it — its segments percent-decoded — so the
-/// identifiers resolved here are the ones the records are held under.
+/// identifiers resolved here are the ones the records are held under, and the SPACE is read
+/// out of the query field its address names it in
+/// ([`crate::state::PRESIGNED_SESSION_SPACE_FIELD`]), which is where the mint put it
+/// ([`crate::state::studio_space_url`]) and where the hand-off of a presigned domain URL
+/// naming a space carries it.
 fn addressed(method: &str, uri: &str) -> Option<Addressed> {
     if method != LANDING_METHOD {
         return None;
     }
     let segments = decoded_segments(uri);
-    let (addressing, under) = segments.split_at_checked(5)?;
-    let [namespace, plane, kind, domain_id, landing] = addressing else {
+    let [namespace, plane, kind, domain_id, landing] = segments.as_slice() else {
         return None;
     };
     if namespace != ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE
@@ -330,14 +337,13 @@ fn addressed(method: &str, uri: &str) -> Option<Addressed> {
     {
         return None;
     }
-    match under {
-        [] => Some(Addressed::Domain(domain_id.clone())),
-        [space, space_name] if space == crate::state::SPACE_PATH_SEGMENT => {
-            Some(Addressed::Space {
-                domain_id: domain_id.clone(),
-                space_name: space_name.clone(),
-            })
-        }
-        _ => None,
+    match query_field(uri, crate::state::PRESIGNED_SESSION_SPACE_FIELD)
+        .filter(|space_name| !space_name.is_empty())
+    {
+        Some(space_name) => Some(Addressed::Space {
+            domain_id: domain_id.clone(),
+            space_name,
+        }),
+        None => Some(Addressed::Domain(domain_id.clone())),
     }
 }

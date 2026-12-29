@@ -3,10 +3,11 @@
 //! How `uxc` refuses an input it will not act on, end to end over the wire.
 //!
 //! One rule, asserted over a table spanning its class (the shared harness is
-//! `crate::wire`): a request BODY that breaks a modelled shape constraint — a
-//! value outside an enum, a string outside its `@pattern` or `@length`, a list
-//! longer than its `@length` — is refused at the front door with HTTP 400 and the
-//! error code `BadRequestException`, and nothing is written. A constraint on a
+//! `crate::wire`, the shared expectations `crate::support`): a request BODY that
+//! breaks a modelled shape constraint — a value outside an enum, a string outside
+//! its `@pattern` or `@length`, a list longer than its `@length` — is refused at
+//! the front door with HTTP 400 and the error code `BadRequestException`, and
+//! nothing is written. A constraint on a
 //! value bound to the request URI (`ListServices`' `@httpQuery` `maxResults` /
 //! `nextToken`) is NOT a body rejection and keeps the modelled
 //! `ValidationException`.
@@ -17,45 +18,16 @@
 //! `visible_service_catalog_membership`'s rule, and the round trip of a value
 //! both halves admit is `visible_services_round_trip`'s.
 
+use crate::support::{members, prime, primed_record, reported_owned, BAD_REQUEST_EXCEPTION};
 use crate::wire::{
     build_router, call, encode_query_value, get_customizations, legal_region,
-    update_customizations, whole_catalog,
+    update_customizations, update_customizations_bytes, whole_catalog,
 };
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
-
-/// The error code a body-constraint refusal names. Not a shape in this service's
-/// model (`smithy_query(query="operation", operation="UpdateAccountCustomizations")`
-/// declares `AccessDeniedException`, `InternalServerException`,
-/// `ThrottlingException` and `ValidationException`): the refusal happens at the
-/// front door, before the application layer that owns the modelled errors.
-const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
 
 /// The error code every refusal the application layer owns names — the one this
 /// service's model declares for an input that fails its constraints.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
-
-/// A record to prime state with before a refused request, so "nothing was
-/// written" is an observable claim rather than the absence of one. Its members
-/// are identifiers and Region codes legal under their modelled constraints.
-fn primed_record() -> Value {
-    json!({
-        "accountColor": "red",
-        "visibleServices": ["s3", "ec2"],
-        "visibleRegions": ["eu-west-1", "us-east-1"],
-    })
-}
-
-/// Prime the record and return it as the state every assertion below compares
-/// against.
-async fn prime(router: &MultiServiceRouter) -> Value {
-    let (status, _, body) = update_customizations(router, primed_record()).await;
-    assert_eq!(
-        status, 200,
-        "priming the record must succeed, got {status} ({body})"
-    );
-    body
-}
 
 /// The `message` of an error body, for an assertion's failure text.
 fn message(body: &Value) -> String {
@@ -352,4 +324,83 @@ async fn resetting_the_service_list_is_not_refused() {
         status, 200,
         "an update naming no service list must be accepted, got {status} ({body})"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The record every "nothing was written" claim is compared against
+// ---------------------------------------------------------------------------
+
+/// The state the refusals above are compared against is the crate's ONE primed
+/// record: whatever `crate::support::primed_record` names is what this suite and
+/// its siblings prime and read back.
+///
+/// Driven through both operations the shared fixture touches — the
+/// `UpdateAccountCustomizations` that primes and is refused, and the
+/// `GetAccountCustomizations` that reads the record back — over one row from each
+/// front-door class this crate's suites assert: a readable body breaking a
+/// modelled constraint (this suite's rows), a well-formed document that is not an
+/// object (`non_object_body_refusal`'s), and a document that is not well-formed
+/// JSON at all (`unreadable_body_refusal`'s).
+///
+/// The expectation is DERIVED from the shared record (through the shared reading
+/// of how a list setting reports back) rather than written out again, so a change
+/// to the record moves this suite with its siblings instead of leaving it
+/// asserting the old one.
+#[tokio::test]
+async fn every_front_door_class_is_refused_against_the_shared_primed_record() {
+    let record = primed_record();
+    let color = record
+        .get("accountColor")
+        .cloned()
+        .unwrap_or_else(|| panic!("the shared primed record names a colour, got {record}"));
+    let expected = json!({
+        "accountColor": color,
+        "visibleServices": reported_owned(&members(&record, "visibleServices")),
+        "visibleRegions": reported_owned(&members(&record, "visibleRegions")),
+    });
+
+    let router = build_router();
+    let primed = prime(&router).await;
+    assert_eq!(
+        primed, expected,
+        "priming must answer the shared record ({expected}), got {primed}"
+    );
+    let (_, _, fetched) = get_customizations(&router).await;
+    assert_eq!(
+        fetched, expected,
+        "a read must report the shared primed record ({expected}), got {fetched}"
+    );
+
+    let rows: [(&str, &[u8]); 3] = [
+        (
+            "a readable body breaking a modelled constraint",
+            br#"{"accountColor":"chartreuse"}"#,
+        ),
+        ("a well-formed document that is not an object", b"null"),
+        (
+            "a document that is not well-formed JSON",
+            br#"{"accountColor": "#,
+        ),
+    ];
+
+    for (case, raw) in rows {
+        let (status, error_type, answered) = update_customizations_bytes(&router, raw).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?} ({:?}): expected HTTP 400, got {status} ({answered})",
+            String::from_utf8_lossy(raw)
+        );
+        assert_eq!(
+            error_type, BAD_REQUEST_EXCEPTION,
+            "case {case:?}: expected error code {BAD_REQUEST_EXCEPTION}, got {error_type:?} (message {:?})",
+            message(&answered)
+        );
+
+        let (_, _, fetched) = get_customizations(&router).await;
+        assert_eq!(
+            fetched, expected,
+            "case {case:?}: a refused body must leave the shared primed record ({expected}) \
+             untouched, got {fetched}"
+        );
+    }
 }

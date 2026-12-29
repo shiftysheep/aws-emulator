@@ -367,16 +367,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                     .unwrap_or_else(|| DEFAULT_TARGET_CAPACITY_TYPE_SPOT.to_string()),
             ),
-            target_capacity_unit_type: Some(
-                capacity_unit_type
-                    .map(str::to_string)
-                    .or_else(|| {
-                        stored_target
-                            .as_ref()
-                            .and_then(|stored| stored.target_capacity_unit_type.clone())
-                    })
-                    .unwrap_or_else(|| TARGET_CAPACITY_UNIT_TYPE_UNITS.to_string()),
-            ),
+            // ...and a fleet that was never asked for a unit of its own still carries none: the
+            // member is the one the fleet was ASKED for, so a modification that names none
+            // leaves the fleet exactly as the create left it rather than assigning one.
+            target_capacity_unit_type: capacity_unit_type.map(str::to_string).or_else(|| {
+                stored_target
+                    .as_ref()
+                    .and_then(|stored| stored.target_capacity_unit_type.clone())
+            }),
         });
 
         // "The launch template and overrides" (`$LaunchTemplateConfigs`): each (launch template,

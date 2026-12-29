@@ -108,6 +108,13 @@ mod front_door_registry_api;
 #[path = "published_gallery_address/dialled_authority.rs"]
 mod dialled_authority;
 
+/// Both legs at once, at EVERY site that publishes such a URI — the create answer, the delete
+/// echo, each element of a page, a filtered read and every page of a walk: one authority in the
+/// composition AWS documents, dialled where it was announced. A child module of this suite for
+/// the same reason `served_endpoint` is one.
+#[path = "published_gallery_address/announced_authority_is_served.rs"]
+mod announced_authority_is_served;
+
 /// The address this emulator is SERVED at in most of this suite: the base a call that reached
 /// it on no usable endpoint of its own is told to come back to. What is published follows it —
 /// a separate test serves one emulator per form of that address and asserts so.

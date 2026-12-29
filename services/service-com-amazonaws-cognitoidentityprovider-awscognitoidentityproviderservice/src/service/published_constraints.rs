@@ -110,9 +110,8 @@ const ATTRIBUTE_NAME_CLASS_PUBLISHED: &str = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
 /// quotes this class and the self-service password reset's refusal of a value carrying a full
 /// stop quotes it too, and the operations that resolve an app client of a named pool are
 /// recorded answering a HYPHEN-bearing client id with that lookup rather than refusing it as
-/// malformed. The reset is recorded the other way — a hyphen-bearing value is refused there
-/// for its form, quoting the MODELLED class — so that row publishes the text alone
-/// (`observed_serving_the_wider_class: false`). The operations that hold the member to the
+/// malformed — the reset among them, which answers a hyphen-bearing client id with the
+/// app-client lookup it performs. The operations that hold the member to the
 /// modelled class throughout have no row, and a read of one app client is among those: it
 /// refuses a client id outside the modelled class quoting `[\w+]+`.
 const CLIENT_ID_CLASS_PUBLISHED: &str = r"[\w+-]+";
@@ -219,15 +218,14 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         value_withheld: true,
     },
     // The self-service password reset, whose recorded refusal of a client id carrying a full
-    // stop quotes the hyphen-admitting class — and which is recorded REFUSING a hyphen-bearing
-    // client id for its form, ahead of any lookup, with the clause quoting the modelled class.
-    // So this row publishes the text a value outside the wider class is refused with, and the
-    // modelled `^[\w+]+$` is what the reset holds the member to.
+    // stop quotes the hyphen-admitting class — and which is recorded ANSWERING a hyphen-bearing
+    // client id with the app-client lookup it performs, reporting that the username and client
+    // id name no combination this pool holds, rather than refusing it for its form.
     PublishedExpression {
         operation: "ForgotPassword",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
-        observed_serving_the_wider_class: false,
+        observed_serving_the_wider_class: true,
         value_withheld: true,
     },
     // The operations that resolve an app client of a NAMED pool and are recorded answering a
@@ -826,12 +824,11 @@ mod tests {
                 Some(super::CLIENT_ID_CLASS_PUBLISHED),
             ),
             (
-                "a client id that class admits, which the reset's MODELLED pattern refuses and \
-                 whose clause therefore states the modelled text",
+                "a client id that class admits, which the reset answers from its own lookup",
                 "ForgotPassword",
                 "clientId",
                 Some("4fj2n8-p0xw6t3c"),
-                None,
+                Some(super::CLIENT_ID_CLASS_PUBLISHED),
             ),
             (
                 "a client id of the reset whose value the renderers hold back",
@@ -1041,16 +1038,15 @@ mod tests {
 
         // An app client id the published class admits is served past the modelled pattern on
         // every operation whose publication DECIDES the request — the administrative sign-in
-        // among them — while an operation publishing nothing of its own, and one publishing
-        // the text alone (the self-service password reset), hold the member to the modelled
-        // text.
+        // and the self-service password reset among them — while an operation publishing
+        // nothing of its own holds the member to the modelled text.
         let hyphenated = SubmittedEcho::Rendered("4fj2n8-p0xw6t3c".to_string());
         let client_id = violation(
             "clientId",
             ViolationKind::Pattern(r"^[\w+]+$".to_string()),
         );
         for (operation, served) in [
-            ("ForgotPassword", false),
+            ("ForgotPassword", true),
             ("AdminInitiateAuth", true),
             ("DescribeUserPoolClient", false),
         ] {

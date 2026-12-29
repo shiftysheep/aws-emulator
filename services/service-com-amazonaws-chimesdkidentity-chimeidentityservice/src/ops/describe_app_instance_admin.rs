@@ -168,27 +168,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // LOCK ORDER: this service's store first, the shared admin directory second — the
         // order every writer in this crate takes them in — and the store guard is held
-        // across BOTH reads below, so the decision this read refuses or answers on and the
-        // record it reports come from ONE snapshot. Taking the store a second time would
-        // let a delete of the app instance land in between and turn this refusal into an
-        // answer served from the record that delete is removing.
+        // across BOTH reads below, so the record this read resolves and the administering
+        // identity's name it reports come from ONE snapshot. Taking the store a second time
+        // would let a delete of the app instance — which drops the promotions that instance
+        // scoped — land in between and turn this answer into one assembled from two states.
         let store = state.lock();
-
-        // The `AppInstance` an administrator is an identity OF is what serves a read of
-        // that promotion, so once that instance has been deleted the read is refused as a
-        // request this caller may no longer make rather than answered from a record the
-        // delete left behind. A reporting operation: nothing here writes.
-        if store.unresolved_arn(&input.app_instance_arn)
-            == crate::state::UnresolvedArn::DeletedAppInstance
-        {
-            return Err(
-                DescribeAppInstanceAdminErrorModeled::ForbiddenException(ForbiddenException {
-                    code: Some(crate::state::FORBIDDEN_CODE.to_string()),
-                    message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-                })
-                .into(),
-            );
-        }
 
         // A reporting operation: it reads the recorded promotion and writes nothing.
         //
@@ -198,8 +182,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answer is the modelled permanent 403 refusal carrying the service's one
         // forbidden sentence — never a malformed-input refusal, and it discloses nothing
         // about whether either ARN names anything. Every way the grant can be missing is
-        // the same answer: never promoted, demoted again, or named over an app instance
-        // this service does not hold.
+        // this ONE answer, decided here and nowhere else: never promoted, demoted again, or
+        // named over an app instance this service does not hold — a promotion is only ever
+        // recorded over an instance the store holds, and deleting that instance drops every
+        // promotion it scoped, so a pair naming a deleted instance resolves to no record and
+        // earns this same refusal without a branch of its own.
         let record = directory
             .lock()
             .record(&input.app_instance_arn, &input.app_instance_admin_arn)

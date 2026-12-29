@@ -6,7 +6,9 @@
 //! modelled `ResourceNotFoundException` and the control group it was created inside is empty
 //! again. A control the framework version no longer holds is this operation's empty success,
 //! and an environment or a framework version the store does not hold is the modelled
-//! not-found. This is the ONLY file to touch for this operation.
+//! not-found. A framework version that has been published holds the definition the publish
+//! released, so removing a control from it is the modelled `ConflictException`. This is the ONLY
+//! file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -175,6 +177,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: crate::state::framework_not_found_message(&input.framework),
                 })
             })?;
+
+        // A published framework version is a released one: what it holds is the definition the
+        // publish released, so removing a control from it would change that definition and is
+        // refused.
+        if framework.is_published() {
+            return Err(DeleteControlErrorModeled::ConflictException(ConflictException {
+                message: crate::state::framework_published_message(
+                    &input.framework,
+                    &input.framework_version,
+                ),
+            })
+            .into());
+        }
 
         // The control is REMOVED, and the control group it was created inside is left where it
         // is: a group outlives the controls put into it, which is what makes the group's own

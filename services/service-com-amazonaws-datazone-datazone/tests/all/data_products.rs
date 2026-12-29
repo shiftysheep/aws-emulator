@@ -18,9 +18,10 @@
 //!    listed, in order.
 //! 3. The documented prerequisites are refused with the operation's own modelled errors: an
 //!    item naming an asset the domain holds no record of (or pinning a revision that asset
-//!    has no record of) with `ResourceNotFoundException`, a missing project with the same,
-//!    a name another product of the domain already holds with `ConflictException`, and a
-//!    request naming one form name twice with `ValidationException`.
+//!    has no record of) with `ValidationException`, a missing project with
+//!    `ResourceNotFoundException`, a name another product of the domain already holds with
+//!    `ConflictException`, and a request naming one form name twice with
+//!    `ValidationException`.
 //! 4. A repeated `clientToken` returns the product the first call created instead of a
 //!    second one, and a read changes nothing a later caller sees.
 //! 5. A stored product is part of the domain's searchable inventory, so `Search` in the
@@ -29,10 +30,11 @@
 use crate::harness::Emulator;
 use serde_json::{json, Value};
 
-/// The `ResourceNotFoundException` message DataZone answers for a data asset it cannot find
-/// — fixed text naming the KIND and never the requested identifier
-/// (`crate::state::ASSET_NOT_FOUND_MESSAGE`).
-const ASSET_NOT_FOUND: &str = "The given Asset doesn't exist. Try creating Asset before accessing it.";
+/// The `ValidationException` message DataZone answers a data-product request whose `items`
+/// name assets, or asset revisions, the domain holds no record of — fixed text naming
+/// neither the asset nor the revision
+/// (`crate::state::DATA_PRODUCT_ITEMS_INVALID_MESSAGE`).
+const ITEMS_INVALID: &str = "One or more assets with versions provided in the input are invalid.";
 
 /// The `ResourceNotFoundException` message DataZone answers for a data product it cannot
 /// find (`crate::state::ResourceKind::DataProduct`).
@@ -379,9 +381,9 @@ async fn a_create_that_breaks_a_documented_prerequisite_is_refused_as_modelled()
                 "owningProjectIdentifier": project,
                 "items": [{ "itemType": "ASSET", "identifier": "absentasset000000001" }],
             }),
-            status: 404,
-            error_code: "ResourceNotFoundException",
-            message: ASSET_NOT_FOUND.to_string(),
+            status: 400,
+            error_code: "ValidationException",
+            message: ITEMS_INVALID.to_string(),
         },
         RefusalCase {
             label: "a second item naming an absent asset beside one that is stored",
@@ -393,9 +395,9 @@ async fn a_create_that_breaks_a_documented_prerequisite_is_refused_as_modelled()
                     { "itemType": "ASSET", "identifier": "absentasset000000002" },
                 ],
             }),
-            status: 404,
-            error_code: "ResourceNotFoundException",
-            message: ASSET_NOT_FOUND.to_string(),
+            status: 400,
+            error_code: "ValidationException",
+            message: ITEMS_INVALID.to_string(),
         },
         RefusalCase {
             label: "an item pinning a revision the asset it names has no record of",
@@ -404,9 +406,9 @@ async fn a_create_that_breaks_a_documented_prerequisite_is_refused_as_modelled()
                 "owningProjectIdentifier": project,
                 "items": [{ "itemType": "ASSET", "identifier": assets[0], "revision": "7" }],
             }),
-            status: 404,
-            error_code: "ResourceNotFoundException",
-            message: ASSET_NOT_FOUND.to_string(),
+            status: 400,
+            error_code: "ValidationException",
+            message: ITEMS_INVALID.to_string(),
         },
         RefusalCase {
             label: "an owning project the domain does not hold",

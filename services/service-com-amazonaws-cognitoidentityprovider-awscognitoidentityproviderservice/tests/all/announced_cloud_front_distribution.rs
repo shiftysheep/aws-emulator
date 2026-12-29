@@ -3,20 +3,31 @@
 //! The CloudFront endpoint a user pool domain ANNOUNCES, over the wire.
 //!
 //! RULE under test: **an endpoint this service announces for a pool's hosted UI is an address
-//! this emulator answers that pool's hosted pages on, and the distribution name it announces
-//! carries the form AWS generates a CloudFront distribution's domain name in.**
+//! this emulator answers that pool's hosted pages on.**
 //!
 //! `DomainDescriptionType.CloudFrontDistribution` is "the Amazon CloudFront endpoint that hosts
 //! your custom domain", so a client takes it as the hosted-UI edge: it dials it to probe the
 //! hosted UI, or points an alias record at it and then sends browsers there. An announced
 //! endpoint nothing answers on dead-ends every one of those callers while the API call that
-//! handed it over still reports success.
+//! handed it over still reports success. Which address that is follows from WHO serves the
+//! domain:
+//!
+//! * an Amazon Cognito PREFIX domain is served by the managed login infrastructure that
+//!   already serves the pool's hosted UI, so it announces the address that infrastructure
+//!   answers on — the endpoint of this emulator the pool was created at, which is the same
+//!   authority the pool's own hosted UI asset locators (`UICustomizationType.CSSUrl`) are
+//!   rooted at;
+//! * a CUSTOM domain has a distribution provisioned for it alone, which is the FQDN the
+//!   create hands its caller to point an alias record at
+//!   (`CreateUserPoolDomain.CloudFrontDomain`), so it announces that name, in the form AWS
+//!   generates a distribution's domain name in.
 //!
 //! The rows differ along what the rule generalises over — the kind of domain (an Amazon Cognito
 //! prefix domain and a custom domain), the length of the prefix (the shortest a domain name may
-//! be, and the longest) and the character set it is drawn from (letters, digits and hyphens) —
-//! and each row drives the whole browser flow on the announced host: the authorization
-//! endpoint, the sign-in page, the grant it issues and the token exchange that redeems it.
+//! be, and the longest), the character set it is drawn from (letters, digits and hyphens) and
+//! the endpoint of this emulator the pool was created at — and each row drives the whole
+//! browser flow on the announced host: the authorization endpoint, the sign-in page, the grant
+//! it issues and the token exchange that redeems it.
 //!
 //! Every assertion names the case it asserts and reports the actual value.
 
@@ -36,8 +47,12 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      SignedHeaders=host;x-amz-date, Signature=0000";
 
 /// A local address the emulator is reached at, which is where the modelled calls of this suite
-/// are made.
+/// are made unless a row names another.
 const LOCAL_HOST: &str = "127.0.0.1:9297";
+
+/// A SECOND address this emulator is reached at, for the rows that assert the announced
+/// address is the endpoint the pool was created at rather than one fixed address.
+const OTHER_LOCAL_HOST: &str = "localhost:9444";
 
 /// The fixed text a CloudFront distribution's domain name ends in.
 ///
@@ -72,6 +87,10 @@ const CALLBACK_URL: &str = "https://app.example.com/callback";
 /// The media type a form-encoded body travels in.
 const FORM_MEDIA_TYPE: &str = "application/x-www-form-urlencoded";
 
+/// The style sheet the fixture pool's hosted UI branding stores, whose locator a rendered
+/// customization publishes.
+const BRANDING_CSS: &str = ".banner-customizable { padding: 25px 0; }";
+
 /// One emulator with just this service mounted.
 fn router() -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
@@ -82,12 +101,18 @@ fn router() -> MultiServiceRouter {
     router
 }
 
-/// Call `operation`, requiring success, and return its response body.
-async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+/// Call `operation` at the endpoint `endpoint`, requiring success, and return its response
+/// body.
+async fn ok_on(
+    router: &MultiServiceRouter,
+    endpoint: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
-        .header("host", LOCAL_HOST)
+        .header("host", endpoint)
         .header("content-type", "application/x-amz-json-1.1")
         .header(
             "x-amz-target",
@@ -257,7 +282,8 @@ fn parameter(parameters: &[(String, String)], name: &str) -> Option<String> {
         .map(|(_, value)| value.clone())
 }
 
-/// One row: a kind of domain, named the way that kind is named.
+/// One row: a kind of domain, named the way that kind is named, created at one endpoint of
+/// this emulator.
 struct DomainRow {
     case: &'static str,
     /// The `Domain` string the create asks for.
@@ -265,6 +291,9 @@ struct DomainRow {
     /// The `CustomDomainConfig` the create carries, which is what makes the row a CUSTOM
     /// domain; `None` for an Amazon Cognito prefix domain.
     custom_domain_config: Option<Value>,
+    /// The endpoint of this emulator the row's modelled calls are made at, which is where the
+    /// pool is created and so where its hosted UI is served.
+    endpoint: &'static str,
 }
 
 impl DomainRow {
@@ -274,6 +303,7 @@ impl DomainRow {
             case,
             domain: domain.to_string(),
             custom_domain_config: None,
+            endpoint: LOCAL_HOST,
         }
     }
 
@@ -283,7 +313,14 @@ impl DomainRow {
             case,
             domain: domain.to_string(),
             custom_domain_config: Some(json!({ "CertificateArn": US_EAST_1_CERTIFICATE })),
+            endpoint: LOCAL_HOST,
         }
+    }
+
+    /// The same row, with its calls made at `endpoint` instead.
+    fn at(mut self, endpoint: &'static str) -> Self {
+        self.endpoint = endpoint;
+        self
     }
 
     /// The `CreateUserPoolDomain` request this row makes on `user_pool_id`.
@@ -302,8 +339,9 @@ impl DomainRow {
     }
 }
 
-/// The rows, spanning the kinds of domain a pool can hold and the shapes a prefix can take:
-/// `DomainType` is length 1..63 over lowercase letters, digits and the hyphen
+/// The rows, spanning the kinds of domain a pool can hold, the shapes a prefix can take and
+/// the endpoint of this emulator the pool was created at: `DomainType` is length 1..63 over
+/// lowercase letters, digits and the hyphen
 /// (`smithy_query(query="shape",shape="DomainType")`), and a custom domain is named by the
 /// fully-qualified name of the caller's own namespace instead.
 fn rows() -> Vec<DomainRow> {
@@ -317,6 +355,11 @@ fn rows() -> Vec<DomainRow> {
             "the longest prefix a domain name may be",
             &format!("p{}", "a".repeat(62)),
         ),
+        DomainRow::prefix(
+            "a prefix of a pool created at another endpoint of this emulator",
+            "other-endpoint-login",
+        )
+        .at(OTHER_LOCAL_HOST),
         DomainRow::custom("a custom domain, a fully-qualified name", "auth.example.com"),
         DomainRow::custom("a custom domain named by one label", "authexample"),
     ]
@@ -331,13 +374,18 @@ struct Hosted {
     /// The `CloudFrontDomain` the create reported, which only a custom domain's caller is
     /// handed.
     created_cloud_front_domain: Option<String>,
+    /// The `CSSUrl` a read of the pool's own hosted UI branding publishes, which is where that
+    /// pool's hosted UI serves its style sheet.
+    css_url: String,
 }
 
-/// Create the pool, the app client, the user and the domain of `row`, and read back the
-/// CloudFront endpoint the stored domain announces.
+/// Create the pool, the app client, the user, the domain and the hosted UI branding of `row`,
+/// and read back the CloudFront endpoint the stored domain announces.
 async fn hosted_pool(router: &MultiServiceRouter, row: &DomainRow) -> Hosted {
-    let user_pool_id = ok(
+    let endpoint = row.endpoint;
+    let user_pool_id = ok_on(
         router,
+        endpoint,
         "CreateUserPool",
         &json!({ "PoolName": format!("announced-distribution-{}", row.domain) }),
     )
@@ -345,8 +393,9 @@ async fn hosted_pool(router: &MultiServiceRouter, row: &DomainRow) -> Hosted {
         .as_str()
         .expect("a minted pool id")
         .to_string();
-    let client_id = ok(
+    let client_id = ok_on(
         router,
+        endpoint,
         "CreateUserPoolClient",
         &json!({
             "UserPoolId": user_pool_id,
@@ -362,14 +411,16 @@ async fn hosted_pool(router: &MultiServiceRouter, row: &DomainRow) -> Hosted {
         .as_str()
         .expect("a minted client id")
         .to_string();
-    let created = ok(
+    let created = ok_on(
         router,
+        endpoint,
         "CreateUserPoolDomain",
         &row.request(&user_pool_id),
     )
     .await;
-    ok(
+    ok_on(
         router,
+        endpoint,
         "AdminCreateUser",
         &json!({
             "UserPoolId": user_pool_id,
@@ -382,8 +433,9 @@ async fn hosted_pool(router: &MultiServiceRouter, row: &DomainRow) -> Hosted {
         }),
     )
     .await;
-    ok(
+    ok_on(
         router,
+        endpoint,
         "AdminSetUserPassword",
         &json!({
             "UserPoolId": user_pool_id,
@@ -393,8 +445,33 @@ async fn hosted_pool(router: &MultiServiceRouter, row: &DomainRow) -> Hosted {
         }),
     )
     .await;
-    let read = ok(
+    ok_on(
         router,
+        endpoint,
+        "SetUICustomization",
+        &json!({ "UserPoolId": user_pool_id, "CSS": BRANDING_CSS }),
+    )
+    .await;
+    let branding = ok_on(
+        router,
+        endpoint,
+        "GetUICustomization",
+        &json!({ "UserPoolId": user_pool_id }),
+    )
+    .await;
+    let css_url = branding["UICustomization"]["CSSUrl"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {:?}: the pool's branding must publish a style sheet locator, got \
+                 {branding}",
+                row.case
+            )
+        })
+        .to_string();
+    let read = ok_on(
+        router,
+        endpoint,
         "DescribeUserPoolDomain",
         &json!({ "Domain": row.domain }),
     )
@@ -415,6 +492,7 @@ async fn hosted_pool(router: &MultiServiceRouter, row: &DomainRow) -> Hosted {
             .get("CloudFrontDomain")
             .and_then(Value::as_str)
             .map(str::to_string),
+        css_url,
     }
 }
 
@@ -447,22 +525,62 @@ fn assert_distribution_form(case: &str, distribution: &str) {
     );
 }
 
-/// The announced endpoint carries AWS's distribution-domain form, and each distribution this
-/// service reports is one of its own.
+/// What each kind of domain announces: a PREFIX domain the address this emulator serves its
+/// pool's hosted UI on — the endpoint the pool was created at, which the pool's own style
+/// sheet locator is rooted at too — and a CUSTOM domain the distribution provisioned for it
+/// alone, in AWS's distribution-domain form and no other domain's.
 #[tokio::test]
-async fn the_announced_cloud_front_endpoint_carries_awss_distribution_domain_form() {
+async fn the_announced_cloud_front_endpoint_is_the_address_the_hosted_ui_is_served_on() {
     let router = router();
-    let mut announced: BTreeSet<String> = BTreeSet::new();
+    let mut announced_distributions: BTreeSet<String> = BTreeSet::new();
     for row in rows() {
         let case = row.case;
         let hosted = hosted_pool(&router, &row).await;
-        assert_distribution_form(case, &hosted.distribution);
-        assert!(
-            announced.insert(hosted.distribution.clone()),
-            "case {case:?}: each distribution is its own resource, so no two domains may \
-             announce {:?}",
-            hosted.distribution
-        );
+        if row.is_custom() {
+            // A custom domain is fronted by a distribution of its own, which is the name its
+            // caller points an alias record at, so it is a name no other domain announces.
+            assert_distribution_form(case, &hosted.distribution);
+            assert!(
+                announced_distributions.insert(hosted.distribution.clone()),
+                "case {case:?}: each distribution is its own resource, so no two domains may \
+                 announce {:?}",
+                hosted.distribution
+            );
+        } else {
+            // A prefix domain is served by the managed login infrastructure this emulator
+            // already runs, so it announces the address that infrastructure answers on: the
+            // endpoint of this emulator the pool was created at.
+            assert_eq!(
+                hosted.distribution, row.endpoint,
+                "case {case:?}: a prefix domain must announce the address this emulator serves \
+                 its pool's hosted UI on, got {:?}",
+                hosted.distribution
+            );
+            // That address is where the pool's hosted UI publishes its assets, so a client
+            // that read the announced endpoint and a client that read the style sheet locator
+            // are pointed at one host. A CUSTOM domain is excluded: the distribution it
+            // announces is the one provisioned for that domain, which its caller points an
+            // alias record at, rather than where the pool's own assets are served.
+            assert_eq!(
+                authority_of(case, &hosted.css_url),
+                hosted.distribution,
+                "case {case:?}: the pool's style sheet must be published at the authority its \
+                 domain announces ({:?}), got {:?}",
+                hosted.distribution,
+                hosted.css_url
+            );
+            // And that address really serves them: the style sheet the branding stored comes
+            // back from the announced authority, at the very path the published locator names.
+            let (css_authority, css_path, _) = parts_of(case, &hosted.css_url);
+            let served = send(&router, "GET", &css_authority, &css_path, &[], "").await;
+            assert_eq!(
+                (served.status, served.text()),
+                (200, BRANDING_CSS.to_string()),
+                "case {case:?}: the announced authority must serve the pool's style sheet at \
+                 {:?}, got {served:?}",
+                hosted.css_url
+            );
+        }
         // "Amazon Cognito returns this value if you set a custom domain with
         // CustomDomainConfig. If you set an Amazon Cognito prefix domain, this parameter
         // returns null" (`CreateUserPoolDomain.CloudFrontDomain`), and the FQDN it hands that
@@ -482,6 +600,11 @@ async fn the_announced_cloud_front_endpoint_carries_awss_distribution_domain_for
             ),
         }
     }
+}
+
+/// The authority `url` is rooted at, read as a browser reads it.
+fn authority_of(case: &str, url: &str) -> String {
+    parts_of(case, url).0
 }
 
 /// The announced endpoint is an address this emulator answers the pool's hosted pages on: a
@@ -611,13 +734,21 @@ async fn the_announced_cloud_front_endpoint_serves_the_pools_hosted_ui() {
     }
 }
 
-/// What the pool is resolved by is the endpoint this service ANNOUNCED, not the shape of the
-/// host: a name of the same form that no stored domain announces reaches no pool, so a
-/// request to it is not answered with some pool's page.
+/// What a pool is resolved by on a distribution of its own is the endpoint this service
+/// ANNOUNCED, not the shape of the host: a name of the same form that no stored domain
+/// announces reaches no pool, so a request to it is not answered with some pool's page.
+///
+/// The domain here is a CUSTOM one, because a distribution is provisioned for such a domain
+/// alone — an Amazon Cognito prefix domain is announced on this emulator's own endpoint, which
+/// every pool of it shares and which therefore resolves a pool from what the request names
+/// rather than from the address alone.
 #[tokio::test]
 async fn a_distribution_no_stored_domain_announces_reaches_no_pool() {
     let router = router();
-    let row = DomainRow::prefix("the pool whose endpoint is announced", "announced-pool");
+    let row = DomainRow::custom(
+        "the pool whose distribution is announced",
+        "auth.announced.example.com",
+    );
     let hosted = hosted_pool(&router, &row).await;
     let query = encoded(&[
         ("client_id", hosted.client_id.as_str()),

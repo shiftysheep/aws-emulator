@@ -1728,6 +1728,16 @@ impl ComAmazonawsEc2Amazonec2State {
             .ipv4_prefixes
             .iter()
             .flat_map(|prefix| interface_ipv4_prefix_addresses(prefix))
+            // How many addresses one prefix covers is fixed by its LENGTH
+            // ([`ADDRESSES_PER_INTERFACE_IPV4_PREFIX`]; a value of any other length covers
+            // none), and how many prefixes a spec may carry was held to the per-interface
+            // ceiling above — so the whole expansion is bounded by their product, taken
+            // explicitly here so that bound is a fact of THIS writer rather than of the two
+            // readers it composes.
+            .take(
+                MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE
+                    .saturating_mul(ADDRESSES_PER_INTERFACE_IPV4_PREFIX as usize),
+            )
             .collect();
         // The VPC this interface belongs to, read off the spec before it is taken apart: a
         // private address is held inside ITS VPC, so the pool records it under this id.
@@ -2178,6 +2188,30 @@ pub fn security_group_id_is_abbreviated(id: &str) -> bool {
         .is_some_and(|prefix| value_is_abbreviated(prefix, id))
 }
 
+/// The one security group name EC2 keeps for itself: the name of the default group every VPC
+/// comes with ([`DEFAULT_SECURITY_GROUP_NAME`]), which a caller may not create a group under.
+///
+/// "Names are case-insensitive" (`CreateSecurityGroupRequest$GroupName`), so the reserved
+/// name is recognised however the request spelled it.
+pub fn is_reserved_security_group_name(group_name: &str) -> bool {
+    group_name.trim().eq_ignore_ascii_case(DEFAULT_SECURITY_GROUP_NAME)
+}
+
+/// Refuse a create that names the reserved security group name: HTTP 400
+/// [`INVALID_PARAMETER_VALUE`], `Cannot use reserved security group name: <name>`.
+///
+/// A name the service keeps for itself is refused for being that name, whether or not the VPC
+/// the create resolved already holds a group under it — which is why this is not the
+/// duplicate refusal ([`invalid_group_duplicate`]): the caller is told the name may never be
+/// used rather than that this VPC has taken it. The echo is the name the REQUEST sent, held
+/// to the ceiling this crate repeats every caller-chosen value back under.
+pub fn reserved_security_group_name<E>(group_name: &str) -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "Cannot use reserved security group name: {echoed}",
+        echoed = echoed_resource_id(group_name),
+    ))
+}
+
 /// Whether `text` is within the alphabet a security group name and description are
 /// documented to accept (see [`SECURITY_GROUP_PUNCTUATION`]).
 pub fn is_security_group_text(text: &str) -> bool {
@@ -2250,6 +2284,20 @@ pub fn security_group_limit_exceeded<E>() -> Scaffolded<E> {
 pub const PRIMARY_VPC_ASSOCIATION_UNSUPPORTED_MESSAGE: &str =
     "Security Group VPC association functionality is not supported for the primary VPC of \
      the security group.";
+
+/// The sentence EC2 refuses an association of a DEFAULT security group with: the feature is
+/// not offered for a group the service itself created with the VPC — "you cannot use this
+/// feature with default security groups" (`AssociateSecurityGroupVpc`) — nor for a group of
+/// the retired EC2-Classic network, which AWS names beside it in the same sentence.
+///
+/// The sibling of [`PRIMARY_VPC_ASSOCIATION_UNSUPPORTED_MESSAGE`] and worded the same way:
+/// what the request asked for is something the FEATURE does not do, which is a refusal of the
+/// group the request named as a value rather than of the caller's permission to make the call,
+/// so it is answered under EC2's parameter-value code beside that one. FIXED text: it names
+/// neither the group nor the VPC, so nothing of the request is interpolated into it.
+pub const DEFAULT_SECURITY_GROUP_ASSOCIATION_UNSUPPORTED_MESSAGE: &str =
+    "Security Group VPC association functionality is not supported for a default or legacy \
+     security group.";
 
 /// An association that is being established: the `associating` member of
 /// `SecurityGroupVpcAssociationState`
@@ -2774,15 +2822,21 @@ pub fn protocol_is_icmpv6(protocol: &str) -> bool {
         || protocol.trim().parse::<i32>() == Ok(IP_PROTOCOL_NUMBER_ICMPV6)
 }
 
-/// Hold an ICMPv6 rule whose peer is an IP address range to the port range such a rule may
+/// Hold an ICMPv6 rule whose peer is an IPv4 address range to the port range such a rule may
 /// carry: no type and code at all, or the pair that stands for every type and code.
 ///
 /// "For `icmpv6`, the port range is optional; if you omit the port range, traffic for all
-/// types and codes is allowed" (`IpPermission$IpProtocol`) — and where the rule's peer is an
-/// address range rather than a prefix list or another security group, those are the only two
-/// forms the range may take: EC2 refuses any other type/code pair instead of storing a rule
-/// that would never match. The refusal names the protocol by its own number, the way EC2
-/// words it.
+/// types and codes is allowed" (`IpPermission$IpProtocol`), and WHICH type and code a rule on
+/// that protocol may name follows the ADDRESS FAMILY of the range it names — the rule EC2
+/// states for protocol 58 wherever a rule of this service names it: "if you specify protocol
+/// 58 (ICMPv6) and specify an IPv4 CIDR block, traffic for all ICMP types and codes is
+/// allowed", while "if you specify protocol 58 (ICMPv6) and specify an IPv6 CIDR block, you
+/// must specify an ICMP type and code"
+/// (`CreateNetworkAclEntryRequest$Protocol` and `$IcmpTypeCode`). So a type and code belongs
+/// to the IPv6 range an ICMPv6 rule names and is kept as given, while an IPv4 range on that
+/// protocol admits only the pair that stands for every type and code: EC2 refuses any other
+/// pair instead of storing a rule that would never match. The refusal names the protocol by
+/// its own number, the way EC2 words it.
 pub fn validate_icmpv6_ip_range_port_range<E>(
     protocol: &str,
     permission: &IpPermission,
@@ -2790,12 +2844,10 @@ pub fn validate_icmpv6_ip_range_port_range<E>(
     if !protocol_is_icmpv6(protocol) {
         return Ok(());
     }
-    // The peer forms that ARE an address range: an `IpRange$CidrIp` and an
-    // `Ipv6Range$CidrIpv6` are the two address families of one peer, while a prefix list and
-    // a referenced security group are peers of other kinds.
-    let names_ip_range = permission.ip_ranges.iter().flatten().count()
-        + permission.ipv6_ranges.iter().flatten().count()
-        > 0;
+    // The peer form this rule is about: an `IpRange$CidrIp`, the IPv4 address range of the
+    // rule. An `Ipv6Range$CidrIpv6` is the family protocol 58 carries a type and code FOR,
+    // and a prefix list or a referenced security group is a peer of another kind.
+    let names_ip_range = permission.ip_ranges.iter().flatten().count() > 0;
     if !names_ip_range {
         return Ok(());
     }
@@ -3084,38 +3136,36 @@ pub fn ip_protocol_is_known(protocol: &str) -> bool {
 
 /// Hold one permission's port range to what the model says the protocol admits.
 ///
-/// "For `tcp`, `udp`, and `icmp`, you must specify a port range. For `icmpv6`, the port
-/// range is optional", and "specifying `-1` or a protocol number other than `tcp`, `udp`,
-/// `icmp`, or `icmpv6` allows traffic on all ports, regardless of any port range you
-/// specify" (`IpPermission$IpProtocol`) — so a port range is required only for the first
-/// three, and a range that IS given has to be a range: for ICMP a type and a code, where
-/// "if the start port is -1 (all ICMP types), then the end port must be -1 (all ICMP
-/// codes)" (`IpPermission$ToPort`), and for everything else a pair of port numbers in
-/// order.
+/// A port range is one range, so a permission names BOTH of its ends or neither whatever the
+/// protocol — "for `tcp`, `udp`, and `icmp`, you must specify a port range. For `icmpv6`, the
+/// port range is optional" (`IpPermission$IpProtocol`), optional being the PAIR and not one
+/// end of it.
+///
+/// What the two ends MEAN is a fact of the protocol. "Specifying `-1` or a protocol number
+/// other than `tcp`, `udp`, `icmp`, or `icmpv6` allows traffic on all ports, regardless of any
+/// port range you specify" (the same member), so for those protocols the values the request
+/// named are no part of the rule and are not judged — the stored rule carries the all-ports
+/// pair whatever arrived ([`rule_port_range`]). For the four protocols whose rules DO have a
+/// range ([`protocol_admits_port_range`]) it is carried as given, so each end is held to the
+/// space its protocol names them in, and for ICMP they are a type and a code where "if the
+/// start port is -1 (all ICMP types), then the end port must be -1 (all ICMP codes)"
+/// (`IpPermission$ToPort`).
 pub fn validate_ip_permission_port_range<E>(
     protocol: &str,
-    member: &str,
     from_port: Option<i32>,
     to_port: Option<i32>,
 ) -> Result<(), Scaffolded<E>> {
-    // "For `tcp`, `udp`, and `icmp`, you must specify a port range"
-    // (`IpPermission$IpProtocol`): a protocol that needs one is refused without it.
-    if protocol_requires_port_range(protocol) && (from_port.is_none() || to_port.is_none()) {
-        return Err(invalid_parameter_value(format!(
-            "{member} must specify both fromPort and toPort for protocol \
-             '{protocol}'"
-        )));
+    // A range is one range, so both ends or neither — but only a rule that HAS a range is
+    // refused for half of one: on a protocol whose rules carry none, the members the request
+    // named are no part of the rule, so half a range is no more its range than a whole one is,
+    // and neither it nor the values it carries are judged.
+    if !protocol_admits_port_range(protocol) {
+        return Ok(());
     }
-    let (Some(from_port), Some(to_port)) = (from_port, to_port) else {
-        // One end without the other is a half-described range on a protocol that needs
-        // none; neither end is a range at all, which is the shape of an all-ports rule.
-        return match (from_port, to_port) {
-            (None, None) => Ok(()),
-            _ => Err(invalid_permission_malformed(format!(
-                "{member} carries one end of a port range: fromPort and \
-                 toPort are given together or not at all"
-            ))),
-        };
+    let (from_port, to_port) = match (from_port, to_port) {
+        (Some(from_port), Some(to_port)) => (from_port, to_port),
+        (None, None) if !protocol_requires_port_range(protocol) => return Ok(()),
+        _ => return Err(port_range_needs_both_ends(protocol)),
     };
     let highest = if protocol_is_icmp(protocol) {
         MAX_ICMP_TYPE
@@ -3139,21 +3189,67 @@ pub fn validate_ip_permission_port_range<E>(
         // state about the pair is that "if the start port is -1 (all ICMP types), then the end
         // port must be -1 (all ICMP codes)" (`IpPermission$ToPort`).
         if from_port == ALL_PORTS && to_port != ALL_PORTS {
-            return Err(invalid_permission_malformed(format!(
-                "{member} starts at {ALL_PORTS} (all types), so toPort must be \
-                 {ALL_PORTS} too"
-            )));
+            return Err(wildcard_icmp_type_needs_wildcard_code(protocol));
         }
     } else if (from_port == ALL_PORTS) != (to_port == ALL_PORTS) || from_port > to_port {
-        // For every other protocol the two members are the ENDS of one port range, so a pair
-        // that is no range is refused: one that ends before it starts, and one where only ONE
-        // end carries the value that stands for every port — "to specify all ports, use -1"
-        // describes the whole range, which both ends have to carry. Both are the same thing
-        // wrong with the pair, so both earn the one sentence EC2 words a TCP/UDP pair that is
-        // not a range with ([`invalid_tcp_udp_port_range`]), naming the pair the request sent.
+        // Every other protocol names the ENDS of one port range, so a pair that is no range is
+        // refused: one that ends before it starts, and one where only ONE end carries the value
+        // that stands for every port — "to specify all ports, use -1" describes the whole
+        // range, which both ends have to carry. Both are the same thing wrong with the pair, so
+        // both earn the one sentence EC2 words a TCP/UDP pair that is not a range with
+        // ([`invalid_tcp_udp_port_range`]), naming the pair the request sent.
         return Err(invalid_tcp_udp_port_range(from_port, to_port));
     }
     Ok(())
+}
+
+/// Refuse an ICMP rule that names EVERY type with one code: HTTP 400
+/// [`INVALID_PARAMETER_VALUE`], `Wildcard <protocol> type MUST have wildcard <protocol> code`.
+///
+/// EC2's own sentence for this class: fixed text around the PROTOCOL whose type and code the
+/// pair is ([`port_range_protocol_label`]), since "if the start port is -1 (all ICMP types),
+/// then the end port must be -1 (all ICMP codes)" (`IpPermission$ToPort`) is a rule about that
+/// protocol's own type and code. So the pair that names every type names every code too, or
+/// the rule is refused rather than stored.
+fn wildcard_icmp_type_needs_wildcard_code<E>(protocol: &str) -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "Wildcard {label} type MUST have wildcard {label} code",
+        label = port_range_protocol_label(protocol),
+    ))
+}
+
+/// Refuse a rule that names one end of the port range its protocol takes: HTTP 400
+/// [`INVALID_PARAMETER_VALUE`], `Invalid value for portRange. Must specify both from and to
+/// ports with <protocol>.`
+///
+/// EC2's own sentence for this error class: the FIXED text is `Invalid value for portRange.
+/// Must specify both from and to ports with ` and the closing stop, and the one variable part
+/// is the PROTOCOL the rule is on, named the way EC2 names it here
+/// ([`port_range_protocol_label`]). No member name of the request, no entry number of ours
+/// and neither port appears in it — the pair being half given is the whole of what is wrong.
+fn port_range_needs_both_ends<E>(protocol: &str) -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "Invalid value for portRange. Must specify both from and to ports with {label}.",
+        label = port_range_protocol_label(protocol),
+    ))
+}
+
+/// How the refusals above name a protocol: the two port protocols TOGETHER, because their
+/// port members are the same thing ("if the protocol is TCP or UDP, this is the start of the
+/// port range" — `IpPermission$FromPort`), and each ICMP protocol on its own, because its
+/// members are that protocol's own type and code ("if the protocol is ICMP, this is the ICMP
+/// type", the same member). ICMPv6 is named with the version in the spelling the model writes
+/// it in (`icmpv6` — `IpPermission$IpProtocol`), which is not what upper-casing that name
+/// gives. A protocol whose rules carry no range at all has no type and code to name, so the
+/// port protocols' label serves it too.
+fn port_range_protocol_label(protocol: &str) -> &'static str {
+    if protocol_is_icmpv6(protocol) {
+        return "ICMPv6";
+    }
+    if protocol.eq_ignore_ascii_case(IP_PROTOCOL_ICMP) {
+        return "ICMP";
+    }
+    "TCP/UDP"
 }
 
 /// Which END of a rule's port range a value arrived in, as EC2 names it inside the refusal

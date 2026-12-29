@@ -9,15 +9,13 @@
 //! * IAM — the identity-based policies in force on the calling principal decide whether it may
 //!   delete a session of the capacity provider the request addresses
 //!   ([`crate::state::authorize`]), before this service resolves anything the request named;
-//! * the PROVIDER — a capacity provider is created through the CONTROL plane, so the
-//!   `capacityProviderId` is resolved against the component that owns it, and a request naming
-//!   no provider of this account is answered with the modelled `ResourceNotFoundException`
-//!   (404) that component words for a missing provider
-//!   ([`control_plane::state::capacity_provider_not_found`]);
-//! * the SESSION — a session comes into being when a capacity-provider-backed agent runtime is
-//!   first invoked under a `runtimeSessionId`, so a `sessionId` that provider is running no
-//!   session under addresses nothing and is refused `ResourceNotFoundException` (404) naming
-//!   that id ([`crate::state::capacity_provider_session_not_found`]);
+//! * the SESSION — the `(capacityProviderId, sessionId)` pair the path spells is resolved as
+//!   ONE lookup of the session, and every path that resolves no live session of this account is
+//!   refused the modelled `ResourceNotFoundException` (404) naming the SESSION the path
+//!   addressed ([`crate::state::capacity_provider_session_not_found`]) — a session exists only
+//!   while the capacity provider running it does, so a `capacityProviderId` this account holds
+//!   no provider under resolves no session either and is answered about the session too, never
+//!   about its container;
 //! * the DEPROVISIONING — the managed instance the session ran on is terminated in the
 //!   account's own Amazon EC2 store and the session reports `Deprovisioning`
 //!   ([`crate::state::deprovision_capacity_provider_session`]). The operation is
@@ -215,15 +213,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .contains_key(&input.capacity_provider_id)
         };
         if !held {
-            let missing = control_plane::state::capacity_provider_not_found(
-                &input.capacity_provider_id,
-            );
-            return Err(DeleteCapacityProviderSessionErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: missing.message,
-                },
-            )
-            .into());
+            // A session is compute the provider runs, so a path naming no provider of this
+            // account resolves no session either — and what this delete reports missing is the
+            // resource the path ADDRESSED, the session, not the container it was nested under.
+            // The operation is `@idempotent`, so the one thing a caller repeating the delete
+            // needs told is that the session it named is gone.
+            return Err(session_not_found(&input.session_id));
         }
 
         // Deleting the session is what this operation DOES: the compute it ran on is given up
@@ -245,16 +240,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 session_id: input.session_id,
                 status: status.to_string(),
             }),
-            crate::state::SessionDeprovisioned::NoSuchSession => Err(
-                DeleteCapacityProviderSessionErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::capacity_provider_session_not_found(
-                            &input.session_id,
-                        )),
-                    },
-                )
-                .into(),
-            ),
+            crate::state::SessionDeprovisioned::NoSuchSession => {
+                Err(session_not_found(&input.session_id))
+            }
             crate::state::SessionDeprovisioned::StoreUnavailable => Err(
                 DeleteCapacityProviderSessionErrorModeled::InternalServerException(
                     InternalServerException {
@@ -267,4 +255,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         }
     }
+}
+
+/// This operation's modelled 404, about the SESSION the path addressed — the only resource it
+/// reports missing, however much of the path failed to resolve.
+fn session_not_found(session_id: &str) -> DeleteCapacityProviderSessionError {
+    DeleteCapacityProviderSessionErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(crate::state::capacity_provider_session_not_found(session_id)),
+        },
+    )
+    .into()
 }

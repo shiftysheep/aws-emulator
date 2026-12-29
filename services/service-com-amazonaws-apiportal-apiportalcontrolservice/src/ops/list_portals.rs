@@ -3,8 +3,9 @@
 //! @op ListPortals
 //! IMPLEMENTED: reports the portals this service's store holds, in one deterministic
 //! order, bounded by `maxResults` and resumed by the `nextToken` a truncated page hands
-//! back — so every created portal appears on exactly one page of a walk. `@readonly` — it
-//! writes nothing.
+//! back — so every created portal appears on exactly one page of a walk. The only write is
+//! the materialisation of a preview build the clock had already made ready, which was owed
+//! at this instant whether or not anybody listed the portals.
 //!
 //! ## Shape of an operation
 //!
@@ -150,7 +151,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListPortalsErrorModeled::InternalServerException(
                 InternalServerException {
@@ -192,7 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 max_results.clamp(1, crate::state::DEFAULT_MAX_RESULTS)
             });
 
-        let store = state.lock();
+        let mut store = state.lock();
+        // Materialise the transitions the clock has already made due — a preview build
+        // that came ready — which were owed at this instant whether or not anybody listed
+        // these portals.
+        store.settle(crate::state::now_millis());
         let matching: Vec<&crate::state::Portal> = store
             .portals
             .values()
@@ -209,7 +213,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page: Vec<&crate::state::Portal> = matching.into_iter().take(page_size).collect();
 
         Ok(ListPortalsOutput {
-            items: Some(page.iter().map(|portal| portal.summary()).collect()),
+            items: Some(
+                page.iter()
+                    .map(|portal| portal.summary(ctx.endpoint().as_str()))
+                    .collect(),
+            ),
             // A token only when portals remain after this page.
             next_token: if truncated {
                 page.last()

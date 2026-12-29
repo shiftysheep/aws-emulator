@@ -292,10 +292,10 @@ fn values_of_no_identifier_shape() -> Vec<(String, String, &'static str)> {
 /// opaque body a distribution tenant carries — with NO record of either kind held under them:
 /// `(case, value, the sentence the one code carries)`.
 ///
-/// A public key route reads the FORM a value is written in: a namespace label over an opaque body
-/// claims no namespace of either mint this service issues an identifier from, so it is the
-/// store's to answer for, while the UUID is the form the OTHER mint keys its records by and so was
-/// written as an identifier issued for one of those kinds.
+/// A public key route reads the NAMESPACE a value claims within the mint a public key's own
+/// identifier is issued from: neither a namespace label over an opaque body nor the UUID the other
+/// mint keys its records by claims one, so each is the store's to answer for — an identifier issued
+/// for a key group or a policy names that record and no key, which is a lookup that misses.
 fn identifiers_of_another_mint() -> Vec<(String, String, &'static str)> {
     vec![
         (
@@ -306,7 +306,7 @@ fn identifiers_of_another_mint() -> Vec<(String, String, &'static str)> {
         (
             "a UUID of the shape the policy kinds' ids take, never minted".to_string(),
             "00000000-0000-0000-0000-000000000000".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
     ]
 }

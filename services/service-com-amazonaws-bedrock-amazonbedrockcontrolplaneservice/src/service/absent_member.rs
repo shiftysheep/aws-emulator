@@ -56,9 +56,43 @@ pub(crate) fn modelled_path(reported: &str, absent: bool) -> String {
     }
 }
 
+/// The names of every operation this service's model declares, read off the SAME embedded
+/// model the path reading above is taken from.
+///
+/// Test-only, and here rather than beside its one caller because this module is the one that
+/// holds the model: what keeps a table of this service's operations from drifting out of step
+/// with the model is comparing the two, and the model is the only place the whole set is
+/// written down.
+#[cfg(test)]
+pub(crate) fn modelled_operation_names() -> Vec<String> {
+    let model: ::serde_json::Value =
+        ::serde_json::from_str(MODEL_JSON.as_str()).expect("the embedded model reads as JSON");
+    model["shapes"]
+        .as_object()
+        .map(|shapes| {
+            shapes
+                .iter()
+                .filter(|(_, shape)| shape["type"] == "operation")
+                .filter_map(|(shape_id, _)| shape_id.rsplit('#').next().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::modelled_path;
+    use super::{modelled_operation_names, modelled_path};
+
+    /// The model declares the operations this service serves, so the reading above finds them.
+    #[test]
+    fn the_embedded_model_names_this_services_operations() {
+        let named = modelled_operation_names();
+        assert!(
+            named.iter().any(|name| name == "GetAutomatedReasoningPolicy"),
+            "the model names this service's operations, got {} of them",
+            named.len()
+        );
+    }
 
     /// The union this service's build-workflow start reads its content out of
     /// (`AutomatedReasoningPolicyWorkflowTypeContent`) carries two variants whose targets declare

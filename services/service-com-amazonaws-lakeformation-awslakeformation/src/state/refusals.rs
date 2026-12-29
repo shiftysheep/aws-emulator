@@ -60,6 +60,28 @@ pub const EXCLUDED_COLUMN_DOES_NOT_EXIST: &str =
 pub const INCLUDED_COLUMN_DOES_NOT_EXIST: &str =
     "One or more columns in the filter does not exist.";
 
+/// What a data cells filter whose ROW PREDICATE (`RowFilter$FilterExpression`) addresses a
+/// column the table does not have is refused with ([`super::row_filter_columns`]).
+///
+/// The sentence the two lists are worded with, naming the part of the filter the service read
+/// — the row filter — the way [`EXCLUDED_COLUMN_DOES_NOT_EXIST`] names the exclusion list, so a
+/// caller handed one refusal knows which part of its filter to fix. Wholly fixed text, like
+/// both of them: neither the column nor the predicate is echoed.
+pub const ROW_FILTER_COLUMN_DOES_NOT_EXIST: &str =
+    "One or more columns in the row filter does not exist.";
+
+/// What an update of a data cells filter that states a `VersionId` other than the one the
+/// stored filter carries answers.
+///
+/// The version is the service's own counter ([`super::next_filter_version`]), so an update
+/// stating one states the version it read the filter at: a value that is not the current one
+/// means the filter moved on since, which is the modelled
+/// `ConcurrentModificationException` — "two processes are trying to modify a resource
+/// simultaneously" (`smithy_query(query="shape",shape="ConcurrentModificationException")`).
+/// Wholly fixed text: neither the version stated nor the version held is echoed, like every
+/// other sentence this service words a filter refusal with.
+pub const FILTER_MODIFIED_CONCURRENTLY: &str = "Stale version id provided.";
+
 /// What a register of a data-lake location that is already registered answers.
 ///
 /// Wholly fixed text: the ARN the request carried is not echoed.

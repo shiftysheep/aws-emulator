@@ -150,11 +150,9 @@ fn private_pricing_addendum(
         contract_arn: contract.arn.clone(),
         // "The contract term period of the contract, expressed as an interval
         // with an inclusive start date and an inclusive end date" — the same
-        // reading of the record's term `ListContracts` reports.
-        contract_term: Interval {
-            start_date_inclusive: crate::state::timestamp(contract.term_start),
-            end_date_inclusive: crate::state::timestamp(contract.term_end),
-        },
+        // reading of the record's term `ListContracts` reports, through the one
+        // interval projection of this crate.
+        contract_term: crate::state::interval(contract.term_start, contract.term_end),
         eligible_payer_accounts: contract.eligible_payer_accounts(),
         investment_accounts: contract.investment_accounts.clone(),
         legal_entities: contract

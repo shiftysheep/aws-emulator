@@ -287,6 +287,7 @@ mod crawl;
 mod crawl_authorization;
 mod crawl_event_source;
 mod crawl_history;
+mod crawl_lake_formation;
 mod crawl_source;
 mod crawl_table_grouping;
 mod crawler_events;
@@ -355,6 +356,7 @@ mod table_rows;
 mod tagged_resources;
 mod triggers;
 mod usage_profile_limits;
+mod user_defined_functions;
 /// The elastic network interfaces a job run or an interactive session holds in the subnet its
 /// connections name, placed in and released from Amazon EC2's own inventory.
 mod vpc_interfaces;
@@ -382,6 +384,7 @@ pub use crawl::*;
 pub use crawl_authorization::*;
 pub use crawl_event_source::*;
 pub use crawl_history::*;
+pub use crawl_lake_formation::*;
 pub use crawl_source::*;
 pub use crawl_table_grouping::*;
 pub use crawler_events::*;
@@ -450,6 +453,7 @@ pub use table_rows::*;
 pub use tagged_resources::*;
 pub use triggers::*;
 pub use usage_profile_limits::*;
+pub use user_defined_functions::*;
 pub use vpc_interfaces::*;
 pub use workflow_runs::*;
 pub use workflows::*;
@@ -546,6 +550,7 @@ use crate::ops::types::{
     UpdateWorkflowInput,
     UpgradeAnalysisMetadata,
     UsageProfileDefinition,
+    ResourceUri, UserDefinedFunction, UserDefinedFunctionInput,
     Workflow, WorkflowGraph,
     WorkflowRun,
     WorkflowRunStatistics, XMLClassifier,
@@ -1369,6 +1374,18 @@ pub struct ComAmazonawsGlueAwsglueState {
     /// again ([`Self::insert_job`]) and bounded by
     /// [`MAX_DELETED_JOB_RUN_HISTORIES`].
     pub deleted_job_runs: HashMap<String, BTreeMap<String, DeletedJobRuns>>,
+    /// The auto-upgrade analyses of the job definitions a delete removed, keyed by the REGION
+    /// the job was created in and then by the `AnalysisId` the service minted for the analysis.
+    ///
+    /// An analysis is a resource of its OWN, addressed by its id together with the job it
+    /// observed: `DeleteJob` stops the analysis that was observing the definition
+    /// ([`JobEntry::end_upgrade_analyses`]) and a read of it still reports the status that stop
+    /// left, including after a create has taken the job's name again — so what the delete
+    /// stopped stays auditable and is told apart from an analysis that never existed. Written
+    /// only by [`Self::remove_job`], read only by the analysis read path
+    /// ([`Self::retired_job_upgrade_analysis`]), and bounded by
+    /// [`MAX_RETIRED_JOB_UPGRADE_ANALYSES`].
+    pub retired_job_upgrade_analyses: HashMap<String, BTreeMap<String, RetiredJobUpgradeAnalysis>>,
     /// Every trigger this emulator holds, keyed by the REGION it was created in and then
     /// by its name, in name order.
     ///
@@ -3589,8 +3606,12 @@ impl ComAmazonawsGlueAwsglueState {
             .and_then(|jobs| jobs.remove(name))?;
         // The auto-upgrade assessment is of a job on the automatic release channel, so the
         // delete of the definition ENDS the one that was observing it: there is no job left
-        // for it to assess ([`JobEntry::end_upgrade_analyses`]).
+        // for it to assess ([`JobEntry::end_upgrade_analyses`]). It is STOPPED rather than
+        // discarded — the analysis is a resource of its own, so a read of it still reports the
+        // status the delete left ([`Self::retire_job_upgrade_analyses`]), which is what tells a
+        // stopped analysis apart from one that never existed.
         removed.end_upgrade_analyses(now);
+        self.retire_job_upgrade_analyses(region, &removed);
         if !removed.runs.is_empty() || !removed.upgrade_analyses.is_empty() {
             self.retain_deleted_job_runs(region, &removed, now);
         }
@@ -4119,17 +4140,20 @@ impl ComAmazonawsGlueAwsglueState {
             .filter(|registry| !registry.is_deleting())
     }
 
-    /// Materialise the registry removals the CLOCK already owes: a registry whose delete's due
-    /// instant has been reached is gone — it and every schema set and version it held —
-    /// whether or not anybody reads it, so a reader does not DECIDE the removal; it only
-    /// writes down what that instant already decided
-    /// ([`REGISTRY_DELETE_SETTLES_AFTER`]).
+    /// Materialise the registry and schema-set removals the CLOCK already owes: a registry
+    /// whose delete's due instant has been reached is gone — it and every schema set and version
+    /// it held — and so is a schema SET whose own delete's due instant has been reached, whether
+    /// or not anybody reads either, so a reader does not DECIDE the removal; it only writes down
+    /// what that instant already decided ([`REGISTRY_DELETE_SETTLES_AFTER`]).
     ///
     /// `now` is read as the clock, so a caller that passes an instant of its own asks for the
     /// registries as they stand then.
     pub fn settle_due_registry_removals(&mut self, now: SystemTime) {
         self.registries
             .retain(|_, registry| !registry.removal_due(now));
+        for registry in self.registries.values_mut() {
+            registry.schemas.retain(|_, schema| !schema.removal_due(now));
+        }
     }
 
     /// The stored schema set `schema_name` of registry `registry_name`, or `None` when
@@ -4166,7 +4190,9 @@ impl ComAmazonawsGlueAwsglueState {
             .ok_or_else(|| schema_miss(schema_id))
     }
 
-    /// The stored schema set `schema_name` of registry `registry_name`, mutably.
+    /// The stored schema set `schema_name` of registry `registry_name`, mutably — and only while
+    /// it is still LIVE: a set a delete has accepted serves no write, exactly as a registry a
+    /// delete has accepted serves none ([`Self::live_registry_mut`]).
     pub fn schema_mut(
         &mut self,
         registry_name: &str,
@@ -4174,6 +4200,7 @@ impl ComAmazonawsGlueAwsglueState {
     ) -> Option<&mut SchemaEntry> {
         self.live_registry_mut(registry_name)
             .and_then(|registry| registry.schemas.get_mut(schema_name))
+            .filter(|schema| !schema.is_deleting())
     }
 
     /// How many schema sets the whole store holds. Bounded by [`MAX_REGISTRIES`], so this

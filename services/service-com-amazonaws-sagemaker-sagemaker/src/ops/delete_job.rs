@@ -146,11 +146,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // would be told a job it never created had just been released.
         let Some(job) = store.job_mut(&input.job_category, &input.job_name) else {
             return Err(DeleteJobErrorModeled::ResourceNotFound(ResourceNotFound {
-                // Worded by the job slice's one helper, so the reader, the stop and the
-                // delete of a job state the same fact the same way.
-                message: Some(crate::state::job_not_found(
-                    &input.job_name,
+                // Worded by the job slice's one helper for a stop and a delete, so neither
+                // states the probed key differently: the fixed sentence over the composite
+                // job key the request named, as the ARN that key is written as.
+                message: Some(crate::state::job_key_not_found(
+                    &crate::state::request_region(ctx),
                     &input.job_category,
+                    &input.job_name,
                 )),
             })
             .into());

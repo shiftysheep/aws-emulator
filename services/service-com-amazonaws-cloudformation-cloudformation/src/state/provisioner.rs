@@ -516,6 +516,7 @@ use super::template::{
     BEDROCK_FLOW,
     BEDROCK_GUARDRAIL,
     BEDROCK_KNOWLEDGE_BASE,
+    BEDROCK_RETRIEVAL_INSTRUCTION,
     BEDROCK_SESSION,
     BEDROCK_APPLICATION_INFERENCE_PROFILE,
     BRAKET_SPENDING_LIMIT, CLEANROOMSML_TRAINING_DATASET,
@@ -1122,6 +1123,76 @@ pub(super) enum Provisioner {
     /// optimizer by (the catalog, the database, the table and the optimizer's own type),
     /// which the declaration carries and which are this resource's physical id.
     GlueTableOptimizer,
+    /// `AWS::Glue::Classifier`: the classifier a crawler of AWS Glue recognises a data format
+    /// with, which `CreateClassifier` creates under the name its one classifier definition
+    /// states, `UpdateClassifier` overwrites and `DeleteClassifier` deletes
+    /// ([`glue_classifiers`]).
+    GlueClassifier,
+    /// `AWS::Glue::Connection`: the connection a crawler, a job or a session of AWS Glue
+    /// reaches a data store through, which `CreateConnection` creates under the name its
+    /// `ConnectionInput` states, `UpdateConnection` overwrites and `DeleteConnection` deletes
+    /// ([`glue_connections`]).
+    GlueConnection,
+    /// `AWS::Glue::ConnectionType`: the connector registration `RegisterConnectionType` makes
+    /// under the type name the declaration states and `DeleteConnectionType` removes — a
+    /// registration no call of that service changes in place ([`glue_connections`]).
+    GlueConnectionType,
+    /// `AWS::Glue::Partition`: one partition OF a catalog table, which `CreatePartition`
+    /// creates and `DeletePartition` removes — addressed by the four values that service keys
+    /// a partition by (the catalog, the database, the table and the partition's own values),
+    /// which the declaration carries and which are this resource's physical id
+    /// ([`glue_partitions`]).
+    GluePartition,
+    /// `AWS::Glue::Registry`: a registry of the AWS Glue schema registry, which
+    /// `CreateRegistry` creates under the name the declaration states and `DeleteRegistry`
+    /// deletes. That service mints the ARN the type's `Ref` returns ([`glue_schema_registry`]).
+    GlueRegistry,
+    /// `AWS::Glue::Schema`: a schema set IN one of those registries, which `CreateSchema`
+    /// creates — refusing a name the registry already holds — `UpdateSchema` changes and
+    /// `DeleteSchema` deletes. That service mints the schema's ARN.
+    GlueSchema,
+    /// `AWS::Glue::SchemaVersion`: one version registered against such a set, which
+    /// `RegisterSchemaVersion` registers and `DeleteSchemaVersions` removes. That service mints
+    /// the `SchemaVersionId` the type's `Ref` returns.
+    GlueSchemaVersion,
+    /// `AWS::Glue::SchemaVersionMetadata`: one metadata pair ON such a version, which
+    /// `PutSchemaVersionMetadata` stores and `RemoveSchemaVersionMetadata` removes — addressed
+    /// by the version, the key and the value together, which are this resource's identity.
+    GlueSchemaVersionMetadata,
+    /// `AWS::Glue::DataCatalogEncryptionSettings`: the ONE encryption configuration of a Data
+    /// Catalog, which `PutDataCatalogEncryptionSettings` REPLACES and
+    /// `GetDataCatalogEncryptionSettings` reports — no entity of AWS Glue's own, so what
+    /// identifies it is the catalog it is on ([`glue_catalog_encryption`]).
+    GlueDataCatalogEncryptionSettings,
+    /// `AWS::Glue::UserDefinedFunction`: a Hive-compatible function IN one of the catalog's
+    /// databases, which `CreateUserDefinedFunction` creates under the `FunctionName` its
+    /// `FunctionInput` states, `UpdateUserDefinedFunction` overwrites and
+    /// `DeleteUserDefinedFunction` deletes ([`glue_user_defined_functions`]).
+    GlueUserDefinedFunction,
+    /// `AWS::Glue::DataQualityRuleset`: the rules an evaluation run of AWS Glue data quality
+    /// checks a table against, which `CreateDataQualityRuleset` creates under the name the
+    /// declaration states, `UpdateDataQualityRuleset` changes and `DeleteDataQualityRuleset`
+    /// deletes ([`glue_data_quality`]).
+    GlueDataQualityRuleset,
+    /// `AWS::Glue::CustomEntityType`: the pattern sensitive-data detection recognises an entity
+    /// by, which `CreateCustomEntityType` creates under the name the declaration states and
+    /// `DeleteCustomEntityType` deletes — no call of that service changes one in place.
+    GlueCustomEntityType,
+    /// `AWS::Glue::IntegrationResourceProperty`: the source and target processing properties OF
+    /// one integration resource, which `CreateIntegrationResourceProperty` stores,
+    /// `UpdateIntegrationResourceProperty` replaces and `DeleteIntegrationResourceProperty`
+    /// removes — no entity of AWS Glue's own, so what identifies it is the resource's ARN
+    /// ([`glue_integration_properties`]).
+    GlueIntegrationResourceProperty,
+    /// `AWS::Glue::Workflow`: the workflow the triggers of a Glue deployment belong to, which
+    /// `CreateWorkflow` creates under the name the declaration states, `UpdateWorkflow` changes
+    /// and `DeleteWorkflow` deletes ([`glue_workflows`]).
+    GlueWorkflow,
+    /// `AWS::Glue::SecurityConfiguration`: the encryption settings the jobs and crawlers that
+    /// name it run under, which `CreateSecurityConfiguration` creates under the name the
+    /// declaration states and `DeleteSecurityConfiguration` deletes — no call of that service
+    /// changes one in place.
+    GlueSecurityConfiguration,
     GrafanaWorkspace,
     GuardDutyDetector,
     /// `AWS::GuardDuty::IPSet`: a trusted IP list of one of those detectors, which
@@ -1612,6 +1683,14 @@ pub(super) enum Provisioner {
     /// branding style is in ([`cognito_user_pool_bindings`]).
     CognitoTerms,
     AcmAcmeEndpoint,
+    /// `AWS::CertificateManager::AcmeDomainValidation`: the domain validation
+    /// `CreateAcmeDomainValidation` mints under an ACME endpoint, which authorizes that
+    /// endpoint to issue certificates for the domain it names once the prevalidation it is
+    /// configured with has proved ownership. Its ARN is ACM's to assign,
+    /// `UpdateAcmeDomainValidation` writes its prevalidation configuration and
+    /// `DeleteAcmeDomainValidation` takes it away; every one of its arms lives in
+    /// [`acm_resources`].
+    AcmAcmeDomainValidation,
     /// `AWS::CertificateManager::AcmeExternalAccountBinding`: the binding
     /// `CreateAcmeExternalAccountBinding` mints under an ACME endpoint, whose ARN that
     /// service assigns — `DeleteAcmeExternalAccountBinding` takes it away — and whose every
@@ -1883,6 +1962,16 @@ pub(super) enum Provisioner {
     /// publishes no update of a cut version, so every change to one is a replacement
     /// ([`super::template::replacing_properties`]).
     BedrockPromptVersion,
+    /// `AWS::Bedrock::RetrievalInstruction`: a RETRIEVAL INSTRUCTION of the same build-time
+    /// control plane, which `CreateRetrievalInstruction` stores under the name the template
+    /// states, `UpdateRetrievalInstruction` puts a new revision of under review and
+    /// `DeleteRetrievalInstruction` removes. That service MINTS the ten-character
+    /// `retrievalInstructionId` and the `retrieval-instruction/<id>` ARN the type publishes, so
+    /// both are read off that create's own answer and the ARN is the identity a `Ref` resolves
+    /// to, every call on the instruction being addressed by the id inside it
+    /// ([`bedrock_retrieval_instructions`]). Both the create and the update are ASYNCHRONOUS,
+    /// so the resource is held open until that service reports the content review settled.
+    BedrockRetrievalInstruction,
     /// `AWS::Bedrock::FlowVersion`: the immutable VERSION of a flow, which `CreateFlowVersion`
     /// cuts from the flow's draft and `DeleteFlowVersion` removes. A version carries no ARN of
     /// its own, and that service NUMBERS the cut, so this resource's identity is the flow and
@@ -2438,6 +2527,13 @@ pub(super) enum Provisioner {
     /// its one published `Fn::GetAtt` attribute and the handle every call on a graph takes —
     /// so the ARN it answered is the resource's physical id ([`detective_graphs`]).
     DetectiveGraph,
+    /// The four `AWS::GlobalAccelerator::*` types: the accelerator, one of its listeners, one
+    /// of that listener's endpoint groups, and a cross-account attachment. Each create takes
+    /// no identifier for the resource and answers the ARN Global Accelerator MINTED — which is
+    /// what the type's `Ref` returns, its own published ARN attribute and the handle every
+    /// later call on the resource takes — so the variant carries which of the four the
+    /// declaration is ([`global_accelerator`]).
+    GlobalAccelerator(global_accelerator::Resource),
     /// `AWS::CodeGuruProfiler::ProfilingGroup`: the profiling group Amazon CodeGuru Profiler's
     /// own `CreateProfilingGroup` makes under the name the declaration states and
     /// `DeleteProfilingGroup` removes. "Ref returns the profiling group name" — the
@@ -3004,6 +3100,11 @@ mod bedrock_flows;
 /// plane that owns them so the handles the stack publishes resolve — for that plane's own reads
 /// and for every invocation addressed to a prompt.
 mod bedrock_prompts;
+/// The Amazon Bedrock RETRIEVAL INSTRUCTION arms: the instruction an
+/// `AWS::Bedrock::RetrievalInstruction` declares, created in the build-time control plane that
+/// owns it so the id the stack publishes resolves — for that plane's own reads and for every
+/// agentic retrieval that names the instruction.
+mod bedrock_retrieval_instructions;
 /// The arms of the resources OF a flow: the version an `AWS::Bedrock::FlowVersion` cuts and the
 /// alias an `AWS::Bedrock::FlowAlias` points at one, created in the same build-time control
 /// plane so the alias the stack publishes is one the runtime plane's `InvokeFlow` resolves.
@@ -3092,6 +3193,13 @@ mod cleanrooms_ml_training_datasets;
 /// created in the service that owns it so a client's own `ListGraphs`, `ListTagsForResource`
 /// and every member call resolve the ARN the stack publishes.
 mod detective_graphs;
+/// The AWS GLOBAL ACCELERATOR arms: the accelerator, the listener, the endpoint group and the
+/// cross-account attachment the four `AWS::GlobalAccelerator::*` types declare, each created
+/// in the service that owns it so a client's own `DescribeAccelerator`, `ListListeners`,
+/// `DescribeEndpointGroup` and `DescribeCrossAccountAttachment` resolve the ARN the stack
+/// publishes. Visible to the rest of this service's state because the registry of recognised
+/// resource types and the return-value catalogue each key an entry by these type names.
+pub(in crate::state) mod global_accelerator;
 /// The AMAZON CODEGURU PROFILER arms: the profiling group an
 /// `AWS::CodeGuruProfiler::ProfilingGroup` declares, created in the service that owns it so a
 /// client's own `DescribeProfilingGroup`, `ListProfilingGroups` and `ListTagsForResource`
@@ -3262,6 +3370,39 @@ mod glue_crawler_targets;
 /// because the type's own NAME lives here, beside the arms that provision it, and the table of
 /// properties a change REPLACES the resource over keys its entry by it.
 pub(in crate::state) mod glue_triggers;
+/// The AWS Glue CLASSIFIER arms: the classifier an `AWS::Glue::Classifier` declares, which is
+/// what the crawlers [`platform_services`] creates recognise a data format with. Visible to the
+/// rest of this service's state because the type's own NAME and the nested member paths its
+/// declaration states the classifier's name at live here, beside the arms that provision it.
+pub(in crate::state) mod glue_classifiers;
+/// The AWS Glue CONNECTION arms: the connection an `AWS::Glue::Connection` declares — what a
+/// crawler, a job or a session reaches a data store through — and the connection TYPE an
+/// `AWS::Glue::ConnectionType` registers. Visible for the same reason.
+pub(in crate::state) mod glue_connections;
+/// The AWS Glue PARTITION arms: the partition an `AWS::Glue::Partition` declares on one of the
+/// catalog tables [`platform_services`] creates, which that service keys by the catalog, the
+/// database, the table and the partition's own values together.
+pub(in crate::state) mod glue_partitions;
+/// The AWS Glue SCHEMA REGISTRY arms: the registry, the schema set, the schema version and the
+/// version metadata pair a stack declares in that registry.
+pub(in crate::state) mod glue_schema_registry;
+/// The AWS Glue DATA CATALOG ENCRYPTION arm: the one encryption configuration an
+/// `AWS::Glue::DataCatalogEncryptionSettings` puts on a Data Catalog.
+pub(in crate::state) mod glue_catalog_encryption;
+/// The AWS Glue USER-DEFINED FUNCTION arms: the function an `AWS::Glue::UserDefinedFunction`
+/// declares in one of the catalog databases [`platform_services`] creates.
+pub(in crate::state) mod glue_user_defined_functions;
+/// The AWS Glue DATA QUALITY and SENSITIVE-DATA arms: the ruleset an
+/// `AWS::Glue::DataQualityRuleset` declares and the custom entity type an
+/// `AWS::Glue::CustomEntityType` declares.
+pub(in crate::state) mod glue_data_quality;
+/// The AWS Glue INTEGRATION RESOURCE PROPERTY arm: the processing properties an
+/// `AWS::Glue::IntegrationResourceProperty` declares for one integration resource.
+pub(in crate::state) mod glue_integration_properties;
+/// The AWS Glue WORKFLOW and SECURITY CONFIGURATION arms: the workflow the triggers
+/// [`glue_triggers`] creates belong to, and the encryption settings the jobs and crawlers
+/// [`platform_services`] creates name.
+pub(in crate::state) mod glue_workflows;
 /// The AWS Elemental MediaConvert CERTIFICATE ASSOCIATION arm: the trust an
 /// `AWS::MediaConvert::CertificateAssociation` declares between an AWS Certificate Manager
 /// certificate and the account's MediaConvert service, made in the service that owns it so
@@ -3754,6 +3895,7 @@ use bedrock_knowledge_bases::*;
 use bedrock_data_sources::*;
 use bedrock_flows::*;
 use bedrock_prompts::*;
+use bedrock_retrieval_instructions::*;
 use bedrock_flow_versions::*;
 use bedrock_sessions::*;
 use bedrock_inference_profiles::*;
@@ -3797,6 +3939,10 @@ use bcm_dashboards::*;
 use application_signals::*;
 use cleanrooms_ml_training_datasets::*;
 use detective_graphs::*;
+use global_accelerator::{
+    create_global_accelerator_resource, delete_global_accelerator_resource,
+    describe_global_accelerator_resource,
+};
 use codeguruprofiler_profiling_groups::*;
 use internetmonitor_monitors::{
     create_internetmonitor_monitor, delete_internetmonitor_monitor,
@@ -3991,6 +4137,15 @@ use neptune_graphs::*;
 use redshift_serverless::*;
 use glue_table_optimizers::*;
 use glue_triggers::*;
+use glue_classifiers::*;
+use glue_connections::*;
+use glue_partitions::*;
+use glue_schema_registry::*;
+use glue_catalog_encryption::*;
+use glue_user_defined_functions::*;
+use glue_data_quality::*;
+use glue_integration_properties::*;
+use glue_workflows::*;
 use mediaconvert_certificates::*;
 use lake_formation_permissions::*;
 use lake_formation_data_cells_filters::*;

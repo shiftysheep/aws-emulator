@@ -25,9 +25,13 @@ use service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime as runtime
 use runtime::state::{Action, Item};
 
 /// The Region every suite's requests are signed for, and the Region the ARNs they name
-/// live in: a campaign, recommender or filter is a REGIONAL resource, so the endpoint
-/// serving a request resolves only references of its own Region (see `arn_locality.rs`,
-/// which owns that rule).
+/// live in: one Region throughout, so a row differs from a resolvable one only in the part
+/// it is about — and NOT because resolution reads it. A campaign, recommender or filter is
+/// referenced by the account that owns it together with the resource type and a non-empty
+/// resource id; neither the Region a value names nor the Region the serving endpoint is
+/// addressed in is read at all, so a reference this registry holds is served whichever
+/// Region signs the request, and one it does not hold earns the ordinary existence refusal
+/// whatever Region it names (see `arn_locality.rs`, which owns that rule).
 pub const REGION: &str = "us-east-1";
 
 /// The endpoint host an Amazon Personalize Runtime caller addresses

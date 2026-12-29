@@ -149,6 +149,12 @@ const COLLECTION_STEP: &str = ".member";
 #[path = "absent_member.rs"]
 mod absent_member;
 
+// The one thing OUTSIDE this module that module holds: the embedded model is where every
+// operation this service declares is written down, which is what the wrapper table in
+// `super` is checked against so it cannot drift out of step with the model.
+#[cfg(test)]
+pub(super) use absent_member::modelled_operation_names;
+
 /// The clause a collection states around its element's constraint set.
 const ELEMENT_SET_OPEN: &str = "Member must satisfy constraint: [";
 

@@ -39,7 +39,6 @@ use service_com_amazonaws_securityagent_securityagent::ops::types::{
 use service_com_amazonaws_securityagent_securityagent::state::{
     service_state, ThreatRecord, AGENT_SPACE_NOT_FOUND, MAX_THREATS_PER_THREAT_MODEL_JOB,
     MAX_THREAT_LIST_ENTRIES, THREAT_ACTOR_CUSTOMER, THREAT_ID_PREFIX, THREAT_JOB_NOT_FOUND,
-    THREAT_STATUS_OPEN,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -290,10 +289,10 @@ async fn a_created_threat_reads_back_member_for_member() {
              got {created}"
         );
         assert_eq!(
-            member(&created, "status").as_deref(),
-            Some(THREAT_STATUS_OPEN),
-            "case {case:?}: expected a threat nothing has resolved to be {THREAT_STATUS_OPEN}, \
-             got {created}"
+            created.get("status"),
+            None,
+            "case {case:?}: expected no status on a threat no caller has set one on, got \
+             {created}"
         );
         for actor in ["createdBy", "updatedBy"] {
             assert_eq!(

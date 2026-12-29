@@ -298,8 +298,8 @@ async fn an_event_time_feature_of_an_unusable_type_is_refused_with_the_stores_se
 /// RULE: an operation handed a cluster ARN answers a cluster this account does not hold with
 /// the operation's modelled `ResourceNotFound` carrying the sentence the lookup that answered
 /// decides, with no identifier echoed back: an ARN this account holds no cluster for is the
-/// ARN lookup's own sentence — its class, then the condition — from the volume-attachment path
-/// and the cluster READER alike. A
+/// ARN lookup's own sentence — the condition alone — from the volume-attachment path, while
+/// the cluster READER names the class that answers for the fact in front of it. A
 /// node REFERENCE that resolves to no node is answered the node lookup's own sentence
 /// instead, by the attach and by the node reader alike, under that same modelled not-found
 /// code: a reference that resolves to no node is a resource the operation could not find,
@@ -325,7 +325,7 @@ async fn the_cluster_node_operations_state_their_cluster_sentence_and_validate_t
                 "VolumeId": volume,
             }),
             "ResourceNotFound",
-            CLASS_PREFIXED_CLUSTER_NOT_FOUND,
+            ARN_CLUSTER_NOT_FOUND,
         ),
         (
             "a cluster of another Region",
@@ -335,7 +335,7 @@ async fn the_cluster_node_operations_state_their_cluster_sentence_and_validate_t
                 "VolumeId": volume,
             }),
             "ResourceNotFound",
-            CLASS_PREFIXED_CLUSTER_NOT_FOUND,
+            ARN_CLUSTER_NOT_FOUND,
         ),
         (
             "a short node id the cluster does not own",

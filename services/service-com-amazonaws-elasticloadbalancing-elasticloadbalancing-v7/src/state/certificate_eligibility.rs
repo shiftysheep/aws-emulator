@@ -29,10 +29,16 @@
 //! `CertificateNotFoundException` ([`certificate_not_found_message`]), because the caller
 //! fixes all three the same way: by naming a certificate this load balancer can serve.
 //!
-//! A value that is no Certificate Manager certificate ARN is left alone here. A listener may
-//! equally present a server certificate uploaded to IAM, whose Region, status and key
-//! algorithm are not facts Certificate Manager reports, and the facts this module turns on
-//! are the ones it does.
+//! A value that is no Certificate Manager certificate ARN may still name a certificate: a
+//! listener may equally present a server certificate UPLOADED to Identity and Access
+//! Management, which is what `CertificateNotFoundException` names beside Certificate Manager
+//! ("does not refer to a valid SSL certificate in AWS Identity and Access Management (IAM) or
+//! AWS Certificate Manager (ACM)"). That service holds the account's server certificates in
+//! full — an upload is the only way one enters it — so an ARN naming a server certificate it
+//! holds nothing under names nothing a listener can present either
+//! ([`held_server_certificate`]). Its Region, its status and its key algorithm are not facts
+//! either service reports for such a certificate, and the facts the reads below turn on are
+//! the ones its owner does report.
 //!
 //! Nothing here opens a socket or leaves the host: the transport is the emulator's own
 //! in-process channel into its own services, and the endpoint is only the address that
@@ -48,6 +54,7 @@
 //! the placement facts [`super::resolve_subnet_placement`] reads off EC2 are not.
 
 use ::smithy_server_runtime::OperationContext;
+use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10 as elbv2;
 
 /// The key algorithms a Classic load balancer can serve a handshake with, spelled as the
 /// model that holds the certificate names them (`smithy_query(query="shape",
@@ -101,6 +108,17 @@ async fn certificate_is_unusable(
     region: &str,
     ssl_certificate_id: &str,
 ) -> bool {
+    if SERVER_CERTIFICATE.admits(ssl_certificate_id) {
+        // A server certificate uploaded to Identity and Access Management is uploaded WITH its
+        // private key, so one that service HOLDS is one a listener can present: the only
+        // verdict it establishes is the absence, and it is read through the workspace's one
+        // reading of that question rather than a second copy of it.
+        return elbv2::state::certificate_resolution::iam_server_certificate_is_absent(
+            ctx,
+            ssl_certificate_id,
+        )
+        .await;
+    }
     if !::service_common::arn::ACM_CERTIFICATE.admits(ssl_certificate_id) {
         return false;
     }
@@ -155,6 +173,15 @@ enum ReportedCertificate {
     /// It did not answer, which establishes nothing at all.
     Unknown,
 }
+
+/// The ARN form of a server certificate uploaded to Identity and Access Management
+/// (`arn:aws:iam::<account>:server-certificate/<path><name>`), which is the other kind of
+/// certificate `SSLCertificateId` names.
+///
+/// The same requirement the Application/Network surface reads that form with
+/// (`elbv2::state::IAM_SERVER_CERTIFICATE`), so the two surfaces cannot disagree about what
+/// a server certificate's ARN is.
+const SERVER_CERTIFICATE: ::service_common::arn::Requirement = elbv2::state::IAM_SERVER_CERTIFICATE;
 
 /// The endpoint prefix the in-process channel resolves Certificate Manager by, which is also
 /// the vendor field of every Certificate Manager certificate ARN

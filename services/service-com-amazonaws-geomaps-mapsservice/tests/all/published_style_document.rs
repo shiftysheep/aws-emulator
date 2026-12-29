@@ -896,15 +896,17 @@ async fn a_published_layer_selects_its_class_grade_and_exclusions() {
 
     // Row = (layer, the whole filter the rule states for it): the three grades
     // of one network, two grades of another whose class list its ids state, the
-    // layer that DRAWS the serviced ways, and two layers of tile layers that
-    // have no grade at all.
+    // layer that DRAWS the serviced ways, the graded ways of a family that is
+    // not a carriageway network, and a layer of a tile layer that has no grade
+    // at all. A published filter states the GRADE before the class, because the
+    // grade is what decides which layer of the family draws the feature.
     let rows: Vec<(&str, serde_json::Value)> = vec![
         (
             "rail_tunnel",
             serde_json::json!([
                 "all",
-                class("kind", &["transit", "rail"]),
                 ["has", "is_tunnel"],
+                class("kind", &["transit", "rail"]),
                 no_service,
                 not_disused,
                 line
@@ -914,8 +916,8 @@ async fn a_published_layer_selects_its_class_grade_and_exclusions() {
             "rail_bridge",
             serde_json::json!([
                 "all",
-                class("kind", &["transit", "rail"]),
                 ["has", "is_bridge"],
+                class("kind", &["transit", "rail"]),
                 no_service,
                 not_disused,
                 line
@@ -925,9 +927,9 @@ async fn a_published_layer_selects_its_class_grade_and_exclusions() {
             "rail_road",
             serde_json::json!([
                 "all",
-                class("kind", &["transit", "rail"]),
                 ["!", ["has", "is_tunnel"]],
                 ["!", ["has", "is_bridge"]],
+                class("kind", &["transit", "rail"]),
                 no_service,
                 not_disused,
                 line
@@ -937,9 +939,9 @@ async fn a_published_layer_selects_its_class_grade_and_exclusions() {
             "road_motorway-trunk",
             serde_json::json!([
                 "all",
-                class("kind", &["motorway", "trunk"]),
                 ["!", ["has", "is_tunnel"]],
                 ["!", ["has", "is_bridge"]],
+                class("kind", &["motorway", "trunk"]),
                 no_service,
                 not_disused,
                 line
@@ -949,8 +951,8 @@ async fn a_published_layer_selects_its_class_grade_and_exclusions() {
             "tunnel_primary",
             serde_json::json!([
                 "all",
-                class("kind", &["primary"]),
                 ["has", "is_tunnel"],
+                class("kind", &["primary"]),
                 no_service,
                 not_disused,
                 line
@@ -960,17 +962,28 @@ async fn a_published_layer_selects_its_class_grade_and_exclusions() {
             "road_service",
             serde_json::json!([
                 "all",
-                class("kind", &["service"]),
                 ["!", ["has", "is_tunnel"]],
                 ["!", ["has", "is_bridge"]],
+                class("kind", &["service"]),
                 not_disused,
                 line
             ]),
         ),
+        // A waterway runs through culverts and over aqueducts, so the layer
+        // that draws its surface alignment excludes the other two grades — and
+        // carries none of the carriageway network's own exclusions, which
+        // classify nothing a waterway has.
         (
             "water_waterway",
-            serde_json::json!(["all", class("kind", &["waterway"]), line]),
+            serde_json::json!([
+                "all",
+                ["!", ["has", "is_tunnel"]],
+                ["!", ["has", "is_bridge"]],
+                class("kind", &["waterway"]),
+                line
+            ]),
         ),
+        // A surface has no alignment at all, so it states no grade.
         (
             "landuse_glacier",
             serde_json::json!(["all", class("kind", &["glacier"]), polygon]),

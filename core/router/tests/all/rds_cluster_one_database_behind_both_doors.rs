@@ -55,9 +55,13 @@ const REGION: &str = "us-west-2";
 
 /// The master user the cluster is created with, and the password the secret carries — a test
 /// credential, and the only place it appears.
-const MASTER_USER: &str = "clusteradmin";
+///
+/// `pub(crate)` beside [`Session`] itself: a suite that opens a session with this client
+/// creates its cluster with the credential the client sends, rather than keeping a second
+/// copy of it.
+pub(crate) const MASTER_USER: &str = "clusteradmin";
 /// See [`MASTER_USER`].
-const MASTER_PASSWORD: &str = "emu-Secret-77";
+pub(crate) const MASTER_PASSWORD: &str = "emu-Secret-77";
 
 /// The database the cluster is created with: its `DatabaseName`, which is the database a Data
 /// API call that names none addresses.
@@ -73,7 +77,10 @@ const ENGINE_DATABASE: &str = "postgres";
 /// lines and 0 before them, so a cluster of this line admits the PLAINTEXT session this
 /// suite's client opens — the in-band TLS upgrade is the subject of the RDS crate's own
 /// endpoint suites, not of this one.
-const ENGINE_VERSION: &str = "14.12";
+///
+/// `pub(crate)` beside [`Session`]: a suite that opens a session with this client creates its
+/// cluster on the line the client can log in on.
+pub(crate) const ENGINE_VERSION: &str = "14.12";
 
 /// How long a poll waits for a state the RDS control plane owes before giving up: generous, so
 /// a loaded host does not fail a condition that does arrive, and far short of a hang.

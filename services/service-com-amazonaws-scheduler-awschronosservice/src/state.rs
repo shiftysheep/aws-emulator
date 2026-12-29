@@ -77,6 +77,10 @@
 //! make the request AT ALL — the `scheduler:<OperationName>` IAM charges every request
 //! against those same policies — is [`caller_authorization`], and the one reading of the
 //! principal both stand on is [`caller_identity`].
+//!
+//! WHAT an invocation's own call to its target is signed with — a session of the execution
+//! role the schedule names, which is the identity the invoked service resolves as its caller —
+//! is [`target_role_session`].
 
 mod client_token;
 mod codebuild_project;
@@ -103,6 +107,7 @@ mod target_input;
 mod target_input_document;
 mod target_parameters;
 mod target_policy;
+mod target_role_session;
 mod target_service;
 mod universal_target;
 
@@ -141,6 +146,9 @@ pub use target_arn::{dead_letter_region_violation, target_arn_violation};
 pub use target_input::{target_input_violation, MAX_TARGET_INPUT_BYTES};
 pub use target_input_document::target_input_document_violation;
 pub(crate) use target_parameters::target_parameters_violation;
+pub use target_role_session::{
+    hold_target_role_session, HeldTargetRoleSessions, RoleSession, TargetRoleSessions,
+};
 pub(crate) use target_service::target_service_violation;
 pub use universal_target::universal_target_violation;
 

@@ -204,8 +204,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             absent_data_product_item, acting_identity_arn, name_conflict_message, now_ms,
             stored_data_product_items, stored_forms, DataProductRevisionRecord, ResourceKind,
-            API_TYPE_NAME_DATA_PRODUCT, DATA_PRODUCT_STATUS_CREATED, DOMAIN_STATUS_AVAILABLE,
-            MAX_DATA_PRODUCT_REVISIONS,
+            API_TYPE_NAME_DATA_PRODUCT, DATA_PRODUCT_ITEMS_INVALID_MESSAGE,
+            DATA_PRODUCT_STATUS_CREATED, DOMAIN_STATUS_AVAILABLE, MAX_DATA_PRODUCT_REVISIONS,
         };
 
         // WHO is calling, resolved before this service's own store is locked: that answer
@@ -293,12 +293,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every item packages one of the DOMAIN's own data assets, read by the rule
         // `crate::state::absent_data_product_item` states, so an item naming an asset this
         // store holds no record of — or pinning a revision that asset has no record of —
-        // names nothing to package, and the request is reported as addressing a resource
-        // that cannot be found.
+        // names nothing to package, and the item SET makes the request invalid: the refusal
+        // is the one `CreateDataProduct` answers for an item list it cannot resolve
+        // (`crate::state::DATA_PRODUCT_ITEMS_INVALID_MESSAGE`).
         if absent_data_product_item(domain, &items).is_some() {
-            return Err(CreateDataProductRevisionErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: ResourceKind::Asset.not_found_message(),
+            return Err(CreateDataProductRevisionErrorModeled::ValidationException(
+                ValidationException {
+                    message: DATA_PRODUCT_ITEMS_INVALID_MESSAGE.to_string(),
                 },
             )
             .into());

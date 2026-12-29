@@ -531,21 +531,23 @@ pub fn main_route_table_association_not_disassociable<E>(association_id: &str) -
 /// [`super::RESOURCE_ALREADY_ASSOCIATED`] as well, since "each subnet in your VPC must be
 /// associated with a route table" and with exactly one — and a gateway's traffic likewise
 /// follows one table — so changing which one is `ReplaceRouteTableAssociation`, not a second
-/// `AssociateRouteTable`. The message names the association that is in the way, the way the
-/// attachment refusal above does.
+/// `AssociateRouteTable`.
 ///
 /// ONE wording for both sides of the operation's alternative, so a caller reads the same
-/// sentence whichever endpoint it asked to associate; `resource_id` is the subnet or the
-/// gateway the REQUEST named and `route_table_id` the table the store already holds that
-/// association with.
-pub fn resource_already_associated_with_route_table<E>(
-    resource_id: &str,
-    route_table_id: &str,
-) -> Scaffolded<E> {
+/// sentence whichever endpoint it asked to associate: the fixed text `the specified
+/// association for route table ` and ` conflicts with an existing association`, around the
+/// `RouteTableId` the REQUEST named. It states that the association ASKED FOR is the one that
+/// conflicts — which is what a caller matching the text branches on — and nothing about the
+/// association already in the way, which the caller can read off `DescribeRouteTables`.
+pub fn resource_already_associated_with_route_table<E>(route_table_id: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         super::RESOURCE_ALREADY_ASSOCIATED,
         400,
-        format!("resource {resource_id} is already associated with route table {route_table_id}"),
+        format!(
+            "the specified association for route table {} conflicts with an existing \
+             association",
+            super::echoed_resource_id(route_table_id),
+        ),
     )
 }
 

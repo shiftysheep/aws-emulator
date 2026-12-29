@@ -162,12 +162,13 @@ pub const MISSING_VOLUME_CONFIGURATION_MESSAGE: &str =
 ///
 /// `RunTaskRequest$volumeConfigurations`: "The `name` of the volume must match the `name`
 /// from the task definition" — a configuration naming anything else describes a volume the
-/// task has no mount for. That sentence is the fixed text; the only variable part is the name
-/// the REQUEST sent.
+/// task has no mount for. Amazon ECS words it about the name the REQUEST sent and the task
+/// definition it was matched against: the opening and the tail are fixed text for this error
+/// class, and the only variable part is that name.
 pub fn unmatched_volume_configuration_message(volume_name: &str) -> String {
     format!(
-        "The name of the volume '{volume_name}' must match the name of a volume that was \
-         configuredAtLaunch in the task definition."
+        "The volume name '{volume_name}' in your request does not have a matching volume in \
+         your Task Definition that is configurable at launch."
     )
 }
 

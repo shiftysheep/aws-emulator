@@ -40,9 +40,16 @@
 //! interchanges[0]                      ISA01..ISA15, the interchange header's data
 //!   functional_groups[0]               GS01..GS08, the functional group header
 //!     transactions[0]                  ST01..ST03, the transaction set header
-//!       segments[0..]                   one object per segment of the transaction set,
-//!                                       its detail table grouped into one loop entry
+//!       segments[0..]                   one object per segment of the example interchange
+//!                                       this operation generates for that transaction
+//!                                       set, its detail table grouped into one loop entry
 //! ```
+//!
+//! The interchange the envelope describes and the transaction body inside it are ONE worked
+//! example: the envelope carries that example's interchange, group and transaction headers
+//! ([`isa_element_value`]) and the body offers the segments the same example writes between
+//! ST and SE ([`BODY_SEGMENTS`]), each at every element position its ASC X12 segment
+//! directory entry defines rather than only the ones the example fills.
 //!
 //! A template asks the caller for the fields a mapping SUPPLIES and for nothing an EDI
 //! writer derives itself, so it carries no envelope TRAILER (IEA, GE and SE hold the count
@@ -723,6 +730,42 @@ const N4_ELEMENTS: usize = 6;
 /// (`super::test_parsing::detail_loop_segment`).
 const POC_ELEMENTS: usize = 27;
 
+/// How many elements the ITD (Terms of Sale/Deferred Terms of Sale) segment carries: the
+/// terms type and terms basis date codes, the discount percent, the discount due date and
+/// the days due, the net due date and the net days, the discount amount, the deferred due
+/// date and the amount deferred, the percent of the invoice payable, the description, the
+/// day of the month, the payment method code and the closing percent.
+///
+/// Source: the ASC X12 segment directory entry for the terms of sale segment.
+const ITD_ELEMENTS: usize = 15;
+
+/// How many elements the PKG (Marking, Packaging, Loading) segment carries: the item
+/// description type, the packaging characteristic code, the agency qualifier code, the
+/// packaging description code and the description.
+///
+/// Source: the ASC X12 segment directory entry for the marking, packaging and loading
+/// segment.
+const PKG_ELEMENTS: usize = 5;
+
+/// How many elements the TD5 (Carrier Details, Routing Sequence/Transit Time) segment
+/// carries: the routing sequence code, the carrier's identification code and its qualifier,
+/// the transportation method, the routing, the shipment order status, the location
+/// qualifier and identifier, the transit direction and its time qualifier, the transit
+/// time, the three service level codes and the country.
+///
+/// Source: the ASC X12 segment directory entry for the routing sequence segment.
+const TD5_ELEMENTS: usize = 15;
+
+/// How many elements the PO4 (Item Physical Details) segment carries: the pack, the size
+/// and its unit, the packaging code, the weight qualifier, the gross weight per pack and
+/// its unit, the gross volume per pack and its unit, the length, the width, the height and
+/// their unit, the inner pack, the surface or layer position, the assigned identification,
+/// the number and the size.
+///
+/// Source: the ASC X12 segment directory entry for the item physical details segment, the
+/// segment a purchase order's example line item is detailed with.
+const PO4_ELEMENTS: usize = 18;
+
 /// The segments whose element list the ASC X12 segment directory GREW at a release, as
 /// `(segment id, the release the element joins at, the count from that release on)`.
 ///
@@ -748,38 +791,59 @@ fn release_elements(segment: &BodySegment, release: u32) -> usize {
         .unwrap_or(segment.elements)
 }
 
-/// The segments of a transaction set's body that FOLLOW its beginning segment, in the order
-/// the ASC X12 standard's table for that transaction set places them: the reference,
-/// contact, date and name segments of its heading table, the segment its detail table
-/// repeats, and the totals of its summary table.
+/// The segments the example interchange of each transaction set writes AFTER its beginning
+/// segment, in the order that example writes them — so a segment of the transaction set's
+/// table the example does not write has no entry here, and the repeating segment of its
+/// detail table has one, the occurrence the template offers.
 ///
-/// Source: the heading, detail and summary tables of each named transaction set in the ASC
-/// X12 standard, and the element count the X12 segment directory gives each segment at the
-/// requested release — the directory is the ONLY source of a count, never how far a recorded
+/// A generated template describes ONE interchange: its envelope elements carry that
+/// example's own interchange, group and transaction headers ([`isa_element_value`]) and its
+/// body is that same example's transaction, which is why the two are read from one source
+/// rather than from the standard's table of every segment a transaction set ALLOWS — a
+/// template that offered every optional segment of such a table would describe no
+/// interchange a trading partner sends, and a caller would have to delete most of it before
+/// writing a mapping against it. Each segment is still offered at the FULL element count of
+/// its directory entry, so a mapping can address every field the standard defines for the
+/// segment rather than the ones the example happens to fill.
+///
+/// Source: the example interchange of each transaction set — for the purchase order, the
+/// worked example this operation's own envelope is taken from, whose heading carries the
+/// currency it is priced in, the reference identification, the terms of sale, the date, the
+/// marking segment, the routing and the ship-to party, and whose detail table carries the
+/// ordered item with its description and physical details — and, for each segment, the
+/// element count the ASC X12 segment directory gives it at the
+/// requested release. The directory is the ONLY source of a count, never how far a recorded
 /// template was quoted. A count the directory GREW at a
 /// release is the one that release's entry gives rather than a later one's, which is applied
 /// per request ([`RELEASE_GROWN_SEGMENTS`]), so the entry here is the count below every such
 /// release. The segment a transaction set's detail table REPEATS belongs in its entry: the
 /// body groups that segment into the loop the canonical document keys it under
-/// (`super::test_parsing::detail_loop_segment`), and a table that named no occurrence of it
-/// would offer a caller no line item to map at all. A transaction set this emulator
-/// carries no table for is generated with its beginning segment alone; the template is a
+/// (`super::test_parsing::detail_loop_segment`), and an example that wrote no occurrence of
+/// it would offer a caller no line item to map at all. A transaction set this emulator
+/// carries no example for is generated with its beginning segment alone; the template is a
 /// STARTER either way, so the segments it does not carry are the ones the caller adds.
 const BODY_SEGMENTS: &[(&str, &[BodySegment])] = &[
     (
-        // 850 Purchase Order: the baseline item segment repeats in its detail table.
+        // 850 Purchase Order: the heading segments the example interchange writes — the
+        // currency it is priced in, the reference identification, the terms of sale, the
+        // date, the marking segment, the routing and the ship-to party — then the item it
+        // orders and the transaction totals that close its summary table.
         "850",
         &[
             body("CUR", CUR_ELEMENTS),
             body("REF", 4),
-            body("PER", 9),
+            body("ITD", ITD_ELEMENTS),
             body("DTM", 6),
+            body("PKG", PKG_ELEMENTS),
+            body("TD5", TD5_ELEMENTS),
             body("N1", 6),
-            body("N2", 2),
             body("N3", 2),
             body("N4", N4_ELEMENTS),
+            // The ordered item: the baseline item segment the detail table repeats, with the
+            // description and the physical details the example writes inside its occurrence.
             body("PO1", 25),
             body("PID", 9),
+            body("PO4", PO4_ELEMENTS),
             body("CTT", 7),
         ],
     ),
@@ -894,8 +958,9 @@ const BODY_SEGMENTS: &[(&str, &[BodySegment])] = &[
     ),
 ];
 
-/// Every segment of the body of `transaction_set_code`, in the order its X12 table places
-/// them: the beginning segment, then the segments [`BODY_SEGMENTS`] holds for it.
+/// Every segment of the body of `transaction_set_code`, in the order the example interchange
+/// of that transaction set writes them: the beginning segment, then the segments
+/// [`BODY_SEGMENTS`] holds for it.
 fn transaction_set_segments(transaction_set_code: &str, release: u32) -> Vec<BodySegment> {
     let mut segments: Vec<BodySegment> = beginning_segment(transaction_set_code)
         .map(|segment| vec![body(segment.id, segment.elements.len())])
@@ -940,21 +1005,21 @@ fn body_segment_members(segment: &BodySegment) -> Vec<(String, Node)> {
 }
 
 /// The `segments` list of a transaction's body: the segments of the requested transaction
-/// set's table ([`transaction_set_segments`]), grouped the way this service's X12 READER
-/// groups the body of a PARSED document of that transaction set
+/// set's example interchange ([`transaction_set_segments`]), grouped the way this service's
+/// X12 READER groups the body of a PARSED document of that transaction set
 /// (`super::test_parsing::transaction_body_member`).
 ///
 /// A transaction set whose detail table repeats (`super::test_parsing::detail_loop_segment`)
 /// carries that table as ONE entry of the list, where the segment that opens it sits, keyed
-/// `super::test_parsing::detail_loop_key` and holding one object per OCCURRENCE the table
-/// names — one, since a table names its detail segment once and a caller's mapping writes
-/// the expression each repetition of it is evaluated with. An occurrence carries its opening
+/// `super::test_parsing::detail_loop_key` and holding one object per OCCURRENCE the example
+/// writes — one, since a mapping written against the template writes the expression each
+/// repetition of that segment is evaluated with. An occurrence carries its opening
 /// segment's elements and, in its own
 /// `segments` list, the segments that follow it up to the first segment of the transaction
 /// set's summary table (`super::test_parsing::SUMMARY_SEGMENTS`), which ends the detail table
 /// and is reported beside the loop. A transaction set whose detail loop this emulator does
-/// not carry, or whose table names no occurrence of that loop's opening segment, is reported
-/// flat, in table order.
+/// not carry, or whose example writes no occurrence of that loop's opening segment, is
+/// reported flat, in the order the example writes it.
 ///
 /// This is what makes the template describe the document it maps: a mapping written against
 /// it is evaluated into a document the reader's own output is compared with, so a path the
@@ -1709,11 +1774,11 @@ fn fill_segment_elements(members: &mut [(String, Node)], sampled: &[(String, Par
 /// `super::test_parsing::transaction_body_member`), which is what makes the two levels line
 /// up.
 ///
-/// A segment OUTSIDE the loop is paired by its X12 id alone, which is an identity because a
-/// transaction set's table ([`BODY_SEGMENTS`]) names each id once outside its detail loop;
-/// a table that ever named one twice would derive both positions from the sample's first
-/// segment of that id, so a second position of an id belongs inside the loop's occurrence,
-/// where the walk pairs by occurrence.
+/// A segment OUTSIDE the loop is paired by its X12 id alone, which is an identity because an
+/// example interchange's body ([`BODY_SEGMENTS`]) names each id once outside its detail
+/// loop; a body that ever named one twice would derive both positions from the sample's
+/// first segment of that id, so a second position of an id belongs inside the loop's
+/// occurrence, where the walk pairs by occurrence.
 fn fill_body_from_sample(template: &mut [(String, Node)], sampled: &[(String, Parsed)]) {
     let Some(sampled_items) = sampled_segments(sampled) else {
         return;

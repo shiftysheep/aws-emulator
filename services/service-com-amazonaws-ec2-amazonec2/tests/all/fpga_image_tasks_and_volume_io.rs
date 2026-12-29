@@ -658,8 +658,8 @@ async fn an_attached_watermark_is_keyed_by_account_and_name_and_reported_by_desc
             );
             assert_eq!(
                 error_code(&body),
-                "InvalidParameterValue",
-                "case {case:?}: expected InvalidParameterValue, got {body}"
+                "InvalidParameter",
+                "case {case:?}: expected InvalidParameter, got {body}"
             );
             assert!(
                 unescaped(&element(&body, "Message").unwrap_or_default())

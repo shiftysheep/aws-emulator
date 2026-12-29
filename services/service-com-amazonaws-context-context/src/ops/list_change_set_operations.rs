@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListChangeSetOperations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListChangeSetOperations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListChangeSetOperations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This read serves a change set's CONTENT, so it answers `AccessDeniedException` for
+//! every caller of an `ACL_RESTRICTED` change set. That is the whole of the access
+//! rule this service can hold: the list that makes a change set restricted allows a
+//! reader by naming an END USER or group principal, and nothing in this API carries an
+//! end-user identity on a request, so no caller is an allowed one. The allow path is
+//! unreachable for want of that identity rather than refused on purpose.
 //!
 //! ## Shape of an operation
 //!
@@ -101,10 +99,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-context-context.json");
 // here — hence the `ListChangeSetOperationsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.context#ListChangeSetOperations")]
+// Two of this operation's errors are not among the ones the model declares for it, so
+// they are named here. `nextToken`'s own doc states both: "The request fails with
+// `ValidationException`, and you must start again without a token" for a token that
+// names no position in the walk, and "On an `ACL_RESTRICTED` change set, AWS Context
+// checks access before it reads the token, so a caller without access gets
+// `AccessDeniedException` whatever token it sends."
+#[smithy_macros::operation_error(
+    "com.amazonaws.context#ListChangeSetOperations",
+    extra_errors = ["ValidationException", "AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum ListChangeSetOperationsErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
+    AccessDeniedException(AccessDeniedException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -151,25 +160,109 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "ListChangeSetOperations";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_CHANGE_SET_OPERATIONS_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_CHANGE_SET_OPERATIONS_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    // Not the modelled `@http` code: that binding is inert under this service's single
+    // RPC protocol ([`crate::state::WIRE_SUCCESS_STATUS`]).
+    const SUCCESS_STATUS: u16 = crate::state::WIRE_SUCCESS_STATUS;
 
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListChangeSetOperations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListChangeSetOperationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let now = ::std::time::SystemTime::now();
+
+        // The items a connected source's sync wrote are materialised here too, so this
+        // read reports the content of a change set the sync published rather than
+        // refusing it as a change set the store does not hold. Only the agent context
+        // this request addresses is settled
+        // ([`crate::state::settle_catalog_ingestions`]).
+        crate::state::settle_catalog_ingestions(
+            &*self.engine,
+            &state,
+            &input.agent_context_id,
+            now,
+        );
+
+        let mut store = state.lock();
+
+        // The read addresses ONE change set — "the change set whose operations to page
+        // through" under "the agent context that owns" it — so the change set is what a
+        // miss is refused about, by the `changeSetId` the request carried, whether the
+        // store misses the change set itself or the agent context it would be held
+        // under: "a change set of another agent context is a ResourceNotFoundException".
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListChangeSetOperations"))
+        // The lookup settles the store first, as `GetChangeSet` does: a change set walks
+        // DRAFT -> … -> PUBLISHED, and each step was owed at the instant the activity
+        // that wrote it recorded, whether or not anybody called. Reporting them is the
+        // only write this `@readonly` operation performs.
+        let Some(change_set) =
+            store.settled_change_set(&input.agent_context_id, &input.change_set_id, now)
+        else {
+            return Err(ListChangeSetOperationsErrorModeled::ResourceNotFoundException(
+                crate::state::change_set_not_found(&input.change_set_id),
+            )
+            .into());
+        };
+
+        // This read is the one that returns a change set's CONTENT, and
+        // `AccessControl.ACL_RESTRICTED` is "The content (its operations) is readable
+        // only by an allowed end user": "Any other caller gets AccessDeniedException",
+        // while the metadata `GetChangeSet` reports stays readable by every caller. An
+        // access control list allows a reader only by naming its end-user or group
+        // principal, or every reader through `*` — and a list that allows every reader
+        // and denies none leaves the change set NO_ACL — so a request that carries no
+        // end-user identity at all is "every other reader", which `AccessControlConfig`
+        // denies.
+        //
+        // Checked BEFORE the token is read, which is the order the member states: "AWS
+        // Context checks access before it reads the token, so a caller without access
+        // gets AccessDeniedException whatever token it sends."
+        if change_set.access_control == crate::state::ACCESS_CONTROL_ACL_RESTRICTED {
+            return Err(ListChangeSetOperationsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: CONTENT_RESTRICTED.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // `nextToken` is "The pagination token from a previous response", and the store
+        // authenticates the cursor it issued over the content it reported: a value it
+        // did not mint, one minted for another change set, and one minted before an edit
+        // changed what this change set holds all name no position to resume from, which
+        // the member's own doc refuses — "The request fails with ValidationException,
+        // and you must start again without a token".
+        let Some((items, next_token)) = store.change_set_operation_page(
+            &change_set,
+            input.next_token.as_deref(),
+            crate::state::page_size(input.max_results),
+        ) else {
+            return Err(ListChangeSetOperationsErrorModeled::ValidationException(
+                crate::state::field_validation("nextToken", STALE_TOKEN),
+            )
+            .into());
+        };
+
+        Ok(ListChangeSetOperationsOutput { items, next_token })
     }
 }
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own that fits here,
+/// so the refusal is the wrapper's `ValidationException` rather than a 501, which
+/// would claim the operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The change set store is unavailable.";
+
+/// Why a caller carrying no allowed end-user identity cannot read an `ACL_RESTRICTED`
+/// change set's content, worded as the modelled error itself states the condition:
+/// "You don't have sufficient access to perform this operation. Verify that you have
+/// permission to perform the operation on the resource."
+const CONTENT_RESTRICTED: &str = "You don't have sufficient access to perform this \
+     operation. Verify that you have permission to perform the operation on the resource.";
+
+/// Why a `nextToken` this walk did not issue is refused, which is also what the member
+/// tells the caller to do about it: "you must start again without a token".
+const STALE_TOKEN: &str = "The nextToken value is not a pagination cursor this change \
+     set's operations were paged with. Start again without a token.";

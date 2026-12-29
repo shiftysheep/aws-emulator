@@ -341,6 +341,19 @@ const CONTENT_MEMBERS: [&str; 4] = [
     "answerPolicy",
 ];
 
+/// The whole sentence a create or an update is refused with when the `instruction` it carries
+/// has none of those fields set, built here from the model's own member list so the test states
+/// the sentence rather than reading it back out of the code under test: the member, what it must
+/// supply, and the fields it may be supplied from as the alternatives they are — comma-separated
+/// with `or` before the last.
+fn empty_content_sentence() -> String {
+    let [first, second, third, last] = CONTENT_MEMBERS;
+    format!(
+        "instruction must supply at least one non-empty field: \
+         {first}, {second}, {third}, or {last}."
+    )
+}
+
 /// A `clientToken` within the modelled `ClientToken` constraints (len 33..256, pattern
 /// `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$`).
 fn client_token(suffix: &str) -> String {
@@ -643,6 +656,14 @@ async fn instruction_content_must_carry_a_field() {
             "case empty-create: expected the refusal to name {member}, got {empty_create:?}"
         );
     }
+    // ...and it says so in ONE sentence of this surface's own: the member, what it must supply
+    // and the fields it may be supplied from, written as the alternatives they are, with
+    // nothing of the value echoed back (`RetrievalInstructionContent` is `@sensitive`).
+    assert_eq!(
+        empty_create.message(),
+        empty_content_sentence(),
+        "case empty-create: expected the refusal this surface words, got {empty_create:?}"
+    );
 
     let id = emulator
         .created_and_settled(
@@ -659,6 +680,11 @@ async fn instruction_content_must_carry_a_field() {
         (400, Some("ValidationException")),
         "case empty-update: expected an empty instruction -> 400 ValidationException, \
          got {empty_update:?}"
+    );
+    assert_eq!(
+        empty_update.message(),
+        empty_content_sentence(),
+        "case empty-update: expected the refusal this surface words, got {empty_update:?}"
     );
     let unchanged = emulator.get(&id, None).await;
     assert_eq!(

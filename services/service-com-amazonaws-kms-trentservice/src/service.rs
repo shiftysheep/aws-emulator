@@ -255,6 +255,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 iam_store::service_state(&*self.engine)
                     .is_none_or(|iam| iam.lock().access_key_is_usable(access_key_id))
                     && !sts_store::credential_principal_is_withdrawn(&*self.engine, access_key_id)
+                    // And a credential another service vended for its OWN data plane: no
+                    // token service issued it, so it resolves to no principal at this
+                    // endpoint ([`::service_common::data_plane_session_credentials`]).
+                    && !::service_common::data_plane_session_credentials::vended_for_another_service(
+                        &*self.engine,
+                        access_key_id,
+                        self.entry.identity().signing_name(),
+                    )
             })
     }
 

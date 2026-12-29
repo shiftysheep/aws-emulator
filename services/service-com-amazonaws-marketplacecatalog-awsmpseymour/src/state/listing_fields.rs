@@ -447,6 +447,60 @@ pub fn listing_field_control(
     }
 }
 
+/// The control of `framework` that reads the listing field `field` — the one
+/// whose `Controls` input a request attests that field's content with.
+///
+/// The quality framework reports one control per field, so the control reading
+/// a field is the field's own ([`listing_field_control`]); the recommendations
+/// framework reads every field inside its content control
+/// ([`listing_content_recommendations_control`]), so that one control carries
+/// the input for all of them. A framework that assesses a delivery form reads
+/// no listing field at all.
+pub fn listing_field_input_control(
+    framework: &str,
+    field: &ListingField,
+) -> Option<&'static str> {
+    match framework {
+        FRAMEWORK_LISTING_QUALITY => Some(field.control),
+        FRAMEWORK_LISTING_RECOMMENDATIONS => Some(CONTROL_LISTING_CONTENT_RECOMMENDATIONS),
+        _ => None,
+    }
+}
+
+/// The listing the controls of `framework` were run over, field by field: the
+/// input the request supplied for the control that reads a field
+/// ([`listing_field_input_control`]) where it supplied one, and the listing the
+/// catalog holds (`held`) for every other field.
+///
+/// "Every control in the framework is included in the assessment, and a control
+/// that you don't specify gets no input" (`StartAssessmentRequest$Controls`), so
+/// a control the request supplied input for is assessed over THAT input — and
+/// the tier is the share of the same fields, judged by the same criteria, that
+/// meet every one of them ([`listing_tier`]). Both therefore read this one
+/// listing: a field whose control the caller attested to counts by the attested
+/// input — including counting as undeclared when that input carries nothing for
+/// it, which is what its own control then reports — and every other field counts
+/// by what the catalog holds.
+pub fn assessed_listing(
+    framework: &str,
+    held: &Map<String, Value>,
+    attested: &BTreeMap<String, Map<String, Value>>,
+) -> Map<String, Value> {
+    let mut listing = held.clone();
+    for field in LISTING_FIELDS {
+        let Some(input) = listing_field_input_control(framework, field)
+            .and_then(|control| attested.get(control))
+        else {
+            continue;
+        };
+        match input.get(field.member) {
+            Some(value) => listing.insert(field.member.to_string(), value.clone()),
+            None => listing.remove(field.member),
+        };
+    }
+    listing
+}
+
 /// The tier the listing `details` reaches: the share of its fields
 /// ([`LISTING_FIELDS`]) that meet every criterion, cut into the four tiers
 /// `ListingQualityTier` publishes.
@@ -456,10 +510,10 @@ pub fn listing_field_control(
 /// are reached, so the cuts are the emulator's OWN: a listing every field of
 /// which meets every criterion is at the top tier, one meeting three quarters
 /// of them at the next, one meeting half at the next, and one below that at the
-/// bottom tier. What they are computed from is the listing the catalog holds —
-/// the same criteria the quality framework's controls report
-/// ([`listing_field_control`]), so the tier and those controls can never
-/// disagree.
+/// bottom tier. What they are computed from is the listing the RUN assessed
+/// ([`assessed_listing`]) — the same members, read by the same criteria, the
+/// quality framework's controls report ([`listing_field_control`]), so the tier
+/// and those controls can never disagree.
 ///
 /// Both listing frameworks report a tier (`ListingRecommendationsSummary$Tier`
 /// is the same member over the same `ListingQualityTier`), and both read it

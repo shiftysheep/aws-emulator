@@ -4,20 +4,23 @@
 //!
 //! The rule under test: **the `x-amz-object-lock-retain-until-date` a read answers names the
 //! instant the addressed version is locked to, in the `date-time` form the model binds that
-//! header with — RFC 3339 at one-second resolution, `YYYY-MM-DDTHH:MM:SSZ`.**
+//! header with — RFC 3339 carrying the instant's OWN sub-second component, stated in
+//! milliseconds (`YYYY-MM-DDTHH:MM:SS.mmmZ`) and omitted for an instant that falls on a whole
+//! second (`YYYY-MM-DDTHH:MM:SSZ`).**
 //! `ObjectLockRetainUntilDate` is bound to that response header with `timestampFormat:
 //! date-time` (`smithy_query(query="operation",operation="GetObject,HeadObject")` reports the
 //! binding, and the trait is on the member's target shape), so the header carries that format
-//! and nothing else: not HTTP's own date format, which the framework renders an unmarked
-//! timestamp in, and not the fixed-width millisecond form this service writes the instants its
-//! XML DOCUMENTS carry — the instants a retention runs to are whole seconds, so a finer
-//! component is resolution no such header states.
+//! and nothing else — not HTTP's own date format, which the framework renders an unmarked
+//! timestamp in. The value is the one the record HOLDS: a date stated with a fractional-seconds
+//! component names a moment inside a second, and re-rendering it without that component would
+//! report the version as locked to an earlier moment than it is.
 //!
 //! The rows differ along what the rule generalises over: the sub-second component the call
 //! spells the date with (none, a tenth, milliseconds, the last millisecond before the next
 //! second, and a precision finer than a millisecond), WHICH call placed the retention (the
-//! object write's own headers, and the `Retention` document of `PutObjectRetention`), and
-//! which read reports it (`GetObject` and `HeadObject`).
+//! object write's own headers, the headers of a COPY, and the `Retention` document of
+//! `PutObjectRetention`), and which read reports it (`GetObject` and `HeadObject`). The instant
+//! is the RECORD's, so it cannot depend on which call wrote it.
 //!
 //! Every assertion drives a real HTTP request through the router (the harness the
 //! bucket-lifecycle and Object Lock suites of this crate own), so what is pinned is the wire
@@ -31,7 +34,7 @@ use service_com_amazonaws_s3_amazons3::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::bucket_lifecycle::{router, send, Answer};
+use super::bucket_lifecycle::{router, send, send_bytes, Answer};
 use super::bucket_object_lock_configuration::{
     configuration_payload, put_object_lock_configuration,
 };
@@ -48,22 +51,34 @@ enum Placed {
     /// The object write's own `x-amz-object-lock-mode` / `x-amz-object-lock-retain-until-date`
     /// headers.
     OnTheWrite,
+    /// The same two headers on a COPY, which binds them under the same names
+    /// (`CopyObjectRequest$ObjectLockRetainUntilDate`), so the version the copy creates carries
+    /// the retention instead.
+    OnACopy,
     /// The `Retention` document of a `PutObjectRetention` that follows the write.
     BySubresource,
 }
 
 /// `nanos` nanoseconds past `seconds`, spelled the way a REQUEST may carry a `date-time`.
-fn iso8601(seconds: i64, nanos: u32) -> String {
+pub(crate) fn iso8601(seconds: i64, nanos: u32) -> String {
     DateTime::from_secs_and_nanos(seconds, nanos)
         .fmt(Format::DateTime)
         .expect("the test's own instant must render as an ISO8601 date-time")
 }
 
-/// The same instant as a read REPORTS one: the `date-time` form the header is bound with, at
-/// the one-second resolution a retention date is reported at — the sub-second the call spelled
-/// is resolution no such header states.
-fn reported_iso8601(seconds: i64, _nanos: u32) -> String {
-    iso8601(seconds, 0)
+/// The same instant as a read REPORTS one: the `date-time` form the header is bound with,
+/// carrying the instant's own sub-second component stated in milliseconds — and no fraction at
+/// all for an instant that falls on a whole second, which has none to state. Anything finer
+/// than a millisecond is resolution no answer of this service writes.
+pub(crate) fn reported_iso8601(seconds: i64, nanos: u32) -> String {
+    let whole_seconds = iso8601(seconds, 0);
+    match nanos / 1_000_000 {
+        0 => whole_seconds,
+        milliseconds => format!(
+            "{}.{milliseconds:03}Z",
+            whole_seconds.trim_end_matches('Z')
+        ),
+    }
 }
 
 /// `HEAD /<bucket>/<key>` — `HeadObject` of the key's current version.
@@ -72,7 +87,8 @@ async fn head_object(router: &MultiServiceRouter, name: &str, key: &str) -> Answ
 }
 
 /// Write `key` holding [`PAYLOAD`], locked to `retain_until` by `placed`, and report what the
-/// two readers answer for it.
+/// two readers answer for the version that carries the retention — the key itself, or the
+/// destination of the copy that placed it.
 async fn locked_version(
     router: &MultiServiceRouter,
     name: &str,
@@ -81,18 +97,19 @@ async fn locked_version(
     placed: Placed,
 ) -> (Answer, Answer) {
     let digest = content_md5(PAYLOAD);
-    let headers: Vec<(&str, &str)> = match placed {
-        Placed::OnTheWrite => vec![
-            // "The `Content-MD5` … header is required for any request to upload an object
-            // with a retention period configured using Amazon S3 Object Lock"
-            // (`PutObjectRequest$ContentMD5`).
-            ("content-md5", digest.as_str()),
-            (OBJECT_LOCK_MODE_HEADER, GOVERNANCE_RETENTION_MODE),
-            (OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER, retain_until),
-        ],
-        Placed::BySubresource => Vec::new(),
+    // "The `Content-MD5` … header is required for any request to upload an object with a
+    // retention period configured using Amazon S3 Object Lock"
+    // (`PutObjectRequest$ContentMD5`).
+    let lock_headers: Vec<(&str, &str)> = vec![
+        ("content-md5", digest.as_str()),
+        (OBJECT_LOCK_MODE_HEADER, GOVERNANCE_RETENTION_MODE),
+        (OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER, retain_until),
+    ];
+    let headers: &[(&str, &str)] = match placed {
+        Placed::OnTheWrite => &lock_headers,
+        Placed::OnACopy | Placed::BySubresource => &[],
     };
-    let written = put_object(router, name, key, PAYLOAD, &headers).await;
+    let written = put_object(router, name, key, PAYLOAD, headers).await;
     assert_eq!(
         written.status,
         200,
@@ -100,31 +117,58 @@ async fn locked_version(
         written.status,
         text(&written)
     );
-    if matches!(placed, Placed::BySubresource) {
-        let placed_retention = put_object_retention(
-            router,
-            name,
-            key,
-            "",
-            &[],
-            &format!(
-                "<Retention xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
-                 <Mode>{GOVERNANCE_RETENTION_MODE}</Mode>\
-                 <RetainUntilDate>{retain_until}</RetainUntilDate></Retention>"
-            ),
-        )
-        .await;
-        assert_eq!(
-            placed_retention.status,
-            200,
-            "case {retain_until:?}: the retention must be placed, got {} with body {:?}",
-            placed_retention.status,
-            text(&placed_retention)
-        );
-    }
+    let addressed = match placed {
+        Placed::OnTheWrite => key.to_string(),
+        Placed::OnACopy => {
+            let destination = format!("{key}.copy");
+            let copied = send_bytes(
+                router,
+                "PUT",
+                &format!("/{name}/{destination}"),
+                &[
+                    ("x-amz-copy-source", &format!("/{name}/{key}")),
+                    (OBJECT_LOCK_MODE_HEADER, GOVERNANCE_RETENTION_MODE),
+                    (OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER, retain_until),
+                ],
+                b"",
+            )
+            .await;
+            assert_eq!(
+                copied.status,
+                200,
+                "case {retain_until:?}: the copy must be served, got {} with body {:?}",
+                copied.status,
+                text(&copied)
+            );
+            destination
+        }
+        Placed::BySubresource => {
+            let placed_retention = put_object_retention(
+                router,
+                name,
+                key,
+                "",
+                &[],
+                &format!(
+                    "<Retention xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+                     <Mode>{GOVERNANCE_RETENTION_MODE}</Mode>\
+                     <RetainUntilDate>{retain_until}</RetainUntilDate></Retention>"
+                ),
+            )
+            .await;
+            assert_eq!(
+                placed_retention.status,
+                200,
+                "case {retain_until:?}: the retention must be placed, got {} with body {:?}",
+                placed_retention.status,
+                text(&placed_retention)
+            );
+            key.to_string()
+        }
+    };
     (
-        get_object(router, name, key, "", &[]).await,
-        head_object(router, name, key).await,
+        get_object(router, name, &addressed, "", &[]).await,
+        head_object(router, name, &addressed).await,
     )
 }
 
@@ -137,48 +181,27 @@ async fn a_read_reports_the_instant_the_version_is_locked_to() {
     lock_enabled_bucket(&router, name).await;
     let seconds = now_seconds() + ONE_HOUR;
 
-    // (case, the sub-second component the call spells the date with, how it was placed)
-    let rows: [(&str, u32, Placed); 10] = [
-        ("a whole second, on the write", 0, Placed::OnTheWrite),
-        (
-            "a tenth of a second, on the write",
-            100_000_000,
-            Placed::OnTheWrite,
-        ),
-        ("milliseconds, on the write", 123_000_000, Placed::OnTheWrite),
-        (
-            "the last millisecond of the second, on the write",
-            999_000_000,
-            Placed::OnTheWrite,
-        ),
-        (
-            "a precision finer than a millisecond, on the write",
-            123_456_789,
-            Placed::OnTheWrite,
-        ),
-        ("a whole second, by subresource", 0, Placed::BySubresource),
-        (
-            "a tenth of a second, by subresource",
-            100_000_000,
-            Placed::BySubresource,
-        ),
-        (
-            "milliseconds, by subresource",
-            123_000_000,
-            Placed::BySubresource,
-        ),
-        (
-            "the last millisecond of the second, by subresource",
-            999_000_000,
-            Placed::BySubresource,
-        ),
-        (
-            "a precision finer than a millisecond, by subresource",
-            123_456_789,
-            Placed::BySubresource,
-        ),
+    // (case, the sub-second component the call spells the date with, how it was placed). The
+    // fractions span the class; each is driven through every call that can place a retention,
+    // so the instant a read reports cannot depend on which one wrote it.
+    let fractions: [(&str, u32); 5] = [
+        ("a whole second", 0),
+        ("a tenth of a second", 100_000_000),
+        ("milliseconds", 123_000_000),
+        ("the last millisecond of the second", 999_000_000),
+        ("a precision finer than a millisecond", 123_456_789),
     ];
-    for (index, (case, nanos, placed)) in rows.into_iter().enumerate() {
+    let forms: [(&str, Placed); 3] = [
+        ("on the write", Placed::OnTheWrite),
+        ("on a copy", Placed::OnACopy),
+        ("by subresource", Placed::BySubresource),
+    ];
+    let rows = fractions.into_iter().flat_map(|(fraction, nanos)| {
+        forms
+            .into_iter()
+            .map(move |(form, placed)| (format!("{fraction}, {form}"), nanos, placed))
+    });
+    for (index, (case, nanos, placed)) in rows.enumerate() {
         let retain_until = iso8601(seconds, nanos);
         let reported = reported_iso8601(seconds, nanos);
         let key = format!("locked-{index}.bin");
@@ -202,7 +225,8 @@ async fn a_read_reports_the_instant_the_version_is_locked_to() {
     }
 }
 
-/// RULE (the derived date): a retention the BUCKET's default rule places is counted from the
+/// RULE (the derived date, which is the one instant of this family that is not a caller's own):
+/// a retention the BUCKET's default rule places is counted from the
 /// object's own creation instant as the service records it — the whole second every answer
 /// reports that instant at — so the date reported for it names that second rather than the
 /// sub-second the clock was read at.

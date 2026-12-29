@@ -99,6 +99,25 @@ pub struct ServiceActionExecution {
     pub automation_ended: bool,
 }
 
+impl ServiceActionExecution {
+    /// Whether the service that RUNS this execution still has to answer for it: it started
+    /// an automation and has not reported that automation ended.
+    ///
+    /// An execution of a self-service action is complete when the automation it started is,
+    /// so this is what keeps the record of one in flight ([`super::Record::in_flight`]) and
+    /// what keeps it being settled against Systems Manager however long that automation
+    /// takes — the span this service's own clock owes says nothing about when another
+    /// service's work ends.
+    ///
+    /// `false` for an execution no automation was started for: nothing is owed an answer,
+    /// so such a record completes on this service's own clock
+    /// ([`super::PROVISIONING_COMPLETES_AFTER`]), carrying whatever outcome was written for
+    /// it.
+    pub fn awaits_its_automation(&self) -> bool {
+        self.automation_execution_id.is_some() && !self.automation_ended
+    }
+}
+
 /// The `RecordOutputs` of `record`, for the record of an EXECUTION of a self-service
 /// action: what that execution affected, what it ran, and what the run produced. Empty for
 /// every other record, whose outputs are the ones the stack its launch stood up holds.
@@ -220,26 +239,44 @@ pub fn service_action_not_executable_message(service_action_id: &str) -> String 
 /// materialising an outcome the other service's clock had already made due, which was owed
 /// whether or not anybody asked.
 ///
-/// A record that already reports a terminal status is settled and is not asked about again,
-/// nor is an execution Systems Manager has already answered for
-/// ([`ServiceActionExecution::automation_ended`]); an automation nothing answered for leaves
-/// the execution as it stands.
+/// Every execution that service has not answered for is asked about
+/// ([`CatalogState::unsettled_service_action_executions`]) — an execution it has already
+/// answered for is settled and is not asked about again, and an automation nothing answered
+/// for leaves the execution as it stands.
 ///
 /// The store's lock is not held across the calls: the unsettled executions are collected
 /// under it, each is asked for on its own, and what they answered is written under it again.
 pub async fn settle_service_action_executions(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     state: &::engine::ServiceState<CatalogState>,
-    now: SystemTime,
 ) {
-    let in_flight: Vec<(String, String, String)> = {
-        let held = state.lock();
-        held.records
+    let in_flight = state.lock().unsettled_service_action_executions();
+    for (record_id, region, automation_execution_id) in in_flight {
+        let progress =
+            super::automation_progress(ctx, &region, &automation_execution_id).await;
+        state
+            .lock()
+            .settle_service_action_execution(&record_id, &progress);
+    }
+}
+
+impl CatalogState {
+    /// Every execution of a self-service action Systems Manager has still to answer for, as
+    /// the record it is the execution of, the Region its automation was started in and the
+    /// id of that automation ([`settle_service_action_executions`] asks about each).
+    ///
+    /// What selects one is the EXECUTION's own state — an automation was started and that
+    /// service has not reported it ended ([`ServiceActionExecution::awaits_its_automation`])
+    /// — and not the status the record reports: the status is derived from the instant the
+    /// completion falls due, and the completion of this operation is the automation's to
+    /// decide, so a record whose own span has run out is still owed that answer. An
+    /// execution no automation was started for has nothing to be asked about.
+    pub fn unsettled_service_action_executions(&self) -> Vec<(String, String, String)> {
+        self.records
             .values()
-            .filter(|record| record.status(now) == super::RECORD_STATUS_CREATED)
             .filter_map(|record| {
                 let executed = record.service_action.as_ref()?;
-                if executed.automation_ended {
+                if !executed.awaits_its_automation() {
                     return None;
                 }
                 let automation_execution_id = executed.automation_execution_id.clone()?;
@@ -250,13 +287,6 @@ pub async fn settle_service_action_executions(
                 ))
             })
             .collect()
-    };
-    for (record_id, region, automation_execution_id) in in_flight {
-        let progress =
-            super::automation_progress(ctx, &region, &automation_execution_id).await;
-        state
-            .lock()
-            .settle_service_action_execution(&record_id, &progress, now);
     }
 }
 
@@ -266,14 +296,17 @@ impl CatalogState {
     ///
     /// The automation ended: the execution ended with it, at the instant Systems Manager
     /// gave, carrying that service's own failure if the automation did not succeed and the
-    /// outputs it produced. The automation is still running: the execution is still in
-    /// flight, however long this service's own span was, so the instant its completion falls
-    /// due is kept ahead of now. Nothing answered: nothing is written.
+    /// outputs it produced — which is the one write that settles the execution, after which
+    /// the record reports what that automation produced
+    /// ([`service_action_record_outputs`]). The automation is still RUNNING, and nothing
+    /// answered for it: nothing is written either way — the execution stays in flight
+    /// because the service that runs it has not answered that its automation ended
+    /// ([`ServiceActionExecution::awaits_its_automation`]), not because of any instant
+    /// written here.
     pub fn settle_service_action_execution(
         &mut self,
         record_id: &str,
         progress: &AutomationProgress,
-        now: SystemTime,
     ) {
         let Some(record) = self.records.get_mut(record_id) else {
             return;
@@ -291,10 +324,10 @@ impl CatalogState {
                     executed.automation_ended = true;
                 }
             }
-            AutomationProgress::Running => {
-                let still_running = now + super::PROVISIONING_COMPLETES_AFTER;
-                record.completed_at = record.completed_at.max(still_running);
-            }
+            AutomationProgress::Running => ::tracing::debug!(
+                record = %record_id,
+                "the automation this execution started is still running"
+            ),
             AutomationProgress::Unknown(reason) => ::tracing::debug!(
                 record = %record_id,
                 %reason,
@@ -383,5 +416,308 @@ impl CatalogState {
         });
         self.service_action_execution_idempotency
             .insert(token, record_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::time::Duration;
+
+    use super::super::{
+        AutomationOutputs, LaunchFailure, RECORD_STATUS_CREATED, RECORD_STATUS_FAILED,
+        RECORD_STATUS_SUCCEEDED, RECORD_TYPE_EXECUTE_PROVISIONED_PRODUCT_ACTION,
+    };
+
+    /// The instant every case below starts from.
+    fn created_time() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+    }
+
+    /// The record of one execution of a self-service action, as
+    /// `ExecuteProvisionedProductServiceAction` mints it: in flight for this service's own span
+    /// ([`super::super::PROVISIONING_COMPLETES_AFTER`]), carrying the execution `executed`.
+    fn execution_record(executed: ServiceActionExecution) -> Record {
+        Record {
+            id: "rec-000000000000f".to_string(),
+            record_type: RECORD_TYPE_EXECUTE_PROVISIONED_PRODUCT_ACTION.to_string(),
+            provisioned_product_id: "pp-000000000000f".to_string(),
+            provisioned_product_name: "a-provisioned-product".to_string(),
+            provisioned_product_type: super::super::PROVISIONED_PRODUCT_TYPE_CFN_STACK.to_string(),
+            product_id: "prod-000000000000f".to_string(),
+            provisioning_artifact_id: "pa-000000000000f".to_string(),
+            path_id: "lp-000000000000f".to_string(),
+            created_time: created_time(),
+            completed_at: created_time() + super::super::PROVISIONING_COMPLETES_AFTER,
+            tags: std::collections::BTreeMap::new(),
+            launch_graph: None,
+            failure: None,
+            service_action: Some(executed),
+        }
+    }
+
+    /// One execution of a self-service action: the automation Systems Manager answered with,
+    /// and whether it has answered that it ended.
+    fn executed(automation_execution_id: Option<&str>, ended: bool) -> ServiceActionExecution {
+        ServiceActionExecution {
+            service_action_id: "act-000000000000f".to_string(),
+            region: "us-east-1".to_string(),
+            automation_execution_id: automation_execution_id.map(str::to_string),
+            automation_outputs: AutomationOutputs::new(),
+            automation_ended: ended,
+        }
+    }
+
+    /// The instants a record is read at, either side of the one this service's own span makes
+    /// its completion fall due at.
+    fn instants() -> Vec<(&'static str, SystemTime)> {
+        vec![
+            ("the instant the execution was recorded", created_time()),
+            (
+                "halfway through this service's own span",
+                created_time() + super::super::PROVISIONING_COMPLETES_AFTER / 2,
+            ),
+            (
+                "the instant that span makes the completion fall due",
+                created_time() + super::super::PROVISIONING_COMPLETES_AFTER,
+            ),
+            (
+                "long after that span ran out",
+                created_time() + super::super::PROVISIONING_COMPLETES_AFTER * 1_000,
+            ),
+        ]
+    }
+
+    /// RULE: an execution of a self-service action is complete when the automation it started
+    /// is, so its record is in flight — and is still asked about — until Systems Manager has
+    /// answered that the automation ENDED, whatever span this service's own clock owed.
+    ///
+    /// The rows span what Systems Manager has answered for the execution: no automation at all
+    /// (nothing is owed an answer), one it started and has not answered for, and one it has
+    /// answered ended. Each is read at every instant either side of the one this service's own
+    /// span makes the completion fall due at.
+    #[test]
+    fn an_execution_is_in_flight_until_the_automation_it_started_has_ended() {
+        // (case, the execution, whether the record is still owed an answer)
+        let rows = vec![
+            (
+                "an automation Systems Manager has not answered for",
+                executed(Some("07e4ff44-0000-4000-8000-00000000000f"), false),
+                true,
+            ),
+            (
+                "an automation it has answered ENDED",
+                executed(Some("07e4ff44-0000-4000-8000-00000000000f"), true),
+                false,
+            ),
+            (
+                "an execution no automation was started for",
+                executed(None, false),
+                false,
+            ),
+        ];
+
+        for (case, execution, owed) in rows {
+            let record = execution_record(execution);
+            let mut state = CatalogState::default();
+            state.records.insert(record.id.clone(), record.clone());
+            let unsettled = state.unsettled_service_action_executions();
+            assert_eq!(
+                unsettled.len(),
+                usize::from(owed),
+                "case {case:?}: expected the execution to be asked about {} time(s), got \
+                 {unsettled:?}",
+                usize::from(owed)
+            );
+            for (when, now) in instants() {
+                let in_flight = record.in_flight(now);
+                let expected = owed || now < record.completed_at;
+                assert_eq!(
+                    in_flight,
+                    expected,
+                    "case {case:?}/{when:?}: expected in flight {expected}, got {in_flight} with \
+                     status {:?}",
+                    record.status(now)
+                );
+            }
+        }
+    }
+
+    /// One row of the outputs table: what the automation reported, and what the record must
+    /// report for it.
+    struct OutputsRow {
+        case: &'static str,
+        /// The outputs the automation reported, each under the runbook's own
+        /// `<step>.<output>` key.
+        produced: Vec<(&'static str, Vec<&'static str>)>,
+        /// The `(OutputKey, OutputValue)` pairs the record must report for them, between the
+        /// action it ran and the automation it started.
+        reported: Vec<(&'static str, &'static str)>,
+    }
+
+    /// RULE: a record that has settled on an ENDED automation reports one `RecordOutput` per
+    /// output that automation produced, under the runbook's own `<step>.<output>` key and with
+    /// the values of that run, beside the action it ran and the automation it started.
+    ///
+    /// The rows span what the automation produced: nothing at all, one output of one value,
+    /// one holding several values, and several outputs at once — each settled LONG AFTER this
+    /// service's own span made the record's completion fall due, which is the instant a client
+    /// polling a terminal record reads it at.
+    #[test]
+    fn a_settled_execution_reports_every_output_its_automation_produced() {
+        let settled_at = created_time() + super::super::PROVISIONING_COMPLETES_AFTER * 1_000;
+        let rows = vec![
+            OutputsRow {
+                case: "an automation that produced nothing",
+                produced: vec![],
+                reported: vec![],
+            },
+            OutputsRow {
+                case: "one output of one value",
+                produced: vec![("readBack.Stored", vec!["held"])],
+                reported: vec![("readBack.Stored", "['held']")],
+            },
+            OutputsRow {
+                case: "one output holding several values",
+                produced: vec![("lookUp.Found", vec!["first", "second"])],
+                reported: vec![("lookUp.Found", "['first', 'second']")],
+            },
+            OutputsRow {
+                case: "several outputs of several steps",
+                produced: vec![
+                    ("readBack.Stored", vec!["held"]),
+                    ("write.Version", vec!["2"]),
+                ],
+                reported: vec![("readBack.Stored", "['held']"), ("write.Version", "['2']")],
+            },
+        ];
+
+        for row in rows {
+            let OutputsRow {
+                case,
+                produced,
+                reported,
+            } = row;
+            let mut state = CatalogState::default();
+            let record = execution_record(executed(
+                Some("07e4ff44-0000-4000-8000-00000000000f"),
+                false,
+            ));
+            let record_id = record.id.clone();
+            state.records.insert(record_id.clone(), record);
+            let outputs: AutomationOutputs = produced
+                .iter()
+                .map(|(key, values)| {
+                    (
+                        (*key).to_string(),
+                        values.iter().map(|value| (*value).to_string()).collect(),
+                    )
+                })
+                .collect();
+            state.settle_service_action_execution(
+                &record_id,
+                &AutomationProgress::Ended {
+                    at: settled_at,
+                    failure: None,
+                    outputs,
+                },
+            );
+            let settled = state
+                .records
+                .get(&record_id)
+                .unwrap_or_else(|| panic!("case {case:?}: the record is held"));
+            assert_eq!(
+                settled.status(settled_at),
+                RECORD_STATUS_SUCCEEDED,
+                "case {case:?}: an execution whose automation ended successfully completes, got \
+                 {settled:?}"
+            );
+            // The entries Service Catalog reports for a resource-less execution, in its own
+            // order: the action it ran, then the automation's own outputs, then the automation.
+            let mut expected: Vec<(String, Option<String>)> = vec![(
+                RECORD_OUTPUT_PROVISIONED_PRODUCT_ACTION_ID.to_string(),
+                Some("act-000000000000f".to_string()),
+            )];
+            for (key, value) in &reported {
+                expected.push(((*key).to_string(), Some((*value).to_string())));
+            }
+            expected.push((
+                RECORD_OUTPUT_AUTOMATION_EXECUTION_ID.to_string(),
+                Some("07e4ff44-0000-4000-8000-00000000000f".to_string()),
+            ));
+            let answered: Vec<(String, Option<String>)> =
+                service_action_record_outputs(settled, Vec::new())
+                    .into_iter()
+                    .map(|output| (output.output_key.unwrap_or_default(), output.output_value))
+                    .collect();
+            assert_eq!(
+                answered, expected,
+                "case {case:?}: expected the record to report every output the automation \
+                 produced, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: the record of an execution carries the OUTCOME Systems Manager answered for the
+    /// automation — a failure it reported fails the record whenever that answer arrives, and
+    /// an automation still running leaves the record in flight with nothing written.
+    #[test]
+    fn a_record_settles_on_the_outcome_systems_manager_answered() {
+        let settled_at = created_time() + super::super::PROVISIONING_COMPLETES_AFTER * 1_000;
+        // (case, what Systems Manager answered, the status the record then reports)
+        let rows = vec![
+            (
+                "an automation that ended as a failure",
+                AutomationProgress::Ended {
+                    at: settled_at,
+                    failure: Some(LaunchFailure {
+                        code: Some("Failed".to_string()),
+                        description: "the runbook's step did not succeed".to_string(),
+                    }),
+                    outputs: AutomationOutputs::new(),
+                },
+                RECORD_STATUS_FAILED,
+            ),
+            (
+                "an automation that is still running",
+                AutomationProgress::Running,
+                RECORD_STATUS_CREATED,
+            ),
+            (
+                "an automation nothing answered for",
+                AutomationProgress::Unknown("nothing answered".to_string()),
+                RECORD_STATUS_CREATED,
+            ),
+        ];
+
+        for (case, progress, status) in rows {
+            let mut state = CatalogState::default();
+            let record = execution_record(executed(
+                Some("07e4ff44-0000-4000-8000-00000000000f"),
+                false,
+            ));
+            let record_id = record.id.clone();
+            state.records.insert(record_id.clone(), record);
+            state.settle_service_action_execution(&record_id, &progress);
+            let settled = state
+                .records
+                .get(&record_id)
+                .unwrap_or_else(|| panic!("case {case:?}: the record is held"));
+            assert_eq!(
+                settled.status(settled_at),
+                status,
+                "case {case:?}: expected the record to report {status}, got {settled:?}"
+            );
+            // An execution the service that runs it has not answered for is still asked about,
+            // whatever span has passed; one it answered ENDED is settled and is not.
+            let expected = usize::from(status == RECORD_STATUS_CREATED);
+            let unsettled = state.unsettled_service_action_executions().len();
+            assert_eq!(
+                unsettled, expected,
+                "case {case:?}: expected the execution to be asked about {expected} time(s), got \
+                 {unsettled}"
+            );
+        }
     }
 }

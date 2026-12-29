@@ -17,11 +17,13 @@
 //!   responses are named by the same pair. The shape is the contract: a client, a log
 //!   correlator or a support request reads the token, so a lowercase hyphenated UUID is
 //!   not one of these ids however unique it is.
-//! * A refusal about one ARGUMENT echoes that argument's value, and a TIMESTAMP is
-//!   rendered there the way the service renders a date — `EEE MMM dd HH:mm:ss zzz yyyy`,
-//!   in the service's own zone — rather than in the ISO 8601 form the wire carried it in
-//!   or in whatever form the caller happened to spell it. Two requests naming one instant
-//!   in different spellings are therefore refused with the same value.
+//! * A refusal about one ARGUMENT echoes that argument's value as the FIELD it arrived in
+//!   reports it (recorded behaviour): the `x-amz-object-lock-retain-until-date` HEADER of an
+//!   object write carries the text the request spelled, exactly as it was sent, so a client
+//!   can match the envelope against what it sent; the `RetainUntilDate` MEMBER of a
+//!   `Retention` document carries the INSTANT as the service renders a date — `EEE MMM dd
+//!   HH:mm:ss zzz yyyy`, in the service's own zone — so two documents naming one instant in
+//!   different spellings are refused with the same value.
 //! * A refusal about ONE TAG of a tag set names that tag in the envelope — `<TagKey>`, plus
 //!   `<TagValue>` where the VALUE is what was refused — because every sentence S3 states
 //!   for a refused tag is fixed text that names no tag; a refusal about the SET itself
@@ -36,7 +38,8 @@
 //! the envelope answers (a not-found, a bad argument, a bad tag, and a served response
 //! beside them); for the timestamp, the INSTANT, the SPELLING the request used and WHERE
 //! the date arrived (a `Retention` document, and the `x-amz-object-lock-retain-until-date`
-//! header of the three writes that carry one); for the filter rule, the SPELLING the store
+//! header of the three writes that carry one), and the SPELLING the request used for it;
+//! for the filter rule, the SPELLING the store
 //! holds, the rule KIND and the DESTINATION kind whose configuration carries it.
 //!
 //! Every assertion drives a real HTTP request through the router (the harness
@@ -272,11 +275,11 @@ async fn every_response_names_its_request_by_an_s3_request_id() {
 }
 
 /// One row of the refused-timestamp table: the case, the instant the request names, and the
-/// rendering the envelope must echo.
+/// rendering the `Retention` DOCUMENT's own refusal reports it as.
 ///
-/// Each rendering is the calendar date of that instant in the zone S3 writes these
-/// documents in, in the `EEE MMM dd HH:mm:ss zzz yyyy` form, worked out here rather than by
-/// re-running the code under test. The rows span what the rendering generalises over: the
+/// Each rendering is the calendar date of that instant in the zone S3 writes these documents
+/// in, in the `EEE MMM dd HH:mm:ss zzz yyyy` form, worked out here rather than by re-running
+/// the code under test. The rows span what the rendering generalises over: the
 /// daylight-saving abbreviation the instant falls in, an instant whose date in that zone is
 /// the day BEFORE its UTC date, and the weekday and month names a calendar has to supply.
 /// Every instant has gone by, which is what makes the retention period one the service
@@ -313,8 +316,9 @@ fn refused_instants() -> Vec<(&'static str, i64, &'static str)> {
 
 /// The spellings a request may carry one instant in: the canonical ISO 8601 `date-time`
 /// (`ObjectLockRetention$RetainUntilDate`'s `timestampFormat`), the same with a fraction of
-/// a second, and the same with a fraction that is explicitly zero. The rendering is of the
-/// INSTANT, so all three are refused with one value.
+/// a second, and the same with a fraction that is explicitly zero. A DOCUMENT's refusal
+/// renders the instant, so all three earn one value there; a HEADER's echoes the text, so
+/// each earns its own.
 fn spellings(epoch_seconds: i64) -> Vec<(&'static str, String)> {
     let canonical = aws_smithy_types::DateTime::from_secs(epoch_seconds)
         .fmt(aws_smithy_types::date_time::Format::DateTime)
@@ -357,14 +361,14 @@ fn assert_echoes_argument(answer: &Answer, case: &str, argument: &str, value: &s
     assert_eq!(
         answer.element("ArgumentValue").as_deref(),
         Some(value),
-        "case {case:?}: expected the rejected date rendered as {value:?}, got {:?} in {:?}",
+        "case {case:?}: expected the rejected value echoed as {value:?}, got {:?} in {:?}",
         answer.element("ArgumentValue"),
         text(answer)
     );
 }
 
 #[tokio::test]
-async fn a_rejected_timestamp_is_echoed_as_the_service_renders_a_date() {
+async fn a_rejected_timestamp_is_echoed_as_the_field_it_arrived_in_reports_it() {
     let router = router();
     let name = "served-envelope-retention";
     lock_enabled_bucket(&router, name).await;
@@ -379,7 +383,10 @@ async fn a_rejected_timestamp_is_echoed_as_the_service_renders_a_date() {
     for (instant_case, epoch_seconds, rendered) in refused_instants() {
         for (spelling_case, spelled) in spellings(epoch_seconds) {
             let case = format!("{instant_case} / {spelling_case}");
-
+            // What the envelope must carry: the INSTANT as the service renders a date where
+            // the value arrived as a member of the request's document, and the request's own
+            // TEXT where it arrived in a header.
+            let echoed = spelled.as_str();
             // In the `Retention` DOCUMENT of the retention write, where the member's own
             // name is the argument.
             let payload = format!(
@@ -438,7 +445,7 @@ async fn a_rejected_timestamp_is_echoed_as_the_service_renders_a_date() {
                     &answer,
                     &format!("{case}/{call}"),
                     "x-amz-object-lock-retain-until-date",
-                    rendered,
+                    echoed,
                 );
             }
         }

@@ -148,6 +148,17 @@ pub(super) const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
         resource_type: super::appsync_domain_names::APPSYNC_DOMAIN_NAME_API_ASSOCIATION,
         required: &["ApiId", "DomainName"],
     },
+    // `AWS::Bedrock::RetrievalInstruction` IS the instruction content it carries: a retrieval
+    // instruction with no content resolves to nothing at retrieval time, and
+    // `CreateRetrievalInstruction` declares `instruction` required beside the `name`
+    // CloudFormation generates for a declaration stating none
+    // (`smithy_query(query="operation",operation="CreateRetrievalInstruction")`). So a model
+    // carrying no `Instruction` describes no retrieval instruction, and the provider refuses it
+    // before it asks that service for anything.
+    RequiredProperties {
+        resource_type: crate::state::template::BEDROCK_RETRIEVAL_INSTRUCTION,
+        required: &["Instruction"],
+    },
     // The `AWS::NetworkManager::*` types, whose required properties are the members their own
     // create declares required — every one of them the `GlobalNetworkId` of the global network
     // the object lives in, which that call binds as its URI label

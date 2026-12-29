@@ -247,32 +247,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // addresses — an application is identified by its (`Namespace`, `Name`) pair,
         // the same pair whose collision is refused below — so a token that minted an
         // application under another pair is not a retry of this request and is refused
-        // rather than answered with a resource the caller did not ask about.
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(existing) = state
-                .application_idempotency
-                .get(token)
-                .and_then(|id| state.applications.get(id))
-            {
-                if existing.namespace != input.namespace || existing.name != input.name {
-                    return Err(CreateApplicationErrorModeled::InvalidRequestException(
-                        InvalidRequestException {
-                            message: Some(crate::state::client_token_minted_other_resource(
-                                crate::state::APPLICATION_RESOURCE,
-                                &[
-                                    (crate::state::NAMESPACE_MEMBER, &input.namespace),
-                                    (crate::state::NAME_MEMBER, &input.name),
-                                ],
-                            )),
-                        },
-                    )
-                    .into());
-                }
+        // rather than answered with a resource the caller did not ask about. The lookup,
+        // the resolution and the scope check are the ONE body every create of this
+        // service shares ([`crate::state::minted_resource_replay`]), so they cannot
+        // drift apart.
+        match crate::state::minted_resource_replay(
+            &state.application_idempotency,
+            &state.applications,
+            input.client_token.as_deref(),
+            &|minted: &crate::state::ApplicationRecord| {
+                minted.namespace == input.namespace && minted.name == input.name
+            },
+            crate::state::APPLICATION_RESOURCE,
+            &[
+                (crate::state::NAMESPACE_MEMBER, &input.namespace),
+                (crate::state::NAME_MEMBER, &input.name),
+            ],
+        ) {
+            Err(message) => {
+                return Err(CreateApplicationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            Ok(Some(existing)) => {
                 return Ok(CreateApplicationOutput {
                     arn: Some(existing.arn.clone()),
                     id: Some(existing.id.clone()),
                 });
             }
+            Ok(None) => {}
         }
 
         // An application's identity is its (`Namespace`, `Name`) pair, so a create whose

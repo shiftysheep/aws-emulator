@@ -11,9 +11,8 @@
 //! from each other's view of the same record. The two rules EVERY paginated reader of this
 //! service applies live here for the same reason: how large a page a request asks for
 //! ([`page_size`]) and which items that page carries, with the token that resumes the walk
-//! after it — stated once for a reader that walks its selection by offset ([`offset_page`],
-//! which [`resume_offset`] says where to start) and once for one that walks it by a boundary
-//! identifier its selection is ORDERED BY ([`boundary_page`], which
+//! after it — every reader of this service walks its selection by a BOUNDARY identifier that
+//! selection is ORDERED BY, so that rule is stated once ([`boundary_page`], which
 //! [`decode_resource_page_token`] says where to start, [`boundary_page_tail`] for a reader
 //! whose page reports only some of the items it reaches, and [`ordered_boundary_page`] for one
 //! whose token names the last record it reported rather than the first it did not).
@@ -191,8 +190,7 @@ use crate::ops::types::{
     FINDING_REASON_CODE_VALUES,
     IDLE_FINDING_VALUES,
     IDLE_RECOMMENDATION_FILTER_NAME_VALUES, IDLE_RECOMMENDATION_RESOURCE_TYPE_VALUES,
-    IDLE_VALUES, INFERRED_WORKLOAD_TYPE_VALUES,
-    INSTANCE_RECOMMENDATION_FINDING_REASON_CODE_VALUES, JOB_FILTER_NAME_VALUES,
+    IDLE_VALUES, INFERRED_WORKLOAD_TYPE_VALUES, JOB_FILTER_NAME_VALUES,
     JOB_STATUS_VALUES, E_B_S_FILTER_NAME_VALUES, E_B_S_FINDING_VALUES,
     E_C_S_SERVICE_RECOMMENDATION_FILTER_NAME_VALUES,
     E_C_S_SERVICE_RECOMMENDATION_FINDING_REASON_CODE_VALUES,
@@ -2648,18 +2646,6 @@ pub fn idle_sorts_descending(order: Option<&str>) -> bool {
     order == Some(ORDER_DESC)
 }
 
-/// Where a page of a paginated read resumed from: how far into the selected sequence the
-/// previous page stopped, and a fingerprint of the selection it was taken with, so resuming
-/// with a different selection is refused instead of answered with a page of another result
-/// set.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PageCursor {
-    /// How many selected recommendations the previous pages already reported.
-    pub offset: usize,
-    /// The fingerprint of the request members that select and order the result set.
-    pub selection_fingerprint: String,
-}
-
 /// A stable digest of `value`'s debug rendering, used as the selection fingerprint bound
 /// into a page token. The derived `Debug` of a generated input shape renders its members in
 /// declaration order, so the same selection always digests to the same string and a
@@ -2735,37 +2721,6 @@ pub fn arn_reported_in(arn: &str, region: &str) -> bool {
     })
 }
 
-/// The opaque `nextToken` an offset-paged reader hands out: the cursor itself, hex-encoded,
-/// so a page token needs no server-side entry and a read never writes. Shared by every
-/// reader of this service that walks a selected sequence by offset, each of which binds its
-/// own operation name into the selection fingerprint, so one reader's token resumes no
-/// other's walk.
-pub fn encode_offset_page_token(cursor: &PageCursor) -> String {
-    ::hex::encode(format!("{}:{}", cursor.offset, cursor.selection_fingerprint))
-}
-
-/// The cursor a `nextToken` this service issued stands for, or `None` for a token it did
-/// not issue. Which walk such a cursor may resume is decided by [`resume_offset`], the one
-/// place that compares a cursor's fingerprint against the one a request would issue.
-///
-/// A token stands for a cursor only when it is EXACTLY the token
-/// [`encode_offset_page_token`] mints for that cursor, which is the one spelling this service
-/// ever hands out ([`canonical_token`]): a value that merely parses as one — the offset
-/// written with a leading `+` or leading zeros, the hex written in upper case — is a value no
-/// walk of this service minted, so it names no page. An offset of `0` is refused for the same
-/// reason: a token is handed out only where the walk CONTINUES past the page it ends, so the
-/// smallest offset ever minted is the first page's own length.
-pub fn decode_offset_page_token(token: &str) -> Option<PageCursor> {
-    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    let (offset, selection_fingerprint) = decoded.split_once(':')?;
-    let cursor = PageCursor {
-        offset: offset.parse().ok()?,
-        selection_fingerprint: selection_fingerprint.to_string(),
-    };
-    (cursor.offset > 0 && canonical_token(token, &encode_offset_page_token(&cursor)))
-        .then_some(cursor)
-}
-
 /// Whether `token`, as it arrived off the wire, is the token this service would mint for the
 /// cursor it decoded to.
 ///
@@ -2776,27 +2731,6 @@ pub fn decode_offset_page_token(token: &str) -> Option<PageCursor> {
 /// payload respelled, re-ordered or re-encoded by whoever held it.
 pub fn canonical_token(token: &str, minted_for_cursor: &str) -> bool {
     token == minted_for_cursor
-}
-
-/// Where an offset-paged walk RESUMES, or `None` for a `nextToken` it cannot resume.
-///
-/// The half of the offset paging rule that precedes [`offset_page`], stated once as
-/// [`decode_resource_page_token`] states it for the readers that page by a boundary: a
-/// request carrying no token starts the walk at `0`; a token this service never issued, one
-/// another reader issued, and one this reader issued for a different selection all read as
-/// `None`, because a token carries the fingerprint of the operation and selection it was
-/// minted for ([`fingerprint`]) and only an equal fingerprint names a page of THIS result
-/// set; any other token resumes at the offset its cursor holds. A reader lifts `None` into
-/// its own error channel, worded as the whole crate words that refusal
-/// ([`INVALID_NEXT_TOKEN_MESSAGE`]), so no two readers of this service can disagree about
-/// which token resumes which walk, or refuse the same token differently.
-pub fn resume_offset(next_token: Option<&str>, selection_fingerprint: &str) -> Option<usize> {
-    match next_token {
-        None => Some(0),
-        Some(token) => decode_offset_page_token(token)
-            .filter(|cursor| cursor.selection_fingerprint == selection_fingerprint)
-            .map(|cursor| cursor.offset),
-    }
 }
 
 /// How large a page a paginated reader of this service builds for a request.
@@ -2819,59 +2753,14 @@ pub fn page_size(max_results: Option<i32>, default: usize, cap: usize) -> usize 
         .min(cap)
 }
 
-/// One page of `selected` and the `nextToken` that resumes the walk after it, or `None` for an
-/// `offset` that names no position in the selected sequence.
-///
-/// The tail every offset-paged reader of this service ends with, stated once: the page is the
-/// `page_size` items of the selected sequence that follow `offset`, and a token is handed out
-/// only when the sequence CONTINUES past the page — decided by reading one item further than
-/// the page reports — resuming at exactly the item the page stopped before, under the
-/// selection the page was taken with ([`PageCursor`], [`encode_offset_page_token`]). So the
-/// last page of a walk carries no token, and no two readers can disagree about when a walk
-/// has ended or where it resumes.
-///
-/// The answer is `None` for an offset the selected sequence does not reach — `offset` is the
-/// POSITION a token named, and a position the sequence does not reach is no position of it at
-/// all, so the reader refuses the request rather than answer an empty final page a caller would
-/// read as "there is nothing after this". A boundary identifier carries more than a position
-/// does: its order places the walk's remainder even once the item it named is gone, which is
-/// why the readers that page by one end their walk there instead ([`boundary_page_tail`]). `0`
-/// is the start of every walk, which the empty selection reaches too: a request carrying no
-/// token resumes nothing and is answered with the empty page it selected.
-pub fn offset_page<T>(
-    selected: Vec<T>,
-    offset: usize,
-    page_size: usize,
-    selection_fingerprint: String,
-) -> Option<(Vec<T>, Option<String>)> {
-    if offset > 0 && offset >= selected.len() {
-        return None;
-    }
-    let mut page: Vec<T> = selected
-        .into_iter()
-        .skip(offset)
-        .take(page_size.saturating_add(1))
-        .collect();
-    let has_more = page.len() > page_size;
-    page.truncate(page_size);
-    let next_token = has_more.then(|| {
-        encode_offset_page_token(&PageCursor {
-            offset: offset.saturating_add(page.len()),
-            selection_fingerprint,
-        })
-    });
-    Some((page, next_token))
-}
-
 /// Where a walk paged by a BOUNDARY identifier resumes, how far it reaches, and the token
 /// that resumes it after this page.
 ///
-/// The tail every reader of this service that pages by a boundary ends with, stated once, as
-/// [`offset_page`] states it for the readers that page by offset. The walk visits `selected`
-/// — the sequence this request selected, in the order the reader reports it, which is the
-/// order of the boundary identifier itself — from the first item whose boundary is AT OR
-/// AFTER the one a `nextToken` named, which is the start of the sequence for a request
-/// carrying no token.
+/// The tail every reader of this service that pages by a boundary ends with — which is every
+/// paginated reader of it — stated once. The walk visits `selected` — the sequence this request
+/// selected, in the order the reader reports it, which is the order of the boundary identifier
+/// itself — from the first item whose boundary is AT OR AFTER the one a `nextToken` named, which
+/// is the start of the sequence for a request carrying no token.
 ///
 /// The selection such a reader walks is RE-DERIVED on every call, so the item a boundary names
 /// can leave it between two pages of one walk: the resource left the inventory, the analysis
@@ -3143,6 +3032,36 @@ pub const FILTER_INFERRED_WORKLOAD_TYPES: &str = "InferredWorkloadTypes";
 pub const FILTERED_SOURCE_TYPES: &[&str] =
     &[SOURCE_TYPE_EC2_INSTANCE, SOURCE_TYPE_AUTO_SCALING_GROUP];
 
+/// The reason codes a `FindingReasonCodes` filter of this surface admits: the options
+/// `Filter$values` enumerates under "specify one of the following options if you specify the
+/// `name` parameter as `FindingReasonCodes`" — the instance's CPU, memory, EBS throughput, EBS
+/// IOPS, network bandwidth, network PPS, disk IOPS and disk throughput configuration, each
+/// over- and under-provisioned, in the order the member lists them.
+///
+/// A PROPER SUBSET of the enum the name selects on
+/// (`crate::ops::types::INSTANCE_RECOMMENDATION_FINDING_REASON_CODE_VALUES`), which has outgrown
+/// the options the member offers by four GPU codes: a value the member does not offer is not a
+/// value of the parameter, so a filter naming one is refused rather than admitted and then
+/// selecting nothing.
+pub const FILTERED_FINDING_REASON_CODES: &[&str] = &[
+    "CPUOverprovisioned",
+    "CPUUnderprovisioned",
+    "MemoryOverprovisioned",
+    "MemoryUnderprovisioned",
+    "EBSThroughputOverprovisioned",
+    "EBSThroughputUnderprovisioned",
+    "EBSIOPSOverprovisioned",
+    "EBSIOPSUnderprovisioned",
+    "NetworkBandwidthOverprovisioned",
+    "NetworkBandwidthUnderprovisioned",
+    "NetworkPPSOverprovisioned",
+    "NetworkPPSUnderprovisioned",
+    "DiskIOPSOverprovisioned",
+    "DiskIOPSUnderprovisioned",
+    "DiskThroughputOverprovisioned",
+    "DiskThroughputUnderprovisioned",
+];
+
 /// [`resource_filter_rejection`] for the Amazon EC2 INSTANCE recommendations of this surface:
 /// the check `GetEC2InstanceRecommendations` and `ExportEC2InstanceRecommendations` apply, so
 /// a reader and the export of the same recommendations admit the same filters.
@@ -3266,10 +3185,11 @@ pub fn resource_filter_matches(
 ///   ([`FILTERED_SOURCE_TYPES`]) whichever of them is being filtered, so the filter is well
 ///   formed naming the other one and then selects nothing.
 /// * `InferredWorkloadTypes` and `FindingReasonCodes` are declared once for the whole
-///   surface: the `InferredWorkloadType` value set, and the instance reason codes the member
-///   documentation lists — `FindingReasonCodes` selects on either reason-code vocabulary this
-///   surface declares and the instance one is the superset, so it is what a filter's values
-///   are checked against.
+///   surface, whichever of the two resource types is being filtered: the
+///   `InferredWorkloadType` value set, and the reason codes the member enumerates as the
+///   options of a `FindingReasonCodes` filter ([`FILTERED_FINDING_REASON_CODES`]), which are
+///   NARROWER than the `InstanceRecommendationFindingReasonCode` enum that member's prose was
+///   written against — a reason code outside them is refused like any other undeclared value.
 ///
 /// A value set the model declares as such is BORROWED; the `Finding` one is projected out of
 /// the findings table, so it is the one a check owns.
@@ -3286,9 +3206,7 @@ fn resource_filter_vocabulary(
         )),
         FILTER_RECOMMENDATION_SOURCE_TYPE => Some(Cow::Borrowed(FILTERED_SOURCE_TYPES)),
         FILTER_INFERRED_WORKLOAD_TYPES => Some(Cow::Borrowed(INFERRED_WORKLOAD_TYPE_VALUES)),
-        FILTER_FINDING_REASON_CODES => Some(Cow::Borrowed(
-            INSTANCE_RECOMMENDATION_FINDING_REASON_CODE_VALUES,
-        )),
+        FILTER_FINDING_REASON_CODES => Some(Cow::Borrowed(FILTERED_FINDING_REASON_CODES)),
         _ => None,
     }
 }

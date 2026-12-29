@@ -441,7 +441,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (output, destination, objects, export_arn)
         };
 
-        let refused =
+        let answered =
             crate::state::domain_export_run::run_export(ctx, &region, &destination, &objects)
                 .await;
         // The export's own status spans are counted from HERE, the instant this call is
@@ -457,24 +457,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // an export that could not write its data encountered an error rather than
             // completing successfully (`crate::state::StoredExport::settle`). Until this
             // answer is on the record the export has no terminal status owed at all, so
-            // neither outcome can be published for the other however long the write took.
+            // neither outcome can be published for the other however long the write took —
+            // and a write NOTHING answered establishes neither, so it records nothing and
+            // leaves the run where it stood.
             // The start itself still succeeded whichever way it went — the export was
             // accepted, and its outcome is what `GetExport` reports — which is why a
             // refused write is not one of the modelled refusals above.
-            store.record_export_run_outcome(
-                &export_arn,
-                match refused.clone() {
-                    Some(failure) => crate::state::ExportRunOutcome::Refused(failure),
-                    None => crate::state::ExportRunOutcome::Written,
-                },
-            );
+            store.record_export_run_outcome(&export_arn, answered.clone());
         }
-        if refused.is_some() {
-            audit(ctx, "write-refused", Some(&export_arn));
-            return Ok(output);
+        match answered {
+            // Nothing answered the write: no object was written, and nothing was recorded
+            // against the export either, so it stays in the non-terminal status the clock
+            // holds it in.
+            crate::state::ExportRunOutcome::Running => {
+                audit(ctx, "write-unanswered", Some(&export_arn));
+            }
+            crate::state::ExportRunOutcome::Refused(_) => {
+                audit(ctx, "write-refused", Some(&export_arn));
+            }
+            crate::state::ExportRunOutcome::Written => {
+                audit(ctx, "created", Some(&output.export_arn));
+            }
         }
-
-        audit(ctx, "created", Some(&output.export_arn));
         Ok(output)
     }
 }

@@ -294,7 +294,8 @@ async fn delete_permission(emulator: &Emulator, region: &str, resource: &str) ->
 /// endpoint, which is the outcome the clock owes a registration whose discovery succeeded.
 ///
 /// `pub(crate)` because the suites of this target wait for the clock ONE way:
-/// `tests/all/settings_connection_resolution.rs` waits out the same registration before
+/// `tests/all/settings_connection_resolution.rs` and
+/// `tests/all/database_arn_admission_and_lookup.rs` wait out the same registration before
 /// updating the settings it established.
 pub(crate) async fn wait_until_activated(
     emulator: &Emulator,
@@ -329,7 +330,9 @@ pub(crate) async fn wait_until_activated(
 /// Look at `ListDatabases` until the ARNs reported for `application_id` are `wanted`.
 ///
 /// `pub(crate)` for the same reason as [`wait_until_activated`]: one poll for the databases
-/// an application derives once a settled change has been applied.
+/// an application derives once a settled change has been applied, which
+/// `tests/all/settings_connection_resolution.rs` and
+/// `tests/all/database_arn_admission_and_lookup.rs` both wait through.
 pub(crate) async fn wait_until_databases_are(
     emulator: &Emulator,
     case: &str,

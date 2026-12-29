@@ -3,17 +3,18 @@
 //! WHICH page of a `GetTraceSummaries` walk a trace is served on, end to end over
 //! the wire (the `Xray` harness in [`super::xray_wire`]).
 //!
-//! RULE: a page of this read is one page-length BUCKET OF THE CLOCK inside the
-//! requested window — "the start time of this page of results" and "the first page
+//! RULE: a page of this read is one page-length STRETCH of the requested window,
+//! measured back from that window's own `EndTime` — "the start time of this page of
+//! results" and "the first page
 //! contains the most recent results, closest to the end of the time frame"
 //! (`smithy_query(query="shape",shape="GetTraceSummariesResult",
 //! model_path="services/service-com-amazonaws-xray-awsxray/smithy-model/com-amazonaws-xray-awsxray.json")`)
 //! — so the page a trace lands on follows from WHEN it falls in the window and
 //! from nothing else: not from how many summaries the query selects, not from how
 //! many traces the narrowing term excludes, and not from how crowded a newer
-//! bucket is. A bucket holding more summaries than one page carries is served over
-//! as many pages as it takes, every one of them reading that one bucket, before
-//! the walk steps back to the bucket before it.
+//! stretch is. A stretch holding more summaries than one page carries is served over
+//! as many pages as it takes, every one of them reading that one stretch, before
+//! the walk steps back to the stretch before it.
 //!
 //! What this adds to its siblings: the walks in
 //! [`super::trace_summaries_hourly_page_walk`] serve a window holding only traces
@@ -24,9 +25,9 @@
 //! pages by how many traces it selected or looked at would answer a different
 //! partition of the same traces.
 //!
-//! The rows differ along what the rule generalises over: how many buckets of the
-//! clock the window reaches back through, where its `EndTime` sits inside the
-//! bucket it ends in, how the selected traces are spread over those buckets (one
+//! The rows differ along what the rule generalises over: how many stretches the
+//! window reaches back through, where its `EndTime` sits relative to the absolute
+//! hour grid, how the selected traces are spread over those stretches (one
 //! each, bunched in the newest, only in the oldest, more than one page carries),
 //! and how much traffic the filter excludes sits beside them.
 //!
@@ -40,8 +41,8 @@ use service_com_amazonaws_xray_awsxray::ops::get_trace_summaries::TRACE_SUMMARIE
 
 use super::trace_summaries_reported_instant::{bucket_start, page_count, reported_instant, step_of};
 use super::xray_wire::{
-    close, reported, reported_trace_ids, root_document, summaries_body, trace_id, Answer, Xray,
-    ALIGNED, HOUR,
+    close, next_token, reported, reported_trace_ids, root_document, summaries_body, trace_id,
+    Answer, Xray, ALIGNED, HOUR,
 };
 
 /// The service whose traces the query selects.
@@ -84,7 +85,7 @@ impl Seeded {
     }
 }
 
-/// Which bucket of the clock inside `[start, end)` the instant `at` falls in.
+/// Which stretch of `[start, end)` the instant `at` falls in.
 fn bucket_of(start: f64, end: f64, at: f64) -> usize {
     (0..page_count(start, end))
         .find(|bucket| {
@@ -94,9 +95,10 @@ fn bucket_of(start: f64, end: f64, at: f64) -> usize {
         .unwrap_or_else(|| panic!("the instant {at} must fall inside [{start}, {end})"))
 }
 
-/// Which bucket of the clock each page of the walk reads, by the rule: one page
-/// per bucket the window reaches back through, plus one more for every page-full
-/// of SELECTED summaries a bucket holds past the first — a bucket holding none
+/// Which stretch of the window each page of the walk reads, by the rule: one page
+/// per page-length the window reaches back through, plus one more for every
+/// page-full of SELECTED summaries a stretch holds past the first — a stretch
+/// holding none
 /// still being a page of the walk, since a client that stopped at an empty page
 /// would have read only the end of the range it asked about.
 ///
@@ -113,10 +115,10 @@ fn buckets_by_page(start: f64, end: f64, selected: &[usize]) -> Vec<usize> {
     buckets
 }
 
-/// Store, inside each bucket of `[start, end)`, the traces that bucket is to
+/// Store, inside each stretch of `[start, end)`, the traces that stretch is to
 /// hold: `selected[bucket]` of the service the query selects and `other[bucket]`
-/// of the service it excludes, spread evenly across the bucket's own stretch and
-/// INTERLEAVED, so the traces one bucket holds are neither contiguous in time nor
+/// of the service it excludes, spread evenly across the stretch's own span and
+/// INTERLEAVED, so the traces one stretch holds are neither contiguous in time nor
 /// grouped by service.
 async fn seed(
     xray: &Xray,
@@ -190,24 +192,19 @@ fn approximate_time(answer: &Answer) -> Option<f64> {
     answer.get("ApproximateTime").as_f64()
 }
 
-/// Whether one answer carries a `NextToken`.
-fn has_token(answer: &Answer) -> bool {
-    answer.get("NextToken").as_str().is_some()
-}
-
-/// One window walked page by page: how many buckets of the clock it reaches back
-/// through, where its `EndTime` sits inside the bucket it ends in, and what each
-/// of those buckets holds.
+/// One window walked page by page: how many page-length stretches it reaches back
+/// through, where its `EndTime` sits relative to the absolute hour grid, and what
+/// each of those stretches holds.
 struct Walk {
     label: &'static str,
     /// Where the window ends, as an offset from the hour boundary [`ALIGNED`]:
-    /// `0.0` ends exactly on a boundary, and anything up to one bucket reaches
-    /// that far into the bucket that boundary opens.
+    /// `0.0` ends exactly on a boundary, and anything up to one page-length
+    /// reaches that far past it.
     end_offset: f64,
-    /// How many traces the query SELECTS each bucket holds, the bucket the window
-    /// ends in first.
+    /// How many traces the query SELECTS each stretch holds, the stretch the
+    /// window ends in first.
     selected: Vec<usize>,
-    /// How many traces the query EXCLUDES each of those buckets holds.
+    /// How many traces the query EXCLUDES each of those stretches holds.
     other: Vec<usize>,
 }
 
@@ -246,10 +243,11 @@ fn walks() -> Vec<Walk> {
     ]
 }
 
-/// RULE: every page of the walk reads ONE bucket of the clock — it reports that
-/// bucket's start and serves only traces falling in it — the walk steps back one
-/// bucket at a time from the one the window ends in, and each selected trace comes
-/// back exactly once however the window's traffic is spread over its buckets.
+/// RULE: every page of the walk reads ONE page-length stretch of the window — it
+/// reports that stretch's start and serves only traces falling in it — the walk
+/// steps back one stretch at a time from the one the window ends in, and each
+/// selected trace comes back exactly once however the window's traffic is spread
+/// over its stretches.
 #[tokio::test]
 async fn every_page_of_a_filtered_walk_reads_one_bucket_of_the_clock() {
     for walk in walks() {
@@ -261,15 +259,14 @@ async fn every_page_of_a_filtered_walk_reads_one_bucket_of_the_clock() {
         );
         let xray = Xray::new();
         let end = ALIGNED + walk.end_offset;
-        // The window starts exactly on the hour grid, so the buckets it reaches
-        // back through are the ones the row describes: the (possibly partial)
-        // bucket its end falls in, and whole buckets before that.
+        // The window starts exactly on the hour grid and ends where the row says,
+        // so it reaches back through exactly the stretches the row describes.
         #[allow(clippy::cast_precision_loss)]
         let start = bucket_start(end) - (walk.selected.len() - 1) as f64 * HOUR;
         assert_eq!(
             page_count(start, end),
             walk.selected.len(),
-            "case {label:?}: the window [{start}, {end}) must reach back through the buckets the \
+            "case {label:?}: the window [{start}, {end}) must reach back through the stretches the \
              row describes"
         );
         let seeded = seed(&xray, label, start, end, &walk.selected, &walk.other).await;
@@ -281,8 +278,8 @@ async fn every_page_of_a_filtered_walk_reads_one_bucket_of_the_clock() {
         assert_eq!(
             pages.len(),
             buckets.len(),
-            "case {label:?}: the walk must serve one page per bucket of the clock, and one more \
-             per page-full a bucket holds past the first, got {} pages",
+            "case {label:?}: the walk must serve one page per page-length of the window, and one \
+             more per page-full a stretch holds past the first, got {} pages",
             pages.len()
         );
 
@@ -324,7 +321,7 @@ async fn every_page_of_a_filtered_walk_reads_one_bucket_of_the_clock() {
                  [{from}, {to}) it reads, got {reported_at:?}"
             );
             assert_eq!(
-                has_token(page),
+                next_token(page).is_some(),
                 index + 1 < pages.len(),
                 "case {label:?}: page {index} of {}: a token is due on every page but the last, \
                  got {page:?}",
@@ -334,28 +331,27 @@ async fn every_page_of_a_filtered_walk_reads_one_bucket_of_the_clock() {
     }
 }
 
-/// How much traffic the filter excludes each bucket holds, per row of the case
+/// How much traffic the filter excludes each stretch holds, per row of the case
 /// below: none, one, a handful, and more than one page carries — the last of which
 /// would fill a page on its own if the read cut its pages by how many traces it
-/// looked at rather than by the clock.
+/// looked at rather than by time.
 const CROWDS: [usize; 4] = [0, 1, 7, TRACE_SUMMARIES_PAGE_SIZE + 1];
 
 /// RULE, stated as the invariant it is: the page a trace is served on is the
-/// bucket of the clock it falls in, so traffic the query does NOT report cannot
+/// stretch of the window it falls in, so traffic the query does NOT report cannot
 /// move it — the same three selected traces walk the same three pages whether
-/// their buckets hold nothing else or more excluded traces than a page carries.
+/// their stretches hold nothing else or more excluded traces than a page carries.
 #[tokio::test]
 async fn traffic_the_filter_excludes_does_not_move_a_trace_to_another_page() {
-    // Three whole buckets of the clock, the window ending mid-bucket, so each
-    // selected trace sits well clear of both boundaries of the bucket it falls
-    // in.
+    // Two and a half page-lengths of window, so each selected trace sits well
+    // clear of both boundaries of the stretch it falls in.
     let end = ALIGNED + 1_800.0;
     let start = ALIGNED - 2.0 * HOUR;
     let selected = [1, 1, 1];
 
     let mut partitions: Vec<Vec<(usize, usize)>> = Vec::new();
     for crowd in CROWDS {
-        let label = format!("{crowd} excluded traces a bucket");
+        let label = format!("{crowd} excluded traces a stretch");
         let xray = Xray::new();
         let seeded = seed(&xray, &label, start, end, &selected, &[crowd; 3]).await;
         let query = summaries_body(start, end, Some(&selecting_filter()));
@@ -363,12 +359,12 @@ async fn traffic_the_filter_excludes_does_not_move_a_trace_to_another_page() {
         assert_eq!(
             pages.len(),
             selected.len(),
-            "case {label:?}: the window must still be served in one page per bucket, got {} pages",
+            "case {label:?}: the window must still be served in one page per stretch, got {} pages",
             pages.len()
         );
 
-        // Which page each selected trace came back on, against the bucket of the
-        // clock it falls in: the partition the walk answered.
+        // Which page each selected trace came back on, against the stretch of the
+        // window it falls in: the partition the walk answered.
         let mut partition: Vec<(usize, usize)> = Vec::new();
         for (id, at) in &seeded.selected {
             let page = pages
@@ -384,7 +380,7 @@ async fn traffic_the_filter_excludes_does_not_move_a_trace_to_another_page() {
             partition
                 .iter()
                 .all(|(bucket, page)| bucket == page),
-            "case {label:?}: each selected trace must come on the page that reads its own bucket, \
+            "case {label:?}: each selected trace must come on the page that reads its own stretch, \
              got (bucket, page) pairs {partition:?}"
         );
         partitions.push(partition);
@@ -393,7 +389,7 @@ async fn traffic_the_filter_excludes_does_not_move_a_trace_to_another_page() {
     for (row, partition) in partitions.iter().enumerate() {
         assert_eq!(
             partition, &partitions[0],
-            "case {crowd} excluded traces a bucket: the partition must not depend on traffic the \
+            "case {crowd} excluded traces a stretch: the partition must not depend on traffic the \
              query does not report, got {partition:?} against {:?}",
             partitions[0],
             crowd = CROWDS[row]

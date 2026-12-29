@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An entity-set id this detector holds no set for is the absence BOTH
         // entity-set families report the same way
         // ([`crate::state::entity_set_not_found`]): one fixed sentence under the
-        // not-found class, whatever the form of the id and whoever minted it.
+        // not-found sentence, whatever the form of the id and whoever minted it.
         //
         // A set an earlier delete already accepted is that same absence: it is no
         // longer one of the detector's holdings, so there is no second deletion to

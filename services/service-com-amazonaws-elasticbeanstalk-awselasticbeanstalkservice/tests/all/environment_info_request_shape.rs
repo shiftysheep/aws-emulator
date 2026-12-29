@@ -5,15 +5,20 @@
 //! of information of the deployed environment") and `RetrieveEnvironmentInfo` —
 //! is served for, and what it answers for one it is not.
 //!
-//! RULE under test: the request's SHAPE is decided before the store is touched.
-//! A value the model refuses — an `InfoType` outside `EnvironmentInfoType`, an
-//! `EnvironmentName` outside its modelled length bound — is refused 400
-//! `ValidationError` in AWS's `"<N> validation error(s) detected: …"` envelope,
-//! and an absent `@required` member 400 `MissingRequiredParameter`, both before
-//! any environment is resolved and without starting any compile; a value the
-//! model accepts reaches the handler, which compiles the information for an
-//! environment that exists — at either published bound of the name's length —
-//! and refuses an identifier that names none with `InvalidParameterValue`.
+//! RULE under test: the request's SHAPE is decided before the store is touched,
+//! for every requirement this service applies on the wire. An `EnvironmentName`
+//! outside its modelled length bound is refused 400 `ValidationError` in AWS's
+//! `"<N> validation error(s) detected: …"` envelope, and an absent `@required`
+//! member 400 `MissingRequiredParameter`, both before any environment is
+//! resolved and without starting any compile. The VALUE of `InfoType` is the one
+//! modelled requirement this service does NOT apply (`InfoType` targets an
+//! enumerated type, and the service serves a value outside its declared set past
+//! the constraint walk): such a value earns no clause, is not counted in the
+//! envelope's prefix and preempts nothing, so the request reaches the handler —
+//! which refuses an identifier naming no environment with
+//! `InvalidParameterValue` in the shared not-found wording and serves one naming
+//! an environment this store holds, at either published bound of the name's
+//! length.
 //!
 //! The constraints come from the model, not from this file's prose:
 //! `smithy_query(query="shape",shape="com.amazonaws.elasticbeanstalk#RequestEnvironmentInfoMessage")`
@@ -56,6 +61,10 @@ struct ShapeCase {
     /// Fragments the message must carry: the member path the clause names and
     /// the requirement that member failed.
     fragments: Vec<String>,
+    /// Fragments the message must NOT carry: the member whose requirement this
+    /// service does not apply earns no clause, so a refusal for another member
+    /// never names it.
+    forbidden: Vec<String>,
 }
 
 /// Borrow a built parameter list for [`Emulator::call`].
@@ -73,8 +82,10 @@ fn owned(params: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// RULE: a request whose shape the model refuses is refused at the boundary,
-/// before any environment is resolved, and starts no compile.
+/// RULE: a request that breaks a requirement this service applies on the wire is
+/// refused at the boundary, before any environment is resolved, and starts no
+/// compile; the `InfoType` value, the one requirement it does not apply, earns
+/// no clause of its own.
 #[tokio::test]
 async fn a_request_the_model_refuses_is_refused_before_the_store_is_touched() {
     let emulator = Emulator::with_object_storage();
@@ -84,55 +95,32 @@ async fn a_request_the_model_refuses_is_refused_before_the_store_is_touched() {
     let environment = "info-shape";
     launch(&emulator, environment, SINGLE_INSTANCE, "shape").await;
 
-    // Rows span the constraint classes this input shape carries (an enumerated
-    // value set, a string length bound at each end), the positions a value can
-    // fail in (one member, two members at once), an absent required member, and
-    // whether the environment the row names exists at all.
+    // Rows span what the rule generalises over: which bound of the one
+    // constrained member a value broke (each end of the length bound), an absent
+    // required member, whether the environment the row names exists at all, and
+    // whether the request ALSO carried an `InfoType` outside the modelled value
+    // set — which changes neither the clause nor the count, because that
+    // requirement is not applied.
     let under_min = "ebx";
     let at_max = "n".repeat(40);
     let over_max = "n".repeat(41);
-    let modelled: Vec<String> = eb::ops::types::ENVIRONMENT_INFO_TYPE_VALUES
-        .iter()
-        .map(|value| (*value).to_string())
-        .collect();
-    let enum_clause = |value: &str| {
-        format!(
-            "Value '{value}' at 'infoType' failed to satisfy constraint: Member must satisfy \
-             enum value set: ["
-        )
-    };
+    let never_info_type = vec!["at 'infoType'".to_string()];
+    let under_min_clause = format!(
+        "Value '{under_min}' at 'environmentName' failed to satisfy constraint: Member must have \
+         length greater than or equal to 4"
+    );
+    let over_max_clause = "at 'environmentName' failed to satisfy constraint: Member must have \
+                           length less than or equal to 40"
+        .to_string();
 
     let cases = vec![
-        ShapeCase {
-            name: "an InfoType outside the modelled value set",
-            params: owned(&[("EnvironmentName", environment), ("InfoType", "logs")]),
-            code: "ValidationError",
-            violations: Some(1),
-            fragments: [vec![enum_clause("logs")], modelled.clone()].concat(),
-        },
-        ShapeCase {
-            name: "a modelled InfoType in the wrong case",
-            params: owned(&[("EnvironmentName", environment), ("InfoType", "Tail")]),
-            code: "ValidationError",
-            violations: Some(1),
-            fragments: vec![enum_clause("Tail")],
-        },
-        ShapeCase {
-            name: "an InfoType outside the set beside an environment that does not exist",
-            params: owned(&[("EnvironmentName", "info-ghost"), ("InfoType", "logs")]),
-            code: "ValidationError",
-            violations: Some(1),
-            fragments: vec![enum_clause("logs")],
-        },
         ShapeCase {
             name: "an EnvironmentName one character under the modelled minimum of 4",
             params: owned(&[("EnvironmentName", under_min), ("InfoType", "tail")]),
             code: "ValidationError",
             violations: Some(1),
-            fragments: vec![format!(
-                "Value '{under_min}' at 'environmentName' failed to satisfy constraint: Member \
-                 must have length greater than or equal to 4"
-            )],
+            fragments: vec![under_min_clause.clone()],
+            forbidden: never_info_type.clone(),
         },
         ShapeCase {
             name: "an EnvironmentName one character over the modelled maximum of 40",
@@ -142,24 +130,27 @@ async fn a_request_the_model_refuses_is_refused_before_the_store_is_touched() {
             ]),
             code: "ValidationError",
             violations: Some(1),
-            fragments: vec![
-                "at 'environmentName' failed to satisfy constraint: Member must have length less \
-                 than or equal to 40"
-                    .to_string(),
-            ],
+            fragments: vec![over_max_clause.clone()],
+            forbidden: never_info_type.clone(),
         },
         ShapeCase {
-            name: "two members outside their constraints at once",
+            name: "a name under the minimum beside an InfoType outside the modelled set",
+            params: owned(&[("EnvironmentName", under_min), ("InfoType", "summary")]),
+            code: "ValidationError",
+            violations: Some(1),
+            fragments: vec![under_min_clause],
+            forbidden: never_info_type.clone(),
+        },
+        ShapeCase {
+            name: "a name over the maximum beside an InfoType outside the modelled set",
             params: owned(&[
                 ("EnvironmentName", over_max.as_str()),
                 ("InfoType", "logs"),
             ]),
             code: "ValidationError",
-            violations: Some(2),
-            fragments: vec![
-                "at 'environmentName'".to_string(),
-                "at 'infoType'".to_string(),
-            ],
+            violations: Some(1),
+            fragments: vec![over_max_clause],
+            forbidden: never_info_type,
         },
         ShapeCase {
             name: "no InfoType at all, the one required member",
@@ -170,6 +161,8 @@ async fn a_request_the_model_refuses_is_refused_before_the_store_is_touched() {
                 "Value null at 'infoType' failed to satisfy constraint: Member must not be null"
                     .to_string(),
             ],
+            // Absence IS applied: the clause for it names the member.
+            forbidden: Vec::new(),
         },
     ];
 
@@ -204,43 +197,20 @@ async fn a_request_the_model_refuses_is_refused_before_the_store_is_touched() {
                     "case {name:?}: expected the message to carry {fragment:?}, got {message:?}"
                 );
             }
-        }
-    }
-
-    // The other side of the same rule: every value the model DOES declare for
-    // `EnvironmentInfoType` passes the boundary, so what the caller then gets is
-    // the handler's own answer — here the refusal for an environment that does
-    // not exist, which is not a request-shape refusal.
-    for info_type in eb::ops::types::ENVIRONMENT_INFO_TYPE_VALUES {
-        for action in BOTH_OPERATIONS {
-            let name = format!("{action}: modelled {info_type} against a ghost environment");
-            let answered = emulator
-                .call(
-                    action,
-                    &[("EnvironmentName", "info-ghost"), ("InfoType", info_type)],
-                )
-                .await;
-            assert_eq!(
-                answered.error_code(),
-                "InvalidParameterValue",
-                "case {name:?}: a modelled InfoType must reach the handler, got {} and body {}",
-                answered.status,
-                answered.body
-            );
-            assert_eq!(
-                answered.error_message(),
-                eb::state::missing_environment_message(None, Some("info-ghost")),
-                "case {name:?}: unexpected message in {}",
-                answered.body
-            );
+            for fragment in &case.forbidden {
+                assert!(
+                    !message.contains(fragment.as_str()),
+                    "case {name:?}: expected the message NOT to carry {fragment:?}, got \
+                     {message:?}"
+                );
+            }
         }
     }
 
     // Nothing above was served, so no compile was started for the environment
-    // that does exist: once every compile the clock could owe is past due, the
-    // information is still not retrievable and the store holds no record of
-    // one.
-    std::thread::sleep(PAST_DUE);
+    // that does exist — and a refusal owes the clock nothing, so there is no
+    // later instant at which one could appear: the information is not
+    // retrievable and the store holds no record of a compile.
     for info_type in eb::ops::types::ENVIRONMENT_INFO_TYPE_VALUES {
         let name = format!("nothing compiled for {info_type}");
         let reported = retrieve(&emulator, ("EnvironmentName", environment), info_type, &name).await;
@@ -254,6 +224,81 @@ async fn a_request_the_model_refuses_is_refused_before_the_store_is_touched() {
         held, 0,
         "case \"nothing persisted\": a refused request must persist nothing, {held} record(s) held"
     );
+
+    // The other side of the same rule. Every value the model DOES declare for
+    // `EnvironmentInfoType` reaches the handler, and so does every value it does
+    // NOT: for an environment that does not exist, both answer the handler's own
+    // refusal for the missing environment rather than a request-shape refusal.
+    // The rows outside the set differ in the FORM of the value — a word the set
+    // does not carry, a modelled value in the wrong case, one in upper case, and
+    // one carrying trailing space.
+    let modelled: Vec<&str> = eb::ops::types::ENVIRONMENT_INFO_TYPE_VALUES.to_vec();
+    let outside_the_set = ["logs", "summary", "Tail", "TAIL", "tail "];
+    for info_type in modelled.iter().copied().chain(outside_the_set) {
+        for action in BOTH_OPERATIONS {
+            let name = format!("{action}: {info_type:?} against a ghost environment");
+            let answered = emulator
+                .call(
+                    action,
+                    &[("EnvironmentName", "info-ghost"), ("InfoType", info_type)],
+                )
+                .await;
+            assert_eq!(
+                answered.status, 400,
+                "case {name:?}: expected HTTP 400, got {} and body {}",
+                answered.status, answered.body
+            );
+            assert_eq!(
+                answered.error_code(),
+                "InvalidParameterValue",
+                "case {name:?}: the environment lookup must answer, got {} and body {}",
+                answered.status,
+                answered.body
+            );
+            assert_eq!(
+                answered.error_message(),
+                eb::state::missing_environment_message(None, Some("info-ghost")),
+                "case {name:?}: unexpected message in {}",
+                answered.body
+            );
+        }
+    }
+
+    // And for an environment that DOES exist, a value outside the set is served:
+    // the retrieve of a kind nobody has asked about reports an empty — but
+    // present — list, and the request for it starts a compile the store holds
+    // under the value the request carried.
+    for info_type in outside_the_set {
+        let case = format!("{info_type:?} against an environment that exists");
+        let reported = retrieve(
+            &emulator,
+            ("EnvironmentName", environment),
+            info_type,
+            &case,
+        )
+        .await;
+        assert!(
+            reported.is_empty(),
+            "case {case:?}: nothing has been compiled for it yet, got {reported:?}"
+        );
+        ok(
+            &emulator,
+            &case,
+            "RequestEnvironmentInfo",
+            &[("EnvironmentName", environment), ("InfoType", info_type)],
+        )
+        .await;
+        let started = emulator
+            .store()
+            .lock()
+            .environment_info
+            .keys()
+            .any(|(_, held_type)| held_type == info_type);
+        assert!(
+            started,
+            "case {case:?}: the served request must leave the compile it started in the store"
+        );
+    }
 
     // The bad shapes are not merely absent from the length bound: the SAME
     // length that was refused one character over is served at the bound itself,

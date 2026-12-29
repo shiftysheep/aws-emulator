@@ -7,9 +7,14 @@
 //! target registry, so the next `DescribeNotificationRule` and `ListTargets` both see
 //! it. Returns the rule's ARN.
 //!
-//! The target's `TargetType` must be one the service publishes — an input rule the MODEL
-//! cannot express, applied here as it is on the create and update paths (see
-//! [`crate::state::target_types_violation`]).
+//! The input rules the MODEL cannot express that this handler applies are the entries of
+//! the census in [`crate::state`] that bear on a single submitted target: its `TargetType`
+//! must be one the service publishes ([`crate::state::target_types_violation`]) and it must
+//! carry both of its members ([`crate::state::rule_target_from`]), exactly as on the create
+//! and update paths, and the rule it is added to carries at most
+//! [`crate::state::MAX_TARGETS_PER_RULE`] targets — a bound the model states for the
+//! `Targets` LIST and so not for the one target this path adds
+//! ([`crate::state::over_target_limit`]).
 //!
 //! ---
 //!
@@ -198,11 +203,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(reason) = st::target_types_violation(target_list) {
             return Err(invalid(reason));
         }
-        let target = st::rule_targets_from(target_list)
-            .map_err(misconfigured)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| misconfigured("Target is required"))?;
+        // ONE target, normalized by the ONE function that normalizes a target: a target
+        // that did not carry both of its members is refused with the text
+        // `crate::state` declares for that class, exactly as the create and update paths
+        // refuse it, so this handler words nothing of its own for it.
+        let target = st::rule_target_from(&input.target).map_err(misconfigured)?;
         let fingerprint = st::fingerprint(&[
             input.arn.clone(),
             target.target_type.clone(),

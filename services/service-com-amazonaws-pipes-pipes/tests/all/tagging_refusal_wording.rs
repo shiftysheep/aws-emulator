@@ -10,13 +10,12 @@
 //! * a value outside a bound the MODEL publishes (`TagKey`'s `@length(min: 1, max: 128)`,
 //!   `TagValue`'s `@length(min: 0, max: 256)`) is refused with the request-validation
 //!   report — the member the value arrived on, that member's value echoed, and both
-//!   published bounds — carried as the prose it is, the value of the refusal's `message`
-//!   member. WHICH LAYER worded that report decides the member it NAMES and nothing else:
-//!   the resource-tagging layer in front of the ARN-addressed tagging operations
-//!   names its own members, while a report the SERVICE worded names the model's member;
-//!   both are the refusal's
-//!   `message` itself, the prose it is
-//!   ([`the_tagging_layers_report_is_the_refusals_message`] and
+//!   published bounds. WHICH LAYER worded that report decides the member it NAMES and the
+//!   framing it arrives in: the resource-tagging layer in front of the ARN-addressed
+//!   tagging operations names its own members and hands the report on inside the
+//!   one-member document `{"message": <report>}`, while a report the SERVICE worded names
+//!   the model's member and is the refusal's `message` as the prose it is
+//!   ([`the_tagging_layers_report_travels_in_its_own_document`] and
 //!   [`the_services_own_report_is_the_sentence_alone`] own that rule);
 //! * a rule the model expresses NOWHERE (the prefix AWS reserves for its own tags, the
 //!   documented tag character set) has no validation report to pass on: the message is the
@@ -105,24 +104,72 @@ fn is_a_json_document(message: &str) -> bool {
     serde_json::from_str::<Value>(message).is_ok_and(|parsed| parsed.is_object())
 }
 
-/// The whole `message` a refusal whose report is named at `member` carries: the report
-/// ITSELF, the prose it is, whichever layer worded it.
+/// The whole `message` a refusal whose report is named at `member` carries: the report as
+/// the layer that worded it hands one on.
 ///
 /// Spelled out here rather than read from the service, so what these suites pin is what a
-/// client sees. Source: the recorded refusal of an over-long tag key, whose `Message` is the
-/// validation sentence in plain text — the error BODY the protocol writes is what carries a
-/// `message` member, so a report re-serialized into a document of its own would reach a
-/// client as a `message` holding a JSON object instead of the sentence. Which member the
-/// report NAMES still follows the layer that worded it ([`the_tagging_layer_words`]); how it
-/// is carried does not, which is why this takes the member and ignores it.
-pub(crate) fn carried_message(_member: &str, report: &str) -> String {
-    report.to_string()
+/// client sees. Source: the recorded refusal of an over-long tag key, whose `Message` is a
+/// one-member document carrying the report under the key `message`, with the apostrophes the
+/// report quotes a value and a member name with quoted on top of the JSON encoding — the
+/// resource-tagging layer does not word the report it refuses with, it passes on the report
+/// request validation produced, inside a document of its own. A report the SERVICE worded
+/// passes through no such layer and is the message as the prose it is, so which layer worded
+/// a report ([`the_tagging_layer_words`]) decides the framing as well as the member it names.
+pub(crate) fn carried_message(member: &str, report: &str) -> String {
+    if !the_tagging_layer_words(member) {
+        return report.to_string();
+    }
+    // The JSON encoding first — so a report carrying a character a JSON string cannot hold
+    // raw is escaped as that document requires — and the apostrophe quoting on top of it.
+    let encoded = Value::from(report).to_string();
+    format!("{{\"message\": {}}}", encoded.replace('\'', "\\'"))
 }
 
-/// The report a client recovers from `message`, written the way a CONSUMER reads it: the
-/// report IS the message, with nothing to parse or un-quote.
-pub(crate) fn report_of(_case: &str, _member: &str, message: &str) -> String {
-    message.to_string()
+/// Whether `message` is the document the tagging layer hands a report on in, read the way a
+/// CONSUMER reads one: the apostrophe quoting undone, the document parsed, and its single
+/// `message` member found — rather than by its opening characters, so prose that merely
+/// begins and ends like a document is not taken for one.
+fn frames_a_report(message: &str) -> bool {
+    serde_json::from_str::<Value>(&message.replace("\\'", "'")).is_ok_and(|parsed| {
+        parsed.as_object().is_some_and(|members| {
+            members.len() == 1 && members.get("message").is_some_and(Value::is_string)
+        })
+    })
+}
+
+/// The report a client recovers from `message`, written the way a CONSUMER reads it: a
+/// report the tagging layer handed on is the `message` member of its one-member document,
+/// read once that layer's apostrophe quoting is undone, and a report the service worded is
+/// the message itself, with nothing to undo and nothing to parse.
+pub(crate) fn report_of(case: &str, member: &str, message: &str) -> String {
+    if !the_tagging_layer_words(member) {
+        return message.to_string();
+    }
+    let undone = message.replace("\\'", "'");
+    let document: Value = serde_json::from_str(&undone).unwrap_or_else(|error| {
+        panic!(
+            "case {case:?}: the tagging layer hands its report on as a document whose \
+             apostrophe quoting a client undoes ({error}), got {message:?}"
+        )
+    });
+    let members = document
+        .as_object()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a one-member document, got {message:?}"));
+    assert_eq!(
+        members.len(),
+        1,
+        "case {case:?}: expected the document to carry the report alone, got {message:?}"
+    );
+    members
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the report under the document's message member, \
+                 got {message:?}"
+            )
+        })
+        .to_string()
 }
 
 /// Assert `message` carries `report` as a client reads one, and that the report comes back
@@ -242,7 +289,7 @@ pub(crate) async fn assert_nothing_changed(
 /// bound counts characters, the echo elides bytes), and whether the echoed value carries
 /// characters a JSON string must escape. How the report is CARRIED follows the layer that
 /// worded it, which
-/// [`the_tagging_layers_report_is_the_refusals_message`] owns and
+/// [`the_tagging_layers_report_travels_in_its_own_document`] owns and
 /// [`assert_carries_report`] applies to every row here.
 #[tokio::test]
 async fn a_bound_outside_the_model_is_refused_with_the_validation_sentence() {
@@ -393,7 +440,8 @@ async fn a_bound_outside_the_model_is_refused_with_the_validation_sentence() {
 }
 
 /// RULE, pinned ONCE with nothing shared with the code that builds it: the whole message a
-/// refused tag carries, spelled out literally — the count, the echoed
+/// refused tag carries, spelled out literally — the layer's own document, and inside it the
+/// count, the echoed
 /// value, the member and both bounds, and not one character more — so an error in the
 /// wording, in the framing or in the escaping cannot be mirrored in the expectation that
 /// checks it.
@@ -423,12 +471,13 @@ async fn the_bytes_of_one_refusal_are_spelled_out_whole() {
     assert_eq!(
         reply.message(),
         format!(
-            "1 validation error detected: Value '{{{key}=irrelevant}}' at 'addedTags' failed \
-             to satisfy constraint: Map keys must satisfy constraint: [Member must have \
-             length less than or equal to 128, Member must have length greater than or equal \
-             to 1]"
+            "{{\"message\": \"1 validation error detected: Value \\'{{{key}=irrelevant}}\\' \
+             at \\'addedTags\\' failed to satisfy constraint: Map keys must satisfy \
+             constraint: [Member must have length less than or equal to 128, Member must \
+             have length greater than or equal to 1]\"}}"
         ),
-        "the refusal's bytes must be the validation sentence itself, got {reply:?}"
+        "the refusal's bytes must be the validation sentence in the layer's own document, \
+         got {reply:?}"
     );
 
     // The removal leg, spelled out the same way: the same framing, the list form of the
@@ -443,11 +492,13 @@ async fn the_bytes_of_one_refusal_are_spelled_out_whole() {
     assert_eq!(
         removal.message(),
         format!(
-            "1 validation error detected: Value '[{key}]' at 'removedTagKeys' failed to \
-             satisfy constraint: Member must satisfy constraint: [Member must have length \
-             less than or equal to 128, Member must have length greater than or equal to 1]"
+            "{{\"message\": \"1 validation error detected: Value \\'[{key}]\\' at \
+             \\'removedTagKeys\\' failed to satisfy constraint: Member must satisfy \
+             constraint: [Member must have length less than or equal to 128, Member must \
+             have length greater than or equal to 1]\"}}"
         ),
-        "the removal refusal's bytes must be the validation sentence itself, got {removal:?}"
+        "the removal refusal's bytes must be the validation sentence in the layer's own \
+         document, got {removal:?}"
     );
 
     // A key of 129 characters ending in the three characters this wording has to survive: a
@@ -1221,14 +1272,15 @@ fn echoed_key(key: &str) -> String {
     format!("{kept}...")
 }
 
-/// RULE: a request-validation report reaches the caller as the PROSE it is — the sentence
-/// itself is the value of the refusal's `message` member, quoting a value and a member name
-/// with plain apostrophes — so a client that parses the error body once reads the diagnosis
-/// rather than a second document nested inside it.
+/// RULE: a request-validation report the resource-tagging layer refuses with is handed on
+/// inside a one-member document of that layer's own — `{"message": <report>}` is the value of
+/// the refusal's `message` member — and the report inside it is the prose it is, quoting a
+/// value and a member name with plain apostrophes, so a client that parses the error body
+/// once and that document once reads the diagnosis.
 ///
 /// Which layer worded a report is what the MEMBER it names tells
 /// ([`the_tagging_layer_words`]); the other side of this rule, a report the SERVICE worded,
-/// is [`the_services_own_report_is_the_sentence_alone`], which reads alike.
+/// which passes through no such layer, is [`the_services_own_report_is_the_sentence_alone`].
 ///
 /// So the carrying is the same for every row, which is what makes it a rule about the REPORT
 /// and not about one request: the rows differ along which write carries the tag
@@ -1238,7 +1290,7 @@ fn echoed_key(key: &str) -> String {
 /// tags travel beside the broken one, whether the key is ASCII or unicode, and whether it
 /// carries the characters an error body has to escape — none of which may change the carrying.
 #[tokio::test]
-async fn the_tagging_layers_report_is_the_refusals_message() {
+async fn the_tagging_layers_report_travels_in_its_own_document() {
     let router = router();
 
     let past_maximum = "k".repeat(MAX_TAG_KEY_LEN + 1);
@@ -1369,17 +1421,18 @@ async fn the_tagging_layers_report_is_the_refusals_message() {
             "case {case:?}: every row of this table is the tagging layer's report, so \
              {member:?} must be one of its members"
         );
-        // ...and the message is that report itself, with nothing nested inside it.
+        // ...and the message is the document that layer hands the report on in, carrying
+        // the report and nothing else.
         assert_carries_report(case, member, &message, &report);
         assert!(
-            !is_a_json_document(&message),
-            "case {case:?}: the message is the sentence, not a document, got {message:?}"
+            frames_a_report(&message),
+            "case {case:?}: the message is the layer's own document, got {message:?}"
         );
-        // The apostrophes the report quotes a value and a member name with stand plain, which
-        // is what a client matching or logging the diagnosis reads.
+        // Every apostrophe the report quotes a value and a member name with is quoted in
+        // turn, which is the one quoting a client undoes before it parses the document.
         assert!(
-            !message.contains("\\'"),
-            "case {case:?}: expected plain apostrophes, got {message:?}"
+            !message.split("\\'").any(|piece| piece.contains('\'')),
+            "case {case:?}: expected every apostrophe quoted, got {message:?}"
         );
 
         assert_nothing_changed(&router, &name, case, &write).await;
@@ -1704,9 +1757,9 @@ async fn every_tagging_refusal_hands_the_client_its_diagnosis() {
 
 /// RULE: which layer worded a request-validation report is what decides the framing it
 /// arrives in, and the MEMBER the report names is what tells them apart — a report naming a
-/// member no model declares is the resource-tagging layer's, one naming the member the model
-/// declares is the service's own — while how the report is CARRIED is the same for both: the
-/// sentence itself, the value of the refusal's `message` member.
+/// member no model declares is the resource-tagging layer's, handed on inside that layer's
+/// own one-member document, and one naming the member the model declares is the service's
+/// own, the value of the refusal's `message` as the prose it is.
 ///
 /// What this adds to the two one-sided tables above is the CONTRAST in one table, keyed on
 /// the member alone: a single `TagResource` whose tag KEY breaks its bound is reported at the
@@ -1807,19 +1860,22 @@ async fn the_member_a_report_names_follows_the_layer_that_worded_it() {
 
         // The member the report names is the one the layer that worded it reports at...
         assert!(
-            message.contains(&format!("at '{member}'")),
+            report_of(case, member, &message).contains(&format!("at '{member}'")),
             "case {case:?}: expected the report at {member:?}, got {message:?}"
         );
-        // ...and the report itself is the message, whichever member that is: no document
-        // nests it and no apostrophe of its own is quoted.
-        assert!(
-            !is_a_json_document(&message) && !message.contains("\\'"),
-            "case {case:?}: expected the sentence alone, got {message:?}"
+        // ...and the framing follows that same member: the layer's report arrives inside
+        // its one-member document, the service's own as the sentence alone.
+        assert_eq!(
+            frames_a_report(&message),
+            the_tagging_layer_words(member),
+            "case {case:?}: expected the framing the layer naming {member:?} applies, \
+             got {message:?}"
         );
         assert_eq!(
             message,
             carried_message(member, &report),
-            "case {case:?}: expected the report as the refusal's message, got {message:?}"
+            "case {case:?}: expected the report carried as its layer hands one on, got \
+             {message:?}"
         );
         let recovered = report_of(case, member, &message);
         assert_eq!(

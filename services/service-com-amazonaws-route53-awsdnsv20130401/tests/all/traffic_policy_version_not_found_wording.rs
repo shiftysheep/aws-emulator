@@ -175,14 +175,21 @@ fn versioned_operations() -> Vec<PolicyOperation> {
 
 /// The `<Error>…</Error>` element of a refusal body, which is what the refusal SAYS — as
 /// against the envelope's `RequestId`, which identifies the request rather than the answer.
-fn error_element<'body>(body: &'body str, case: &str) -> &'body str {
+///
+/// `pub(crate)` so the suite that asserts a made-up pagination token is not echoed
+/// (`change_listing_input_refusals.rs`) reads the composed element through this one scan
+/// rather than carrying a copy of it. The close is searched from the open, so a body
+/// carrying more than one element cannot be cut at the wrong place.
+pub(crate) fn error_element<'body>(body: &'body str, case: &str) -> &'body str {
+    let open = "<Error>";
     let start = body
-        .find("<Error>")
-        .unwrap_or_else(|| panic!("case {case:?}: the refusal must carry an Error; body {body}"));
-    let end = body
+        .find(open)
+        .unwrap_or_else(|| panic!("case {case:?}: the refusal must carry an Error; body {body}"))
+        + open.len();
+    let end = body[start..]
         .find("</Error>")
         .unwrap_or_else(|| panic!("case {case:?}: the Error element must close; body {body}"));
-    &body[start..end]
+    &body[start..start + end]
 }
 
 #[tokio::test]

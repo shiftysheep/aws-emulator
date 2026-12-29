@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdatePortal
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdatePortal`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: merges the members the request supplied into the stored portal, bumps
+//! `updatedAt` and reports the updated record — so a later `GetPortal` answers the values
+//! this update wrote.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdatePortal::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Only the fields supplied in the request are changed", so an absent member leaves the
+//! stored value as it was and a supplied one replaces it
+//! ([`crate::state::Portal::apply_update`]). An `includedProductArns` entry naming a product
+//! of this account has to be one the account holds, the same resolution every writer of a
+//! portal's included products shares, and the portal's own default domain and hosted zone
+//! stay the ones the create settled.
 //!
 //! ## Shape of an operation
 //!
@@ -124,7 +125,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-apiportal-apiportalcont
 // here — hence the `UpdatePortalError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.apiportal#UpdatePortal")]
+//
+// One shape this SERVICE models that this OPERATION does not list is widened in:
+//
+// * `InternalServerException` (500) — the modelled server fault for a state store this
+//   handler cannot reach, which must never be reported as a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.apiportal#UpdatePortal",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum UpdatePortalErrorModeled {
     AccessDeniedException(AccessDeniedException),
@@ -132,6 +141,7 @@ pub enum UpdatePortalErrorModeled {
     ConflictException(ConflictException),
     LimitExceededException(LimitExceededException),
     ResourceNotFoundException(ResourceNotFoundException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -185,18 +195,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdatePortal` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdatePortalErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdatePortal"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdatePortalErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "The service encountered an internal error. Try the request again."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+        store.settle(now);
+
+        if !store.portals.contains_key(&input.portal_id) {
+            return Err(UpdatePortalErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::PORTAL_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // Every included product of this account has to be one the account HOLDS, exactly
+        // as the create resolves them (`crate::state::unresolved_included_product`, the one
+        // resolution every writer of a portal's included products shares). Resolved before
+        // anything is written, so a refused update changes nothing.
+        if let Some(arns) = input.included_product_arns.as_ref() {
+            if let Some(message) = crate::state::unresolved_included_product(
+                &store.products,
+                arns.iter().map(String::as_str),
+            ) {
+                return Err(
+                    UpdatePortalErrorModeled::BadRequestException(BadRequestException { message })
+                        .into(),
+                );
+            }
+        }
+
+        let Some(portal) = store.portals.get_mut(&input.portal_id) else {
+            return Err(UpdatePortalErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::PORTAL_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        portal.apply_update(
+            input.portal_content,
+            input.endpoint_configuration.as_ref(),
+            input.authorization,
+            input.rum_app_monitor_name,
+            input.included_product_arns,
+            input.logo_uri,
+            now,
+        );
+
+        // The response is the record this update just wrote, in the projection every
+        // reader of a portal reports it in, so the read-back cannot disagree with it.
+        let summary = portal.summary(ctx.endpoint().as_str());
+        Ok(UpdatePortalOutput {
+            portal_id: summary.portal_id,
+            portal_arn: summary.portal_arn,
+            endpoint_configuration: summary.endpoint_configuration,
+            authorization: summary.authorization,
+            portal_content: summary.portal_content,
+            included_product_arns: summary.included_product_arns,
+            publish_status: summary.publish_status,
+            status_exception: summary.status_exception,
+            updated_at: summary.updated_at,
+            published_at: summary.published_at,
+            publish_description: summary.publish_description,
+            rum_app_monitor_name: summary.rum_app_monitor_name,
+            preview: summary.preview,
+        })
     }
 }

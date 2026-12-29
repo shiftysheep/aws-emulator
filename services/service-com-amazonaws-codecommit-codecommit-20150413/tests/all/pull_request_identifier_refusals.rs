@@ -73,6 +73,7 @@ pub(crate) const PULL_REQUEST_ID_OPERATIONS: &[&str] = &[
     "DescribePullRequestEvents",
     "DeletePullRequestApprovalRule",
     "CreatePullRequestApprovalRule",
+    "UpdatePullRequestApprovalRuleContent",
     "EvaluatePullRequestApprovalRules",
     "MergePullRequestByFastForward",
     "MergePullRequestBySquash",
@@ -191,6 +192,11 @@ impl Fixture {
                 "pullRequestId": id,
                 "approvalRuleName": "another-rule",
                 "approvalRuleContent": DOCUMENT,
+            }),
+            "UpdatePullRequestApprovalRuleContent" => json!({
+                "pullRequestId": id,
+                "approvalRuleName": RULE,
+                "newRuleContent": DOCUMENT,
             }),
             "MergePullRequestByFastForward" | "MergePullRequestBySquash"
             | "MergePullRequestByThreeWay" => {
@@ -325,13 +331,14 @@ async fn a_revision_id_naming_no_revision_is_refused_as_an_invalid_revision_id()
 }
 
 #[tokio::test]
-async fn a_well_formed_id_naming_no_pull_request_is_refused_with_the_message_naming_it() {
+async fn a_well_formed_id_naming_no_pull_request_is_refused_with_text_naming_no_value() {
     let fixture = fixture().await;
     let before = fixture.stored().await;
 
     // Rows differ along the id nothing was minted as: one beside the stored one, and
-    // ones orders of magnitude away. The message is the same text on every row and for
-    // every operation, with the id the request carried spliced into it.
+    // ones orders of magnitude away. The message is the same FIXED text on every row
+    // and for every operation — an id the service has no record of leaves its refusal
+    // nothing of the request to name, which is why no row's id reaches the wording.
     for operation in PULL_REQUEST_ID_OPERATIONS {
         for pull_request_id in ["2", "99999", "987654321"] {
             let case = format!("{operation} / {pull_request_id:?}");

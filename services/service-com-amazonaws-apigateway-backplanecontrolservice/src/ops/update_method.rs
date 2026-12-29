@@ -311,13 +311,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         // Patched on a COPY: a list whose later op is refused leaves the stored method
-        // untouched, rather than keeping the ops before it.
+        // untouched, rather than keeping the ops before it. The method is the record this
+        // patch has to find (`crate::state::integration_address`).
         let mut updated = resource
-            .methods
-            .get(&verb)
-            .ok_or_else(|| {
+            .method(&input.http_method)
+            .map_err(|message| {
                 UpdateMethodErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::NO_SUCH_METHOD.to_string()),
+                    message: Some(message),
                 })
             })?
             .clone();

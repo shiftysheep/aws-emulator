@@ -173,6 +173,11 @@ pub enum SessionRefusal {
 /// it with the association's external id, which is what that generated value is for. The
 /// association's own role then appears in no credential the caller holds: the pod is handed
 /// the end of the chain, as EKS Pod Identity hands it.
+///
+/// Whichever role of the chain the vended session is a session of, it carries the plan's
+/// session tags ([`PodIdentitySessionPlan::tags`]) and the association's own session policy:
+/// the exchange mints ONE session, the one the pod is handed, so what the association says
+/// about the credentials it vends holds of that session.
 pub fn vend_pod_identity_session<Eng: Send + Sync + 'static>(
     engine: &Eng,
     store: &CredentialStore,
@@ -182,12 +187,10 @@ pub fn vend_pod_identity_session<Eng: Send + Sync + 'static>(
     let association_role = resolved_role(engine, &plan.role_arn, &plan.fallback_role_id)
         .ok_or(SessionRefusal::Unvendable)?;
     let Some(target_role_arn) = plan.target_role_arn.as_deref() else {
-        return mint(engine, store, now, plan, &association_role, plan.tags.clone());
+        return mint(engine, store, now, plan, &association_role);
     };
     let target = chained_role(engine, &association_role, target_role_arn, plan)?;
-    // Role chaining does not carry the first session's tags into the second: a session tag
-    // travels only where it was declared transitive, and EKS Pod Identity declares none.
-    mint(engine, store, now, plan, &target, Vec::new())
+    mint(engine, store, now, plan, &target)
 }
 
 /// The TARGET role an association chains into, resolved and checked: the account must hold
@@ -267,13 +270,17 @@ fn chained_role<Eng: Send + Sync + 'static>(
 const ASSUME_ROLE_ACTION: &str = "sts:AssumeRole";
 
 /// Mint one session of `role` through the token service's shared role-session mint.
+///
+/// The session tags are the plan's ([`PodIdentitySessionPlan::tags`]) whichever role of the
+/// chain this is a session of: the pod is handed exactly ONE session, so the tags EKS Pod
+/// Identity puts on the credentials it vends are this session's, and the only state in which
+/// it carries none is the association having turned them off.
 fn mint<Eng: Send + Sync + 'static>(
     engine: &Eng,
     store: &CredentialStore,
     now: SystemTime,
     plan: &PodIdentitySessionPlan,
     role: &ResolvedRole,
-    tags: Vec<(String, String)>,
 ) -> Result<VendedSession, SessionRefusal> {
     let assumed_role_user_arn =
         ::service_common::iam_role::assumed_role_session_arn(&role.arn, &plan.session_name);
@@ -293,7 +300,7 @@ fn mint<Eng: Send + Sync + 'static>(
         &registry,
         now,
         sts_store::NewSession {
-            tags,
+            tags: plan.tags.clone(),
             // The association's own policy narrows what the session may do: "the
             // permissions for the Pod Identity association"
             // (`PodIdentityAssociation$policy`) is a session policy, and the service

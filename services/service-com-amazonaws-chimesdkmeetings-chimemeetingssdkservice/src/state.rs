@@ -2,18 +2,33 @@
 
 //! Engine state for the com-amazonaws-chimesdkmeetings-chimemeetingssdkservice service.
 //!
-//! The meeting is this service's primary resource and its attendees live INSIDE it, so
-//! `CreateMeeting`, `GetMeeting`, `DeleteMeeting`, `CreateAttendee`, `GetAttendee`,
-//! `ListAttendees` and `DeleteAttendee` all read and write the one [`StoredMeeting`] map
-//! held here. Nesting the attendees under their meeting is what makes
-//! `DeleteMeeting` remove them transitively and makes it impossible for
-//! `ListAttendees`/`GetAttendee` to reach another meeting's attendees.
+//! The meeting is this service's primary resource and its attendees live INSIDE it, so one
+//! [`StoredMeeting`] map holds both, and every one of this service's sixteen operations
+//! reaches it. Which of them WRITE it and which only READ it is what a caller after them
+//! sees, so both sets are named here — a reader changing this map's shape, its locking or
+//! its bounds needs the whole set, and only the writers can leave a later caller seeing
+//! something different:
+//!
+//! | what it changes in the map | operations |
+//! |---|---|
+//! | the meeting record itself | `CreateMeeting` and `CreateMeetingWithAttendees` insert one ([`create_meeting`]); `DeleteMeeting` removes one, with everything nested in it ([`ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::forget_meeting`]) |
+//! | the attendees nested under a meeting | `CreateAttendee`, `BatchCreateAttendee` and `CreateMeetingWithAttendees` insert them ([`admit_attendees`]); `DeleteAttendee` removes one; `UpdateAttendeeCapabilities` and `BatchUpdateAttendeeCapabilitiesExcept` assign `Attendee.Capabilities` |
+//! | the transcription in force for a meeting | `StartMeetingTranscription` and `StopMeetingTranscription` write [`StoredMeeting::transcription`] |
+//! | nothing — these only READ it | `GetMeeting`, `GetAttendee` and `ListAttendees` project what is stored (the single-attendee routes resolve their pair through [`ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::addressed_attendee`], which writes nothing); `TagResource`, `UntagResource` and `ListTagsForResource` read whether the `ResourceARN` addresses a meeting at all ([`tagging_address_refusal`]), of which the first two then write the tag directory below and the third writes nothing at all; and the media plane (`crate::service::media_plane`) resolves a dialled address against it |
+//!
+//! `tests/all/stored_meeting_map_access.rs` pins that split: it drives each of the sixteen
+//! operations, and a dialled media address, over the wire and compares the map before and
+//! after.
+//!
+//! Nesting the attendees under their meeting is what makes `DeleteMeeting` remove them
+//! transitively and makes it impossible for `ListAttendees`/`GetAttendee` to reach another
+//! meeting's attendees.
 //!
 //! The derivations beside the map — the GUID minting, the `MediaPlacement` endpoints (in
-//! [`media_endpoints`]), the ARN, the documented capability defaults and the documented
-//! attendee ceiling — live here rather than in a handler because several operation files
-//! share them, and a second copy of any of them would let two operations disagree about one
-//! meeting.
+//! [`media_endpoints`]), the ARN, the documented capability defaults (in
+//! [`capability_defaults`]) and the documented attendee ceiling — live here rather than in a
+//! handler because several operation files share them, and a second copy of any of them
+//! would let two operations disagree about one meeting.
 //!
 //! # Every store here is bounded
 //!
@@ -23,7 +38,7 @@
 //! | store | ceiling | release |
 //! |---|---|---|
 //! | [`ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::meetings`] | [`MAX_MEETINGS`] | `DeleteMeeting`, or either create — `CreateMeeting` and `CreateMeetingWithAttendees` — is refused ([`meeting_capacity_refusal`]) |
-//! | [`StoredMeeting::attendees`] | [`attendee_ceiling`] per meeting | `DeleteAttendee`/`DeleteMeeting`, or `CreateAttendee` is refused |
+//! | [`StoredMeeting::attendees`] | [`attendee_ceiling`] per meeting | `DeleteAttendee`/`DeleteMeeting`, or any of the three routes that admit attendees — `CreateAttendee`, `BatchCreateAttendee` and `CreateMeetingWithAttendees` — is refused ([`attendee_capacity_refusal`]) |
 //! | [`ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::meeting_by_client_request_token`] | one entry per live meeting | the entry is dropped with its meeting |
 //! | the record of ended meetings | [`MAX_ENDED_MEETINGS`] | the oldest id is forgotten when the next meeting ends |
 //!
@@ -93,6 +108,11 @@ pub use attendee_max_count::*;
 /// single attendee inside a meeting.
 mod attendee_lookup;
 pub use attendee_lookup::*;
+
+/// WHICH capability set an attendee created with none of its own takes from its meeting's
+/// `MeetingFeatures`, which the three operations that create attendees share.
+mod capability_defaults;
+pub use capability_defaults::*;
 
 /// The `arnNamespace` this service's ARNs carry (`OPERATIONS.md`, `## Wire protocol`).
 pub const ARN_NAMESPACE: &str = "chime";
@@ -184,9 +204,9 @@ pub const MAX_ENDED_MEETINGS: usize = MAX_MEETINGS;
 
 // The failures these operations share. Each handler raises them through its OWN
 // operation's error enum (the variants a model declares differ per operation), but the
-// payload inside is the same refusal, and a payload built inline in seven places drifts
-// in wording. These constructors are the one place each payload's `Code`, message and
-// `RequestId` are chosen.
+// payload inside is the same refusal, and a payload built inline in each handler that
+// raises it drifts in wording. These constructors are the one place each payload's
+// `Code`, message and `RequestId` are chosen.
 
 /// The `RequestId` one refusal names the refused call by.
 ///
@@ -399,10 +419,14 @@ pub const REPLICA_CAPABILITIES_MESSAGE: &str = "Cannot set capabilities for repl
 ///
 /// The message is built from the REQUEST — the id in it is the one the caller sent, never
 /// a value from this store — so a client that logs or surfaces the message can see which
-/// of the ids it passed was the absent one. One function so every reader of a missing
-/// meeting (`GetMeeting`, `ListAttendees`, `CreateAttendee`, `GetAttendee`,
-/// `DeleteAttendee`) words the refusal identically. An `AttendeeId` absent from a meeting
-/// that EXISTS is not this refusal: see [`attendee_not_in_meeting`].
+/// of the ids it passed was the absent one. One function so every call that meets the
+/// situation words the refusal identically. WHICH calls those are is not listed here: a
+/// list of handler names is a second record of a fact the code already states and goes
+/// stale as soon as another call site is added, so the scope is stated once, as the
+/// CONDITION that selects it, with the lookup that settles it — for a missing meeting at
+/// [`ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::meeting_absent`]. An
+/// `AttendeeId` absent from a meeting that EXISTS is not this refusal: see
+/// [`attendee_not_in_meeting`].
 fn not_found(kind: &str, id: &str) -> NotFoundException {
     NotFoundException {
         code: Some("NotFound".to_string()),
@@ -467,10 +491,13 @@ pub fn forbidden_with_code(
 /// same request (see [`not_found`]), which is what keeps the two halves distinguishable.
 /// The 403 is a verdict about the attendee the request named and not about the caller: the
 /// same client is served every call about an attendee that meeting does hold. A client
-/// reading it stops retrying the id and re-joins instead. Every operation that resolves an
-/// `AttendeeId` inside a live meeting (`GetAttendee`, `DeleteAttendee`,
-/// `UpdateAttendeeCapabilities`) raises THIS payload, so the three cannot word one refusal
-/// three ways.
+/// reading it stops retrying the id and re-joins instead. Which calls raise THIS payload is
+/// not enumerated here either, for the reason given on [`not_found`]: it is every operation
+/// that addresses one `AttendeeId` inside the meeting its path names, which is the
+/// condition the one lookup those calls share is written against
+/// ([`ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::addressed_attendee`]) — and
+/// that same lookup answers the absent-meeting arm of the rule, so no call reaches one arm
+/// without reaching the other and none of them can word one refusal its own way.
 ///
 /// Both ids come from the REQUEST — never from this store — so a client that logs the
 /// message sees the pair it asked about.
@@ -919,6 +946,21 @@ impl ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState {
     /// distinction is the store's to make, so it is made once, here, for every operation
     /// that resolves a `MeetingId`.
     ///
+    /// That scope is the whole census, and this doc is the only place it is stated: every
+    /// call this service serves that must resolve a `MeetingId` before it can be served —
+    /// whichever resource the call is about, whether it reads or writes, whether it names
+    /// one attendee or a list of them, and the published media address a client dials as
+    /// well — reports an absent meeting through this one sentence. The handlers are
+    /// deliberately NOT listed: a list beside the code is a second record of the same fact
+    /// and drifts behind it the moment a call site is added, whereas the condition stays
+    /// true. The one operation that resolves a `MeetingId` and does NOT refuse is
+    /// `DeleteMeeting`, which states an outcome that already holds and answers its modelled
+    /// 204 instead.
+    ///
+    /// What keeps the census honest is a test rather than a comment: the suite
+    /// `tests/all/absent_meeting_one_sentence.rs` drives every operation the condition
+    /// selects and asserts the one sentence from each.
+    ///
     /// The caller must have established that `self.meetings` holds no record under
     /// `meeting_id`.
     pub fn meeting_absent(&self, meeting_id: &str) -> NotFoundException {
@@ -1068,41 +1110,6 @@ fn receives(capability: &str) -> bool {
     capability == CAPABILITY_SEND_RECEIVE || capability == CAPABILITY_RECEIVE
 }
 
-/// The capabilities an attendee created without any gets, for a meeting with `features`.
-///
-/// From `AttendeeCapabilities`: "If meeting features is defined as
-/// `Video:MaxResolution:None` but `Content:MaxResolution` is defined as something other
-/// than `None` and attendee capabilities are not defined in the API request, then the
-/// default attendee video capability is set to `Receive` and attendee content capability
-/// is set to `SendReceive`. This is because content `SendReceive` requires video to be at
-/// least `Receive`." Every other meeting defaults all three to `SendReceive`.
-///
-/// A meeting whose CONTENT resolution is `None` is the case the documentation does not
-/// name. Its default content capability is `None` here, because a default the service
-/// picks has to be a value a request could have supplied — and
-/// [`capability_problem`] refuses `Send`/`Receive`/`SendReceive` content for exactly
-/// that meeting.
-pub fn default_capabilities(features: Option<&MeetingFeaturesConfiguration>) -> AttendeeCapabilities {
-    let video_none = video_max_resolution(features) == RESOLUTION_NONE;
-    let content_none = content_max_resolution(features) == RESOLUTION_NONE;
-    let content = if content_none {
-        CAPABILITY_NONE
-    } else {
-        CAPABILITY_SEND_RECEIVE
-    };
-    let video = match (video_none, content_none) {
-        // Documented: content `SendReceive` requires video to be at least `Receive`.
-        (true, false) => CAPABILITY_RECEIVE,
-        (true, true) => CAPABILITY_NONE,
-        (false, _) => CAPABILITY_SEND_RECEIVE,
-    };
-    AttendeeCapabilities {
-        audio: CAPABILITY_SEND_RECEIVE.to_string(),
-        video: video.to_string(),
-        content: content.to_string(),
-    }
-}
-
 /// Why REQUEST-SUPPLIED `capabilities` cannot hold for a meeting with `features`, or
 /// `None` when they can.
 ///
@@ -1220,8 +1227,14 @@ const DEFAULT_REGION: &str = "us-east-1";
 /// digest of `label`, which mixes this store's counter with the wall clock
 /// ([`clock_nanos`]). Only the LAYOUT — the version and variant bits and the
 /// `8-4-4-4-12` grouping — comes from [`::service_common::uuid_from_random_bytes`], the
-/// one statement of it this workspace keeps, which is also what this crate renders an
-/// event record's id with.
+/// one statement of it this workspace keeps.
+///
+/// This function is the one statement of the derivation AROUND that layout — digest the
+/// label, take its leading sixteen bytes, render them — and every id this crate mints goes
+/// through it: the `MeetingId`s and `AttendeeId`s this store mints (`mint_meeting_id`,
+/// `mint_attendee_id`) and the `id` of each notification record a meeting's targets are owed
+/// (`meeting_notifications::record_id`), which differ only in the `label` they are derived
+/// from.
 fn guid_from(label: &str) -> String {
     let digest = Sha256::digest(label.as_bytes());
     let mut bytes = [0u8; 16];
@@ -1229,11 +1242,20 @@ fn guid_from(label: &str) -> String {
     ::service_common::uuid_from_random_bytes(bytes)
 }
 
-/// Nanoseconds since the Unix epoch: the entropy mixed into a minted id, so successive
-/// ids do not expose this store's counter.
+/// Nanoseconds since the Unix epoch at THIS instant: the entropy mixed into a minted id, so
+/// successive ids do not expose this store's counter.
 fn clock_nanos() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    nanos_since_epoch(SystemTime::now())
+}
+
+/// `at` as nanoseconds since the Unix epoch, and 0 for an instant BEFORE the epoch, which no
+/// id this crate mints can be derived from a negative reading of.
+///
+/// The one statement of that reading here: both the clock this store mints its ids over
+/// ([`clock_nanos`]) and the instant a notification record's id is minted over
+/// (`meeting_notifications::record_id`) read it through this function.
+fn nanos_since_epoch(at: SystemTime) -> u128 {
+    at.duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos())
 }
 

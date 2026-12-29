@@ -6,14 +6,13 @@
 //! RULE: `Endpoint$Address` is "the DNS hostname of the cache node" — "the information required for
 //! client programs to connect to a cache node" — so a node this emulator serves an engine for is
 //! published at a HOST this emulator answers at for that node, carrying the port its cache's engine
-//! was configured to accept connections on, whichever wire its clients speak. WHICH host that is
-//! follows from the socket behind it: a node with a socket of its OWN in a cache placed in the
-//! account's VPC — a Memcached cluster's, whose nodes replicate nothing — publishes the NAME that
-//! VPC resolves for it, which this emulator serves as an address that node's own plane answers at
-//! ([`crate::in_vpc_cache_cluster_node_names`]); a cache served at ONE socket, and a cache in no VPC
-//! of the account, publish an ADDRESS of this emulator's own, with the names that VPC resolves
-//! standing beside it ([`crate::in_vpc_replication_group_node_names`]). Either way a client dials
-//! exactly what it was handed. The value is the node's own and no two nodes of
+//! was configured to accept connections on, whichever wire its clients speak. That host is an
+//! ADDRESS of this emulator's own — the pair the socket behind the node answers at — because no
+//! resolver a client of this emulator has answers a name this service composed; the names the VPC a
+//! cache is placed in resolves for its nodes stand beside it
+//! ([`crate::in_vpc_cache_cluster_node_names`],
+//! [`crate::in_vpc_replication_group_node_names`]) and answer the same plane. Either way a client
+//! dials exactly what it was handed. The value is the node's own and no two nodes of
 //! the account share one, and a client that takes `Address`:`Port` verbatim reaches that node's own
 //! engine.
 //!
@@ -203,22 +202,11 @@ async fn available_cache(emulator: &Emulator, row: &Row) {
     }
 }
 
-/// Assert that `address` is the host `row`'s cache publishes for one of its nodes: the NAME its own
-/// VPC resolves for the node where that node has a SOCKET of its own — a Memcached cluster's, whose
-/// nodes replicate nothing — and an ADDRESS of this emulator's own otherwise, which is every cache
-/// served at ONE socket and every cache in no VPC of the account (the names that VPC resolves stand
-/// beside such an address and are not what the control plane publishes).
+/// Assert that `address` is the host `row`'s cache publishes for one of its nodes: an ADDRESS of
+/// this emulator's own, whatever the engine and wherever the cache sits — the names the VPC it is
+/// placed in resolves for its nodes stand beside such an address and are not what the control
+/// plane publishes.
 fn assert_published_node_host(row: &Row, what: &str, address: &str) {
-    if row.placed && !row.group && !row.resp_wire {
-        assert!(
-            address.parse::<::std::net::IpAddr>().is_err()
-                && ::service_common::data_plane_addressing::names_the_loopback_interface(address),
-            "case {:?}: {what} is a node of a placed cluster with a socket of its own, so it \
-             publishes the name that VPC resolves for the node, got {address:?}",
-            row.case
-        );
-        return;
-    }
     let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|_| {
         panic!(
             "case {:?}: {what} publishes the pair its own socket answers at, so it must be an \
@@ -338,8 +326,8 @@ async fn a_served_nodes_published_endpoint_is_an_address_this_emulator_answers_a
         for cluster in row.clusters {
             for (node, address, port) in published_nodes(&emulator, row.case, cluster).await {
                 let what = format!("{cluster}'s node {node}");
-                // A node publishes the address its own plane answers at, whether or not its
-                // cache was placed in a VPC of the account.
+                // A node publishes the host its own plane answers at, whether that is the name its
+                // VPC resolves or an address of this emulator's own.
                 assert_published_node_host(row, &what, &address);
                 let endpoint = format!("{address}:{port}");
                 let elsewhere = across.insert(endpoint.clone(), what.clone());

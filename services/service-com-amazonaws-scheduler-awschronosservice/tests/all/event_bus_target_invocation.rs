@@ -503,33 +503,33 @@ async fn a_bus_target_publishes_the_occurrence_onto_the_bus_it_names() {
     }
 }
 
-/// Both templated blocks that state a `Source`/`DetailType` pair for an event bus —
-/// `Target.EventBridgeParameters` and `Target.EventBridgePutEventsV2Parameters`, "the
-/// templated target type for the EventBridge event bus v2 `PutEvents` API operation" —
-/// describe the SAME `PutEvents` call, so an occurrence of a schedule stating either of them
-/// publishes an event carrying the pair that block states onto the bus the target names.
+/// The block that states a `Source`/`DetailType` pair for a bus of THIS API —
+/// `Target.EventBridgeParameters`, "the templated target type for the EventBridge
+/// `PutEvents` API operation" — decides the event an occurrence publishes, so a schedule
+/// stating it publishes an event carrying exactly that pair onto the bus the target names.
 ///
-/// The rows differ along which block the target states it in and along the pair itself, so
-/// neither block is read as the other's special case.
+/// The rows differ along the pair itself, so neither the source nor the detail type is read
+/// from anywhere but the block. The pair the OTHER `PutEvents` block of the model states
+/// identifies the event of the event bus v2 API's own `PutEvents`, which is performed on a
+/// bus of that API (`event-busv2`) and not on the bus this suite names; which bus each block
+/// stands on is driven in `tests/all/templated_target_parameters.rs`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn either_put_events_block_publishes_the_pair_it_states() {
-    /// The member a target states the v2 `PutEvents` parameters at.
-    const V2_MEMBER: &str = "EventBridgePutEventsV2Parameters";
-    /// The member a target states the `PutEvents` parameters modelled before them at.
+async fn a_put_events_block_publishes_the_pair_it_states() {
+    /// The member a target states the `PutEvents` parameters of this API at.
     const V1_MEMBER: &str = "EventBridgeParameters";
 
     let emulator = emulator();
     // (case, the member the target states the block at, the Source, the DetailType)
     let rows: [(&str, &str, &str, &str); 2] = [
         (
-            "the PutEvents block modelled first",
+            "a pair naming one namespace",
             V1_MEMBER,
             "parcels.v1",
             "Parcel Sorted",
         ),
         (
-            "the event bus v2 PutEvents block",
-            V2_MEMBER,
+            "a pair naming another",
+            V1_MEMBER,
             "parcels.v2",
             "Parcel Dispatched",
         ),

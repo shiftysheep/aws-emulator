@@ -216,10 +216,17 @@ async fn an_authorizer_type_is_refused_in_the_words_of_the_apis_own_protocol() {
     for row in authorizer_rows() {
         let api_id = create_api(&emulator, row.case, row.protocol_type).await;
         // Everything beside the type is valid for an authorizer of EITHER type on an api of
-        // either protocol, so the only thing a row varies is the type itself.
+        // either protocol, so the only thing a row varies is the type itself — the identity
+        // source included, which each protocol spells its own way
+        // (`crate::websocket_identity_source_grammar`).
+        let identity_source = if row.protocol_type == WEBSOCKET_PROTOCOL_TYPE {
+            "route.request.header.Authorization"
+        } else {
+            "$request.header.Authorization"
+        };
         let mut request = json!({
             "name": "wording-probe",
-            "identitySource": ["$request.header.Authorization"],
+            "identitySource": [identity_source],
             "authorizerUri": lambda_uri("wording-probe"),
             "authorizerPayloadFormatVersion": "2.0",
             "jwtConfiguration": {

@@ -146,12 +146,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // execution still in flight is materialised before this history is read, so the
         // status reported for one is the status that operation really reached
         // (`crate::state::settle_service_action_executions`).
-        crate::state::settle_service_action_executions(
-            ctx,
-            &state,
-            std::time::SystemTime::now(),
-        )
-        .await;
+        crate::state::settle_service_action_executions(ctx, &state).await;
 
         // "The access level to use to obtain results. The default is User", and of its
         // `Value` the model says "The only supported value is `self`". Every record this

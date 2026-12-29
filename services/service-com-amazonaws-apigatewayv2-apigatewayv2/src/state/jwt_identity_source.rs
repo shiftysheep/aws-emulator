@@ -19,15 +19,18 @@
 //! carrying a comma, which names no single request parameter and is refused — and the
 //! refusal states the expression as it was spelled, the entries joined by that separator.
 //!
-//! A `REQUEST` authorizer is held to none of this: its identity sources "can be headers,
-//! query string parameters, stage variables, and context parameters", several of them, and
-//! the list may be empty when caching is disabled — so what this module bounds is the JWT
-//! authorizer alone, and both writers of an authorizer reach it through the one
-//! configuration gate they share ([`super::validate_authorizer_config`]).
+//! A `REQUEST` authorizer's own grammar is [`super::request_identity_source`]: its sources
+//! "can be headers, query string parameters, stage variables, and context parameters",
+//! several of them, and the list may be empty when caching is disabled — so what this module
+//! bounds is the JWT authorizer alone, and both writers of an authorizer reach it through the
+//! one configuration gate they share ([`super::validate_authorizer_config`]).
 
-/// What separates the mapping expressions one identity-source value spells (see the module
-/// header).
-pub const IDENTITY_SOURCE_SEPARATOR: &str = ",";
+use super::identity_source_expression::{invalid_identity_source_message, names_one_of};
+
+/// What separates the mapping expressions one identity-source value spells — the member's
+/// own, re-exported here for every reader that spells an identity source from this module
+/// ([`super::identity_source_expression`] owns it).
+pub use super::identity_source_expression::IDENTITY_SOURCE_SEPARATOR;
 
 /// The two selection-expression forms a JWT authorizer's identity source may take: a request
 /// header and a request query-string parameter, in the `$`-prefixed spelling an HTTP api
@@ -36,15 +39,8 @@ pub const JWT_IDENTITY_SOURCE_PREFIXES: &[&str] =
     &["$request.header.", "$request.querystring."];
 
 /// Whether `source` names one request header or one request query-string parameter.
-///
-/// Trimmed first, because a value surrounded by whitespace names the same request parameter —
-/// which is how the data plane reads an identity source too — and a form carrying no
-/// parameter NAME after its prefix names no parameter at all.
 fn names_a_request_parameter(source: &str) -> bool {
-    let source = source.trim();
-    JWT_IDENTITY_SOURCE_PREFIXES
-        .iter()
-        .any(|prefix| source.strip_prefix(prefix).is_some_and(|name| !name.is_empty()))
+    names_one_of(source, JWT_IDENTITY_SOURCE_PREFIXES)
 }
 
 /// `Ok(())`, or the sentence a JWT authorizer whose `IdentitySource` names no single request
@@ -62,17 +58,19 @@ pub fn validate_jwt_identity_source(identity_source: &[String]) -> Result<(), St
             return Ok(());
         }
     }
-    Err(invalid_identity_source_message(identity_source))
+    Err(invalid_jwt_identity_source_message(identity_source))
 }
 
+/// The clause the refusal of a JWT authorizer's identity source states of the forms such an
+/// authorizer may name — the two of [`JWT_IDENTITY_SOURCE_PREFIXES`], as the service words
+/// them, the trailing stop included.
+const JWT_IDENTITY_SOURCE_REQUIREMENT: &str = "a request header or request querystring.";
+
 /// The sentence that refusal carries: the expression the list spells, and what a JWT
-/// authorizer's source has to be.
-pub fn invalid_identity_source_message(identity_source: &[String]) -> String {
-    format!(
-        "Invalid identity source expression: {}. The source must be a request header or \
-         request querystring.",
-        identity_source.join(IDENTITY_SOURCE_SEPARATOR)
-    )
+/// authorizer's source has to be ([`super::identity_source_expression`] owns the sentence,
+/// shared with every other grammar this member is held to).
+pub fn invalid_jwt_identity_source_message(identity_source: &[String]) -> String {
+    invalid_identity_source_message(identity_source, JWT_IDENTITY_SOURCE_REQUIREMENT)
 }
 
 #[cfg(test)]

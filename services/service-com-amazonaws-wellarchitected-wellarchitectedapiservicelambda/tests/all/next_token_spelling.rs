@@ -9,8 +9,8 @@
 //!
 //! 1. A `NextToken` that is not byte-identical to one this service issued is a
 //!    `400 ValidationException` classified `CANNOT_PARSE` and naming `NextToken`, whether
-//!    it is the issued token altered (a character changed, truncated, lengthened, its
-//!    padding dropped, re-rendered in the other base64 alphabet) or a cursor document a
+//!    it is the issued token altered (a character changed, truncated, lengthened, padded,
+//!    re-cased, re-rendered in a base64 alphabet) or a cursor document a
 //!    caller wrote and encoded itself. None of those is a value a caller can have been
 //!    handed, so none of them resumes an enumeration.
 //! 2. The token the service DID issue still resumes it: following the issued tokens
@@ -29,11 +29,13 @@
 //! `super::workload_harness`; the per-operation `MaxResults` and refusal tables each
 //! operation's own suite pins are untouched.
 
-use base64::engine::general_purpose::URL_SAFE as BASE64;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use super::workload_harness::{created_id, created_profile, minimal_create, Answer, Client};
+use super::workload_harness::{
+    created_id, created_profile, encode_path_segment, minimal_create, Answer, Client,
+};
 
 /// The page size that forces a token out of every read under test: one item per page, so
 /// the first page of a collection holding more than one item carries a `NextToken`.
@@ -77,9 +79,16 @@ impl Read {
     /// The read itself, at `page_size` items a page and resuming from `token` when one is
     /// given. Each operation's own wire form: the two lens/profile reads bind their paging
     /// members to the query string, the two POST reads carry them in the body.
+    ///
+    /// A token bound to the query string is percent-encoded, the way a client encodes any
+    /// query value, so the rule under test is about which value resumes a page and not about
+    /// which of the token's characters happen to need escaping on the way back.
     async fn list(&self, client: &Client, page_size: usize, token: Option<&str>) -> Answer {
         let query = match token {
-            Some(token) => format!("MaxResults={page_size}&NextToken={token}"),
+            Some(token) => format!(
+                "MaxResults={page_size}&NextToken={}",
+                encode_path_segment(token)
+            ),
             None => format!("MaxResults={page_size}"),
         };
         let mut body = json!({ "MaxResults": page_size });
@@ -178,25 +187,25 @@ fn other_spellings_of(issued: &str) -> Vec<(String, String)> {
             BASE64.encode(r#"{"i":"0123456789abcdef0123456789abcdef"}"#),
         ),
     ];
-    // A token whose rendering ends in padding, with that padding dropped: the same bytes
-    // spelled the way the coder does not spell them.
-    if let Some(unpadded) = issued.strip_suffix('=') {
-        rows.push((
-            "the issued token with its padding dropped".to_string(),
-            unpadded.to_string(),
-        ));
+    // The issued token with padding appended: the coder writes none, so a padded spelling of
+    // the same characters is a value no caller was handed. `=` is inside `NextToken`'s own
+    // pattern, so the handler, not the boundary, is what refuses it.
+    rows.push((
+        "the issued token with padding appended".to_string(),
+        format!("{issued}="),
+    ));
+    // The same characters in the other case, which the coder's alphabet does not spell — only
+    // a row when the token carries a letter to re-case at all.
+    let recased = issued.to_lowercase();
+    if recased != issued {
+        rows.push(("the issued token lowercased".to_string(), recased));
     }
-    // The same bytes in the standard base64 alphabet, where the coder writes the URL-safe
-    // one — only a row when the token carries a character the two alphabets spell apart.
-    // Only `_` is restyled: its standard counterpart `/` travels through a query component
-    // unchanged, where `+` would be form-decoded to a space before any handler sees it.
-    let restyled = issued.replace('_', "/");
-    if restyled != issued {
-        rows.push((
-            "the issued token in the standard base64 alphabet".to_string(),
-            restyled,
-        ));
-    }
+    // The bytes of the token re-rendered in a base64 alphabet: the same value in a coding the
+    // service does not write.
+    rows.push((
+        "the issued token re-rendered in base64".to_string(),
+        BASE64.encode(issued.as_bytes()),
+    ));
     rows
 }
 

@@ -908,9 +908,14 @@ async fn associate_route_table_binds_each_subnet_to_one_table_of_its_own_vpc() {
             "Resource.AlreadyAssociated",
             "case {case:?}: expected Resource.AlreadyAssociated, got {body}"
         );
-        assert!(
-            error_message(&body).contains(&route_table_id),
-            "case {case:?}: expected the refusal to name the table that holds it, got {}",
+        assert_eq!(
+            error_message(&body),
+            format!(
+                "the specified association for route table {second_table_id} conflicts with an \
+                 existing association"
+            ),
+            "case {case:?}: expected the conflict to name the table the request asked for, got \
+             {}",
             error_message(&body)
         );
     }

@@ -77,7 +77,10 @@ pub const KEY_POLICY_NAME_DEFAULT: &str = "default";
 /// boundary validator before any handler runs, so the quota is the bound a handler
 /// still gets to enforce — and it is also what bounds how far one request can grow
 /// this store.
-pub const MAX_KEY_POLICY_BYTES: usize = 32 * 1024;
+///
+/// In CHARACTERS, which is the unit the refusal states and the unit the quota is
+/// counted in ([`super::measured_key_policy_characters`]).
+pub const MAX_KEY_POLICY_CHARACTERS: usize = 32 * 1024;
 
 /// Whether `policy` is a key policy document KMS would accept.
 ///

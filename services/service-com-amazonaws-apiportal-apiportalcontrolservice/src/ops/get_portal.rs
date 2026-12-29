@@ -2,8 +2,9 @@
 
 //! @op GetPortal
 //! IMPLEMENTED: looks the portal up in this service's store and reports the record it
-//! holds, so the answer is the one the create persisted. `@readonly` — it writes
-//! nothing.
+//! holds, so the answer is the one the create persisted. The only write is the
+//! materialisation of a preview build the clock had already made ready, which was owed at
+//! this instant whether or not anybody read the portal.
 //!
 //! ## Shape of an operation
 //!
@@ -173,7 +174,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetPortalErrorModeled::InternalServerException(
                 InternalServerException {
@@ -184,7 +184,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let store = state.lock();
+        let mut store = state.lock();
+        // Materialise the transitions the clock has already made due — a preview build
+        // that came ready — which were owed at this instant whether or not anybody read
+        // this portal.
+        store.settle(crate::state::now_millis());
         let Some(portal) = store.portals.get(&input.portal_id) else {
             return Err(GetPortalErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -196,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every member but the tags is the one `PortalSummary` reports, so a read and a
         // listing of one portal cannot disagree about the record they both report.
-        let summary = portal.summary();
+        let summary = portal.summary(ctx.endpoint().as_str());
         Ok(GetPortalOutput {
             portal_id: summary.portal_id,
             portal_arn: summary.portal_arn,

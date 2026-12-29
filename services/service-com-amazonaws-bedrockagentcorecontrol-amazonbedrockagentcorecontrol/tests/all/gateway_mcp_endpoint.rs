@@ -946,22 +946,41 @@ async fn the_inbound_authorizer_decides_whether_the_endpoint_answers() {
             status, unsigned_status,
             "case {case:?} (unsigned): expected HTTP {unsigned_status}, got {status} ({answer})"
         );
-        if unsigned_status != 200 {
-            let expected_code = if unsigned_status == 401 {
-                "UnauthorizedException"
-            } else {
-                "NotImplemented"
-            };
-            assert_eq!(
-                error_code(&answer),
-                expected_code,
-                "case {case:?} (unsigned): expected {expected_code}, got {answer}"
-            );
-            assert!(
-                answer["result"].is_null() && answer["error"].is_null(),
-                "case {case:?} (unsigned): a refused request carries no JSON-RPC answer, got \
+        match unsigned_status {
+            // The endpoint speaks JSON-RPC, so its refusal of a caller it did not
+            // AUTHENTICATE is a JSON-RPC error object under the id the call carried: that is
+            // the only envelope an MCP client parses off this wire.
+            401 => assert_eq!(
+                (
+                    answer["jsonrpc"].clone(),
+                    answer["id"].clone(),
+                    answer["error"]["code"].clone(),
+                ),
+                (json!("2.0"), json!(1), json!(-32001)),
+                "case {case:?} (unsigned): expected the JSON-RPC authentication error under the \
+                 call's own id, got {answer}"
+            ),
+            // An authorizer this emulator performs no decision for is a failure of the
+            // ENDPOINT rather than of the exchange, so it keeps the service's own envelope.
+            501 => {
+                assert_eq!(
+                    error_code(&answer),
+                    "NotImplemented",
+                    "case {case:?} (unsigned): expected NotImplemented, got {answer}"
+                );
+                assert!(
+                    answer["result"].is_null() && answer["error"].is_null(),
+                    "case {case:?} (unsigned): an endpoint-level refusal carries no JSON-RPC \
+                     answer, got {answer}"
+                );
+            }
+            // A gateway that authorizes no inbound request serves the call, which the status
+            // above already states.
+            200 => {}
+            other => panic!(
+                "case {case:?} (unsigned): this table states no expectation for HTTP {other}, got \
                  {answer}"
-            );
+            ),
         }
     }
 }

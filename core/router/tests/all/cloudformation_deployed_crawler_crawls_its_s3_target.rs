@@ -593,7 +593,7 @@ async fn a_stack_deployed_crawler_crawls_its_targets_and_publishes_its_tables() 
         );
         assert_eq!(
             error_message(&refused),
-            messages::crawler_already_running(&deployed_crawler),
+            messages::CRAWLER_ALREADY_RUNNING,
             "case {case:?}: expected the modelled wording, got {refused}"
         );
 

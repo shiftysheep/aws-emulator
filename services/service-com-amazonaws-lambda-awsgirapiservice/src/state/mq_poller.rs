@@ -148,8 +148,9 @@ struct BrokerTarget {
     batch_size: usize,
     /// The window one batch is gathered over ([`DEFAULT_BATCHING_WINDOW`]).
     batching_window: Duration,
-    /// The `Pattern` of each of the mapping's `FilterCriteria` filters, as stored.
-    filters: Vec<String>,
+    /// The `Pattern` of each of the filters the mapping's `FilterCriteria` STATE, and `None`
+    /// for a mapping carrying no criteria at all ([`super::event_source_filter::stated_filters`]).
+    filters: Option<Vec<String>>,
 }
 
 /// The batch a mapping is still gathering: its messages are already OUT of the broker's
@@ -525,7 +526,8 @@ fn admitted_of(
     target: &BrokerTarget,
     batch: Vec<Message>,
 ) -> Vec<Message> {
-    let criteria = super::event_source_filter::Filters::of(&target.uuid, &target.filters);
+    let criteria =
+        super::event_source_filter::Filters::of(&target.uuid, target.filters.as_deref());
     if criteria.admits_everything() {
         return batch;
     }
@@ -874,7 +876,7 @@ fn polling_target(
             .unwrap_or(1)
             .clamp(1, super::sqs_poller::MAX_MESSAGES_PER_BATCH),
         batching_window: batching_window(mapping.maximum_batching_window_in_seconds),
-        filters: super::event_source_filter::patterns_of(mapping.filter_criteria.as_ref()),
+        filters: super::event_source_filter::stated_filters(mapping.filter_criteria.as_ref()),
     })
 }
 

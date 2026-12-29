@@ -21,14 +21,25 @@
 //! caller's own text, so no syntax the validator does not produce can reach it
 //! however the caller's text would otherwise have parsed.
 //!
-//! A SLICE (`[start:end]`) and a WILDCARD (`[*]`) name a list of places rather
-//! than one, so the single-value entry points ([`segments`], [`select`]) refuse
-//! them as before. An API whose path may name a list of elements — an EventBridge
-//! input transformation's `InputPathsMap` — reads it through
-//! [`selection_segments`] and [`select_many`] instead, which admit ONE such
-//! selector anywhere in the path: the segments after it name a place within each
-//! element it spans, so the node list is as long as that selector's own span and
-//! no longer, bounded by [`MAX_SELECTED_ELEMENTS`].
+//! A SLICE (`[start:end]`), a WILDCARD (`[*]`) and a DESCENDANT (`..name`) name a
+//! list of places rather than one, so the single-value entry points
+//! ([`segments`], [`select`]) refuse them as before. An API whose path may name a
+//! list of elements — an EventBridge input transformation's `InputPathsMap` —
+//! reads it through [`selection_segments`] and [`select_many`] instead, which
+//! admit ONE slice or wildcard anywhere in the path: the segments after it name a
+//! place within each element it spans, so the node list is as long as that
+//! selector's own span and no longer, bounded by [`MAX_SELECTED_ELEMENTS`].
+//!
+//! A DESCENDANT is admitted by one entry point alone,
+//! [`descending_selection_segments`] — the `Selector` of an AWS Systems Manager
+//! Automation step's output, whose published runbooks carry
+//! `$.Reservations..Instances..InstanceId`. It is the one selector whose cost is
+//! the DOCUMENT's size rather than the path's segment count, so it carries two
+//! bounds of its own: at most [`MAX_DESCENDANT_SEGMENTS`] per path, and the
+//! working node list is measured against [`MAX_SELECTED_ELEMENTS`] AFTER EVERY
+//! SEGMENT ([`select_many`] carries it forward segment by segment), so a path of
+//! several descendants cannot multiply one walk's node list by the next's before
+//! the bound is reached.
 //!
 //! The evaluation itself is [`serde_json_path`], the maintained RFC 9535 engine
 //! the workspace already depends on — this module restricts WHICH paths are
@@ -59,13 +70,26 @@ pub const MAX_PATH_BYTES: usize = 1024;
 pub const MAX_SEGMENTS: usize = 32;
 
 /// The most elements a selector naming MANY places ([`Segment::Slice`],
-/// [`Segment::Wildcard`]) may select before the selection is refused.
+/// [`Segment::Wildcard`], [`Segment::Descendant`]) may select before the
+/// selection is refused.
 ///
 /// Such a selector's cost IS the number of elements it selects, which is the one
 /// thing a reference path's segment count does not bound; one naming more places
 /// than this selects nothing rather than copying an unbounded list out of the
-/// document.
+/// document. It is measured after EVERY segment ([`select_many`]), so it bounds
+/// the working node list a path carries forward and not only its answer.
 pub const MAX_SELECTED_ELEMENTS: usize = 100;
+
+/// The most DESCENDANT segments ([`Segment::Descendant`]) one path may carry.
+///
+/// A descendant walks the subtree of every node the path has reached, so its cost
+/// is that subtree's size rather than the path's segment count: this is the bound
+/// on how many such walks one path asks for, beside the bound on the node list
+/// they carry forward ([`MAX_SELECTED_ELEMENTS`], measured between them). Enough
+/// for the selectors that read a value out of a nested answer — an AWS Systems
+/// Manager Automation runbook's `$.Reservations..Instances..InstanceId` is two —
+/// and far below a path that would walk the document once per segment.
+pub const MAX_DESCENDANT_SEGMENTS: usize = 4;
 
 /// One segment of a reference path: a member of an object, an element of an
 /// array, or a selector naming many of them.
@@ -89,11 +113,31 @@ pub enum Segment {
     /// `[*]` — every element of an array, or every member of an object. Like a
     /// slice it names a LIST of places, under the same rules.
     Wildcard,
+    /// `..name` or `..['name']` — the member `name` at ANY depth under the place
+    /// the path has reached, which is the DESCENDANT segment RFC 9535 defines.
+    ///
+    /// It names a LIST of places and WALKS the subtree of every node the path has
+    /// reached to find them, so only [`descending_selection_segments`] admits it,
+    /// at most [`MAX_DESCENDANT_SEGMENTS`] of them per path. Unlike a slice and a
+    /// wildcard, several of them in one path are admitted — a selector that reads
+    /// a value out of a nested answer names one per level it descends through —
+    /// because the node list they carry forward is measured between them.
+    Descendant(String),
 }
 
-/// Whether `segment` names MANY places rather than one.
-fn names_many(segment: &Segment) -> bool {
-    matches!(segment, Segment::Slice { .. } | Segment::Wildcard)
+/// Whether `segment` names MANY places rather than one — a slice, a wildcard or a
+/// descendant.
+///
+/// What tells a path that names ONE value from one that names a list of them: a
+/// caller reading a path through [`selection_segments`] decides what to do with a
+/// selection by it ([`select_many`] answers the list such a path selects, and the
+/// one value every other path names).
+#[must_use]
+pub fn names_many(segment: &Segment) -> bool {
+    matches!(
+        segment,
+        Segment::Slice { .. } | Segment::Wildcard | Segment::Descendant(_)
+    )
 }
 
 /// The segments `path` names, or `None` when `path` is not a reference path this
@@ -102,7 +146,7 @@ fn names_many(segment: &Segment) -> bool {
 /// place (a descendant `..`, a wildcard, a union, a slice, a filter).
 #[must_use]
 pub fn segments(path: &str) -> Option<Vec<Segment>> {
-    parse(path, false)
+    parse(path, false, false)
 }
 
 /// [`segments`] for an API whose path may also name a LIST of places: one
@@ -111,15 +155,33 @@ pub fn segments(path: &str) -> Option<Vec<Segment>> {
 ///
 /// The segments after it name a place within EACH element it spans — the
 /// projection a query language answers with a node list — so the list is as long
-/// as that selector's own span and no longer, whatever follows it.
+/// as that selector's own span and no longer, whatever follows it. A DESCENDANT
+/// is not admitted here: its cost is the document's rather than the path's, so it
+/// is read through [`descending_selection_segments`] by the one API whose paths
+/// carry one.
 #[must_use]
 pub fn selection_segments(path: &str) -> Option<Vec<Segment>> {
-    parse(path, true)
+    parse(path, true, false)
+}
+
+/// [`selection_segments`] for the API whose path may also DESCEND: up to
+/// [`MAX_DESCENDANT_SEGMENTS`] `..name` segments are admitted beside the slice or
+/// wildcard, each naming the member of that name at any depth under the place the
+/// path has reached.
+///
+/// Read by the `Selector` of an AWS Systems Manager Automation step's output,
+/// whose published runbooks carry `$.Reservations..Instances..InstanceId`. The
+/// walk it asks for is bounded twice: by that count, and by the working node list
+/// [`select_many`] measures after every segment.
+#[must_use]
+pub fn descending_selection_segments(path: &str) -> Option<Vec<Segment>> {
+    parse(path, true, true)
 }
 
 /// The segments `path` names, admitting a many-place selector only when `many`
-/// says the caller evaluates one.
-fn parse(path: &str, many: bool) -> Option<Vec<Segment>> {
+/// says the caller evaluates one, and a descendant only when `descending` says it
+/// evaluates those too.
+fn parse(path: &str, many: bool, descending: bool) -> Option<Vec<Segment>> {
     if path.len() > MAX_PATH_BYTES {
         return None;
     }
@@ -127,14 +189,20 @@ fn parse(path: &str, many: bool) -> Option<Vec<Segment>> {
     let mut rest = path.strip_prefix('$')?;
     let mut named: Vec<Segment> = Vec::new();
     let mut many_left = many;
+    let mut descendants = 0usize;
     while !rest.is_empty() {
         if named.len() >= MAX_SEGMENTS {
             return None;
         }
-        if named.last().is_some_and(names_many) {
-            // ONE many-place selector per path: a second would multiply the node
+        if named
+            .last()
+            .is_some_and(|last| names_many(last) && !matches!(last, Segment::Descendant(_)))
+        {
+            // ONE slice or wildcard per path: a second would multiply the node
             // list by its own span, which is the one cost a segment count does
-            // not bound.
+            // not bound. A DESCENDANT is bounded by its own count instead
+            // ([`MAX_DESCENDANT_SEGMENTS`]), because a selector that reads a
+            // value out of a nested answer names one per level.
             many_left = false;
         }
         if let Some(after) = rest.strip_prefix('[') {
@@ -143,9 +211,35 @@ fn parse(path: &str, many: bool) -> Option<Vec<Segment>> {
             rest = tail;
             continue;
         }
-        // The shorthand form. `..name` leaves an EMPTY name here, which is how a
-        // descendant segment is refused: it selects every matching member at
-        // every depth, which is a walk of the whole document.
+        // The DESCENDANT form, `..name` or `..['name']`: the member of that name
+        // at any depth. Admitted only for a caller that evaluates a path naming
+        // many places, and counted, because each one walks the document.
+        if let Some(after) = rest.strip_prefix("..") {
+            if !descending {
+                return None;
+            }
+            descendants += 1;
+            if descendants > MAX_DESCENDANT_SEGMENTS {
+                return None;
+            }
+            let (name, tail) = match after.strip_prefix("['") {
+                Some(quoted) => {
+                    let (name, tail) = quoted.split_once("']")?;
+                    (name, tail)
+                }
+                None => {
+                    let end = after.find(['.', '[']).unwrap_or(after.len());
+                    after.split_at(end)
+                }
+            };
+            if !is_member_name(name) {
+                return None;
+            }
+            named.push(Segment::Descendant(name.to_string()));
+            rest = tail;
+            continue;
+        }
+        // The shorthand form.
         let after = rest.strip_prefix('.')?;
         let end = after.find(['.', '[']).unwrap_or(after.len());
         let (name, tail) = after.split_at(end);
@@ -255,6 +349,11 @@ pub fn canonical(segments: &[Segment]) -> String {
                 rendered.push(']');
             }
             Segment::Wildcard => rendered.push_str("[*]"),
+            Segment::Descendant(name) => {
+                rendered.push_str("..['");
+                rendered.push_str(name);
+                rendered.push_str("']");
+            }
         }
     }
     rendered
@@ -305,34 +404,50 @@ pub enum Selected {
 }
 
 /// What `segments` select out of `document`, for a caller that reads a path
-/// through [`selection_segments`].
+/// through [`selection_segments`] or [`descending_selection_segments`].
 ///
 /// The three answers are told apart rather than collapsed, because a path this
 /// module did not evaluate is not a path that selected nothing: a caller that
 /// substitutes a value for the first would hand its own caller a plausible wrong
 /// answer (see [`Selected`]).
+///
+/// The segments are evaluated ONE AT A TIME, each applied to the nodes the one
+/// before it selected, and the working list is measured against
+/// [`MAX_SELECTED_ELEMENTS`] as it is built: a path whose selectors span more
+/// places than that answers [`Selected::NotSelected`] at the segment that reached
+/// the bound rather than after the whole query has run. That is what bounds a
+/// DESCENDANT, whose own cost is the subtree it walks — several of them cannot
+/// multiply one walk's node list by the next's, because the bound is reached
+/// first.
 #[must_use]
 pub fn select_many(segments: &[Segment], document: &Value) -> Selected {
-    let Ok(parsed) = JsonPath::parse(&canonical(segments)) else {
-        return Selected::NotSelected;
-    };
-    let nodes = parsed.query(document);
-    if nodes.len() > MAX_SELECTED_ELEMENTS {
-        return Selected::NotSelected;
-    }
-    if segments.iter().any(names_many) {
-        if nodes.is_empty() {
+    let spans_many = segments.iter().any(names_many);
+    let mut nodes: Vec<&Value> = vec![document];
+    for segment in segments {
+        let Ok(parsed) = JsonPath::parse(&canonical(::std::slice::from_ref(segment))) else {
+            return Selected::NotSelected;
+        };
+        let mut reached: Vec<&Value> = Vec::new();
+        for node in nodes {
+            for selected in parsed.query(node).all() {
+                if reached.len() >= MAX_SELECTED_ELEMENTS {
+                    return Selected::NotSelected;
+                }
+                reached.push(selected);
+            }
+        }
+        if reached.is_empty() {
             return Selected::NoMatch;
         }
+        nodes = reached;
+    }
+    if spans_many {
         return Selected::Value(Value::Array(
             nodes.iter().map(|selected| (*selected).clone()).collect(),
         ));
     }
-    match nodes.len() {
-        1 => nodes
-            .first()
-            .cloned()
-            .map_or(Selected::NoMatch, Selected::Value),
+    match nodes.as_slice() {
+        [held] => Selected::Value((*held).clone()),
         _ => Selected::NoMatch,
     }
 }
@@ -340,8 +455,9 @@ pub fn select_many(segments: &[Segment], document: &Value) -> Selected {
 #[cfg(test)]
 mod tests {
     use super::{
-        canonical, segments, select, select_many, selection_segments, Segment, Selected,
-        MAX_PATH_BYTES, MAX_SEGMENTS, MAX_SELECTED_ELEMENTS,
+        canonical, descending_selection_segments, segments, select, select_many,
+        selection_segments, Segment, Selected, MAX_PATH_BYTES, MAX_SEGMENTS,
+        MAX_SELECTED_ELEMENTS,
     };
 
     use serde_json::{json, Value};
@@ -653,5 +769,147 @@ mod tests {
             "case \"an index\": expected the index to render as a bracket selector, got \
              {indexed:?}"
         );
+        let descended = descending_selection_segments("$.Parameters..Value")
+            .as_deref()
+            .map(canonical);
+        assert_eq!(
+            descended.as_deref(),
+            Some("$['Parameters']..['Value']"),
+            "case \"a descendant\": expected the descendant to render as a quoted name under \
+             `..`, got {descended:?}"
+        );
+    }
+
+    /// A DESCENDANT segment names the member of its own name at any depth, which only the
+    /// DESCENDING selection entry point reads — over a TABLE whose rows differ along the form
+    /// the descendant is written in, how deep the members it finds lie, what follows it, and
+    /// how many descendants the path carries.
+    #[test]
+    fn a_descendant_selects_the_members_of_its_name_at_every_depth() {
+        let nested = json!({
+            "Parameters": [
+                { "Name": "a", "Value": "one", "Meta": { "Value": "inner" } },
+                { "Name": "b", "Value": "two" },
+            ],
+            "Reservations": [
+                { "Instances": [{ "InstanceId": "i-1" }, { "InstanceId": "i-2" }] },
+                { "Instances": [{ "InstanceId": "i-3" }] },
+            ],
+            "InvalidParameters": [],
+        });
+
+        // (case, path, what the selection names — `None` for a path this module does not read)
+        let rows: Vec<(&str, &str, Option<Selected>)> = vec![
+            (
+                "the members of a name under one list",
+                "$.Parameters..Value",
+                Some(Selected::Value(json!(["one", "inner", "two"]))),
+            ),
+            (
+                "the same descendant written as a quoted name",
+                "$.Parameters..['Value']",
+                Some(Selected::Value(json!(["one", "inner", "two"]))),
+            ),
+            (
+                "a descendant from the document itself",
+                "$..InstanceId",
+                Some(Selected::Value(json!(["i-1", "i-2", "i-3"]))),
+            ),
+            (
+                "two descendants, one per level the answer nests",
+                "$..Instances..InstanceId",
+                Some(Selected::Value(json!(["i-1", "i-2", "i-3"]))),
+            ),
+            (
+                "a member below a descendant",
+                "$..Meta.Value",
+                Some(Selected::Value(json!(["inner"]))),
+            ),
+            (
+                "a descendant of a name nothing carries",
+                "$..Absent",
+                Some(Selected::NoMatch),
+            ),
+            (
+                "a descendant under a member that holds an empty list",
+                "$.InvalidParameters..Value",
+                Some(Selected::NoMatch),
+            ),
+            (
+                "a descendant beside a wildcard",
+                "$.Reservations[*].Instances..InstanceId",
+                Some(Selected::Value(json!(["i-1", "i-2", "i-3"]))),
+            ),
+            // Not read at all: a descendant naming no member, and more of them than one path
+            // may walk the document for.
+            ("a descendant wildcard", "$..*", None),
+            (
+                "one descendant past the bound this module walks for",
+                "$..a..b..c..d..e",
+                None,
+            ),
+        ];
+
+        for (case, path, expected) in rows {
+            let actual =
+                descending_selection_segments(path).map(|named| select_many(&named, &nested));
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {path} to select {expected:?}, got {actual:?}"
+            );
+            // Neither the single-value entry point nor the ordinary selection one reads a
+            // descendant at all: its cost is the document's rather than the path's, so only
+            // the API whose selectors carry one evaluates it.
+            assert_eq!(
+                segments(path),
+                None,
+                "case {case:?}: a descendant is not a reference path, so {path} names no single \
+                 place"
+            );
+            assert_eq!(
+                selection_segments(path),
+                None,
+                "case {case:?}: {path} is read by the descending entry point alone"
+            );
+        }
+
+        // A descendant at the bound is admitted, so the bound itself is the one thing refused.
+        let at_the_bound = "$..a..b..c..d";
+        assert!(
+            descending_selection_segments(at_the_bound).is_some(),
+            "case \"a path at the descendant bound\": expected {at_the_bound} to be read"
+        );
+
+        // The bound that makes a nested descendant safe: the working node list is measured
+        // after EVERY segment, so a path whose first descendant already spans more places than
+        // one selection may carry is NOT SELECTED — the walk the next descendant would have
+        // made over each of them never happens.
+        let mut wide = ::serde_json::Map::new();
+        for index in 0..=MAX_SELECTED_ELEMENTS {
+            wide.insert(
+                format!("m{index}"),
+                json!({ "a": { "b": { "c": "deep" } } }),
+            );
+        }
+        let deep = Value::Object(wide);
+        for (case, path, expected) in [
+            (
+                "a descendant spanning more places than one selection may carry",
+                "$..a",
+                Selected::NotSelected,
+            ),
+            (
+                "the same span with three more descendants behind it",
+                "$..a..b..c",
+                Selected::NotSelected,
+            ),
+        ] {
+            let actual = descending_selection_segments(path).map(|named| select_many(&named, &deep));
+            assert_eq!(
+                actual,
+                Some(expected.clone()),
+                "case {case:?}: expected {path} to answer {expected:?}, got {actual:?}"
+            );
+        }
     }
 }

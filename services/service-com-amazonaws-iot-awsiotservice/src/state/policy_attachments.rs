@@ -120,13 +120,15 @@ pub fn missing_policy_message(policy_name: &str) -> String {
 ///
 /// AWS IoT words a policy miss per operation: the operations addressing the policy RECORD
 /// state the requested name ([`missing_policy_message`]), while an ATTACH of a policy to a
-/// target or principal, and the DELETE of the policy
-/// ([`super::ComAmazonawsIotAwsiotserviceState::delete_policy`]), word it after the policy
-/// they could not resolve rather than after the name they were given — so the sentence is
-/// entirely fixed text with NO variable part and the requested name is not echoed. Shared
-/// by `AttachPolicy`, its deprecated twin `AttachPrincipalPolicy` and `DeletePolicy`
-/// (`smithy_query(query="operation",operation="AttachPolicy,AttachPrincipalPolicy,DeletePolicy")`
-/// models `ResourceNotFoundException`, HTTP 404, on all three), so one wording is stated
+/// target or principal, and a DELETE — of the policy
+/// ([`super::ComAmazonawsIotAwsiotserviceState::delete_policy`]) or of one of its versions
+/// ([`super::ComAmazonawsIotAwsiotserviceState::delete_policy_version`]) — word it after the
+/// policy they could not resolve rather than after the name they were given — so the sentence
+/// is entirely fixed text with NO variable part and the requested name is not echoed. Shared
+/// by `AttachPolicy`, its deprecated twin `AttachPrincipalPolicy`, `DeletePolicy` and
+/// `DeletePolicyVersion`
+/// (`smithy_query(query="operation",operation="AttachPolicy,AttachPrincipalPolicy,DeletePolicy,DeletePolicyVersion")`
+/// models `ResourceNotFoundException`, HTTP 404, on all four), so one wording is stated
 /// once.
 pub fn policy_not_found_message() -> String {
     "Policy not found".to_string()

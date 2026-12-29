@@ -6,8 +6,10 @@
 //! Four rules, each about the request rather than about the deployment:
 //!
 //! * a stack NAME already in use in the Region is refused with the modelled
-//!   `AlreadyExistsException` before the template the request submits is weighed at all, and
-//!   the stack that holds the name is left as it was;
+//!   `AlreadyExistsException` — whatever else the request carries, once the template it
+//!   submits has been VALIDATED, since CloudFormation validates the body on every create and
+//!   answers a template it cannot resolve as the template defect it is — and the stack that
+//!   holds the name is left as it was;
 //! * a parameter VALUE in force is held to the constraints its own declaration states —
 //!   `Type`, `MinValue`/`MaxValue`, `MinLength`/`MaxLength`, `AllowedValues` and
 //!   `AllowedPattern` — and a value outside them refuses the call with `ValidationError`,
@@ -43,7 +45,7 @@ use crate::harness::{
 const PLAIN_TEMPLATE: &str = r#"{"Resources":{"Handle":{"Type":"AWS::CloudFormation::WaitConditionHandle"}}}"#;
 
 /// A template whose IAM resource a create has to acknowledge with `CAPABILITY_IAM`, used to
-/// show that the NAME is weighed before the template is.
+/// show that the NAME is weighed before what the request ACKNOWLEDGES is.
 const IAM_TEMPLATE: &str = r#"{"Resources":{"Role":{"Type":"AWS::IAM::Role","Properties":
     {"AssumeRolePolicyDocument":{"Version":"2012-10-17","Statement":[]}}}}}"#;
 
@@ -52,8 +54,11 @@ const IAM_TEMPLATE: &str = r#"{"Resources":{"Role":{"Type":"AWS::IAM::Role","Pro
 const MACRO_TEMPLATE: &str = r#"{"Transform":["MyMacro"],
     "Resources":{"Handle":{"Type":"AWS::CloudFormation::WaitConditionHandle"}}}"#;
 
-/// A template whose own parameter declaration refuses the value the request passes, again
-/// for the same reason.
+/// A template whose own parameter declaration refuses the value the request passes. The
+/// `Parameters` section is the template's input CONTRACT, so a value outside it is part of
+/// what VALIDATING the body decides — which CloudFormation does on every create, before the
+/// stacks the account holds are consulted — and this row is the one whose refusal therefore
+/// comes from the template rather than from the namespace.
 const CONSTRAINED_TEMPLATE: &str = r#"{"Parameters":{"Size":{"Type":"Number","MinValue":2}},
     "Resources":{"Handle":{"Type":"AWS::CloudFormation::WaitConditionHandle"}}}"#;
 
@@ -62,12 +67,14 @@ fn refusal(body: &str) -> (Option<String>, Option<String>) {
     (xml_text(body, "Code"), xml_text(body, "Message"))
 }
 
-/// One row of the duplicate-name table: a template a second create submits, and the extra
-/// members it carries.
+/// One row of the duplicate-name table: a template a second create submits, the extra members
+/// it carries, and the `Code` the refusal must carry — the modelled name collision for every
+/// row but the one whose TEMPLATE is what CloudFormation refuses first.
 struct DuplicateCase {
     case: &'static str,
     template: &'static str,
     extra: Vec<(String, String)>,
+    code: &'static str,
 }
 
 #[tokio::test]
@@ -87,29 +94,36 @@ async fn a_name_already_in_use_is_refused_as_already_existing_whatever_the_templ
             case: "the same template again",
             template: PLAIN_TEMPLATE,
             extra: vec![],
+            code: "AlreadyExistsException",
         },
         DuplicateCase {
             case: "a template whose IAM resource the request did not acknowledge",
             template: IAM_TEMPLATE,
             extra: vec![],
+            code: "AlreadyExistsException",
         },
         DuplicateCase {
             case: "a template whose macro the request did not acknowledge",
             template: MACRO_TEMPLATE,
             extra: vec![],
+            code: "AlreadyExistsException",
         },
         DuplicateCase {
+            // The one row the NAME does not answer: the value its own declaration refuses is
+            // part of what validating the body decides, and that validation runs first.
             case: "a template whose parameter value its own declaration refuses",
             template: CONSTRAINED_TEMPLATE,
             extra: vec![
                 member("Parameters.member.1.ParameterKey", "Size"),
                 member("Parameters.member.1.ParameterValue", "1"),
             ],
+            code: "ValidationError",
         },
         DuplicateCase {
             case: "a template declaring a type the request's own ResourceTypes excludes",
             template: PLAIN_TEMPLATE,
             extra: vec![member("ResourceTypes.member.1", "AWS::SNS::Topic")],
+            code: "AlreadyExistsException",
         },
     ];
 
@@ -120,15 +134,30 @@ async fn a_name_already_in_use_is_refused_as_already_existing_whatever_the_templ
             code, 400,
             "case {case:?}: a duplicate name is refused, got {code} {body}"
         );
-        let answered = refusal(&body);
-        let expected = (
-            Some("AlreadyExistsException".to_string()),
-            Some(format!("Stack [{name}] already exists")),
-        );
+        let (answered_code, answered_message) = refusal(&body);
         assert_eq!(
-            answered, expected,
-            "case {case:?}: expected {expected:?}, got {answered:?}"
+            answered_code.as_deref(),
+            Some(row.code),
+            "case {case:?}: expected the {:?} refusal, got {answered_code:?} \
+             {answered_message:?}",
+            row.code
         );
+        let message = answered_message.unwrap_or_default();
+        let collision = format!("Stack [{name}] already exists");
+        if row.code == "AlreadyExistsException" {
+            assert_eq!(
+                message, collision,
+                "case {case:?}: expected {collision:?}, got {message:?}"
+            );
+        } else {
+            // The template's own refusal names what the DECLARATION refuses, in that
+            // constraint's own words, rather than the stack the name belongs to.
+            assert_eq!(
+                message, "Parameter 'Size' must be a number not less than 2",
+                "case {case:?}: expected the template's own refusal naming the parameter, \
+                 got {message:?}"
+            );
+        }
     }
 
     // ...and the stack that holds the name is untouched: same id, same status, same

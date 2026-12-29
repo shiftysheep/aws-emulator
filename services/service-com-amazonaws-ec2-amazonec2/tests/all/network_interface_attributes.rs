@@ -831,10 +831,13 @@ async fn a_bad_request_is_refused_with_the_ec2_error_code_for_it() {
     // code and sentence for a value it cannot act on.
     let cases: [(&str, Vec<Param>, u16, &str); 10] = [
         (
+            // The member is OPTIONAL in the model, so what the request got wrong is the
+            // combination of parameters it carries rather than a parameter it left out
+            // (`crate::state::no_attributes_specified`).
             "no attribute at all",
             vec![param("NetworkInterfaceId", &network_interface_id)],
             400,
-            ec2::state::MISSING_PARAMETER,
+            ec2::state::INVALID_PARAMETER_COMBINATION,
         ),
         (
             "an attribute the model does not declare",

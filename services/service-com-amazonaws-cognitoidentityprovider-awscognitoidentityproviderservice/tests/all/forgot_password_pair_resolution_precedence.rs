@@ -339,9 +339,10 @@ async fn an_unresolvable_pair_is_answered_by_the_lookup_whatever_else_the_reques
     );
 }
 
-/// RULE (the boundary of the order above): a client id OUTSIDE the form `ClientIdType`
-/// declares names no app client this lookup could be asked about, so it is refused for its
-/// FORM ahead of the lookup — whatever else the request carries.
+/// RULE (the boundary of the order above): a client id outside the class this operation's own
+/// validation layer advertises names no app client this lookup could be asked about, so it is
+/// refused for its FORM ahead of the lookup — whatever else the request carries — while one the
+/// advertised class admits, the HYPHEN included, is answered by the pair lookup.
 #[tokio::test]
 async fn a_client_id_outside_the_declared_form_is_refused_ahead_of_the_lookup() {
     let router = router();
@@ -350,14 +351,13 @@ async fn a_client_id_outside_the_declared_form_is_refused_ahead_of_the_lookup() 
         create_client_with_secret(&router, &user_pool_id, "live-with-secret").await;
     create_confirmed_user(&router, &user_pool_id).await;
 
-    // The hyphen is the character `^[\w+]+$` refuses and this operation's own advertised class
-    // admits, at the counts and positions a caller sends one in; the live client's id with a
-    // hyphen appended is the near miss.
+    // The full stop is a character no class of this member admits, at the positions and lengths
+    // a caller sends one in; the live client's id with one appended is the near miss.
     for client_id in [
-        "never-minted-client".to_string(),
-        "0-1-2-3".to_string(),
-        format!("{}-{}", "c".repeat(120), "1234567"),
-        format!("{live}-1"),
+        "never.minted.client".to_string(),
+        "0.1.2.3".to_string(),
+        format!("{}.{}", "c".repeat(120), "1234567"),
+        format!("{live}.1"),
     ] {
         for beside in [
             Beside::Nothing,
@@ -373,7 +373,7 @@ async fn a_client_id_outside_the_declared_form_is_refused_ahead_of_the_lookup() 
             .await;
             let expected = format!(
                 "1 validation error detected: Value '{client_id}' at 'clientId' failed to \
-                 satisfy constraint: Member must satisfy regular expression pattern: [\\w+]+"
+                 satisfy constraint: Member must satisfy regular expression pattern: [\\w+-]+"
             );
             assert_eq!(
                 (
@@ -388,6 +388,24 @@ async fn a_client_id_outside_the_declared_form_is_refused_ahead_of_the_lookup() 
             );
         }
     }
+
+    // And the hyphen the advertised class admits reaches the lookup, which resolves no app
+    // client under it: the form check above is about the characters and not about the route
+    // (`forgot_password_client_id_class.rs` spans that half of the rule).
+    let answered = call(
+        &router,
+        "ForgotPassword",
+        &request("never-minted-client", Beside::Nothing, &secret),
+    )
+    .await;
+    assert_eq!(
+        (answered.status, error_code(&answered.payload)),
+        (REFUSED, "ResourceNotFoundException"),
+        "case \"a hyphen-bearing client id\": expected the pair lookup's own refusal, got {} with \
+         {}",
+        answered.status,
+        answered.payload
+    );
 }
 
 /// RULE (the other side of the same order): once the pair RESOLVES, the app client's own

@@ -41,8 +41,9 @@
 //! Because this is the WHOLE wording, no handler re-checks a modelled constraint: the walk
 //! refuses a value no enum's value set lists, a value outside a `@length` or a `@pattern`
 //! and an absent `@required` member before any handler runs, so a handler states only the
-//! rules the MODEL cannot express — which resource types this service supports, which
-//! event types it publishes, how many `Filters` entries one request may carry.
+//! rules the MODEL cannot express. WHICH rules those are is enumerated ONCE, in the census
+//! [`crate::state`] opens with, and is not restated here: a second enumeration of the same
+//! set is how the two drift apart, and the census is the list a handler is read against.
 //!
 //! ONE member is the exception, and it is an exception about WHICH ERROR rather than about
 //! the wording: the `Arn` a request names a notification rule by carries `skip_validation`
@@ -52,7 +53,13 @@
 //! operation that owns it states the constraint refusal through [`pattern_refusal`] — this
 //! module's own rendering, so the clause reads exactly as a clause the walk raises, with
 //! what it quotes held to the one ceiling this tree quotes a submitted value under
-//! ([`::service_common::validation::quoted_echo`]).
+//! ([`quoted_submitted_value`]).
+//!
+//! That ceiling is the one thing of this module every OTHER text of this service shares: a
+//! sentence a handler words about a value the request carried — an authorization refusal, an
+//! absent resource, an absent rule, a refused page token (`crate::state`) — quotes the same
+//! member of the same request, so it asks [`quoted_submitted_value`] too, and no request can
+//! draw a longer message out of this service through a handler than through the walk.
 //!
 //! A violation class this module has no wording for declines the WHOLE refusal (`None`),
 //! which keeps the framework's own sentence rather than inventing one: [`ViolationKind`]
@@ -144,6 +151,24 @@ fn envelope(violations: &[Violation]) -> Option<String> {
     }
 }
 
+/// What a message this service words QUOTES of a value the request submitted: the value
+/// itself inside the ceiling one clause may carry, and past it the elision the framework's
+/// own walk writes ([`::service_common::validation::quoted_echo`]).
+///
+/// The ONE place this service states that ceiling, so every text it answers a caller with
+/// holds what it quotes of one submitted value to the same figure: the clause this module
+/// words for a member the boundary walk no longer judges ([`pattern_refusal`]), and the
+/// sentences a HANDLER words about the same member ([`crate::state`]) — an authorization
+/// refusal, an absent resource, an absent rule, a refused page token. Otherwise one request
+/// draws a longer body out of this service through a handler than through the walk, and two
+/// answers to one and the same submitted value report it differently.
+///
+/// The CHECK is always made against the value as submitted; only what the sentence carries
+/// is held.
+pub(crate) fn quoted_submitted_value(value: &str) -> ::std::borrow::Cow<'_, str> {
+    ::service_common::validation::quoted_echo(value)
+}
+
 /// The whole `ValidationException` text for a `value` a request carried at `path` that is
 /// outside the `pattern` its member's shape declares.
 ///
@@ -152,14 +177,14 @@ fn envelope(violations: &[Violation]) -> Option<String> {
 /// (`crate::state::rule_arn`) — so that the value the HANDLER refuses reads exactly as the
 /// same value refused by the walk at any other member, down to the expression this service
 /// advertises for it. What the clause QUOTES is held to the one ceiling a clause of this
-/// tree quotes a submitted value under ([`::service_common::validation::quoted_echo`]), so
+/// tree quotes a submitted value under ([`quoted_submitted_value`]), so
 /// no request can draw a longer message through a handler than through the walk; the CHECK
 /// is always made against the value as submitted.
 pub(crate) fn pattern_refusal(path: &str, pattern: &str, value: &str) -> String {
     one_clause_envelope(&clause(&Violation {
         path: path.to_string(),
         kind: ViolationKind::Pattern(pattern.to_string()),
-        value: Some(::service_common::validation::quoted_echo(value).into_owned()),
+        value: Some(quoted_submitted_value(value).into_owned()),
         sensitive: false,
     }))
 }

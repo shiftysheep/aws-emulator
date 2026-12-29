@@ -4,11 +4,30 @@
 //! the router, for every start selector the model declares.
 //!
 //! The rule under test: `GetMedia` answers the contiguous run of PERSISTED fragments
-//! that begins at the position its `StartSelector` names, in fragment order, each
-//! chunk followed by the Matroska `Tags` element carrying that chunk's
-//! `AWS_KINESISVIDEO_*` metadata and the continuation token that resumes immediately
-//! after it. The tables below span the selector types, the two stream identifiers, the
-//! cursor positions and the refusals — the request the issue recorded is one row.
+//! that begins at the position its `StartSelector` names, in fragment order, every chunk
+//! INCLUDING the Matroska `Tags` element that carries its own `AWS_KINESISVIDEO_*`
+//! metadata and its continuation token. Two rules the suites of this crate state once
+//! each say where that element sits and where the token it carries resumes:
+//!
+//! * `Tags` is a level-1 Matroska element — a child of the Segment — so a chunk the
+//!   ingest plane stored as a Matroska document carries the element INSIDE that chunk's
+//!   own Segment, in front of the media it describes, with everything the producer wrote
+//!   still in it; stored bytes that are no document at all have no tree to carry it in
+//!   and are served verbatim, followed by the element
+//!   ([`each_chunk_carries_its_metadata_where_its_stored_bytes_make_room_for_it`],
+//!   [`split_payload`], and `crate::get_media_chunk_tag_placement` for the same rule read
+//!   back through the maintained Matroska reader).
+//! * A continuation token is a resumption cursor over the stream's fragment log, so it
+//!   names the LOWEST position in that log the session it resumes has still to deliver —
+//!   which is the position right after the chunk carrying it whenever the delivered order
+//!   IS the log's own, as it is for every log these tables seed, written by one in-order
+//!   producer ([`a_continuation_token_resumes_exactly_after_its_own_chunk`]). What the
+//!   token names once the two orders disagree is
+//!   `crate::get_media_cursor_across_an_out_of_order_ingest`'s subject.
+//!
+//! The tables below span the selector types, the two stream identifiers, the cursor
+//! positions, the stored chunk forms and the refusals — the request the issue recorded is
+//! one row.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -22,6 +41,8 @@ use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice::{
     ComAmazonawsKinesisvideomediaAwsacuityinletserviceState, EmulatedService,
 };
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::put_media_ingest::{cluster, Container};
 
 // ---------------------------------------------------------------------------
 // The inverse of the chunk framing the handler writes.
@@ -644,6 +665,177 @@ where
     }
 }
 
+/// The children of the Segment the one chunk of `payload` is served in, in document
+/// order.
+///
+/// Checks on the way what the rule forbids the payload's TOP level: a second Segment for a
+/// payload carrying one chunk, and a `Tags` element outside every Segment — `Tags` is a
+/// level-1 element, so one written at level 0 sits where no chunk's Segment holds it.
+fn the_chunks_segment_children<'a>(case: &str, payload: &'a [u8]) -> Vec<Element<'a>> {
+    let top = read_elements(payload).unwrap_or_else(|| {
+        panic!("case {case:?}: the payload does not read as EBML elements: {payload:?}")
+    });
+    assert!(
+        top.iter().all(|element| element.id != ID_TAGS),
+        "case {case:?}: no Tags element may sit outside a chunk's Segment, got the \
+         payload's top-level ids {:?}",
+        top.iter().map(|element| element.id).collect::<Vec<_>>()
+    );
+    let segments: Vec<&Element<'a>> = top
+        .iter()
+        .filter(|element| element.id == ID_SEGMENT)
+        .collect();
+    assert_eq!(
+        segments.len(),
+        1,
+        "case {case:?}: expected the one chunk's own Segment, got {} of them",
+        segments.len()
+    );
+    read_elements(segments[0].body).unwrap_or_else(|| {
+        panic!("case {case:?}: the served Segment's body does not read as EBML elements")
+    })
+}
+
+/// The ids of the children the producer wrote into the Segment of a stored chunk that IS a
+/// Matroska document, in the order it wrote them.
+fn stored_segment_child_ids<'a>(case: &str, stored: &'a [u8]) -> Vec<&'a [u8]> {
+    let document = read_document(stored)
+        .unwrap_or_else(|| panic!("case {case:?}: the row's stored bytes are not a document"));
+    let segment = document
+        .iter()
+        .find(|element| element.id == ID_SEGMENT)
+        .unwrap_or_else(|| panic!("case {case:?}: the stored document opens no Segment"));
+    read_elements(segment.body)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the stored Segment's body does not read as EBML elements")
+        })
+        .iter()
+        .map(|child| child.id)
+        .collect()
+}
+
+/// The framing of the one chunk a framing row seeded names that chunk and carries the
+/// resumption credential this element is the only channel of, wherever it was carried.
+fn assert_the_framing_describes_the_chunk(case: &str, pairs: &[(String, String)]) {
+    let value = |name: &str| {
+        pairs
+            .iter()
+            .find(|(tag, _)| tag == name)
+            .map(|(_, held)| held.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        value("AWS_KINESISVIDEO_FRAGMENT_NUMBER"),
+        "1",
+        "case {case:?}: the framing must name the chunk it describes, got {pairs:?}"
+    );
+    assert!(
+        !value(CONTINUATION_TOKEN_TAG).is_empty(),
+        "case {case:?}: the framing must carry the chunk's resumption credential, \
+         got {pairs:?}"
+    );
+}
+
+/// A chunk's own metadata is carried WHERE its stored bytes make room for it: `Tags` is a
+/// level-1 Matroska element — a child of the Segment — so a chunk stored as a Matroska
+/// document carries the element inside THAT chunk's own Segment, in front of the media it
+/// describes (at the Segment's close when the chunk carries no media), with everything the
+/// producer wrote still in it and in order, while stored bytes that are no document at all
+/// have no tree to carry it in and are served verbatim, followed by the element.
+///
+/// The rows span what the rule generalises over: whether the stored bytes are a document
+/// at all, and how much media such a document holds (none, one media element, several).
+/// This is the rule this suite's module header states; the media the producer wrote
+/// surviving the carry, read back frame by frame through the maintained Matroska reader,
+/// is `crate::get_media_chunk_tag_placement`'s subject.
+#[tokio::test]
+async fn each_chunk_carries_its_metadata_where_its_stored_bytes_make_room_for_it() {
+    // The documents are written by the ingest plane's own container writer, so a stored
+    // chunk here is shaped like a produced one (`crate::put_media_ingest::Container`).
+    // (case, the bytes the log holds for the chunk, whether they are a document)
+    let rows: Vec<(&str, Vec<u8>, bool)> = vec![
+        (
+            "a chunk stored as a document whose Segment holds one media element",
+            Container::of(vec![cluster(0, 2, 33, 0x11)]).bytes(),
+            true,
+        ),
+        (
+            "a chunk stored as a document whose Segment holds several media elements",
+            Container::of(vec![cluster(0, 1, 0, 0x22), cluster(1_000, 1, 0, 0x23)]).bytes(),
+            true,
+        ),
+        (
+            "a chunk stored as a document carrying no media at all",
+            Container::of(vec![]).bytes(),
+            true,
+        ),
+        (
+            "stored bytes that are no Matroska document",
+            b"opaque-bytes-written-straight-into-the-log".to_vec(),
+            false,
+        ),
+    ];
+
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router(&engine);
+
+    for (index, (case, stored, is_document)) in rows.iter().enumerate() {
+        // One stream per row, so each read serves exactly the one chunk its row seeded.
+        let stream = format!("framing-stream-{index}");
+        seed(&router, &engine, &stream, &[stored.as_slice()]).await;
+        let response = get_media(
+            &router,
+            &by_name(&stream, serde_json::json!({"StartSelectorType": "EARLIEST"})),
+        )
+        .await;
+        assert_eq!(
+            status_of(&response),
+            200,
+            "case {case:?}: expected 200, got {} ({})",
+            status_of(&response),
+            error_code(&response)
+        );
+        let payload = response.body();
+
+        if !is_document {
+            // No element tree to carry the framing in: the stored bytes verbatim, then the
+            // element — the framing is never dropped.
+            assert!(
+                payload.starts_with(stored),
+                "case {case:?}: bytes that are no document must be served verbatim, got \
+                 the payload {payload:?}"
+            );
+            let after = &payload[stored.len()..];
+            let pairs = read_kvs_tags(after);
+            assert!(
+                !pairs.is_empty(),
+                "case {case:?}: expected the framing element after the chunk, got {after:?}"
+            );
+            assert_the_framing_describes_the_chunk(case, &pairs);
+            continue;
+        }
+
+        // The served Segment is the stored one with exactly one element carried in, at the
+        // insertion point the rule names: in front of the media the element describes, and
+        // at the Segment's close for a chunk that carries none.
+        let served = the_chunks_segment_children(case, payload);
+        let served_ids: Vec<&[u8]> = served.iter().map(|child| child.id).collect();
+        let mut want = stored_segment_child_ids(case, stored);
+        let carried_at = want
+            .iter()
+            .position(|id| *id == ID_CLUSTER)
+            .unwrap_or(want.len());
+        want.insert(carried_at, ID_TAGS);
+        assert_eq!(
+            served_ids, want,
+            "case {case:?}: the Segment must carry every element the producer wrote, in \
+             order, with the chunk's own Tags element carried in at child {carried_at}, \
+             got the children {served_ids:?}"
+        );
+        assert_the_framing_describes_the_chunk(case, &read_kvs_tags(served[carried_at].bytes));
+    }
+}
+
 /// EARLIEST delivers every persisted chunk, in fragment order, with the stream's
 /// content type and each chunk's own metadata — all of it read back from the
 /// fragments the producer entry point wrote.
@@ -871,10 +1063,13 @@ async fn every_start_selector_resolves_to_its_documented_position() {
     }
 }
 
-/// A chunk's continuation token resumes exactly after that chunk: for every cursor the
-/// stream has, the follow-up call delivers the fragments after it and no others —
-/// neither a duplicate nor a gap. And a token taken before new fragments arrive
-/// delivers exactly the new ones.
+/// A chunk's continuation token resumes at the lowest position of the log its session has
+/// still to deliver, which for a log one in-order producer wrote — the log this case seeds
+/// — is the position right after that chunk: for every cursor the stream has, the
+/// follow-up call delivers the fragments after it and no others — neither a duplicate nor
+/// a gap. And a token taken before new fragments arrive delivers exactly the new ones.
+/// What the same token names once the delivered order and the log's own order disagree is
+/// `crate::get_media_cursor_across_an_out_of_order_ingest`'s subject.
 #[tokio::test]
 async fn a_continuation_token_resumes_exactly_after_its_own_chunk() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());

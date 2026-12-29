@@ -225,16 +225,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `Type` is OPTIONAL here, unlike the single-member add that models it required: a
         // batch that names none adds DEFAULT members, which is the type
-        // `ListChannelMemberships` reports when its own filter names none either.
+        // `ListChannelMemberships` reports when its own filter names none either. A value
+        // outside the catalog is refused by the boundary validator before this handler
+        // runs, so the only reading left here is what an ABSENT member means.
         let membership_type = input
             .r#type
             .clone()
             .unwrap_or_else(|| DEFAULT_MEMBERSHIP_TYPE.to_string());
-        if !CHANNEL_MEMBERSHIP_TYPE_VALUES.contains(&membership_type.as_str()) {
-            return Err(bad_request(format!(
-                "Type must be one of {CHANNEL_MEMBERSHIP_TYPE_VALUES:?}; got {membership_type:?}"
-            )));
-        }
         let now = crate::state::now_millis();
         // Every ARN this request carries must name the KIND of resource its member
         // addresses, before any channel is resolved: the `ChimeArn` pattern says only that

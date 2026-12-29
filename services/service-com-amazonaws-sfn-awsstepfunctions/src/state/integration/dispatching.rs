@@ -128,6 +128,25 @@ pub async fn call_answered(
     call: &Call,
     request: &Value,
 ) -> Result<Answered, String> {
+    call_answered_as(callback, region, call, request, None).await
+}
+
+/// As [`call_answered`], made AS the identity `signing` names — a session of a role whose work
+/// the call IS, so the service serving it resolves that session as its caller.
+///
+/// The seam for a caller that makes another service's call under a CALLER-SUPPLIED role: a
+/// schedule's target is invoked by the role the schedule names
+/// (`Target$RoleArn`), so the invoked service records and authorizes the call as that role's
+/// session rather than as this emulator's own identity. `None` signs with the emulator's own
+/// credential, which is what [`call_answered`] presents and what a caller holding no session
+/// has.
+pub async fn call_answered_as(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    call: &Call,
+    request: &Value,
+    signing: Option<&crate::state::execution_role_session::RoleSession>,
+) -> Result<Answered, String> {
     let built = wired(call, request)?;
     // Addressed exactly as [`call_api`] addresses it: the endpoint the request's own
     // target names, where that target carries one. A caller that can also resolve WHERE a
@@ -136,7 +155,7 @@ pub async fn call_answered(
     // walk of an execution does.
     let addressed = addressed_region(call, request);
     let region = addressed.as_deref().unwrap_or(region);
-    dispatch(callback, call.api, region, built, None).await
+    dispatch(callback, call.api, region, built, signing).await
 }
 
 /// What one in-process call came back with.

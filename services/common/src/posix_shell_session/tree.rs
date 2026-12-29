@@ -468,6 +468,47 @@ impl ShellSession {
         true
     }
 
+    /// Whether the tree this session works over has NO ROOM for the directory `path`: the
+    /// filesystem it would lie in is at a bound of its own — how many directories it holds at
+    /// once, or how deeply its directories nest
+    /// ([`crate::posix_shell_volume::ShellVolume::has_no_room_for_directory`]) — rather than
+    /// missing a directory above the path.
+    ///
+    /// What the utility that failed to make the directory asks to word its diagnostic: a
+    /// filesystem with no room left answers `ENOSPC`, and a caller that cannot tell that from
+    /// a parent that is not there cannot tell a storage limit from a mistyped path. A
+    /// session's own tree answers the same question of its own ceiling ([`Bounds::files`],
+    /// which is where a directory of it is held).
+    pub(super) fn tree_has_no_room_for_directory(&self, path: &str) -> bool {
+        let resolved = self.at(path);
+        if let Some(volume) = self.volume.as_ref() {
+            return volume.has_no_room_for_directory(&resolved);
+        }
+        let Some(key) = file_path(&resolved) else {
+            return false;
+        };
+        let absolute = key.starts_with('/');
+        let mut needed = 0_usize;
+        let mut walked = String::new();
+        for segment in key.split('/').filter(|segment| !segment.is_empty()) {
+            if walked.is_empty() {
+                if absolute {
+                    walked.push('/');
+                }
+            } else {
+                walked.push('/');
+            }
+            walked.push_str(segment);
+            // A FILE holding one of the components is nothing to make a directory of, and no
+            // want of room either.
+            if self.files.contains_key(&walked) {
+                return false;
+            }
+            needed = needed.saturating_add(1);
+        }
+        self.made_directories.len().saturating_add(needed) > self.config.bounds.files
+    }
+
     /// Mount the filesystem `tree` at `path` in the tree this session works over, so every
     /// path under it is a path of that filesystem from now on.
     ///

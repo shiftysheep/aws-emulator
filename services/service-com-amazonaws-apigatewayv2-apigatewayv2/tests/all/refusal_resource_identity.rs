@@ -213,7 +213,7 @@ async fn fixture(emulator: &MultiServiceRouter, name: &str) -> Fixture {
         json!({
             "name": "the-authorizer",
             "authorizerType": "REQUEST",
-            "identitySource": ["$request.header.Authorization"],
+            "identitySource": ["route.request.header.Authorization"],
             "authorizerUri": "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/\
                               arn:aws:lambda:us-east-1:123456789012:function:auth/invocations"
         }),

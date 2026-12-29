@@ -529,6 +529,8 @@ pub struct KantarWatermarkSettings {
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconvert#MotionImageInserter")]
 #[derive(Debug, Clone, Default)]
 pub struct MotionImageInserter {
+    pub duration: Option<i32>,
+    pub end_time: Option<String>,
     pub framerate: Option<MotionImageInsertionFramerate>,
     pub input: Option<String>,
     pub insertion_mode: Option<String>,
@@ -664,6 +666,7 @@ pub struct CmafGroupSettings {
     pub destination: Option<String>,
     pub destination_settings: Option<DestinationSettings>,
     pub encryption: Option<CmafEncryptionSettings>,
+    pub final_segment_fill: Option<String>,
     pub fragment_length: Option<i32>,
     pub image_based_trick_play: Option<String>,
     pub image_based_trick_play_settings: Option<CmafImageBasedTrickPlaySettings>,
@@ -794,6 +797,7 @@ pub struct DashIsoGroupSettings {
     pub destination: Option<String>,
     pub destination_settings: Option<DestinationSettings>,
     pub encryption: Option<DashIsoEncryptionSettings>,
+    pub final_segment_fill: Option<String>,
     pub fragment_length: Option<i32>,
     pub hbbtv_compliance: Option<String>,
     pub image_based_trick_play: Option<String>,
@@ -880,6 +884,7 @@ pub struct HlsGroupSettings {
     pub destination_settings: Option<DestinationSettings>,
     pub directory_structure: Option<String>,
     pub encryption: Option<HlsEncryptionSettings>,
+    pub final_segment_fill: Option<String>,
     pub image_based_trick_play: Option<String>,
     pub image_based_trick_play_settings: Option<HlsImageBasedTrickPlaySettings>,
     pub image_based_trick_play_variants: Option<Vec<HlsImageBasedTrickPlayVariant>>,
@@ -1569,9 +1574,16 @@ pub struct MpdSettings {
 #[derive(Debug, Clone, Default)]
 pub struct MxfSettings {
     pub afd_signaling: Option<String>,
+    pub as10_profile_settings: Option<MxfAs10ProfileSettings>,
     pub profile: Option<String>,
     pub uncompressed_audio_wrapping: Option<String>,
     pub xavc_profile_settings: Option<MxfXavcProfileSettings>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconvert#MxfAs10ProfileSettings")]
+#[derive(Debug, Clone, Default)]
+pub struct MxfAs10ProfileSettings {
+    pub shim_name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconvert#MxfXavcProfileSettings")]
@@ -2055,6 +2067,7 @@ pub struct XavcHdProfileSettings {
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconvert#DynamicMultiviewSettings")]
 #[derive(Debug, Clone, Default)]
 pub struct DynamicMultiviewSettings {
+    pub border_width: Option<i32>,
     pub enabled: Option<String>,
     pub regions: Option<Vec<Rectangle>>,
 }
@@ -2803,6 +2816,10 @@ pub const CMAF_CODEC_SPECIFICATION_VALUES: &[&str] = &["RFC_4281", "RFC_6381"];
 pub const CMAF_ENCRYPTION_TYPE_VALUES: &[&str] = &["AES_CTR", "SAMPLE_AES"];
 
 
+/// The values `CmafFinalSegmentFill` accepts on the wire.
+pub const CMAF_FINAL_SEGMENT_FILL_VALUES: &[&str] = &["BLACK", "DISABLED", "LAST_FRAME"];
+
+
 /// The values `CmafImageBasedTrickPlay` accepts on the wire.
 pub const CMAF_IMAGE_BASED_TRICK_PLAY_VALUES: &[&str] = &["ADVANCED", "NONE", "THUMBNAIL", "THUMBNAIL_AND_FULLFRAME", "VARIANTS"];
 
@@ -2953,6 +2970,10 @@ pub const COPY_PROTECTION_ACTION_VALUES: &[&str] = &["PASSTHROUGH", "STRIP"];
 
 /// The values `DashAdaptationSetGrouping` accepts on the wire.
 pub const DASH_ADAPTATION_SET_GROUPING_VALUES: &[&str] = &["CODEC"];
+
+
+/// The values `DashIsoFinalSegmentFill` accepts on the wire.
+pub const DASH_ISO_FINAL_SEGMENT_FILL_VALUES: &[&str] = &["BLACK", "DISABLED", "LAST_FRAME"];
 
 
 /// The values `DashIsoGroupAudioChannelConfigSchemeIdUri` accepts on the wire.
@@ -3547,6 +3568,10 @@ pub const HLS_DIRECTORY_STRUCTURE_VALUES: &[&str] = &["SINGLE_DIRECTORY", "SUBDI
 pub const HLS_ENCRYPTION_TYPE_VALUES: &[&str] = &["AES128", "SAMPLE_AES"];
 
 
+/// The values `HlsFinalSegmentFill` accepts on the wire.
+pub const HLS_FINAL_SEGMENT_FILL_VALUES: &[&str] = &["BLACK", "DISABLED", "LAST_FRAME"];
+
+
 /// The values `HlsIFrameOnlyManifest` accepts on the wire.
 pub const HLS_I_FRAME_ONLY_MANIFEST_VALUES: &[&str] = &["EXCLUDE", "INCLUDE", "INCLUDE_AS_TS"];
 
@@ -3951,8 +3976,12 @@ pub const MS_SMOOTH_MANIFEST_ENCODING_VALUES: &[&str] = &["UTF16", "UTF8"];
 pub const MXF_AFD_SIGNALING_VALUES: &[&str] = &["COPY_FROM_VIDEO", "NO_COPY"];
 
 
+/// The values `MxfAs10ShimName` accepts on the wire.
+pub const MXF_AS10_SHIM_NAME_VALUES: &[&str] = &["HIGH_HD_2014"];
+
+
 /// The values `MxfProfile` accepts on the wire.
-pub const MXF_PROFILE_VALUES: &[&str] = &["D_10", "OP1A", "XAVC", "XDCAM", "XDCAM_RDD9"];
+pub const MXF_PROFILE_VALUES: &[&str] = &["AS10", "D_10", "OP1A", "XAVC", "XDCAM", "XDCAM_RDD9"];
 
 
 /// The values `MxfUncompressedAudioWrapping` accepts on the wire.

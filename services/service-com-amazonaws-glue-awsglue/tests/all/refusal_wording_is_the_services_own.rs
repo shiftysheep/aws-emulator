@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::LEGACY_CONNECTION_TYPES;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::error_classification::carries_nothing_of;
 use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID};
 
 /// The IAM role a crawler and a data quality run are created with.
@@ -98,8 +99,9 @@ async fn refusal(
 // The sentences that carry nothing of the request
 // ---------------------------------------------------------------------------
 
-/// `StopCrawler` for a crawler with no crawl under way states the RUN STATE it found, naming
-/// the crawler by the `Name` the request carried: fixed text around that one variable part.
+/// `StopCrawler` for a crawler with no crawl under way states the RUN STATE it found, in
+/// fixed text that carries no part of the request: the `Name` the call was addressed with is
+/// nowhere in it, so every row of the table reads the same sentence.
 #[tokio::test]
 async fn the_stop_of_an_idle_crawler_states_the_run_state_it_found() {
     for (case, name) in addressed_names("stop-wording") {
@@ -118,9 +120,12 @@ async fn the_stop_of_an_idle_crawler_states_the_run_state_it_found() {
             "case {case}: expected CrawlerNotRunningException, got {code}"
         );
         assert_eq!(
-            message,
-            format!("Crawler with name {name} is not running"),
-            "case {case}: expected AWS's sentence naming the crawler, got {message:?}"
+            message, "Crawler is not running.",
+            "case {case}: expected AWS's fixed sentence, got {message:?}"
+        );
+        assert!(
+            carries_nothing_of(&message, &name),
+            "case {case}: the sentence carries no part of the request, got {message:?}"
         );
     }
 }

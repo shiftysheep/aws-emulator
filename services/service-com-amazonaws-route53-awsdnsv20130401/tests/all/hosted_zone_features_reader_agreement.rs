@@ -369,21 +369,24 @@ async fn the_container_is_serialised_for_every_projected_zone() {
                  status, got {inside:?}",
                 row.case
             );
-            // The guardrails check what a change does to the zone's own name tree, which
-            // every zone has, so every projected zone reports the set.
-            assert!(
+            // The guardrails check what a change does to the delegation a PUBLIC zone
+            // publishes, so every projected public zone reports the set, while a private
+            // zone reports an entry only for a guardrail turned on for it.
+            assert_eq!(
                 inside.contains("<ChangeGuardrails>"),
-                "case {:?} read by {reader}: the guardrail set is reported for every zone, \
-                 got {inside:?}",
+                !row.private,
+                "case {:?} read by {reader}: the guardrail set is reported for every public \
+                 zone and for no private one nothing turned a guardrail on for, got \
+                 {inside:?}",
                 row.case
             );
-            // Public DNS fallback is "supported only for private hosted zones", so a
-            // private zone reports its status and a public one reports none.
-            assert_eq!(
-                inside.contains("<PublicDNSFallbackStatus>"),
-                row.private,
-                "case {:?} read by {reader}: the fallback status is reported for a private \
-                 zone and for no public one, got {inside:?}",
+            // Public DNS fallback is "supported only for private hosted zones", and a zone
+            // reports a status of it once something has configured the feature on it, which
+            // nothing did for these zones.
+            assert!(
+                !inside.contains("<PublicDNSFallbackStatus>"),
+                "case {:?} read by {reader}: a zone nothing configured the fallback feature \
+                 on reports no status of it, got {inside:?}",
                 row.case
             );
         }

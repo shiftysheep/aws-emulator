@@ -12,14 +12,14 @@
 //! an `Id` that is a plain `string` `@httpLabel` with NO `@pattern` and NO `@length`) — so one
 //! code and one status carry two sentences and the MESSAGE is the whole of what tells them apart.
 //! An identifier CloudFront issued is written in the form of the kind it was issued for, so the
-//! identifier a route reports it cannot READ is the answer to a value written in a form a public
-//! key is issued none of: a namespace of this service's letter mint a public key does not own —
+//! identifier a route reports it cannot READ is the answer to a value that CLAIMS a namespace of
+//! this service's letter mint a public key does not own —
 //! another kind's namespace letter, at any width, or the public key's own letter over a body of a
-//! width no identifier is issued at — or the UUID the kinds keyed outside that letter mint carry
-//! their identifier in, whether or not this account holds such a record under it. Every other
+//! width no identifier is issued at. Every other
 //! value is
 //! carried through to the store, under a letter no kind
-//! of this service issues an identifier under at any width
+//! of this service issues an identifier under at any width and as the UUID the kinds keyed outside
+//! that letter mint carry their identifier in
 //! included, and the key the account holds
 //! none under is the key reported ABSENT. WHICH identifier of a form this kind IS issued in was
 //! ever issued is a property of the STORE.
@@ -28,12 +28,13 @@
 //! ([`crate::public_key_identifier_form_decides_the_sentence`],
 //! [`crate::public_key_id_form_boundary`]) is the boundary itself, read over ONE value whose
 //! characters never change while the records this account holds of another kind do: the id of a
-//! key group is drawn as a UUID, the form the other mint keys its records by — so the value earns
-//! the identifier the route cannot read while
+//! key group is drawn as a UUID, which claims no namespace of the letter mint — so the value is
+//! carried to the key store and earns the absent-key sentence while
 //! this account really holds that group and once the group has been deleted alike: what the
-//! records of the other mint hold is no part of what a public key route reads, the FORM is. A value
+//! records of the other mint hold is no part of what a public key route reads. A value
 //! written as
-//! another kind of the letter mint issues its identifiers earns that same sentence in both states,
+//! another kind of the letter mint issues its identifiers earns the unreadable-identifier sentence
+//! in both states,
 //! because its own characters settle it.
 //!
 //! The rows of the absent half span what the rule generalises over — how a value that could have
@@ -304,12 +305,13 @@ async fn a_value_naming_no_record_is_the_key_that_is_absent() {
 /// RULE, read over values whose characters never change while the records this account holds of
 /// another kind do: WHICH sentence the one not-found code carries is settled by the submitted
 /// VALUE alone. A key group's id is drawn as the
-/// UUID this service's other mint keys its records by, so the value was written as an identifier
-/// issued for a kind of THAT mint and is the identifier the route cannot read — while this
+/// UUID this service's other mint keys its records by, which claims no namespace of the mint a
+/// public key is issued under, so the value is resolved against the key store and is the key
+/// reported ABSENT — while this
 /// account HOLDS that group and once the group has been deleted alike. The identifier AWS PUBLISHES
 /// for a managed cache policy is of that same form and earns that same sentence;
-/// so does a value written exactly as another kind of this service's letter mint issues its
-/// identifiers, in both states, its own characters settling
+/// a value written exactly as another kind of this service's letter mint issues its
+/// identifiers is the identifier the route cannot read, in both states, its own characters settling
 /// it.
 #[tokio::test]
 async fn the_sentence_follows_the_value_rather_than_another_mints_record() {
@@ -368,14 +370,14 @@ async fn the_sentence_follows_the_value_rather_than_another_mints_record() {
         (
             "the id of a key group of this account",
             crossed.as_str(),
-            UNREADABLE_IDENTIFIER,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the id of a policy AWS publishes",
             published,
-            UNREADABLE_IDENTIFIER,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a value written as another kind of this service's mint issues its identifiers",

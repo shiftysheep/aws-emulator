@@ -12,7 +12,7 @@
 //! opaque value, authenticating a client, resolving the request's region), so
 //! they live beside the state rather than being written once per handler.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// IAM Identity Center's own control plane, which holds the account's instances:
@@ -161,6 +161,12 @@ pub fn granted_identity_scopes(application_scopes: &[String]) -> Vec<String> {
 /// A request the service cannot act on, where no single member carries the
 /// failure (`invalid_request`).
 pub const DESCRIPTION_INVALID_REQUEST: &str = "Invalid request";
+
+/// A `grantType` naming a grant flow the operation it was sent to does not serve
+/// (`unsupported_grant_type`). The sentence names the member in the API's own words,
+/// in the same "Invalid … provided" form as every other member-specific refusal of
+/// this service, and quotes nothing of the rejected value.
+pub const DESCRIPTION_UNSUPPORTED_GRANT_TYPE: &str = "Invalid grant type provided";
 
 /// The device-code grant presented without a `deviceCode` (`invalid_request`).
 pub const DESCRIPTION_DEVICE_CODE_REQUIRED: &str = "Device code is required";
@@ -459,6 +465,12 @@ pub struct DeviceAuthorization {
     pub user_code: String,
     pub client_id: String,
     pub start_url: String,
+    /// The region of the endpoint that issued this authorization, recorded on the
+    /// record for the same reason [`IssuedToken::region`] is: the authorization is held
+    /// by the regional endpoint that minted it — its own verification endpoint is that
+    /// region's ([`verification_uri`]) — so the region is part of the record rather than
+    /// re-derived from whoever presents the device code it was handed out under.
+    pub region: String,
     pub verification_uri: String,
     pub verification_uri_complete: String,
     pub created_at: SystemTime,
@@ -474,6 +486,7 @@ impl std::fmt::Debug for DeviceAuthorization {
             .field("user_code", &self.user_code)
             .field("client_id", &self.client_id)
             .field("start_url", &self.start_url)
+            .field("region", &self.region)
             .field("verification_uri", &self.verification_uri)
             .field("created_at", &self.created_at)
             .field("expires_in", &self.expires_in)
@@ -813,29 +826,46 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
     /// once the registration is gone nothing can authenticate for those records,
     /// so leaving them resident would be growth nothing could ever reclaim.
     ///
+    /// WHICH records those are is one reading for every kind of them: the registration a
+    /// record names as its own `client_id` is the registration it belongs to, so a device
+    /// authorization, an access token and a refresh grant are each reclaimed exactly when
+    /// the registration they name is one this sweep takes. Nothing about a record other
+    /// than whose it is bears on this — in particular an access token bound to an identity
+    /// is a registration's token like any other when its `client_id` names one (the token
+    /// exchange carries the subject token's identity over to the token it mints for the
+    /// registration that asked, [`Self::issue_token_bound_to`]), so it goes with that
+    /// registration together with the refresh grant minted beside it rather than
+    /// outliving the credential that was to authenticate for it.
+    ///
     /// A token minted for an APPLICATION rather than for a registration is none of this
     /// sweep's business: the token the JWT-bearer exchange mints carries the application
     /// ARN it was issued to as its [`IssuedToken::client_id`]
     /// ([`Self::issue_identity_bound_token`]), which names no registration this store
     /// holds, and nothing authenticates for such a token with a client secret — the
-    /// identity it is bound to is what it is spent on. So it is kept until its own lifetime
-    /// runs out ([`Self::purge_expired_tokens`]), the way every other record here is
-    /// reclaimed by the clock that made it due.
+    /// identity it is bound to is what it is spent on. So no registration this sweep takes
+    /// is ever the one it belongs to, and it is kept until its own lifetime runs out
+    /// ([`Self::purge_expired_tokens`]), the way every other record here is reclaimed by
+    /// the clock that made it due.
     pub fn purge_expired_clients(&mut self, now: SystemTime) {
         let at = epoch_seconds(now);
+        // The registrations this pass takes, read BEFORE they are dropped: once they are
+        // gone the store can no longer tell a record of one of them from a record that
+        // named no registration at all.
+        let reclaimed: HashSet<String> = self
+            .clients
+            .values()
+            .filter(|client| client.client_secret_expires_at <= at)
+            .map(|client| client.client_id.clone())
+            .collect();
         self.clients
-            .retain(|_, client| client.client_secret_expires_at > at);
-        let live_clients = &self.clients;
+            .retain(|client_id, _| !reclaimed.contains(client_id));
         self.device_auths
-            .retain(|_, authorization| live_clients.contains_key(&authorization.client_id));
-        self.access_tokens.retain(|_, token| {
-            token.identity.is_some() || live_clients.contains_key(&token.client_id)
-        });
+            .retain(|_, authorization| !reclaimed.contains(&authorization.client_id));
+        self.access_tokens
+            .retain(|_, token| !reclaimed.contains(&token.client_id));
         self.refresh_tokens
-            .retain(|_, grant| live_clients.contains_key(&grant.client_id));
-        let live_authorizations = &self.device_auths;
-        self.user_codes
-            .retain(|_, device_code| live_authorizations.contains_key(device_code));
+            .retain(|_, grant| !reclaimed.contains(&grant.client_id));
+        self.drop_orphaned_user_codes();
     }
 
     /// Drops every device authorization whose advertised `expiresIn` has elapsed,
@@ -1184,10 +1214,34 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
         refresh_token: &str,
         region: &str,
     ) -> Option<&str> {
-        self.refresh_tokens
-            .get(refresh_token)
-            .map(|grant| grant.region.as_str())
-            .filter(|issuing_region| *issuing_region != region)
+        issued_elsewhere(
+            self.refresh_tokens
+                .get(refresh_token)
+                .map(|grant| grant.region.as_str()),
+            region,
+        )
+    }
+
+    /// The region of the endpoint that issued the device authorization `device_code`
+    /// names, when that is NOT the endpoint of `region` — and `None` for an
+    /// authorization this endpoint did issue, or for a value that names none at all.
+    ///
+    /// The same rule as [`Self::refresh_grant_issued_elsewhere`], read on the other
+    /// grant record a token request of this service can be built on
+    /// ([`DeviceAuthorization::region`]): an authorization is held by the regional
+    /// endpoint that minted it, so the device code it was handed out under names no
+    /// grant at any other region's endpoint.
+    pub fn device_authorization_issued_elsewhere(
+        &self,
+        device_code: &str,
+        region: &str,
+    ) -> Option<&str> {
+        issued_elsewhere(
+            self.device_auths
+                .get(device_code)
+                .map(|authorization| authorization.region.as_str()),
+            region,
+        )
     }
 
     /// Rotates `refresh_token`: the refresh token is spent, the access token it
@@ -1202,12 +1256,17 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
     /// settled as a grant of THAT endpoint ([`Self::refresh_grant_issued_elsewhere`]):
     /// that is what keeps the region binding of a token chain from migrating to whichever
     /// endpoint its holder last presented it to.
+    ///
+    /// `restricted_to` is what the registration may be granted at this authorization —
+    /// [`registration_entitled_scopes`], or no scope at all when nothing restricts it —
+    /// and the set this mints is narrowed to it, whether the request named scopes or not.
     pub fn rotate_refresh_token(
         &mut self,
         refresh_token: &str,
         client_id: &str,
         region: &str,
         requested_scopes: Option<Vec<String>>,
+        restricted_to: &[String],
         now: SystemTime,
     ) -> Result<IssuedToken, RefreshFailure> {
         let grant = self
@@ -1236,6 +1295,14 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
             }
             None => grant.scopes.clone(),
         };
+        // "At authorization, the scopes ... available to this client will be restricted by
+        // this application resource" (`RegisterClientRequest$entitledApplicationArn`): a
+        // rotation authorizes afresh, so the set it finally grants is narrowed to what
+        // restricts the registration NOW — a request that asked for no scope is granted
+        // only what the registration is still entitled to rather than everything the grant
+        // it spends carries. A request that DID ask was read against that same restriction
+        // by its caller, so this narrowing only ever confirms it.
+        let scopes = scopes_restricted_to(scopes, restricted_to);
         self.refresh_tokens.remove(refresh_token);
         self.access_tokens.remove(&grant.bound_access_token);
         // A rotation re-issues against the grant being spent, so the pair it
@@ -1254,6 +1321,13 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
             now,
         ))
     }
+}
+
+/// `issuing_region` when a record issued by that endpoint is NOT a record of the
+/// endpoint in `region` — the one comparison every grant record of this service is
+/// resolved by, so the two readers above state it once.
+fn issued_elsewhere<'a>(issuing_region: Option<&'a str>, region: &str) -> Option<&'a str> {
+    issuing_region.filter(|issued_by| *issued_by != region)
 }
 
 /// `at` as epoch seconds, the `LongTimeStampType` the model's timestamps use.

@@ -34,6 +34,8 @@
 
 use std::collections::BTreeSet;
 
+use service_com_amazonaws_rds_amazonrdsv19::state as st;
+
 use crate::db_instances::{
     call, call_in, emulator, expect_error, expect_ok, optional_text, text, REGION,
 };
@@ -75,21 +77,23 @@ pub(crate) fn removed_sentence(named: &str) -> String {
     format!("{REMOVED_FIXED_TEXT}{named}")
 }
 
-/// `arn:aws:rds:<region>:<account>:cluster-auto-backup:<DbClusterResourceId>` — the ARN of the
-/// resource type `DBClusterAutomatedBackupsArn` carries, built around the SOURCE CLUSTER's
-/// resource id.
+/// `arn:aws:rds:<region>:<account>:cluster-auto-backup:<the backup's own id>` — the ARN form
+/// `DBClusterAutomatedBackupsArn` publishes, around the id this service names the automated
+/// backup of the cluster whose resource id is `resource_id` by.
 ///
-/// It is the form the member PUBLISHES (`snapshot_and_backup_envelope_members` pins that
-/// shape) and the second spelling the operations ACCEPT as input —
-/// `cluster_resource_id_named_by` reads the resource id straight out of it — which is what
-/// makes it the second spelling the rows below name a backup by ("the DbClusterResourceId
-/// value of the source DB cluster or the Amazon Resource Name (ARN) of the automated
-/// backups").
+/// It is the form the member PUBLISHES (`crate::cluster_automated_backup_arn_resource_id` pins
+/// that shape) and the second spelling the operations ACCEPT as input — the backup's own id is
+/// what a value of this form is resolved against this Region's state by — which is what makes
+/// it the second spelling the rows below name a backup by ("the DbClusterResourceId value of
+/// the source DB cluster or the Amazon Resource Name (ARN) of the automated backups"). The id
+/// is read from the one place that mints it, so a row names the backup of a cluster of the
+/// signed Region ([`REGION`]) and writes `region` in the ARN's own Region segment.
 ///
 /// `pub(crate)` for the reason [`NOT_FOUND`] is: one reading of that form for every suite of
 /// this test target that builds one.
 pub(crate) fn backup_arn(region: &str, resource_id: &str) -> String {
-    format!("arn:aws:rds:{region}:{ACCOUNT}:cluster-auto-backup:{resource_id}")
+    let backup_id = st::cluster_automated_backup_id(REGION, resource_id);
+    format!("arn:aws:rds:{region}:{ACCOUNT}:cluster-auto-backup:{backup_id}")
 }
 
 /// The values one `DeleteDBClusterAutomatedBackup` request can carry that this Region has never
@@ -109,7 +113,7 @@ fn unresolvable_values() -> Vec<(&'static str, String)> {
             "db-ABCDEF0123456789ABCDEF0123".to_string(),
         ),
         (
-            "the backup's own ARN spelling, with nothing behind it",
+            "the backup's own ARN spelling, naming a backup nothing minted",
             backup_arn(REGION, "cluster-NOTHINGBEHINDTHISARN0000"),
         ),
         (

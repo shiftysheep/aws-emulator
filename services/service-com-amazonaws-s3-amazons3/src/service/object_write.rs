@@ -346,9 +346,11 @@ pub fn rejected_encryption_method<E>(
 }
 
 /// The refusal the OBJECT LOCK headers of a write earn for naming a mode or a hold S3 does not
-/// publish, or `None` when each names a published one — the first half of step 8 of the order
-/// this module's header states, the half that is about the VALUE SET of a header rather than
-/// about the period the pair describes (`crate::state::requested_object_lock` judges that).
+/// publish, or for carrying a retain-until date that is no date at all
+/// ([`unreadable_retain_until_date`]) — `None` when each states a value its own member can
+/// carry. The first half of step 8 of the order this module's header states: the half that is
+/// about the VALUE a header carries rather than about the period the pair describes
+/// (`crate::state::requested_object_lock` judges that).
 pub fn rejected_object_lock_header<E>(
     parts: &::http::request::Parts,
     input_schema: &::aws_smithy_schema::Schema,
@@ -360,6 +362,37 @@ pub fn rejected_object_lock_header<E>(
     ]
     .into_iter()
     .find_map(|header| crate::service::withheld_header_refusal(parts, input_schema, header))
+    .or_else(|| unreadable_retain_until_date(parts, input_schema))
+}
+
+/// The refusal the RETAIN-UNTIL DATE header of a write earns for carrying text that names no
+/// instant at all, or `None` for a date the member can read — the other half of the same step,
+/// asked after the three headers above because a value outside a published SET is answered
+/// before one nothing can read at all (the order the directives and the boolean headers of a
+/// write are judged in).
+///
+/// The member is "the date and time when you want this object's Object Lock to expire"
+/// (`PutObjectRequest$ObjectLockRetainUntilDate`), so text that is no date states no expiry:
+/// S3 reports it against the HEADER, echoing the text as sent and stating the FORM such a date
+/// is written in ([`state::RETAIN_UNTIL_DATE_NOT_ISO_8601_MESSAGE`]). The value is withheld
+/// from the codec, whose own report of it names a Rust type under a code no S3 client models
+/// (`crate::service::wire::HEADER_VALUES_READ_BY_THE_HANDLER`), and read back here through the
+/// very reading that withheld it (`crate::service::wire::unreadable_timestamp_header`), so the
+/// three writes that bind the member cannot word one refusal three ways.
+pub fn unreadable_retain_until_date<E>(
+    parts: &::http::request::Parts,
+    input_schema: &::aws_smithy_schema::Schema,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    let value = crate::service::wire::unreadable_timestamp_header(
+        parts,
+        input_schema,
+        state::OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER,
+    )?;
+    Some(crate::scaffolded::Scaffolded::invalid_argument(
+        state::OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER,
+        Some(value),
+        state::RETAIN_UNTIL_DATE_NOT_ISO_8601_MESSAGE,
+    ))
 }
 
 /// The refusal a write that names an SSE-KMS-only member beside no SSE-KMS algorithm earns,

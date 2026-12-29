@@ -21,7 +21,10 @@
 //!   none, and pages them exactly once;
 //! * `DeleteDirectoryConfig` removes the object, is refused for one no fleet joins a domain
 //!   through only once nothing holds it, and answers `ResourceNotFoundException` for a
-//!   directory name the account holds no object under.
+//!   directory name the account holds no object under;
+//! * every call that addresses a Directory Config object by a directory name the account holds
+//!   no object under is refused with the sentence AWS words for THIS resource kind — the
+//!   directory name the request asked about and no account id.
 
 use std::collections::BTreeSet;
 
@@ -35,6 +38,41 @@ use crate::stack_fleet_lifecycle::{assert_error, Emulator};
 /// The resource word AWS's refusal sentences use for a Directory Config object, as the crate
 /// states it (`crate::state::DIRECTORY_CONFIG_KIND`).
 const DIRECTORY_CONFIG_KIND: &str = "directory config";
+
+/// AWS's `ResourceNotFoundException` sentence for a directory name the account holds no
+/// Directory Config object under, as the crate states it
+/// (`crate::state::directory_config_not_found_message`).
+///
+/// A Directory Config object is addressed by its directory name alone, so this sentence names
+/// that name and nothing else — no account id, and the "was not found" verb rather than the
+/// "does not exist" of the account-shaped template the ARN-bearing resources of this service
+/// are refused with (`crate::refusal_messages::not_found_sentence`).
+fn directory_config_not_found_sentence(directory_name: &str) -> String {
+    format!("Directory config with directory name {directory_name} was not found.")
+}
+
+/// The calls that address ONE Directory Config object by name, as `(operation, body)` of the
+/// directory name they are to ask about: the read narrowed to a name, the update of a name and
+/// the delete of a name. Every one of them answers the same resource kind's not-found sentence.
+fn calls_addressing_one_object(directory_name: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "DescribeDirectoryConfigs",
+            json!({"DirectoryNames": [directory_name]}),
+        ),
+        (
+            "UpdateDirectoryConfig",
+            json!({
+                "DirectoryName": directory_name,
+                "OrganizationalUnitDistinguishedNames": ["OU=X,DC=example,DC=com"],
+            }),
+        ),
+        (
+            "DeleteDirectoryConfig",
+            json!({"DirectoryName": directory_name}),
+        ),
+    ]
+}
 
 /// `CreateDirectoryConfig` request bodies spanning the class: `DirectoryName` and
 /// `OrganizationalUnitDistinguishedNames` are the required members, and every other row adds a
@@ -432,10 +470,91 @@ async fn the_directory_name_is_the_identity_and_an_unknown_one_is_refused() {
         .await;
         assert_eq!(
             message,
-            not_found_sentence(DIRECTORY_CONFIG_KIND, "nowhere.example.com"),
+            directory_config_not_found_sentence("nowhere.example.com"),
             "case {case:?}: expected AWS's not-found sentence, got {message:?}"
         );
     }
+}
+
+/// Whichever call addresses a Directory Config object by a directory name the account holds no
+/// object under, and whatever form that name takes, the refusal carries AWS's sentence for this
+/// resource kind: the name the REQUEST asked about, no account id, and the "was not found"
+/// verb.
+#[tokio::test]
+async fn an_absent_directory_name_is_refused_with_the_directory_config_sentence() {
+    // The names span the class the rule generalises over: a short label, a fully qualified
+    // domain name, one carrying digits and hyphens, an upper-case one, a long one, and one that
+    // differs from a HELD name only in case — none of which the account holds an object under.
+    let absent = [
+        ("a short label", "corp"),
+        ("a fully qualified name", "nowhere.example.com"),
+        ("digits and hyphens", "ad-02.sub-domain.example-corp.internal"),
+        ("upper case", "NOWHERE.EXAMPLE.COM"),
+        (
+            "a long name",
+            "a-very-long-directory-name.with.many.labels.inside.it.example.internal",
+        ),
+        ("the held name in another case", "HELD.EXAMPLE.COM"),
+    ];
+
+    let emulator = Emulator::new();
+    // One object IS held, so the refusals below are about the name asked for rather than about
+    // an empty store.
+    emulator
+        .ok(
+            "the held object",
+            "CreateDirectoryConfig",
+            json!({
+                "DirectoryName": "held.example.com",
+                "OrganizationalUnitDistinguishedNames": [
+                    "OU=Streaming,DC=held,DC=example,DC=com"
+                ],
+            }),
+        )
+        .await;
+
+    for (name_case, directory_name) in absent {
+        for (operation, body) in calls_addressing_one_object(directory_name) {
+            let case = format!("{operation} with {name_case}");
+            let message = refusal(
+                &emulator,
+                &case,
+                operation,
+                body,
+                REFUSAL_STATUS,
+                "ResourceNotFoundException",
+            )
+            .await;
+            assert_eq!(
+                message,
+                directory_config_not_found_sentence(directory_name),
+                "case {case:?}: expected AWS's Directory Config not-found sentence, \
+                 got {message:?}"
+            );
+            assert!(
+                !message.contains("does not exist")
+                    && !message.contains(&not_found_sentence(
+                        DIRECTORY_CONFIG_KIND,
+                        directory_name,
+                    )),
+                "case {case:?}: expected no account-shaped sentence, got {message:?}"
+            );
+        }
+    }
+
+    // The held object is still readable, so none of the refusals above changed the store.
+    let read = emulator
+        .ok(
+            "the held object",
+            "DescribeDirectoryConfigs",
+            json!({"DirectoryNames": ["held.example.com"]}),
+        )
+        .await;
+    assert_eq!(
+        read["DirectoryConfigs"].as_array().map(Vec::len),
+        Some(1),
+        "expected the held object to survive every refusal, got {read}"
+    );
 }
 
 /// A delete removes the object, and one a fleet still joins its domain through is refused until

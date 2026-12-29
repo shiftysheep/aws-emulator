@@ -281,18 +281,16 @@ async fn a_refused_data_source_call_reaches_the_handlers_response_half() {
             // carried in.
             opens_with: "1 validation error detected: ",
             // The frames the rest of that sentence is fixed by. The bound the batch broke is
-            // declared on the VALUE SHAPE of the request map rather than on any member of the
-            // entry that carried it (`smithy_query(query="shape",
+            // declared on the write-request LIST one table was given
+            // (`smithy_query(query="shape",
             // shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")` gives its value
-            // `WriteRequests`, `@length` 1..25), so that service states ONE clause about the
-            // map member — the lowerCamel path its request validator builds for it — quoting
-            // the submitted map in the object rendering of its write requests and stating the
-            // value shape's whole declared requirement set.
+            // `WriteRequests`, `@length` 1..25), so that service states its clause AT THE ENTRY
+            // that carried the list — the path its request validator builds down to that
+            // entry's collection — echoing nothing of the writes the list held, a collection
+            // being the offending value.
             carries: &[
-                "Value '{handler-refusal-orders=[WriteRequest(putRequest=PutRequest(item={id=",
-                "at 'requestItems' failed to satisfy constraint: Map value must satisfy \
-                 constraint: [Member must have length less than or equal to 25, Member must \
-                 have length greater than or equal to 1]",
+                "Value at 'RequestItems.handler-refusal-orders.member' failed to satisfy \
+                 constraint: Member must have length less than or equal to 25",
             ],
             unchanged: (0..BATCH_SIZE)
                 .map(|at| (format!("{BATCH_PREFIX}{at}"), Value::Null))

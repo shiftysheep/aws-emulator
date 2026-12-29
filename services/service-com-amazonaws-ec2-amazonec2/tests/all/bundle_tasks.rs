@@ -90,10 +90,17 @@ fn at(secs: i64) -> ::aws_smithy_types::DateTime {
 
 /// `secs` as the text a timestamp member is written as on the wire, which is also what a
 /// client sends a timestamp filter's value as.
+///
+/// EC2 writes a timestamp member in the fixed millisecond form, so a whole second carries the
+/// `.000` group rather than no fractional group at all.
 fn at_text(secs: i64) -> String {
-    at(secs)
+    let whole = at(secs)
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .expect("a representable timestamp")
+        .expect("a representable timestamp");
+    format!(
+        "{}.000Z",
+        whole.strip_suffix('Z').unwrap_or(whole.as_str())
+    )
 }
 
 /// One bundle task a row names: what varies between the rows of the table.
@@ -322,7 +329,7 @@ fn expected(task: &BundleTask) -> Reported {
     let text = |value: Option<String>| value.unwrap_or_default();
     let instant = |value: Option<::aws_smithy_types::DateTime>| {
         value
-            .and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok())
+            .map(super::ec2_query::reported_instant)
             .unwrap_or_default()
     };
     Reported {

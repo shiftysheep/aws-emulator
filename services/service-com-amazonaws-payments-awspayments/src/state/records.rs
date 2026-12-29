@@ -15,10 +15,13 @@
 //!   amounts up and a sum of strings is not a sum.
 //!
 //! A record that depends on another member — a settlement status, a due status, an
-//! amount — is not stored twice: [`RecordBalances::total`] is the record's amount
-//! and [`super::wire_enums::FinancialRecordStatus::settlement_status`] is its
-//! settlement status, so the invariants the model documents between them cannot
-//! drift.
+//! amount — is not stored twice: [`RecordBalances::total`] is the record's amount,
+//! [`super::wire_enums::FinancialRecordStatus::settlement_status`] is its settlement
+//! status and [`RecordDetails::due_status`] is its due status, so the invariants the
+//! model documents between them cannot drift. A due status depends on the CLOCK as
+//! well as on the record, so it takes the instant to answer for: storing one would
+//! freeze it at the instant it was computed and let it contradict the due date beside
+//! it as that date slid into the past.
 
 use std::collections::HashMap;
 
@@ -40,6 +43,10 @@ use super::wire_enums::{
 /// amounts ("for example `0.0` and `1000.24`"), so this is the scale of the amounts
 /// built here and not a property of the member.
 const MINOR_UNIT_SCALE: i64 = 2;
+
+/// Seconds in a day — the span between the calendar date a record states and the
+/// next one, and the unit [`super::seed`] states the fixture's offsets in.
+pub const SECONDS_PER_DAY: i64 = 86_400;
 
 /// An amount of money, as `CurrencyAmount` carries it: a value and the ISO 4217
 /// code of the currency it is in.
@@ -158,9 +165,6 @@ pub struct BusinessUnitRecord {
 pub struct InvoiceInfo {
     /// `InvoiceDetails$invoiceId` — what `invoiceIdentifier` looks a record up by.
     pub invoice_id: String,
-    /// `InvoiceDetails$dueStatus` — present only while the record's status is
-    /// `OUTSTANDING`.
-    pub due_status: Option<DueStatus>,
     /// `InvoiceDetails$billingPeriod`.
     pub billing_period: BillingPeriodRange,
     /// `InvoiceDetails$dueDate`.
@@ -169,6 +173,18 @@ pub struct InvoiceInfo {
     pub payment_terms: Option<String>,
     /// `InvoiceDetails$invoiceFrequency`.
     pub invoice_frequency: InvoiceFrequency,
+}
+
+impl InvoiceInfo {
+    /// The first instant at which this invoice is PAST its due date.
+    ///
+    /// `InvoiceDetails$dueDate` is "the calendar date by which the invoice must be
+    /// paid, as the timestamp of 00:00:00 UTC on that day" and "the invoice is past
+    /// due from the following day", so the whole of the due date itself is still
+    /// within the term and the term ends one day after that timestamp.
+    pub fn past_due_from(&self) -> DateTime {
+        DateTime::from_secs(self.due_date.secs().saturating_add(SECONDS_PER_DAY))
+    }
 }
 
 /// The details of a credit memo, as `CreditMemoDetails` carries them.
@@ -213,11 +229,23 @@ impl RecordDetails {
         }
     }
 
-    /// Whether the invoice is due or past its due date, for an invoice that carries
-    /// a due status; `None` for a credit memo, which has none.
-    pub const fn due_status(&self) -> Option<DueStatus> {
+    /// Whether the invoice of a record whose status is `status` is due or past its
+    /// due date AT `at`; `None` for a credit memo, which has none.
+    ///
+    /// `InvoiceDetails$dueStatus` "is present only while the invoice's `status` is
+    /// `OUTSTANDING`", and `DUE` is "the due date hasn't passed" against `PAST_DUE`
+    /// "the due date has passed, and the invoice is still outstanding" — a comparison
+    /// against the instant the question is asked at, which is why it is answered here
+    /// on every read rather than stored beside the due date it has to agree with.
+    pub fn due_status(&self, status: FinancialRecordStatus, at: DateTime) -> Option<DueStatus> {
         match self {
-            Self::Invoice(invoice) => invoice.due_status,
+            Self::Invoice(invoice) => (status == FinancialRecordStatus::Outstanding).then(|| {
+                if instant_key(&at) < instant_key(&invoice.past_due_from()) {
+                    DueStatus::Due
+                } else {
+                    DueStatus::PastDue
+                }
+            }),
             Self::CreditMemo(_) => None,
         }
     }
@@ -261,6 +289,12 @@ impl FinancialRecordRecord {
     /// `FinancialRecord$settlementStatus` — the one that follows from the status.
     pub const fn settlement_status(&self) -> SettlementStatus {
         self.status.settlement_status()
+    }
+
+    /// `InvoiceDetails$dueStatus` AT `at` — the one that follows from this record's
+    /// status and due date ([`RecordDetails::due_status`]).
+    pub fn due_status(&self, at: DateTime) -> Option<DueStatus> {
+        self.details.due_status(self.status, at)
     }
 
     /// The instant this record was issued, as a totally ordered key — what

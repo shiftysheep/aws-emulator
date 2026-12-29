@@ -436,11 +436,7 @@ fn filter_values<'a>(
         "original-size" => integer_filter_values(modification.original_size),
         "original-volume-type" => text(modification.original_volume_type.as_deref()),
         "originalMultiAttachEnabled" => boolean_filter_values(modification.original_multi_attach_enabled),
-        "start-time" => modification
-            .start_time
-            .map(|start_time| Cow::Owned(start_time.to_string()))
-            .into_iter()
-            .collect(),
+        "start-time" => crate::state::filter_timestamp_values(modification.start_time),
         "target-iops" => integer_filter_values(modification.target_iops),
         "target-size" => integer_filter_values(modification.target_size),
         "target-volume-type" => text(modification.target_volume_type.as_deref()),

@@ -150,10 +150,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // called.
             store.materialize_due_transitions();
 
-            // "You must specify either this or an EnvironmentName, or both. If
-            // you do not specify either, Elastic Beanstalk returns
-            // MissingRequiredParameter error"; "If no such environment is
-            // found, returns an InvalidParameterValue error."
+            // "If no such environment is found, returns an
+            // InvalidParameterValue error."
             let environment_id = store
                 .environment_id_for(
                     &region,
@@ -161,9 +159,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.environment_name.as_deref(),
                 )
                 .map_err(|refusal| match refusal {
+                    // "You must specify either this or an EnvironmentName, or
+                    // both." The operation's own documentation names
+                    // `MissingRequiredParameter` for naming neither, but the
+                    // recorded refusal is the generic query `MissingParameter`,
+                    // naming the two members a caller may use
+                    // ([`crate::state::MISSING_ENVIRONMENT_SELECTOR_MESSAGE`]),
+                    // which is what the other environment reads of this service
+                    // answer it with.
                     crate::state::EnvironmentRefusal::NoIdentifier => {
-                        RetrieveEnvironmentInfoError::missing_required_parameter(
-                            "Must specify either EnvironmentId or EnvironmentName.",
+                        RetrieveEnvironmentInfoError::missing_parameter(
+                            crate::state::MISSING_ENVIRONMENT_SELECTOR_MESSAGE,
                         )
                     }
                     crate::state::EnvironmentRefusal::NotFound(message) => {

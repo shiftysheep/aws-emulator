@@ -144,10 +144,11 @@ async fn a_source_identifier_the_account_was_never_issued_is_refused() {
     // (case, the source id, whether the row carries DryRun)
     let next_unissued = {
         let store = engine.state::<ec2::ComAmazonawsEc2Amazonec2State>();
-        let counter = store.lock().id_counter;
-        // The mint writes `<prefix>-{counter:017x}` and counts upwards, so the identifier
-        // one above the count it has reached is the CLOSEST value it has handed to nothing.
-        format!("snap-{:017x}", counter + 1)
+        let reach = store.lock().allotted_long_identifier_reach();
+        // The mint ALLOTS its identifiers out of one run and climbs through it, so the
+        // identifier one above the top of the run it has reached is the CLOSEST value it has
+        // handed to nothing.
+        format!("snap-{:017x}", reach + 1)
     };
     let rows: [(&str, &str, bool); 5] = [
         (

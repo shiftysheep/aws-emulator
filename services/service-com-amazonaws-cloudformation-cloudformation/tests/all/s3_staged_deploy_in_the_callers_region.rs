@@ -150,7 +150,11 @@ fn staged_url(region: &str) -> String {
 /// Look again until the change set `change_set` reports a `Status` that is no longer a creation
 /// in flight, and answer that read's body — the CONDITION a client's waiter looks for, never a
 /// span of time.
-async fn change_set_once_created(
+///
+/// `pub(crate)` because the other suite about a Region-parameterised read CloudFormation takes of
+/// Amazon S3 waits for exactly this condition
+/// ([`crate::include_snippet_read_in_the_callers_region`]): the wait is spelled once.
+pub(crate) async fn change_set_once_created(
     case: &str,
     router: &MultiServiceRouter,
     region: &str,

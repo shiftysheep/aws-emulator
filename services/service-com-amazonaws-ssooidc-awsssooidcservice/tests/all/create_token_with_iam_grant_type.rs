@@ -4,16 +4,15 @@
 //!
 //! RULE: `CreateTokenWithIAM` serves exactly the grants its `grantType` member
 //! enumerates, and a `grantType` carrying any other value names no grant flow of this
-//! operation at all — so the request names no client this endpoint can issue a token
-//! to (a `clientId` "is an application ARN that has OAuth grants configured", and no
-//! application of this API is configured for a grant flow it does not serve) and the
-//! request is turned away as that: HTTP 401, `InvalidClientException`, OAuth `error`
-//! `invalid_client` and the fixed text of that class, whatever client the request
-//! names, whatever grant members it carries and whatever the rejected value looks
-//! like. Each served grant keeps flowing to grant resolution and gets its own modeled
-//! refusal (or a token). The sibling `CreateToken` authenticates a client credential
-//! of its own and answers ITS unserved `grantType` as the malformed request it is, so
-//! the two routes genuinely differ on this one class.
+//! operation at all — which is the condition the model declares
+//! `UnsupportedGrantTypeException` for ("indicates that the grant type in the request
+//! is not supported by the service"), so the request is refused as that: HTTP 400,
+//! `UnsupportedGrantTypeException`, OAuth `error` `unsupported_grant_type` and the
+//! fixed text of that class, whatever client the request names, whatever grant members
+//! it carries and whatever the rejected value looks like. Each served grant keeps
+//! flowing to grant resolution and gets its own modeled refusal (or a token). The
+//! sibling `CreateToken` serves its own three grants and answers a value outside them
+//! with the same refusal, each operation judged against its own served set.
 //!
 //! Every case drives the service through the router the production emulator serves,
 //! using the harness the device-flow suite beside this file builds.
@@ -24,9 +23,9 @@ use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
 use ssooidc::state::{
     DESCRIPTION_ASSERTION_REQUIRED, DESCRIPTION_AUTHORIZATION_CODE_REQUIRED,
     DESCRIPTION_INVALID_ASSERTION, DESCRIPTION_INVALID_AUTHORIZATION_CODE,
-    DESCRIPTION_INVALID_CLIENT, DESCRIPTION_INVALID_REFRESH_TOKEN, DESCRIPTION_INVALID_REQUEST,
-    DESCRIPTION_INVALID_SUBJECT_TOKEN, DESCRIPTION_REFRESH_TOKEN_REQUIRED,
-    DESCRIPTION_SUBJECT_TOKEN_REQUIRED, GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE,
+    DESCRIPTION_INVALID_REFRESH_TOKEN, DESCRIPTION_INVALID_SUBJECT_TOKEN,
+    DESCRIPTION_REFRESH_TOKEN_REQUIRED, DESCRIPTION_SUBJECT_TOKEN_REQUIRED,
+    DESCRIPTION_UNSUPPORTED_GRANT_TYPE, GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE,
     GRANT_TYPE_JWT_BEARER, GRANT_TYPE_REFRESH_TOKEN, GRANT_TYPE_TOKEN_EXCHANGE,
     IAM_SUPPORTED_GRANT_TYPES, SUPPORTED_GRANT_TYPES,
 };
@@ -38,6 +37,9 @@ use crate::device_authorization_flow::{
 /// The route `CreateTokenWithIAM` is bound to: `CreateToken`'s path with the
 /// `aws_iam=t` query literal the model's `@http` URI carries.
 const IAM_TOKEN_PATH: &str = "/token?aws_iam=t";
+
+/// The route the sibling `CreateToken` is bound to, for the comparison below.
+const TOKEN_PATH: &str = "/token";
 
 /// A well-formed but never-existing IAM Identity Center application ARN: this
 /// operation's `clientId` "is an application ARN that has OAuth grants configured",
@@ -93,31 +95,35 @@ fn unserved_grant_types() -> Vec<Unserved> {
 /// Assert the whole refusal of one unserved `grantType`: the status, the modeled
 /// shape named by both the body and the error-type header, the OAuth `error` code,
 /// the fixed text of the class, and that the rejected value is not echoed back.
-async fn assert_unusable_client(emulator: &Emulator, case: &str, body: &Value) {
+async fn assert_unsupported_grant_type(emulator: &Emulator, case: &str, body: &Value) {
     let (status, error_type, response) = emulator
         .post_with_error_type(IAM_TOKEN_PATH, REGION, body)
         .await;
     assert_eq!(
-        status, 401,
-        "case {case:?}: expected HTTP 401, got {status} with {response}"
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} with {response}"
     );
     assert!(
-        error_shape(&response).contains("InvalidClientException"),
-        "case {case:?}: expected the InvalidClientException shape, got {response}"
+        error_shape(&response).contains("UnsupportedGrantTypeException"),
+        "case {case:?}: expected the UnsupportedGrantTypeException shape, got {response}"
     );
     assert!(
         error_type
             .as_deref()
-            .is_some_and(|named| named.contains("InvalidClientException")),
-        "case {case:?}: expected the InvalidClientException error-type header, got {error_type:?}"
+            .is_some_and(|named| named.contains("UnsupportedGrantTypeException")),
+        "case {case:?}: expected the UnsupportedGrantTypeException error-type header, \
+         got {error_type:?}"
     );
     assert_eq!(
         (
             response["error"].as_str(),
             response["error_description"].as_str(),
         ),
-        (Some("invalid_client"), Some(DESCRIPTION_INVALID_CLIENT)),
-        "case {case:?}: expected the fixed invalid-client refusal, got {response}"
+        (
+            Some("unsupported_grant_type"),
+            Some(DESCRIPTION_UNSUPPORTED_GRANT_TYPE)
+        ),
+        "case {case:?}: expected the fixed unsupported-grant-type refusal, got {response}"
     );
     let rejected = body["grantType"].as_str().unwrap_or_default();
     assert!(
@@ -130,13 +136,13 @@ async fn assert_unusable_client(emulator: &Emulator, case: &str, body: &Value) {
     );
 }
 
-/// RULE (above): a `grantType` outside the four `CreateTokenWithIAM` serves turns the
-/// request away as a client this endpoint cannot issue a token to, whatever client it
-/// names and whatever that client registered. The table spans the unserved values; the
-/// clients span an ARN this service holds nothing for, a registration that named every
-/// grant it can and one restricted to the grant the sibling operation serves.
+/// RULE (above): a `grantType` outside the four `CreateTokenWithIAM` serves is refused
+/// as the unsupported grant type it is, whatever client it names and whatever that
+/// client registered. The table spans the unserved values; the clients span an ARN this
+/// service holds nothing for, a registration that named every grant it can and one
+/// restricted to the grant the sibling operation serves.
 #[tokio::test]
-async fn an_unserved_grant_type_refuses_the_request_as_an_unusable_client() {
+async fn an_unserved_grant_type_is_refused_as_an_unsupported_grant_type() {
     let emulator = Emulator::new();
 
     let (every_grant_id, _) = emulator
@@ -180,7 +186,7 @@ async fn an_unserved_grant_type_refuses_the_request_as_an_unusable_client() {
                  got {grant_type:?}"
             );
             let case = format!("{case} presented by {client_case}");
-            assert_unusable_client(
+            assert_unsupported_grant_type(
                 &emulator,
                 &case,
                 &json!({"clientId": client_id, "grantType": grant_type}),
@@ -248,7 +254,7 @@ async fn an_unserved_grant_type_is_refused_whatever_else_the_request_carries() {
     ];
 
     for (case, body) in rows {
-        assert_unusable_client(&emulator, case, &body).await;
+        assert_unsupported_grant_type(&emulator, case, &body).await;
     }
 
     // Nothing was spent and nothing was minted by the refused requests: the served
@@ -407,14 +413,14 @@ fn refusal(status: u16, response: &Value) -> Refusal {
     }
 }
 
-/// RULE (above): the two token routes do NOT answer an unserved `grantType` alike —
-/// `CreateTokenWithIAM` has no client credential to judge and turns the request away as
-/// a client it cannot issue a token to (401 `invalid_client`), while `CreateToken`,
-/// which authenticates a `clientSecret`, refuses the same value as the malformed
-/// request it is (400 `invalid_request`). The rows span every table value outside both
-/// served catalogs; the device-code grant is left out because `CreateToken` serves it.
+/// RULE (above): each token route is judged against its OWN served set, and a value
+/// outside both is the same mistake on both — the unsupported grant type the model
+/// declares, 400 `unsupported_grant_type` with the fixed text of that class — so a
+/// client triaging the refusal reads one answer whichever route it used. The rows span
+/// every table value outside both served catalogs; the device-code grant is left out
+/// because `CreateToken` serves it.
 #[tokio::test]
-async fn each_token_route_answers_an_unserved_grant_type_with_its_own_class() {
+async fn both_token_routes_answer_an_unserved_grant_type_with_the_same_refusal() {
     let emulator = Emulator::new();
     let (client_id, client_secret) = emulator.registered_client(json!({})).await;
 
@@ -443,30 +449,34 @@ async fn each_token_route_answers_an_unserved_grant_type_with_its_own_class() {
 
         let on_iam_route = refusal(iam_status, &iam_response);
         let on_token_route = refusal(status, &response);
+        for (route, answered, body) in [
+            (IAM_TOKEN_PATH, &on_iam_route, &iam_response),
+            (TOKEN_PATH, &on_token_route, &response),
+        ] {
+            assert!(
+                answered.shape.contains("UnsupportedGrantTypeException"),
+                "case {case:?}: expected the UnsupportedGrantTypeException shape on \
+                 {route}, got {body}"
+            );
+            assert_eq!(
+                (
+                    answered.status,
+                    answered.error.as_deref(),
+                    answered.description.as_deref(),
+                ),
+                (
+                    400,
+                    Some("unsupported_grant_type"),
+                    Some(DESCRIPTION_UNSUPPORTED_GRANT_TYPE)
+                ),
+                "case {case:?}: expected the fixed unsupported-grant-type refusal on \
+                 {route}, got {body}"
+            );
+        }
         assert_eq!(
-            (
-                on_iam_route.status,
-                on_iam_route.error.as_deref(),
-                on_iam_route.description.as_deref(),
-            ),
-            (401, Some("invalid_client"), Some(DESCRIPTION_INVALID_CLIENT)),
-            "case {case:?}: expected the fixed invalid-client refusal on {IAM_TOKEN_PATH}, \
-             got {iam_response}"
-        );
-        assert_eq!(
-            (
-                on_token_route.status,
-                on_token_route.error.as_deref(),
-                on_token_route.description.as_deref(),
-            ),
-            (400, Some("invalid_request"), Some(DESCRIPTION_INVALID_REQUEST)),
-            "case {case:?}: expected the fixed malformed-request refusal on /token, \
-             got {response}"
-        );
-        assert_ne!(
             on_iam_route, on_token_route,
-            "case {case:?}: the two routes answer this mistake differently, got \
-             {on_iam_route:?} on both"
+            "case {case:?}: the two routes answer this one mistake differently, got \
+             {on_iam_route:?} and {on_token_route:?}"
         );
     }
 
@@ -475,4 +485,98 @@ async fn each_token_route_answers_an_unserved_grant_type_with_its_own_class() {
         "case \"the shared table\": expected more than one value outside both served \
          catalogs, compared {compared}"
     );
+}
+
+/// RULE (above): each route is judged against its OWN served set, so a grant one token
+/// operation serves and the other does not is the unsupported grant type on the route
+/// that does not serve it and reaches grant resolution on the route that does. The rows
+/// span the UNION of both served catalogs, each read off the model
+/// (`CreateTokenRequest$grantType` and `CreateTokenWithIAMRequest$grantType`), and the
+/// device-code grant — served by `CreateToken` only — and the JWT-bearer and
+/// token-exchange grants — served by `CreateTokenWithIAM` only — are the rows where the
+/// two sets differ.
+#[tokio::test]
+async fn each_route_judges_a_grant_type_against_its_own_served_set() {
+    let emulator = Emulator::new();
+    let (client_id, client_secret) = emulator.registered_client(json!({})).await;
+
+    let mut every_grant: Vec<&str> = SUPPORTED_GRANT_TYPES.to_vec();
+    for grant in IAM_SUPPORTED_GRANT_TYPES {
+        if !every_grant.contains(grant) {
+            every_grant.push(grant);
+        }
+    }
+    // The union must be wider than either catalog, or the rows below would not reach a
+    // grant one route serves and the other does not.
+    assert!(
+        every_grant.len() > SUPPORTED_GRANT_TYPES.len()
+            && every_grant.len() > IAM_SUPPORTED_GRANT_TYPES.len(),
+        "case \"the union of both catalogs\": expected a union wider than either \
+         catalog, got {every_grant:?}"
+    );
+
+    for grant_type in every_grant {
+        // Each grant is presented with NONE of its members, so a route that serves it
+        // answers from grant resolution (the member it needs) and a route that does
+        // not serve it answers the unsupported grant type before reading anything.
+        let (iam_status, iam_response) = emulator
+            .post(
+                IAM_TOKEN_PATH,
+                REGION,
+                &json!({"clientId": client_id, "grantType": grant_type}),
+            )
+            .await;
+        let (status, response) = emulator
+            .create_token(&json!({
+                "clientId": client_id,
+                "clientSecret": client_secret,
+                "grantType": grant_type,
+            }))
+            .await;
+
+        for (route, served, answered, body) in [
+            (
+                IAM_TOKEN_PATH,
+                IAM_SUPPORTED_GRANT_TYPES.contains(&grant_type),
+                refusal(iam_status, &iam_response),
+                &iam_response,
+            ),
+            (
+                TOKEN_PATH,
+                SUPPORTED_GRANT_TYPES.contains(&grant_type),
+                refusal(status, &response),
+                &response,
+            ),
+        ] {
+            let case = format!("{grant_type:?} on {route}");
+            if served {
+                assert!(
+                    !answered.shape.contains("UnsupportedGrantTypeException")
+                        && answered.error.as_deref() != Some("unsupported_grant_type"),
+                    "case {case:?}: a grant this route serves must reach grant \
+                     resolution, got {body}"
+                );
+            } else {
+                assert_eq!(
+                    (
+                        answered.status,
+                        answered.error.as_deref(),
+                        answered.description.as_deref(),
+                    ),
+                    (
+                        400,
+                        Some("unsupported_grant_type"),
+                        Some(DESCRIPTION_UNSUPPORTED_GRANT_TYPE)
+                    ),
+                    "case {case:?}: expected the fixed unsupported-grant-type refusal, \
+                     got {body}"
+                );
+                assert!(
+                    answered.shape.contains("UnsupportedGrantTypeException"),
+                    "case {case:?}: expected the UnsupportedGrantTypeException shape, \
+                     got {body}"
+                );
+            }
+        }
+    }
 }

@@ -14,13 +14,17 @@
 //! names. An ARN that CAN name such a database is taken, and once the change falls due the
 //! application derives that database under exactly the ARN the update named.
 //!
-//! Which ARNs name a database of a Region is the one resolution this crate does for a
-//! database named by ARN
-//! (`service_com_amazonaws_ssmsap_ssmsap::state::arn_names_a_database`, which the sibling
-//! resource-permission calls reach through `RegionState::holds_database` and which
-//! `StoredApplication::databases` derives a connection through): an ARN of this service
-//! names the resource its own resource type identifies, and every ARN names a resource of
-//! the Region it embeds.
+//! Which ARNs CAN name a database of a Region is the ADMISSION this crate does for a
+//! database a request supplies by ARN
+//! (`service_com_amazonaws_ssmsap_ssmsap::state::arn_names_a_database`, which is also the
+//! admission `StoredApplication::databases` derives that connection through): an ARN of
+//! this service names the resource its own resource type identifies, and every ARN names a
+//! resource of the Region it embeds. It is WIDER than the lookup the database-scoped calls
+//! ask — `RegionState::resolve_database`, which the sibling resource-permission calls reach
+//! through `RegionState::permission_target` and which resolves only a database a
+//! registration of the Region already derives — and the two compose: an admitted ARN is
+//! resolvable there from the instant the connection naming it has fallen due, which is what
+//! `tests/all/database_arn_admission_and_lookup.rs` pins over both surfaces.
 //!
 //! The tables span what the rule generalises over: the KIND of resource the ARN names (the
 //! naming application itself, another registered application, a component of one, a SAP

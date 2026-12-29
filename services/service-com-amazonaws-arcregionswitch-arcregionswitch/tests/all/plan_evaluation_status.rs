@@ -797,8 +797,8 @@ async fn evaluation_refuses_an_unknown_plan_and_an_unissued_token() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {body}"
+            "IllegalArgumentException",
+            "case {case:?}: expected IllegalArgumentException, got {body}"
         );
     }
 }

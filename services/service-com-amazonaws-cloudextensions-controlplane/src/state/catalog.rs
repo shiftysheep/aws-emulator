@@ -403,22 +403,35 @@ const LOCALCACHE_EXTENSION: &str = "community:localcache";
 /// ([`extension_name`]). See [`SECRETSMANAGER_EXTENSION`].
 const APPCONFIG_EXTENSION: &str = "aws:appconfig";
 
-/// The page the AppConfig extension's documentation is published at.
+/// The address the document of ONE extension is published at: its own
+/// `cloud-extensions-ext-<extension>` page in this feature's published documentation, which is
+/// served under one user guide for every extension of the catalog rather than under the guide
+/// of whichever service an extension reads from.
 ///
 /// Published content held as catalog DATA: the address is the one its publisher serves the
 /// document at, so it is written here once, in the production the `Url` the member targets
 /// states — `https`, a DNS host, no port — and never composed from the request that reports
-/// it.
-const APPCONFIG_DOCUMENTATION: &str = "https://docs.aws.amazon.com/appconfig/latest/\
-                                       userguide/appconfig-integration-lambda-extensions.html";
+/// it. Writing the production once is what keeps an entry from drifting onto the documentation
+/// of a different feature: an extension names only its own document here.
+macro_rules! cloud_extension_documentation {
+    ($extension:literal) => {
+        concat!(
+            "https://docs.aws.amazon.com/systems-manager/latest/userguide/cloud-extensions-ext-",
+            $extension,
+            ".html"
+        )
+    };
+}
+
+/// The page the AppConfig extension's documentation is published at. See
+/// [`cloud_extension_documentation`].
+const APPCONFIG_DOCUMENTATION: &str = cloud_extension_documentation!("appconfig");
 /// The page the Secrets Manager extension's documentation is published at. See
 /// [`APPCONFIG_DOCUMENTATION`].
-const SECRETSMANAGER_DOCUMENTATION: &str = "https://docs.aws.amazon.com/secretsmanager/latest/\
-                                            userguide/retrieving-secrets_lambda.html";
+const SECRETSMANAGER_DOCUMENTATION: &str = cloud_extension_documentation!("secrets-manager");
 /// The page the Parameter Store extension's documentation is published at. See
 /// [`APPCONFIG_DOCUMENTATION`].
-const PARAMETERSTORE_DOCUMENTATION: &str = "https://docs.aws.amazon.com/systems-manager/latest/\
-                                            userguide/ps-integration-lambda-extensions.html";
+const PARAMETERSTORE_DOCUMENTATION: &str = cloud_extension_documentation!("parameter-store");
 
 /// The catalog overview the Parameter Store extension publishes: "A short summary of what the
 /// extension does, suitable for a catalog listing."
@@ -546,12 +559,10 @@ pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
             id: PARAMETERSTORE_EXTENSION.to_string(),
             display_name: "AWS Systems Manager Parameter Store".to_string(),
             description: Some(
-                "Parameter Store, a capability of AWS Systems Manager, provides secure, \
-                 hierarchical storage for configuration data management and secrets \
-                 management. This extension retrieves parameters stored in Parameter Store \
-                 and serves them to your application from a cache it keeps, so one parameter \
-                 read repeatedly costs one call to Parameter Store until its cached value \
-                 expires."
+                "The Parameter Store extension caches parameters from AWS Systems Manager \
+                 Parameter Store in memory. The extension returns cached values while they \
+                 are fresh, and calls the Parameter Store GetParameter or GetParameters \
+                 operation only when the TTL is expired."
                     .to_string(),
             ),
             versions: vec![

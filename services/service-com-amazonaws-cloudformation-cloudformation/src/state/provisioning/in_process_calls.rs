@@ -76,6 +76,55 @@ pub(crate) async fn call_json_rpc(
         content_type,
         target,
         None,
+        None,
+        request,
+    ))
+    .await
+}
+
+/// [`call_json_rpc`] made ON THE CALLER'S BEHALF: the call STATES the endpoint the caller whose
+/// stack operation this is reached this emulator at, so a service that publishes a value which
+/// depends on WHO is asking answers the one that caller is answered.
+///
+/// A few services publish an ADDRESS a client is then expected to dial as it stands — an ACME
+/// directory handed to certbot, a data-plane endpoint a stock client is configured with — and
+/// such an address is minted for the caller being answered: a caller that reached this emulator
+/// is told an address of this emulator, and one that resolves AWS's own hostnames is told the
+/// service's own published host
+/// ([`::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`] is the one
+/// reading of that question). A provisioning call is made from INSIDE the emulator, so the
+/// address it reaches the owning service at names that service rather than the client — and the
+/// value the stack then publishes for the resource would be one its own caller cannot dial,
+/// different from what that caller's own read of the resource answers.
+///
+/// So the call is made the way a FORWARDING FRONT END makes one: the endpoint the client dialled
+/// travels in the header such a front end states it in
+/// ([`::service_common::data_plane_addressing::FORWARDED_HOST_HEADER`]), which is the field
+/// those services already read for exactly this question. A caller that reached no endpoint of
+/// this emulator states nothing, and the owning service answers its own published host, which is
+/// again what that caller's own read would be answered.
+///
+/// Everything else is [`call_json_rpc`]'s — the same signing, the same routing, the same reading
+/// of an answer.
+pub(crate) async fn call_json_rpc_for_the_caller(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    signing_name: &str,
+    region: &str,
+    content_type: &str,
+    target: &str,
+    request: &Value,
+) -> Result<Value, Refusal> {
+    let reached =
+        ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(ctx.parts());
+    // Boxed for the reason [`call_json_rpc`] records.
+    Box::pin(call_json_rpc_as(
+        ctx,
+        signing_name,
+        region,
+        content_type,
+        target,
+        None,
+        reached.as_deref(),
         request,
     ))
     .await
@@ -106,14 +155,16 @@ pub(crate) async fn call_json_rpc_named(
         content_type,
         target,
         Some(operation),
+        None,
         request,
     ))
     .await
 }
 
-/// The ONE body behind the two awsJson callers above, so the signing, the routing and the
-/// reading of an answer cannot differ between a call that names its operation and one that
-/// does not.
+/// The ONE body behind the three awsJson callers above, so the signing, the routing and the
+/// reading of an answer cannot differ between a call that names its operation, one that states
+/// the endpoint its caller reached, and one that does neither.
+#[allow(clippy::too_many_arguments)]
 async fn call_json_rpc_as(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     signing_name: &str,
@@ -121,6 +172,7 @@ async fn call_json_rpc_as(
     content_type: &str,
     target: &str,
     operation: Option<&str>,
+    forwarded_endpoint: Option<&str>,
     request: &Value,
 ) -> Result<Value, Refusal> {
     // The call is made under the stack's service role, so what that role is DENIED is not
@@ -134,10 +186,16 @@ async fn call_json_rpc_as(
         code: UNBUILT_REQUEST.to_string(),
         message: error.to_string(),
     })?;
-    let headers = vec![
+    let mut headers = vec![
         ("content-type", content_type.to_string()),
         ("x-amz-target", target.to_string()),
     ];
+    if let Some(reached) = forwarded_endpoint {
+        headers.push((
+            ::service_common::data_plane_addressing::FORWARDED_HOST_HEADER,
+            reached.to_string(),
+        ));
+    }
     let (status, _answered, payload) =
         dispatch(ctx, signing_name, region, "POST", "/", headers, body, &[])
             .await

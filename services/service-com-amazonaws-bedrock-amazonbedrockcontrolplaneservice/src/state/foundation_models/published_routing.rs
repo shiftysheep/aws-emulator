@@ -591,6 +591,13 @@ pub(super) fn cross_region_routed_regions(
 /// ([`FoundationModel::provider_name`]) and the model half is the model's name at FULL
 /// length ([`full_model_name`]), so a profile names a model the way its publisher does.
 ///
+/// The provider's name is stated ONCE: a publisher whose model name already OPENS with the
+/// provider's own name sells the model under that name alone, so prefixing it again would
+/// report a brand under which the model is published nowhere. The name opens with it when the
+/// provider's name is the leading WORD of the model's name — what follows it is a separator or
+/// nothing — so a name that merely begins with the same letters carries the provider's name
+/// ahead of it as every other third party's does.
+///
 /// A brand is reported AS PUBLISHED, version separator included, so a name may carry a `.`
 /// that `InferenceProfileName`'s pattern (`^([0-9a-zA-Z][ _-]?)+$`) does not admit. That
 /// pattern constrains the name a CALLER may give a profile of its own — the validating walk
@@ -600,11 +607,27 @@ pub(super) fn cross_region_routed_regions(
 #[must_use]
 pub fn cross_region_model_brand(model: &FoundationModel) -> String {
     let name = full_model_name(model);
-    if model.provider_name == AWS_MODEL_PROVIDER {
+    if model.provider_name == AWS_MODEL_PROVIDER || name_opens_with(name, model.provider_name) {
         name.to_string()
     } else {
         format!("{} {name}", model.provider_name)
     }
+}
+
+/// Whether `name` opens with `provider` as its leading WORD: the name starts with it and what
+/// follows is a separator the published names use between words — anything that is not a letter
+/// or a digit — or nothing at all.
+///
+/// The word boundary is what keeps a name that merely shares the provider's letters from being
+/// read as carrying its name: a model whose name begins with the provider's name and goes
+/// straight on into the model's own generation is a name of the model, not the provider's name
+/// followed by one.
+fn name_opens_with(name: &str, provider: &str) -> bool {
+    name.strip_prefix(provider).is_some_and(|rest| {
+        rest.chars()
+            .next()
+            .is_none_or(|next| !next.is_ascii_alphanumeric())
+    })
 }
 
 /// The model's name at FULL length: what a resource published OVER the model names it by.

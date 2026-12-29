@@ -38,7 +38,10 @@
 //! artifacts the execution's worker jobs read and write — every object that artifact can be
 //! written as, and no other object of the bucket. The KMS key the artifact store declares is
 //! named beside them, because every object CodePipeline writes to the store is encrypted
-//! server-side with KMS and a worker needs that key to read and write one.
+//! server-side with KMS and a worker needs that key to read and write one — named by the KEY
+//! the declaration's reference resolves to ([`ArtifactScope::with_key_resolved`]), since that
+//! is the key the objects are encrypted under and the one an authorization decision about
+//! them is taken against.
 //!
 //! LOCK ORDER: every function here reaches the token service's store, and holds no guard of
 //! THIS service's store while it does, so it must be called with this service's guard given
@@ -48,6 +51,7 @@ use ::std::time::SystemTime;
 
 use ::emulator_server::CredentialStore;
 use ::serde_json::json;
+use ::service_com_amazonaws_kms_trentservice::state as kms_store;
 use ::service_com_amazonaws_s3_amazons3::state::object_arn;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 
@@ -93,15 +97,18 @@ pub struct ArtifactScope {
     /// object that artifact can be written as is under it
     /// ([`super::driver::artifact_key_prefix`]).
     pub key_prefixes: Vec<String>,
-    /// The customer managed key the artifact store declares, where it declares one.
+    /// The customer managed key the artifact store declares, where it declares one — the
+    /// reference AS DECLARED until [`ArtifactScope::with_key_resolved`] settles which key
+    /// it names.
     pub encryption_key: Option<String>,
 }
 
 impl ArtifactScope {
     /// The session policy a vend caps its credential with: an `Allow` of exactly the
     /// artifact actions ([`ARTIFACT_OBJECT_ACTIONS`]) on exactly the artifact objects of
-    /// this scope, plus the two operations on the declared key those objects are encrypted
-    /// through ([`ARTIFACT_KEY_ACTIONS`]), and nothing else.
+    /// this scope, plus the two operations on the key those objects are encrypted through
+    /// ([`ARTIFACT_KEY_ACTIONS`], named as [`ArtifactScope::with_key_resolved`] settles it),
+    /// and nothing else.
     ///
     /// A session policy GRANTS nothing — it caps what the identity behind the credential may
     /// do — so the document needs no `Deny`: an action or a resource it says nothing about
@@ -132,6 +139,69 @@ impl ArtifactScope {
             }));
         }
         json!({"Version": POLICY_VERSION, "Statement": statements}).to_string()
+    }
+
+    /// This scope with its artifact key named by the KEY the declaration's reference
+    /// resolves to at `region`'s KMS endpoint, rather than by the reference as written.
+    ///
+    /// `EncryptionKey$id` is "the ID used to identify the key. For an Amazon Web Services KMS
+    /// key, you can use the key ID, the key ARN, or the alias ARN", so a declaration names
+    /// the artifact store's key in any of those forms — and every object of the store is then
+    /// encrypted under the ONE key they all name, whose ARN is what the objects record and
+    /// what every authorization decision about that key is taken against. A permission is
+    /// granted on a RESOURCE, so the grant has to name that key: a reference that merely
+    /// identifies it — a key id, an alias — matches no decision about the key itself, which
+    /// would leave the worker unable to open the very artifacts the session is for.
+    ///
+    /// A reference KMS resolves no key for is left exactly as declared: there is no key for
+    /// the grant to name, and an artifact that cannot be encrypted under the store's key is
+    /// one no worker is handed anyway ([`super::driver`] takes the data key before any of a
+    /// job's work is performed).
+    ///
+    /// LOCKING: [`key_arn`]'s — the KMS store's lock and no other, with this service's guard
+    /// given up.
+    #[must_use]
+    pub fn with_key_resolved<Eng: Send + Sync + 'static>(
+        &self,
+        engine: &Eng,
+        region: &str,
+    ) -> Self {
+        Self {
+            encryption_key: self.encryption_key.as_ref().map(|reference| {
+                key_arn(engine, region, reference).unwrap_or_else(|| reference.clone())
+            }),
+            bucket: self.bucket.clone(),
+            key_prefixes: self.key_prefixes.clone(),
+        }
+    }
+}
+
+/// The ARN of the key `reference` names at `region`'s KMS endpoint, or `None` when that
+/// endpoint resolves no key for it.
+///
+/// A key reference is not an identity: `alias/<name>`, an alias ARN, a key id and a key ARN
+/// are four spellings, and only the last is the key itself. KMS resolves every one of them
+/// to the ONE key it names ([`kms_store::ComAmazonawsKmsTrentserviceState::resolve`]), which
+/// is why this asks that service rather than reading the reference here.
+///
+/// `None` covers an engine carrying no KMS store, a reference that endpoint holds no key
+/// for, and one KMS declines before resolving anything.
+///
+/// LOCKING: this takes the KMS store's lock and no other, and is called with this service's
+/// guard given up (see the module docs).
+#[must_use]
+fn key_arn<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    reference: &str,
+) -> Option<String> {
+    let kms = kms_store::service_state(engine)?;
+    let held = kms.lock();
+    match held.resolve(region, reference) {
+        kms_store::KeyRef::Found(key) => Some(key.arn.clone()),
+        kms_store::KeyRef::NotFound
+        | kms_store::KeyRef::MalformedArn
+        | kms_store::KeyRef::UnauthorizedAccount => None,
     }
 }
 
@@ -184,6 +254,10 @@ pub fn execution_scope(store: &State, execution_id: &str) -> Option<ArtifactScop
 /// Vend a credential scoped to `scope`, for the execution `execution_id` whose artifacts it
 /// is for.
 ///
+/// `region` is the Region the artifact store's key is resolved at
+/// ([`ArtifactScope::with_key_resolved`]), so the grant the session carries names the key the
+/// artifacts are really encrypted under whatever form the declaration named it in.
+///
 /// `None` when no such session can be recorded at all — an engine carrying no token-service
 /// store, or a bounded session registry with no room left. The caller then vends NOTHING: a
 /// credential this emulator cannot scope is a credential that would act as the whole
@@ -195,9 +269,11 @@ pub fn vend<Eng: Send + Sync + 'static>(
     engine: &Eng,
     store: &CredentialStore,
     now: SystemTime,
+    region: &str,
     execution_id: &str,
     scope: &ArtifactScope,
 ) -> Option<crate::ops::types::AWSSessionCredentials> {
+    let scope = scope.with_key_resolved(engine, region);
     let account = ::engine::emulator_account_id().to_string();
     // The principal the credential speaks for, which is what `sts:GetCallerIdentity` reports
     // for it and what a refusal of a request it signs names: a session of the account that

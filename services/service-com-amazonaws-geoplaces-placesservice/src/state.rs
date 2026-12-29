@@ -31,16 +31,21 @@ use std::collections::BTreeMap;
 use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
-    AccessPoint, Address, BusinessChain, Category, ContactDetails, Contacts, Country, FilterCircle,
-    FoodType, Highlight, OpeningHours, Region, StreetComponents, SubRegion, TimeZone,
-    ValidationException, ValidationExceptionField,
+    AccessPoint, Address, BusinessChain, Category, ContactDetails, Contacts, Country, CrossReference,
+    FilterCircle, FoodType, Highlight, OpeningHours, PhonemeDetails, Region, StreetComponents,
+    SubRegion, TimeZone, ValidationException, ValidationExceptionField,
 };
+mod cross_references;
+pub use cross_references::*;
 mod naming;
 pub use naming::*;
 mod page;
 pub use page::*;
 mod postal;
 pub use postal::*;
+/// How a name is PRONOUNCED: the module is public because it carries no name of
+/// its own, only the projection it adds to [`PlaceRecord`].
+pub mod pronunciation;
 mod query_id;
 pub use query_id::*;
 mod seed;
@@ -239,6 +244,12 @@ pub const FEATURE_ACCESS: &str = "Access";
 pub const FEATURE_CONTACT: &str = "Contact";
 /// See [`FEATURE_ACCESS`].
 pub const FEATURE_TIME_ZONE: &str = "TimeZone";
+/// See [`FEATURE_ACCESS`]. The feature that asks for how the result's own name and
+/// the components of its address are PRONOUNCED ([`pronunciation`]).
+pub const FEATURE_PHONEMES: &str = "Phonemes";
+/// See [`FEATURE_ACCESS`]. The feature that asks for the third-party suppliers'
+/// identifiers for the result ([`CrossReferenceRecord`]).
+pub const FEATURE_CROSS_REFERENCES: &str = "CrossReferences";
 /// See [`FEATURE_ACCESS`]. The feature that asks for the places RELATED to a
 /// result by their secondary designators ([`RelatedPlaces`]).
 pub const FEATURE_SECONDARY_ADDRESSES: &str = "SecondaryAddresses";
@@ -296,6 +307,26 @@ impl<'a> RequestedFeatures<'a> {
     /// [`FEATURE_TIME_ZONE`].
     pub fn time_zone(&self, place: &PlaceRecord) -> Option<TimeZone> {
         self.gate(FEATURE_TIME_ZONE, || place.time_zone_modeled())
+    }
+
+    /// `Phonemes` of `place` AS THIS REQUEST RENDERS IT — the names the result
+    /// itself reports, under its political view and language — reported only when
+    /// the request asked for [`FEATURE_PHONEMES`].
+    pub fn phonemes(
+        &self,
+        place: &PlaceRecord,
+        political_view: Option<&str>,
+        language: ResultLanguage<'_>,
+    ) -> Option<PhonemeDetails> {
+        self.gate(FEATURE_PHONEMES, || {
+            place.phonemes_modeled_in(political_view, language)
+        })
+    }
+
+    /// `CrossReferences` of `place`, reported only when the request asked for
+    /// [`FEATURE_CROSS_REFERENCES`].
+    pub fn cross_references(&self, place: &PlaceRecord) -> Option<Vec<CrossReference>> {
+        self.gate(FEATURE_CROSS_REFERENCES, || place.cross_references_modeled())
     }
 
     /// The gating itself: a member the request did not ask the feature for is
@@ -853,13 +884,80 @@ pub fn food_type_id(name: &str) -> String {
     normalize_tokens(name).join("_")
 }
 
+/// Where one word sits in the text it was read out of: the `[start, end)` span it
+/// occupies as CHAR indices — the indices the modeled `StartIndex`/`EndIndex`
+/// members report — and as BYTE offsets, so the word itself is sliced out in
+/// constant time rather than rescanned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WordSpan {
+    /// Char index of the word's first character in the whole text.
+    pub start: usize,
+    /// Char index one past the word's last character.
+    pub end: usize,
+    /// Byte offset of the word's first character in the whole text.
+    pub byte_start: usize,
+    /// Byte offset one past the word's last character.
+    pub byte_end: usize,
+}
+
+impl WordSpan {
+    /// The word AS THE TEXT SPELLS IT, sliced out of the text it was read from.
+    pub fn of<'a>(&self, text: &'a str) -> &'a str {
+        &text[self.byte_start..self.byte_end]
+    }
+
+    /// The word normalized the way an indexed term is ([`normalize_tokens`]), so a
+    /// word of a query and a word of a result compare against each other through
+    /// [`affinity`] under ONE normalization.
+    pub fn normalized_in(&self, text: &str) -> String {
+        self.of(text).to_lowercase()
+    }
+}
+
+/// The words of a piece of text, in the order they occur in it, each with its
+/// place: a word is a maximal run of alphanumeric characters, which is the same
+/// rule [`normalize_tokens`] splits on.
+///
+/// This is the SINGLE segmentation in this service: a query text is segmented with
+/// it so a `ParsedQueryComponent`/`QueryRefinement` span can point back into the
+/// text the caller sent, and a result's own text is segmented with it so a
+/// `Highlight` can mark the sections a query accounted for. Both therefore describe
+/// the same words, with the same starts and ends, however the word rule changes.
+pub fn word_spans(text: &str) -> Vec<WordSpan> {
+    let mut spans: Vec<WordSpan> = Vec::new();
+    let mut open: Option<(usize, usize)> = None;
+    for (char_index, (byte_index, character)) in text.char_indices().enumerate() {
+        if character.is_alphanumeric() {
+            if open.is_none() {
+                open = Some((char_index, byte_index));
+            }
+        } else if let Some((start, byte_start)) = open.take() {
+            spans.push(WordSpan {
+                start,
+                end: char_index,
+                byte_start,
+                byte_end: byte_index,
+            });
+        }
+    }
+    if let Some((start, byte_start)) = open {
+        spans.push(WordSpan {
+            start,
+            end: text.chars().count(),
+            byte_start,
+            byte_end: text.len(),
+        });
+    }
+    spans
+}
+
 /// The words of a piece of text AS IT SPELLS THEM: the same runs of alphanumeric
 /// characters [`normalize_tokens`] splits on, each keeping its own casing, so a
 /// word taken from the catalog is reported the way the catalog writes it.
 pub fn display_words(text: &str) -> Vec<String> {
-    text.split(|character: char| !character.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_string)
+    word_spans(text)
+        .into_iter()
+        .map(|span| span.of(text).to_string())
         .collect()
 }
 
@@ -976,17 +1074,14 @@ fn text_affinity(terms: &[String], wanted: &[String]) -> Option<f64> {
     Some(matched / terms.len().max(wanted.len()) as f64)
 }
 
-/// One token of a query text, with the span it occupies in that text as CHAR
-/// indices — the indices `ParsedQueryComponent$StartIndex`/`$EndIndex` report —
-/// and as BYTE offsets, so the text of a span is sliced in constant time rather
-/// than rescanned.
+/// One token of a query text: the word normalized the way an indexed term is, and
+/// [where it sits](WordSpan) in the text the caller sent.
 #[derive(Debug, Clone)]
 struct QueryToken {
+    /// The token as it indexes, from [`WordSpan::normalized_in`].
     text: String,
-    start: usize,
-    end: usize,
-    byte_start: usize,
-    byte_end: usize,
+    /// The word's place in the query text.
+    span: WordSpan,
 }
 
 /// A free-form query tokenized ONCE: the text and its tokens, so a request that
@@ -1002,44 +1097,23 @@ pub struct QueryTokens<'a> {
 }
 
 impl<'a> QueryTokens<'a> {
-    /// Tokenize a query text: [`normalize_tokens`] with the positions kept, so a
-    /// parsed component can point back into the text the caller sent.
+    /// Tokenize a query text: the service's [word segmentation](word_spans) with
+    /// each word normalized the way an indexed term is, so a parsed component can
+    /// point back into the text the caller sent and its token compares against the
+    /// words of a result through [`affinity`].
     ///
     /// `text` is the text AS THE REQUEST CARRIED IT: every index taken from these
     /// tokens is an offset into this string, so a caller slicing its own text with
     /// a reported span gets the reported value back. Normalizing the text first
     /// (trimming it, say) would shift every span off the value it points at.
     pub fn new(text: &'a str) -> Self {
-        let mut tokens: Vec<QueryToken> = Vec::new();
-        let mut current = String::new();
-        let mut start = 0;
-        let mut byte_start = 0;
-        for (char_index, (byte_index, character)) in text.char_indices().enumerate() {
-            if character.is_alphanumeric() {
-                if current.is_empty() {
-                    start = char_index;
-                    byte_start = byte_index;
-                }
-                current.extend(character.to_lowercase());
-            } else if !current.is_empty() {
-                tokens.push(QueryToken {
-                    text: std::mem::take(&mut current),
-                    start,
-                    end: char_index,
-                    byte_start,
-                    byte_end: byte_index,
-                });
-            }
-        }
-        if !current.is_empty() {
-            tokens.push(QueryToken {
-                text: current,
-                start,
-                end: text.chars().count(),
-                byte_start,
-                byte_end: text.len(),
-            });
-        }
+        let tokens = word_spans(text)
+            .into_iter()
+            .map(|span| QueryToken {
+                text: span.normalized_in(text),
+                span,
+            })
+            .collect();
         Self { text, tokens }
     }
 
@@ -1067,9 +1141,9 @@ impl<'a> QueryTokens<'a> {
         let first = self.tokens.first()?;
         let last = self.tokens.last()?;
         Some((
-            first.start as i32,
-            last.end as i32,
-            &self.text[first.byte_start..last.byte_end],
+            first.span.start as i32,
+            last.span.end as i32,
+            &self.text[first.span.byte_start..last.span.byte_end],
         ))
     }
 
@@ -1081,10 +1155,10 @@ impl<'a> QueryTokens<'a> {
             .iter()
             .map(|token| {
                 (
-                    &self.text[token.byte_start..token.byte_end],
+                    token.span.of(self.text),
                     token.text.as_str(),
-                    token.start as i32,
-                    token.end as i32,
+                    token.span.start as i32,
+                    token.span.end as i32,
                 )
             })
             .collect()
@@ -1139,9 +1213,9 @@ fn locate(query: &QueryTokens<'_>, text: &str) -> Option<Located> {
     let last = &tokens[offset + wanted.len() - 1];
     Some(Located {
         score,
-        start_index: first.start as i32,
-        end_index: last.end as i32,
-        value: query.text[first.byte_start..last.byte_end].to_string(),
+        start_index: first.span.start as i32,
+        end_index: last.span.end as i32,
+        value: query.text[first.span.byte_start..last.span.byte_end].to_string(),
     })
 }
 
@@ -1176,43 +1250,25 @@ pub struct TextHighlight {
 struct TextWord<'a> {
     /// The word as the text spells it.
     text: &'a str,
-    /// Char index of the word's first character in the whole text.
-    start: usize,
-    /// Byte offset of the word's first character in the whole text.
-    byte_start: usize,
+    /// The word's place in the whole text.
+    span: WordSpan,
     /// The word normalized the way an indexed term is ([`normalize_tokens`]), so
     /// it compares against a query token through [`affinity`].
     normalized: String,
 }
 
 /// The words of a piece of text: the runs of alphanumeric characters
-/// [`normalize_tokens`] splits on, each one keeping its place in the text.
+/// [`normalize_tokens`] splits on ([`word_spans`]), each one keeping its place in
+/// the text and the normalization a query token is compared against.
 fn words_of(text: &str) -> Vec<TextWord<'_>> {
-    fn word(text: &str, start: usize, byte_start: usize, byte_end: usize) -> TextWord<'_> {
-        let slice = &text[byte_start..byte_end];
-        TextWord {
-            text: slice,
-            start,
-            byte_start,
-            normalized: slice.to_lowercase(),
-        }
-    }
-
-    let mut words = Vec::new();
-    let mut open: Option<(usize, usize)> = None;
-    for (char_index, (byte_index, character)) in text.char_indices().enumerate() {
-        if character.is_alphanumeric() {
-            if open.is_none() {
-                open = Some((char_index, byte_index));
-            }
-        } else if let Some((start, byte_start)) = open.take() {
-            words.push(word(text, start, byte_start, byte_index));
-        }
-    }
-    if let Some((start, byte_start)) = open {
-        words.push(word(text, start, byte_start, text.len()));
-    }
-    words
+    word_spans(text)
+        .into_iter()
+        .map(|span| TextWord {
+            text: span.of(text),
+            span,
+            normalized: span.normalized_in(text),
+        })
+        .collect()
 }
 
 /// The sections of one piece of a result's text that a query's terms accounted
@@ -1250,10 +1306,10 @@ pub fn highlight_matches(text: &str, query_tokens: &[String]) -> Vec<TextHighlig
         if taken.is_empty() {
             continue;
         }
-        let char_end = word.start + taken.chars().count();
-        let byte_end = word.byte_start + taken.len();
+        let char_end = word.span.start + taken.chars().count();
+        let byte_end = word.span.byte_start + taken.len();
         let joins_previous = spans.last().is_some_and(|last| {
-            !text[last[3]..word.byte_start]
+            !text[last[3]..word.span.byte_start]
                 .chars()
                 .any(char::is_alphanumeric)
         });
@@ -1262,7 +1318,7 @@ pub fn highlight_matches(text: &str, query_tokens: &[String]) -> Vec<TextHighlig
                 last[1] = char_end;
                 last[3] = byte_end;
             }
-            None => spans.push([word.start, char_end, word.byte_start, byte_end]),
+            None => spans.push([word.span.start, char_end, word.span.byte_start, byte_end]),
         }
     }
     spans
@@ -1933,11 +1989,45 @@ pub struct PoliticalAttribution {
 }
 
 /// A place's time zone: the modeled `TimeZone`.
+///
+/// The record keeps ONE reading of where the zone sits — how far it is from UTC,
+/// signed the way a civil offset is written — and both reported members are
+/// projected from it ([`utc_offset_modeled`]), so the text and the number can
+/// never describe two different offsets.
 #[derive(Debug, Clone)]
 pub struct TimeZoneRecord {
     pub name: String,
-    pub offset: String,
-    pub offset_seconds: i64,
+    /// Seconds from UTC, negative west of Greenwich.
+    pub offset_from_utc_seconds: i64,
+}
+
+/// The widest an offset from UTC is: no zone is more than 14 hours from UTC,
+/// which is as much as the `±HH:MM` spelling the modeled `Offset` carries holds
+/// (`SensitiveString`, `len 0..6`).
+const MAX_UTC_OFFSET_SECONDS: i64 = 14 * 3_600;
+
+/// The two modeled `TimeZone` members that spell ONE offset from UTC, for a zone
+/// sitting `offset_from_utc_seconds` from it: `(Offset, OffsetSeconds)`.
+///
+/// The two members carry the offset the two ways the model declares them, which is
+/// why the pair is projected in one place. `Offset` is the whole reading, sign
+/// included, in the civil `±HH:MM` spelling its length holds (`len 0..6`).
+/// `OffsetSeconds` targets `DurationSeconds` and declares `range(min: 0)`, so it
+/// carries the MAGNITUDE of that reading and the sign is read from the text beside
+/// it — a count of seconds the member's own range refuses is not a reading of
+/// anything.
+///
+/// A reading wider than any zone's ([`MAX_UTC_OFFSET_SECONDS`]) is held to that
+/// width, so both members stay inside their modeled forms whatever a record holds.
+#[must_use]
+pub fn utc_offset_modeled(offset_from_utc_seconds: i64) -> (String, i64) {
+    let magnitude = offset_from_utc_seconds
+        .saturating_abs()
+        .min(MAX_UTC_OFFSET_SECONDS);
+    let sign = if offset_from_utc_seconds < 0 { '-' } else { '+' };
+    let hours = magnitude / 3_600;
+    let minutes = (magnitude % 3_600) / 60;
+    (format!("{sign}{hours:02}:{minutes:02}"), magnitude)
 }
 
 /// One place in the catalog — the single source of truth every operation projects.
@@ -1991,6 +2081,10 @@ pub struct PlaceRecord {
     pub opening_hours: Vec<String>,
     pub access_points: Vec<[f64; 2]>,
     pub time_zone: Option<TimeZoneRecord>,
+    /// The third-party suppliers' identifiers for this place, carried on the
+    /// record's own row the way its contacts are ([`CrossReferenceRecord`]). A
+    /// place the place data names no supplier reference for carries none.
+    pub cross_references: Vec<CrossReferenceRecord>,
     /// The normalized tokens free-form text queries match against, derived from the
     /// record's own text by [`index_terms`].
     pub search_terms: Vec<String>,
@@ -2040,6 +2134,7 @@ impl PlaceRecord {
             opening_hours: Vec::new(),
             access_points: Vec::new(),
             time_zone: None,
+            cross_references: Vec::new(),
             search_terms: Vec::new(),
             completion_terms: Vec::new(),
             places_covered: 0,
@@ -2160,19 +2255,14 @@ impl PlaceRecord {
         self
     }
 
-    fn with_time_zone(mut self, name: &str, offset: &str, offset_seconds: i64) -> Self {
+    /// The place's time zone, named as one of this module's `(name, seconds from
+    /// UTC)` zone constants.
+    fn in_time_zone(mut self, zone: (&str, i64)) -> Self {
         self.time_zone = Some(TimeZoneRecord {
-            name: name.to_string(),
-            offset: offset.to_string(),
-            offset_seconds,
+            name: zone.0.to_string(),
+            offset_from_utc_seconds: zone.1,
         });
         self
-    }
-
-    /// The place's time zone, named as one of this module's `(name, offset,
-    /// offset seconds)` zone constants.
-    fn in_time_zone(self, zone: (&str, &str, i64)) -> Self {
-        self.with_time_zone(zone.0, zone.1, zone.2)
     }
 
     /// The place's OWN name, for a place that has one: a point of interest is a
@@ -2186,11 +2276,23 @@ impl PlaceRecord {
     /// that request resolves to selects ([`PlaceRecord::name_language`]), or the
     /// record's own where it holds none in that language.
     pub fn name_in<'a>(&'a self, language: ResultLanguage<'a>) -> Option<&'a str> {
-        let name = self.name()?;
-        Some(
-            lookup_language(&self.titles_by_language, self.name_language(language))
-                .map_or(name, |(_, localized)| localized.as_str()),
-        )
+        self.name()?;
+        Some(self.title_rendered_in(language))
+    }
+
+    /// This place's OWN name as one request renders it, whatever the place's type:
+    /// the localized name the tag that request resolves to selects
+    /// ([`PlaceRecord::name_language`]), or the record's own where it holds none in
+    /// that language.
+    ///
+    /// Unlike [`PlaceRecord::name_in`] this is the name of a place of ANY type —
+    /// what the record calls the place, rather than the name that LEADS a postal
+    /// label — so it is also the name an address or an administrative area is
+    /// pronounced by ([`pronunciation`]) even though its reported `Title` is the
+    /// assembled label naming it.
+    pub fn title_rendered_in<'a>(&'a self, language: ResultLanguage<'a>) -> &'a str {
+        lookup_language(&self.titles_by_language, self.name_language(language))
+            .map_or(self.title.as_str(), |(_, localized)| localized.as_str())
     }
 
     /// The BCP 47 language tag this place's own name is rendered under for one
@@ -2499,11 +2601,17 @@ impl PlaceRecord {
     }
 
     /// `TimeZone`, or `None` when this place has none recorded.
+    ///
+    /// Both members that report the zone's distance from UTC come from the one
+    /// reading the record holds ([`utc_offset_modeled`]).
     pub fn time_zone_modeled(&self) -> Option<TimeZone> {
-        self.time_zone.as_ref().map(|zone| TimeZone {
-            name: zone.name.clone(),
-            offset: Some(zone.offset.clone()),
-            offset_seconds: zone.offset_seconds,
+        self.time_zone.as_ref().map(|zone| {
+            let (offset, offset_seconds) = utc_offset_modeled(zone.offset_from_utc_seconds);
+            TimeZone {
+                name: zone.name.clone(),
+                offset: Some(offset),
+                offset_seconds,
+            }
         })
     }
 
@@ -4185,17 +4293,19 @@ const PRICED_OPERATIONS: [(&str, &str); 7] = [
     ("Suggest", PRICING_BUCKET_LABEL),
 ];
 
-/// A time zone as `(name, offset, offset in seconds)`: the three members the
-/// modeled `TimeZone` carries.
-const EASTERN: (&str, &str, i64) = ("America/New_York", "-05:00", -18_000);
+/// A time zone as `(name, seconds from UTC)`: the zone's name and how far it sits
+/// from UTC, signed the way a civil offset is written — negative west of
+/// Greenwich. The modeled `TimeZone` members are projected from the pair
+/// ([`utc_offset_modeled`]).
+const EASTERN: (&str, i64) = ("America/New_York", -18_000);
 /// See [`EASTERN`].
-const CENTRAL: (&str, &str, i64) = ("America/Chicago", "-06:00", -21_600);
+const CENTRAL: (&str, i64) = ("America/Chicago", -21_600);
 /// See [`EASTERN`].
-const PACIFIC: (&str, &str, i64) = ("America/Los_Angeles", "-08:00", -28_800);
+const PACIFIC: (&str, i64) = ("America/Los_Angeles", -28_800);
 /// See [`EASTERN`].
-const CENTRAL_EUROPEAN: (&str, &str, i64) = ("Europe/Paris", "+01:00", 3_600);
+const CENTRAL_EUROPEAN: (&str, i64) = ("Europe/Paris", 3_600);
 /// See [`EASTERN`].
-const EASTERN_EUROPEAN: (&str, &str, i64) = ("Europe/Kyiv", "+02:00", 7_200);
+const EASTERN_EUROPEAN: (&str, i64) = ("Europe/Kyiv", 7_200);
 
 /// A US administrative area, down to the locality: the country is the same for
 /// every US record, so only the levels below it are named here.

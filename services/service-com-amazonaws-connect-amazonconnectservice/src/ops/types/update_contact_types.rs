@@ -25,6 +25,7 @@ pub struct UpdateContactInput {
     pub customer_endpoint: Option<Endpoint>,
     pub system_endpoint: Option<Endpoint>,
     pub additional_recipients: Option<NullableAdditionalRecipients>,
+    pub agent_contact_handling_config: Option<AgentContactHandlingConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#QueueInfoInput")]

@@ -203,6 +203,18 @@ pub fn invalid_value_for_parameter<E>(
     invalid_parameter_value(invalid_value_for_parameter_message(parameter, value))
 }
 
+/// That same clause CLOSED by a period: `Value (<value>) for parameter <parameter> is
+/// invalid.`, with nothing after it.
+///
+/// The reading of that layer's sentence that states no rule — the member and the value the
+/// request sent, and then the refusal ends. It is [`invalid_value_for_parameter_message`] with
+/// the period, built in ONE place so the closed and the open form cannot drift apart
+/// ([`crate::state::unresolvable_parameter_value`] is the refusal that answers the closed form
+/// for a value it could not resolve; a value a PUBLISHED RANGE excludes is the other).
+pub fn invalid_value_for_parameter_sentence(parameter: &str, value: &str) -> String {
+    format!("{}.", invalid_value_for_parameter_message(parameter, value))
+}
+
 /// How EC2 states that two members of one request may not be used together: `The parameter
 /// '<parameter>' may not be used in combination with '<other>'.`
 ///
@@ -227,6 +239,45 @@ pub fn parameters_not_combinable_message(parameter: &str, other: &str) -> String
 /// written into it.
 pub fn parameters_only_combinable_message(parameter: &str, other: &str) -> String {
     format!("The parameter '{parameter}' may only be used in combination with '{other}'.")
+}
+
+/// How EC2 states that two members naming the SAME thing two ways may not both be given:
+/// `<parameter> and <other> can't be used together. Specify only one of these parameters.`
+///
+/// Fixed text around the two members, each named as the MODEL DECLARES it — this sentence
+/// spells them the way the API documents them rather than the way the wire carries them, which
+/// is what separates it from [`parameters_not_combinable_message`], the sentence EC2 answers for
+/// two members that simply cannot accompany each other. It is the refusal of ALTERNATIVE
+/// spellings of one value — a place named by its name and by its id — and it tells the caller
+/// what to do about it, so the two halves are symmetric and nothing of one run's values is
+/// written into it.
+pub fn parameters_not_usable_together_message(parameter: &str, other: &str) -> String {
+    format!("{parameter} and {other} can't be used together. Specify only one of these parameters.")
+}
+
+/// The member a request names an Availability Zone by NAME under, as the refusal above names
+/// it: the member as the model declares it (`CreateVolumeRequest$AvailabilityZone`, and the
+/// same member of every other create that places a resource in a zone).
+pub const AVAILABILITY_ZONE_MEMBER: &str = "AvailabilityZone";
+
+/// The member a request names that same zone by ID under
+/// (`CreateVolumeRequest$AvailabilityZoneId`) — the other half of the pair
+/// [`parameters_not_usable_together_message`] is worded for.
+pub const AVAILABILITY_ZONE_ID_MEMBER: &str = "AvailabilityZoneId";
+
+/// Refuse a request that named an Availability Zone BOTH by its name and by its id: HTTP 400
+/// `InvalidParameterCombination` with [`parameters_not_usable_together_message`] for that pair.
+///
+/// The ONE place that refusal is worded, so every operation whose input carries both members
+/// answers one sentence: the two members are alternative spellings of ONE zone, so a request
+/// that gives both has named the place twice and no operation can tell which spelling it meant.
+pub fn availability_zone_named_twice<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::invalid_parameter_combination(
+        parameters_not_usable_together_message(
+            AVAILABILITY_ZONE_MEMBER,
+            AVAILABILITY_ZONE_ID_MEMBER,
+        ),
+    )
 }
 
 /// How the surfaces that validate their own input by LISTING what the request left out state a

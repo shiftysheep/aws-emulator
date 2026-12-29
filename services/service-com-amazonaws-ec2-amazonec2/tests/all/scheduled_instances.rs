@@ -94,11 +94,11 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// `secs` as the ISO 8601 UTC instant a `DateTime` member is written in.
+/// `secs` as the ISO 8601 UTC instant a `DateTime` member is written in: the fixed millisecond
+/// form EC2 writes every timestamp member in, so a whole second carries the `.000` group — and
+/// the same spelling a request may state an instant in.
 fn iso8601(secs: i64) -> String {
-    DateTime::from_secs(secs)
-        .fmt(Format::DateTime)
-        .expect("an instant inside the representable range")
+    super::ec2_query::reported_instant(DateTime::from_secs(secs))
 }
 
 /// An ISO 8601 member as the instant it names, or `None` when it is absent or unreadable.

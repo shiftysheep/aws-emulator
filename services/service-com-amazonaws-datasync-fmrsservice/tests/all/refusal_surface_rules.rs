@@ -766,11 +766,14 @@ struct TwoRequirements {
     /// not quoted, and the quoted value otherwise. The framework's half of the sentence.
     subject: &'static str,
     /// The expression the value had to match, as the MODEL declares it: the `^`/`$` pair
-    /// that demands a whole-value match included, which is how a clause quotes one.
+    /// that demands a whole-value match included. A clause quotes it WITHOUT that pair
+    /// ([`published`]).
     pattern: &'static str,
     /// The member's minimum length, as the model declares it.
     min_length: u32,
 }
+
+use crate::pagination_token_refusals::published;
 
 /// RULE: when one member breaks two of its own requirements, the aggregated validation
 /// message lists the EXPRESSION the value had to match before the bound on its length —
@@ -782,8 +785,9 @@ struct TwoRequirements {
 /// level of a request and nested inside a configuration structure, with a `@sensitive`
 /// value and with values that are quoted. The member paths, the expressions and the
 /// minimum are the model's (`AzureBlobSasConfiguration$Token`, `KmsKeyProviderUri`,
-/// `HdfsUser` and `KerberosPrincipal`), with each expression quoted as the model declares
-/// it — the whole-value anchors included.
+/// `HdfsUser` and `KerberosPrincipal`), with each expression quoted as the service
+/// publishes it — without the whole-value anchors the model writes around it
+/// ([`published`]).
 #[tokio::test]
 async fn one_members_requirements_are_stated_pattern_before_length() {
     let router = service();
@@ -866,7 +870,7 @@ async fn one_members_requirements_are_stated_pattern_before_length() {
             "2 validation errors detected: {pattern_clause}; {length_clause}",
             pattern_clause = clause(format!(
                 "Member must satisfy regular expression pattern: {}",
-                row.pattern
+                published(row.pattern)
             )),
             length_clause = clause(format!(
                 "Member must have length greater than or equal to {}",

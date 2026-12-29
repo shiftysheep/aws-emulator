@@ -65,7 +65,13 @@ fn authorizer_request(protocol: &str, ttl: Option<i64>) -> Value {
         "name": "ttl-gate-authorizer",
         "authorizerType": "REQUEST",
         "authorizerUri": lambda_uri("ttl-gate"),
-        "identitySource": ["$request.header.Authorization"]
+        // Each protocol spells its identity sources its own way
+        // (`crate::websocket_identity_source_grammar`).
+        "identitySource": [if protocol == "WEBSOCKET" {
+            "route.request.header.Authorization"
+        } else {
+            "$request.header.Authorization"
+        }]
     });
     if protocol == "HTTP" {
         request["authorizerPayloadFormatVersion"] = json!("2.0");

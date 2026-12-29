@@ -42,10 +42,12 @@
 //! answered with a page of some other result set — worded as the whole crate words that
 //! refusal ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]).
 //!
-//! A `nextToken` carries the operation and the selection it was minted for
-//! ([`crate::state::resume_offset`]), so a token this service never issued, one minted for
-//! another selection, or one naming a position this sequence does not reach is refused rather
-//! than answered with a page of a different result set — worded as the whole crate words that
+//! What makes a value a `nextToken` of this service is the walk that minted it: a token names a
+//! boundary of the sequence its own reader walks, and carries the fingerprint of the operation
+//! and the selection it was minted for ([`crate::state::decode_resource_page_token`], the one
+//! place this crate resolves a token). This operation mints none, so a token another reader of
+//! this service issued is refused here exactly as a value no walk of it issued is, rather than
+//! answered with a page of a different result set — worded as the whole crate words that
 //! refusal ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]).
 //!
 //! Every number is computed from the stored rows, so a count, a saving and a percentage

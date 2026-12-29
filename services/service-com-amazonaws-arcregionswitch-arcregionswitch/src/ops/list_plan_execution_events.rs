@@ -74,16 +74,19 @@ use super::types::*;
 // `ListPlanExecutionEventsError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json");
 
-// The operation's MODELED errors. `InternalServerException` — a shape the SERVICE models,
-// which this operation does not list — is widened in through `extra_errors`, so an
-// unreachable shared store has a modelled server failure to answer with.
+// The operation's MODELED errors. `InternalServerException` and `IllegalArgumentException`
+// — shapes the SERVICE models, which this operation does not list — are widened in through
+// `extra_errors`, so an unreachable shared store has a modelled server failure to answer
+// with, and a `nextToken` this service never issued is refused with the shape it models
+// for an invalid argument.
 #[smithy_macros::operation_error(
     "com.amazonaws.arcregionswitch#ListPlanExecutionEvents",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["IllegalArgumentException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum ListPlanExecutionEventsErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    IllegalArgumentException(IllegalArgumentException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
 }
@@ -152,10 +155,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The token is a position in the filtered timeline; the only ones this service
-        // hands out are positions strictly inside it.
-        let offset = crate::state::next_token_offset(input.next_token.as_deref())
-            .map_err(crate::scaffolded::Scaffolded::validation)?;
+        // The token names the event the walk last served; a value this service did not
+        // serialise carries no such event, so it is an invalid argument, refused with the
+        // shape this service models for one.
+        let resume_after = crate::state::next_token_key(input.next_token.as_deref()).map_err(
+            |message| {
+                ListPlanExecutionEventsErrorModeled::IllegalArgumentException(
+                    IllegalArgumentException { message },
+                )
+            },
+        )?;
         let page_size = crate::state::page_size(Some(input.max_results));
 
         let now = ::std::time::SystemTime::now();
@@ -179,35 +188,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `name` selects the events of one step; the execution's own lifecycle events
-        // carry no step name, so they are not in a filtered timeline.
-        let timeline: Vec<&ExecutionEvent> = match input.name.as_deref() {
-            None => execution.events.iter().collect(),
-            Some(step_name) => execution
-                .events
-                .iter()
-                .filter(|event| event.step_name.as_deref() == Some(step_name))
-                .collect(),
-        };
-
-        let total = timeline.len();
-        if !crate::state::next_token_resumes_inside(offset, total) {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::undecodable_next_token_message(
-                    input.next_token.as_deref().unwrap_or_default(),
-                ),
-            ));
-        }
-        let end = offset.saturating_add(page_size).min(total);
-        let items: Vec<ExecutionEvent> = timeline
-            .get(offset..end)
-            .unwrap_or_default()
+        // carry no step name, so they are not in a filtered timeline. Each selected event
+        // is carried with its KEY in the timeline — its ordinal among every event the
+        // execution ever appended — so the token names the event a page ended on: the
+        // timeline grows at its tail and drops its head at its ceiling, and neither moves
+        // a surviving event's place in a walk.
+        let (keys, timeline): (Vec<String>, Vec<&ExecutionEvent>) = execution
+            .events
             .iter()
-            .map(|event| (*event).clone())
-            .collect();
+            .enumerate()
+            .filter(|(_, event)| {
+                input
+                    .name
+                    .as_deref()
+                    .is_none_or(|step_name| event.step_name.as_deref() == Some(step_name))
+            })
+            .map(|(index, event)| (execution.event_key(index), event))
+            .unzip();
+
+        let (page, next_token) = crate::state::page_after(
+            &timeline,
+            &keys,
+            resume_after.as_deref(),
+            page_size,
+            crate::state::KeyOrder::Ascending,
+        );
+        let items: Vec<ExecutionEvent> = page.iter().map(|event| (*event).clone()).collect();
 
         Ok(ListPlanExecutionEventsOutput {
             items: Some(items),
-            next_token: (end < total).then(|| end.to_string()),
+            next_token,
         })
     }
 }

@@ -710,7 +710,7 @@ async fn select_action_details_report_the_narrowing_the_records_carry() {
             vec![(
                 "east",
                 json!({ "ColumnWildcard": {} }),
-                json!({ "FilterExpression": "region = 'east'" }),
+                json!({ "FilterExpression": "customer = 'east'" }),
             )],
             vec![(
                 json!({
@@ -725,7 +725,7 @@ async fn select_action_details_report_the_narrowing_the_records_carry() {
             )],
             Some((
                 Vec::new(),
-                Some("region = 'east'".to_string()),
+                Some("customer = 'east'".to_string()),
                 Vec::new(),
             )),
         ),
@@ -735,7 +735,7 @@ async fn select_action_details_report_the_narrowing_the_records_carry() {
             vec![(
                 "east",
                 json!({ "ColumnNames": ["order_id"] }),
-                json!({ "FilterExpression": "region = 'east'" }),
+                json!({ "FilterExpression": "customer = 'east'" }),
             )],
             vec![(
                 json!({
@@ -750,7 +750,7 @@ async fn select_action_details_report_the_narrowing_the_records_carry() {
             )],
             Some((
                 vec!["order_id".to_string()],
-                Some("region = 'east'".to_string()),
+                Some("customer = 'east'".to_string()),
                 Vec::new(),
             )),
         ),
@@ -763,12 +763,12 @@ async fn select_action_details_report_the_narrowing_the_records_carry() {
                 (
                     "east",
                     json!({ "ColumnNames": ["order_id"] }),
-                    json!({ "FilterExpression": "region = 'east'" }),
+                    json!({ "FilterExpression": "customer = 'east'" }),
                 ),
                 (
                     "west",
                     json!({ "ColumnNames": ["customer"] }),
-                    json!({ "FilterExpression": "region = 'west'" }),
+                    json!({ "FilterExpression": "customer = 'west'" }),
                 ),
             ],
             vec![
@@ -799,8 +799,8 @@ async fn select_action_details_report_the_narrowing_the_records_carry() {
                 vec!["customer".to_string(), "order_id".to_string()],
                 None,
                 vec![
-                    ("customer".to_string(), "region = 'west'".to_string()),
-                    ("order_id".to_string(), "region = 'east'".to_string()),
+                    ("customer".to_string(), "customer = 'west'".to_string()),
+                    ("order_id".to_string(), "customer = 'east'".to_string()),
                 ],
             )),
         ),

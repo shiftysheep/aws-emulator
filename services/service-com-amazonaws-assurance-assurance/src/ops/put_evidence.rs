@@ -5,7 +5,10 @@
 //! item or as a new VERSION of one, and answers with the id and the version number it
 //! stored, which [`crate::ops::get_evidence`] reads back. The id of new evidence is derived
 //! from its title; an add that names `evidenceId`, or derives an id the project already
-//! holds, appends the next version of that document and keeps its purpose. An environment or
+//! holds, appends the next version of that document and keeps its purpose. A control-evidence
+//! add that supplies the DOCUMENT ITSELF and names no linking mode is added under the mode
+//! AWS Assurance analyses content under, which starts the automatic linking analysis of that
+//! version as it is stored. An environment or
 //! a project no create minted is the modelled `ResourceNotFoundException`, as is an
 //! `evidenceId` the project holds nothing under; a request that supplies the document both
 //! ways or neither, that names a purpose AWS Assurance sets itself, that would change a
@@ -385,6 +388,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::evidence::StoredEvidence::new(&evidence_id, &purpose, added_at)
             });
         let version = item.next_version();
+        let link_mode = crate::state::evidence::link_mode_of(
+            &purpose,
+            input.link_mode,
+            input.content.is_some(),
+        );
         item.versions.insert(
             version,
             crate::state::evidence::EvidenceVersion {
@@ -397,14 +405,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 reference: input.reference,
                 connection_id: input.connection_id,
                 linked_controls,
-                link_mode: crate::state::evidence::link_mode_of(&purpose, input.link_mode),
-                // The document is stored and verified the moment it is added, and no scan or
-                // analysis this emulator runs moves it from there.
+                link_mode,
+                // The document is stored and verified the moment it is added, and no scan
+                // this emulator runs moves it from there.
                 status: crate::state::evidence::STATUS_VALID.to_string(),
                 uploaded_by,
                 created_at: added_at,
+                updated_at: added_at,
+                last_auto_analysis_started_at: None,
             },
         );
+        // Evidence added under the analysing mode is analysed by AWS Assurance as it is
+        // added, so the analysis of this version starts at the instant the version does —
+        // which is what the version then reports as the start of its most recent automatic
+        // linking analysis, beside the status such a version carries. A version whose
+        // document is a LINK has no content here for an analysis to read, so none starts
+        // for it.
+        if let Some(added) = item.versions.get_mut(&version) {
+            if added.is_analysed() {
+                added.analysis_started_at(added_at);
+            }
+        }
 
         // What was stored: the evidence this add was addressed at, and the version of it this
         // call created.

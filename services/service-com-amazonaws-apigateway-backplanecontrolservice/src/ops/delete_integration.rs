@@ -191,17 +191,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every identifier the request carries is resolved against stored state before
         // anything is removed. An integration is addressed THROUGH its resource, so the
         // `(restApiId, resourceId)` pair is resolved as ONE lookup for that resource, and
-        // THROUGH its method: a verb the resource holds no method under is an unresolvable
-        // METHOD identifier, so the refusal reports the method
-        // (`crate::state::NO_SUCH_METHOD`) rather than the integration it would have
-        // carried.
+        // THROUGH its method: this call CLEARS the method's integration slot, so the record
+        // it has to find is the METHOD, and a verb the resource holds no method under is
+        // reported as the method (`crate::state::NO_SUCH_METHOD`) rather than the integration
+        // it would have carried (`crate::state::integration_address`).
         let resource = store
             .resource_mut(&input.rest_api_id, &input.resource_id)
             .map_err(|message| not_found(&message))?;
         let method = resource
-            .methods
-            .get_mut(&super::put_method::method_key(&input.http_method))
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_METHOD))?;
+            .method_mut(&input.http_method)
+            .map_err(|message| not_found(&message))?;
         // The integration is the ONE record that slot of the method holds — it carries no
         // identifier of its own for a caller to get wrong — so what this call asks for is
         // that the method carry none, and a method that already carries none is in exactly

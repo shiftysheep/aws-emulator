@@ -466,24 +466,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let first_period = first_period.max(earliest_period);
         let last_period = last_period.min(latest_period);
 
-        // The change points of that window, most recent first, with the two renderings the
+        // The change points of that window, most recent first, with the renderings the
         // `timestamp` filter compares against: the UTC form the member's own doc gives
-        // (`ddd MMM dd HH:mm:ss UTC YYYY`) and the ISO 8601 form the response carries the
-        // member in. A change point so far out that it has no such rendering is no instant a
-        // price could be reported with, so it is left out rather than reported unwritten.
+        // (`ddd MMM dd HH:mm:ss UTC YYYY`) and the ISO 8601 spellings the response carries the
+        // member in ([`crate::state::filter_timestamp_values`]). A change point so far out that
+        // it has no such rendering is no instant a price could be reported with, so it is left
+        // out rather than reported unwritten.
         let mut change_points: Vec<(i64, ::aws_smithy_types::DateTime)> = Vec::new();
         for period in (first_period..=last_period).rev() {
             let at = ::aws_smithy_types::DateTime::from_secs(
                 period.saturating_mul(SECONDS_PER_PRICE_PERIOD),
             );
-            let Ok(iso) = at.fmt(::aws_smithy_types::date_time::Format::DateTime) else {
+            let iso = crate::state::filter_timestamp_values(Some(at));
+            if iso.is_empty() {
                 continue;
-            };
+            }
             let legacy = legacy_utc_timestamp(at);
-            let renderings: Vec<&str> = match &legacy {
-                Some(legacy) => vec![iso.as_str(), legacy.as_str()],
-                None => vec![iso.as_str()],
-            };
+            let mut renderings: Vec<&str> = iso.iter().map(::std::convert::AsRef::as_ref).collect();
+            if let Some(legacy) = &legacy {
+                renderings.push(legacy.as_str());
+            }
             if admitted("timestamp", &renderings, &mut budget) {
                 change_points.push((period, at));
             }

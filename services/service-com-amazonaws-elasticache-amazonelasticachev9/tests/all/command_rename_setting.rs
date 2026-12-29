@@ -9,11 +9,12 @@
 //! Redis OSS-compatible catalog publishes from the release that introduced it
 //! onward, has a row of its own there and the rows after it sit at the ordinal
 //! the published order gives them rather than one earlier. Its published
-//! `AllowedValues` lists the COMMANDS the setting may name (the commands the
-//! engine serves) rather than the values the setting may take, so a value naming
+//! `AllowedValues` lists the COMMANDS the setting may name (the engine's
+//! published renameable-command list) rather than the values the setting may
+//! take, so a value naming
 //! command / new-name pairs of that set is the customer's to set and a value
-//! naming a command the engine does not serve, or a command with no name after
-//! it, is refused with the published set.
+//! naming a command the published list withholds, or a command with no name
+//! after it, is refused with the published set.
 //!
 //! Every assertion goes over the wire through the same router the production
 //! emulator mounts, reusing the harness in [`crate::harness`], the parameter
@@ -28,7 +29,7 @@
 //! introduced it, later Redis OSS lines, a Valkey line and the other engine's
 //! catalog), the READ that reports the row, and the FORM of the value a write
 //! sends (one pair, several pairs, a command spelled in either case, a command
-//! the engine does not serve and a command with no new name).
+//! the published list withholds and a command with no new name).
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
@@ -66,23 +67,35 @@ const PUBLISHING_FAMILIES: [(&str, Option<&str>); 7] = [
 /// position, so this is what a row sitting at the wrong ordinal shows up as.
 const NEIGHBOURS: (&str, &str) = ("proto-max-bulk-len", "repl-backlog-size");
 
-/// Commands the data plane serves, whose presence in the published set the rows
-/// below assert — named here rather than taken from the catalog so the set is
-/// held against commands a client really sends and not against itself.
-const SERVED_COMMANDS: [&str; 4] = ["HGETALL", "GETDEL", "ZADD", "XRANGE"];
+/// Commands the published renameable-command list carries, whose presence in the
+/// set the rows below assert — named here rather than taken from the catalog so
+/// the set is held against the published list and not against itself.
+const RENAMEABLE: [&str; 4] = ["HGETALL", "STRALGO", "ZADD", "XRANGE"];
+
+/// Commands the published list does NOT carry, so no rename may name them: the
+/// engine withholds the connection, configuration and cluster-administration
+/// commands, and a command a later engine release added is not in the published
+/// list either.
+const NOT_RENAMEABLE: [&str; 4] = ["AUTH", "CONFIG", "CLUSTER", "GETDEL"];
 
 /// One write of the row, as `(value, accepted)`.
 ///
 /// The rows span the forms the setting's value takes — one pair, several pairs
 /// and a command spelled the way a client sends it (any case) — and the two ways
-/// a value falls outside the published set: a command the engine does not serve,
-/// and a command with no name after it, which names no rename at all.
-const WRITES: [(&str, bool); 6] = [
+/// a value falls outside the published set: a command the published list
+/// withholds, and a command with no name after it, which names no rename at all.
+const WRITES: [(&str, bool); 8] = [
     ("FLUSHALL cache_flushall", true),
     ("GET renamed_get SET renamed_set", true),
     ("flushall cache_flushall", true),
+    // A command the published list carries is renameable whether or not this
+    // emulator's data plane answers it: the set is the published list.
+    ("STRALGO renamed_stralgo", true),
     ("APPEND", false),
     ("NOTACOMMAND renamed_nothing", false),
+    // A command the published list withholds is refused even though the data
+    // plane answers it.
+    ("AUTH renamed_auth", false),
     ("GET renamed_get SET", false),
 ];
 
@@ -169,7 +182,7 @@ async fn every_line_that_publishes_the_rename_setting_reports_its_row() {
 }
 
 #[tokio::test]
-async fn the_published_set_is_the_commands_the_engine_serves() {
+async fn the_published_set_is_the_published_renameable_command_list() {
     let emulator = Emulator::new();
 
     for (family, minimum_engine_version) in PUBLISHING_FAMILIES {
@@ -179,35 +192,41 @@ async fn the_published_set_is_the_commands_the_engine_serves() {
         let allowed = published_set(&emulator, family).await;
         let terms: Vec<&str> = allowed.split(',').collect();
 
-        // Every command the data plane serves is a command a rename may name,
-        // and nothing else is.
-        for command in SERVED_COMMANDS {
+        // Every command the published list carries is a command a rename may
+        // name, and no command it withholds is.
+        for command in RENAMEABLE {
             assert!(
                 terms.contains(&command),
-                "case {family}/{command}: a command the engine serves is in the published set, \
+                "case {family}/{command}: a command the published list carries is in the set, \
                  got {allowed}"
             );
         }
-        assert!(
-            !terms.contains(&"NOTACOMMAND"),
-            "case {family}: the published set names no command the engine does not serve, got \
-             {allowed}"
-        );
+        for command in NOT_RENAMEABLE {
+            assert!(
+                !terms.contains(&command),
+                "case {family}/{command}: the published set names no command the list withholds, \
+                 got {allowed}"
+            );
+        }
+
+        // The published ORDER, not an order this crate imposed: the set opens at
+        // the first command of the published list and closes at its last two.
+        let tail: Vec<&str> = terms.iter().rev().take(2).copied().collect();
         assert_eq!(
-            terms.len(),
-            state::commands::CATALOG.len(),
-            "case {family}: the set carries one term per command the engine serves, got {allowed}"
+            (terms.first().copied(), tail),
+            (Some("APPEND"), vec!["STRALGO", "ACL"]),
+            "case {family}: expected the published list's own first and last terms, got {allowed}"
         );
 
-        // One order, ascending, with no term repeated: the set is a list a
-        // client looks a command up in.
-        let mut sorted = terms.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
+        // No term repeated, and each spelled the way the catalog spells a
+        // command name.
+        let mut deduped = terms.clone();
+        deduped.sort_unstable();
+        deduped.dedup();
         assert_eq!(
-            terms, sorted,
-            "case {family}: the published set is ordered by command name with no repeats, got \
-             {allowed}"
+            deduped.len(),
+            terms.len(),
+            "case {family}: the published set names each command once, got {allowed}"
         );
         for term in &terms {
             assert_eq!(

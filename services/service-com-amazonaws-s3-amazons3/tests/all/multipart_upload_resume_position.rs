@@ -3,9 +3,9 @@
 //! The RESUME POSITION a `ListMultipartUploads` page reports, on every page it answers.
 //!
 //! RULE: every `ListMultipartUploads` answer reports the position a following page resumes
-//! after — `NextKeyMarker` with the key of the last entry the page reported and
-//! `NextUploadIdMarker` with that entry's upload id — whatever `IsTruncated` says, and both
-//! empty when the page reported no entry at all. "Set the value of key-marker to the
+//! after — `NextKeyMarker` with the key of the last UPLOAD the page reported and
+//! `NextUploadIdMarker` with that upload's id — and both empty when the page reported no upload
+//! at all. "Set the value of key-marker to the
 //! NextKeyMarker value from the previous response. Similarly, set the value of
 //! upload-id-marker to the NextUploadIdMarker value from the previous response" (this
 //! operation's own documentation) is what the pair is FOR, and the id is what separates two
@@ -15,10 +15,12 @@
 //! beside the `KeyMarker`/`UploadIdMarker` that say where the page BEGAN, which are part of
 //! every answer too.
 //!
-//! A rolled-up `CommonPrefixes` entry is a key name and no upload, so it is a position with
-//! no upload id: "CommonPrefixes is filtered out from results if it is not
+//! A rolled-up `CommonPrefixes` entry is a key name and no upload, so it is no such position at
+//! all: a page whose last entry is one reports the EMPTY pair, whether or not it left an entry
+//! over. What resumes a delimited listing after a prefix is the prefix itself, which the page
+//! reported as its entry: "CommonPrefixes is filtered out from results if it is not
 //! lexicographically greater than the key-marker"
-//! (`ListMultipartUploadsRequest$Delimiter`) is what resumes after one.
+//! (`ListMultipartUploadsRequest$Delimiter`).
 //!
 //! The rows span what the rule generalises over rather than one recorded page: how many
 //! uploads a bucket holds, how many of them share one key, the page size (one at a time,
@@ -227,8 +229,13 @@ async fn a_page_that_reports_nothing_hands_back_an_empty_position() {
     );
 }
 
+/// RULE: a rolled-up `CommonPrefixes` entry is a key name and no upload, so it is no resume
+/// position: a page whose last entry is one reports the EMPTY pair, whether or not it left an
+/// entry over. What resumes a delimited listing after a prefix is the prefix itself, which the
+/// page reported as its entry, and resuming by it reports neither that prefix nor the uploads it
+/// hid a second time.
 #[tokio::test]
-async fn a_rolled_up_prefix_is_a_position_with_no_upload_id() {
+async fn a_rolled_up_prefix_is_no_resume_position() {
     let router = router();
     let name = "mpu-position-rolled-up";
     bucket(&router, name).await;
@@ -245,8 +252,8 @@ async fn a_rolled_up_prefix_is_a_position_with_no_upload_id() {
         .cloned()
         .unwrap_or_else(|| panic!("the row must initiate an upload outside the prefix"));
 
-    // One entry per page: the first page is the rolled-up prefix, which is a key name and
-    // no upload, so it is a position with no upload id.
+    // One entry per page: the first page is the rolled-up prefix alone, so it reported no
+    // upload and hands back no position, even though an entry was left for the next page.
     let case = "a page that ends on a rolled-up prefix";
     let first = listing(&router, name, case, "&delimiter=%2F&max-uploads=1").await;
     assert!(
@@ -256,8 +263,8 @@ async fn a_rolled_up_prefix_is_a_position_with_no_upload_id() {
     );
     assert_eq!(
         position(&first),
-        ("photos/".to_string(), String::new()),
-        "case {case:?}: expected the prefix as the position and no upload id, got {:?}",
+        (String::new(), String::new()),
+        "case {case:?}: expected no position at all, a prefix being no upload's, got {:?}",
         position(&first)
     );
     assert_eq!(
@@ -267,15 +274,16 @@ async fn a_rolled_up_prefix_is_a_position_with_no_upload_id() {
         first.field("IsTruncated")
     );
 
-    // Resuming after it reports the upload outside the prefix and nothing of the prefix
-    // again, and that page's position is that upload.
+    // Resuming by the PREFIX the page reported — the key name a delimited listing walks by —
+    // reports the upload outside it and nothing of the prefix again, and that page's position
+    // is that upload.
     let second = listing(
         &router,
         name,
         case,
         &format!(
             "&delimiter=%2F&max-uploads=1{}",
-            resuming(&position(&first))
+            resuming(&("photos/".to_string(), String::new()))
         ),
     )
     .await;
@@ -291,6 +299,102 @@ async fn a_rolled_up_prefix_is_a_position_with_no_upload_id() {
         "case {case:?}: expected that upload as the position, got {:?}",
         position(&second)
     );
+}
+
+/// RULE: the pair a page hands back names an UPLOAD it reported — the last one — and nothing at
+/// all when it reported no upload, a rolled-up `CommonPrefixes` entry being a key name rather
+/// than a position. A marker naming a prefix would hand a paginating client a position no
+/// upload sits at.
+///
+/// The rows differ along what the rule generalises over: how the page's entries divide between
+/// rolled-up prefixes and uploads — every key under one prefix, every key under several, and
+/// uploads reported beside a prefix (before it and after it) — and the delimiter that rolls
+/// them up.
+#[tokio::test]
+async fn the_resume_position_names_an_upload_the_page_reported_or_nothing() {
+    // `(case, keys, delimiter, the keys the page reports as uploads)` — the delimiter rolls
+    // every key whose remainder carries it into a prefix, so the uploads reported are the keys
+    // that carry none.
+    let rows: &[(&str, &[&str], &str, &[&str])] = &[
+        (
+            "every key under one rolled-up prefix",
+            &["photos/first.bin", "photos/second.bin"],
+            "%2F",
+            &[],
+        ),
+        (
+            "every key under a rolled-up prefix of its own",
+            &["photos/first.bin", "videos/second.bin"],
+            "%2F",
+            &[],
+        ),
+        (
+            "an upload reported before a rolled-up prefix",
+            &["alpha.bin", "photos/first.bin"],
+            "%2F",
+            &["alpha.bin"],
+        ),
+        (
+            "an upload reported after a rolled-up prefix",
+            &["photos/first.bin", "zeta.bin"],
+            "%2F",
+            &["zeta.bin"],
+        ),
+        (
+            "uploads on both sides of a rolled-up prefix",
+            &["alpha.bin", "photos/first.bin", "zeta.bin"],
+            "%2F",
+            &["alpha.bin", "zeta.bin"],
+        ),
+        (
+            "a delimiter that is no path separator",
+            &["list.first.bin", "list.second.bin", "zeta-plain"],
+            ".",
+            &["zeta-plain"],
+        ),
+    ];
+
+    for (row, (case, keys, delimiter, reported)) in rows.iter().enumerate() {
+        let router = router();
+        let name = format!("mpu-position-complete-page-{row}");
+        bucket(&router, &name).await;
+        let initiated = initiate_all(&router, &name, keys).await;
+
+        // The whole listing in one page: nothing is left over, and the pair is about the
+        // uploads this page carried rather than the prefixes it rolled up.
+        let page = listing(&router, &name, case, &format!("&delimiter={delimiter}")).await;
+        assert_eq!(
+            page.field("IsTruncated"),
+            "false",
+            "case {case:?}: the page holds the whole listing, got IsTruncated {:?}",
+            page.field("IsTruncated")
+        );
+        let carried: Vec<(String, String)> = initiated
+            .iter()
+            .filter(|(key, _)| reported.contains(&key.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(
+            page.entries(),
+            carried,
+            "case {case:?}: expected the uploads the delimiter left unrolled, got {:?}",
+            page.entries()
+        );
+        let wanted = carried
+            .last()
+            .cloned()
+            .unwrap_or_else(|| (String::new(), String::new()));
+        assert_eq!(
+            position(&page),
+            wanted,
+            "case {case:?}: expected the position {wanted:?}, got {:?}",
+            position(&page)
+        );
+        // And a client that resumes from an EMPTY position would read this very page again,
+        // which is why the page that reported no upload must report no position: the answer
+        // the pair carries there is not a key any further page begins at. What rolled up is
+        // exactly what the page did NOT report as an upload, which the entries above pin.
+    }
 }
 
 #[tokio::test]

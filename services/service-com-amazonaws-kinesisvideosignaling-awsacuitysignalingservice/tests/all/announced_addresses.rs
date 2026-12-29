@@ -50,6 +50,11 @@ const SERVED_BASE: &str = "https://127.0.0.1:9297";
 /// That base's `host:port`, which is the authority an announced address carries.
 const SERVED_AUTHORITY: &str = "127.0.0.1:9297";
 
+/// The authority every issued relay URI names: the same socket every row's ICE call reaches,
+/// with the loopback interface under the name reserved for it rather than one of its address
+/// literals — the spelling an ICE agent dialling a `turns:` relay can present as a server name.
+const RELAY_AUTHORITY: &str = "localhost:9297";
+
 /// The route `GetIceServerConfig` is served at.
 const ICE_ROUTE: &str = "/v1/get-ice-server-config";
 
@@ -362,11 +367,13 @@ async fn every_announced_signaling_address_is_one_this_emulator_answers_on() {
         // The relay a viewer dials is the address the ICE call itself reached — the announced
         // HTTPS endpoint this row just dialled, which is the carried addressing where this
         // process answers on its host and the served address otherwise — in the documented TURN
-        // URI form (`scheme ":" host [":" port] ["?transport=" transport]`, no `//` marker).
+        // URI form (`scheme ":" host [":" port] ["?transport=" transport]`, no `//` marker), and
+        // with the loopback interface named rather than written as one of its address literals,
+        // which is the spelling an ICE agent can present to a `turns:` relay.
         let expected_uris: Vec<String> = RELAY_TRANSPORTS
             .iter()
             .map(|(scheme, transport)| {
-                format!("{scheme}:{}?transport={transport}", row.expected_authority)
+                format!("{scheme}:{RELAY_AUTHORITY}?transport={transport}")
             })
             .collect();
         for (index, uris) in per_server.iter().enumerate() {

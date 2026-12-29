@@ -23,28 +23,21 @@
 //! CodeArtifact client reads.
 
 use crate::harness::{
-    call, emulator, length_at_least, length_at_most, pattern_requirement, validation_clause,
-    validation_envelope, Answer,
+    assert_constraint_refusal, call, emulator, length_at_most, pattern_requirement,
+    stated_over_bound_and_expression, validation_clause, LengthBound, ACCOUNT_ID_MAX,
+    ACCOUNT_ID_MIN, ACCOUNT_ID_PATTERN, CONSTRAINT_REFUSAL, DOMAIN_NAME_MAX, DOMAIN_NAME_MIN,
+    DOMAIN_NAME_PATTERN,
 };
 use crate::resource_tags::encode_query;
 
-/// The status and error code every row here must answer. Source:
-/// `smithy_query(query="operation", operation="GetAssociatedPackageGroup,DescribeDomain,
-/// DescribePackage,DescribePackageGroup,DescribePackageVersion,GetDomainPermissionsPolicy,
-/// GetPackageVersionReadme,DescribeRepository,GetRepositoryPermissionsPolicy")` — each lists
-/// `ValidationException`, `errorKind=client`, `@httpError 400`.
-const INVALID: (u16, &str) = (400, "ValidationException");
-
-// The declared constraints the rows below break, as a clause must state them. Source:
-// `smithy_query(query="shape", shape="DomainName,AccountId")` — `DomainName` @length 2..50
-// @pattern `^[a-z][a-z0-9\-]{0,48}[a-z0-9]$`, `AccountId` @length 12..12 @pattern
-// `^[0-9]{12}$`. A clause quotes the expression without the whole-value anchors.
-const DOMAIN_NAME_PATTERN: &str = r"[a-z][a-z0-9\-]{0,48}[a-z0-9]";
-const DOMAIN_NAME_MIN: usize = 2;
-const DOMAIN_NAME_MAX: usize = 50;
-const ACCOUNT_ID_PATTERN: &str = r"[0-9]{12}";
-const ACCOUNT_ID_MIN: usize = 12;
-const ACCOUNT_ID_MAX: usize = 12;
+// The status and error code every row here must answer, the constraints the rows break and the
+// clause wording are the harness's ([`crate::harness`]): the same requirements this suite's
+// sibling `tests/all/listing_refusal_clause_order.rs` pins, read from one place so the two
+// cannot drift apart on the rule they share. Source for this suite's operations:
+// `smithy_query(query="operation", operation="GetAssociatedPackageGroup,DescribeDomain,
+// DescribePackage,DescribePackageGroup,DescribePackageVersion,GetDomainPermissionsPolicy,
+// GetPackageVersionReadme,DescribeRepository,GetRepositoryPermissionsPolicy")` — each lists
+// `ValidationException`, `errorKind=client`, `@httpError 400`.
 
 /// The nine READ operations the rule is asserted over: the modelled path each is served at, and
 /// the members it requires BESIDE `domain`, every one of them carrying a legal value so the only
@@ -106,51 +99,6 @@ fn read_request(path: &str, required: &str, domain: &str, owner: Option<&str>) -
     uri
 }
 
-/// WHICH `@length` bound a value broke, which is what decides the order of its clauses.
-#[derive(Debug, Clone, Copy)]
-enum Bound {
-    /// Past the ceiling: the bound clause opens, the expression follows it.
-    Ceiling(usize),
-    /// Under the floor: the expression opens, the bound clause follows it.
-    Floor(usize),
-}
-
-/// The message the rule requires of a `value` at `member` that broke `bound` and the expression
-/// `pattern`: the two clauses in the order that bound puts them in, inside one counted envelope.
-fn stated(value: &str, member: &str, bound: Bound, pattern: &str) -> String {
-    let expression = validation_clause(value, member, &pattern_requirement(pattern));
-    let clauses = match bound {
-        Bound::Ceiling(max) => vec![
-            validation_clause(value, member, &length_at_most(max)),
-            expression,
-        ],
-        Bound::Floor(min) => vec![
-            expression,
-            validation_clause(value, member, &length_at_least(min)),
-        ],
-    };
-    validation_envelope(&clauses)
-}
-
-/// Assert one row: the status, the error code and the whole message, naming the case and the
-/// actual answer on every failure.
-fn assert_case(label: &str, expected: &str, answer: &Answer) {
-    assert_eq!(
-        (answer.status, answer.code()),
-        (INVALID.0, INVALID.1.to_string()),
-        "case {label:?}: expected {INVALID:?}, got {} {:?} ({:?})",
-        answer.status,
-        answer.code(),
-        answer.body
-    );
-    assert_eq!(
-        answer.message(),
-        expected,
-        "case {label:?}: expected {expected:?}, got {:?}",
-        answer.message()
-    );
-}
-
 /// The `domain` values the rule is repeated over, each breaking a `@length` bound AND the
 /// expression: the rows differ along WHICH bound is broken (the ceiling and the floor), by HOW
 /// MUCH (one character past the ceiling and four times past it), and by HOW the expression is
@@ -158,42 +106,42 @@ fn assert_case(label: &str, expected: &str, answer: &Answer) {
 /// letter, a trailing hyphen, a leading digit).
 ///
 /// Returns `(case, the value, the bound it broke)`.
-fn offending_domains() -> Vec<(&'static str, String, Bound)> {
+fn offending_domains() -> Vec<(&'static str, String, LengthBound)> {
     vec![
         (
             "one character past the ceiling",
             format!("d{}e", "x".repeat(DOMAIN_NAME_MAX - 1)),
-            Bound::Ceiling(DOMAIN_NAME_MAX),
+            LengthBound::Ceiling(DOMAIN_NAME_MAX),
         ),
         (
             "past the ceiling and carrying an upper-case letter",
             format!("d{}E", "x".repeat(DOMAIN_NAME_MAX - 1)),
-            Bound::Ceiling(DOMAIN_NAME_MAX),
+            LengthBound::Ceiling(DOMAIN_NAME_MAX),
         ),
         (
             "four times past the ceiling",
             format!("d{}e", "x".repeat(4 * DOMAIN_NAME_MAX - 2)),
-            Bound::Ceiling(DOMAIN_NAME_MAX),
+            LengthBound::Ceiling(DOMAIN_NAME_MAX),
         ),
         (
             "past the ceiling and ending in a hyphen",
             format!("d{}-", "x".repeat(DOMAIN_NAME_MAX - 1)),
-            Bound::Ceiling(DOMAIN_NAME_MAX),
+            LengthBound::Ceiling(DOMAIN_NAME_MAX),
         ),
         (
             "one lower-case character under the floor",
             "q".to_string(),
-            Bound::Floor(DOMAIN_NAME_MIN),
+            LengthBound::Floor(DOMAIN_NAME_MIN),
         ),
         (
             "one upper-case character under the floor",
             "Q".to_string(),
-            Bound::Floor(DOMAIN_NAME_MIN),
+            LengthBound::Floor(DOMAIN_NAME_MIN),
         ),
         (
             "one digit under the floor",
             "7".to_string(),
-            Bound::Floor(DOMAIN_NAME_MIN),
+            LengthBound::Floor(DOMAIN_NAME_MIN),
         ),
     ]
 }
@@ -219,9 +167,9 @@ async fn the_bound_a_reads_domain_broke_decides_which_clause_opens_its_refusal()
                 None,
             )
             .await;
-            assert_case(
+            assert_constraint_refusal(
                 &label,
-                &stated(domain, "domain", *bound, DOMAIN_NAME_PATTERN),
+                &stated_over_bound_and_expression(domain, "domain", *bound, DOMAIN_NAME_PATTERN),
                 &answer,
             );
         }
@@ -245,12 +193,12 @@ async fn the_bound_a_reads_domain_owner_broke_decides_which_clause_opens_its_ref
         (
             "one digit past the ceiling",
             "1".repeat(ACCOUNT_ID_MAX + 1),
-            Bound::Ceiling(ACCOUNT_ID_MAX),
+            LengthBound::Ceiling(ACCOUNT_ID_MAX),
         ),
         (
             "one digit under the floor",
             "1".repeat(ACCOUNT_ID_MIN - 1),
-            Bound::Floor(ACCOUNT_ID_MIN),
+            LengthBound::Floor(ACCOUNT_ID_MIN),
         ),
     ];
 
@@ -264,9 +212,14 @@ async fn the_bound_a_reads_domain_owner_broke_decides_which_clause_opens_its_ref
                 None,
             )
             .await;
-            assert_case(
+            assert_constraint_refusal(
                 &label,
-                &stated(owner, "domainOwner", *bound, ACCOUNT_ID_PATTERN),
+                &stated_over_bound_and_expression(
+                    owner,
+                    "domainOwner",
+                    *bound,
+                    ACCOUNT_ID_PATTERN,
+                ),
                 &answer,
             );
         }
@@ -295,8 +248,8 @@ async fn each_read_input_keeps_its_own_clause_order_in_one_envelope() {
         .await;
         assert_eq!(
             (answer.status, answer.code()),
-            (INVALID.0, INVALID.1.to_string()),
-            "case {operation:?}: expected {INVALID:?}, got {} {:?} ({:?})",
+            (CONSTRAINT_REFUSAL.0, CONSTRAINT_REFUSAL.1.to_string()),
+            "case {operation:?}: expected {CONSTRAINT_REFUSAL:?}, got {} {:?} ({:?})",
             answer.status,
             answer.code(),
             answer.body

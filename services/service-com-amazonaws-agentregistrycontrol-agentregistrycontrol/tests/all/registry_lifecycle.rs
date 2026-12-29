@@ -634,17 +634,12 @@ async fn create_registry_record_persists_every_member_and_get_registry_record_re
             }),
         ),
         (
-            "SKILL with provenance",
+            "SKILL with a dated version",
             json!({
                 "name": "summarise.skill",
                 "recordType": "SKILL",
                 "descriptors": descriptors_for("SKILL"),
-                "recordVersion": "2026-01-01",
-                "provenance": [{
-                    "relation": "DETECTED_FROM",
-                    "sourceId": "arn:aws:bedrock-agentcore:us-west-2:000000000000:runtime/abc",
-                    "sourceType": "AWS::BedrockAgentCore::Runtime"
-                }]
+                "recordVersion": "2026-01-01"
             }),
         ),
         (
@@ -727,6 +722,11 @@ async fn create_registry_record_persists_every_member_and_get_registry_record_re
             got.body
         );
 
+        // Every member a create may supply, read back from the stored record. No row
+        // supplies `provenance`: that member is reserved for the auto-detection service
+        // principal, so a create that carries it is refused rather than stored (the refusal
+        // is pinned in `reserved_provenance.rs`), and a record created through the API
+        // reports no lineage.
         for member in [
             "name",
             "recordType",
@@ -3032,9 +3032,10 @@ async fn associate_publisher_mints_the_public_identifier_in_the_layout_the_model
     let domain = "acme.example";
     let publisher = active_publisher(&router, domain).await;
 
-    // The layout and the kind each `RecordType` contributes are the ones `PublicIdentifier`
-    // states (`smithy_query(query="doc", shape="PublicIdentifier")`):
-    // `urn:air:[<subdomain>.]<domain>:<namespace>:<identity>[;<kind>]`, with `MCP` -> `mcp`,
+    // The layout and the kind each `RecordType` contributes are the ones the model states
+    // (`smithy_query(query="doc", shape="AssociatePublisherResponse",
+    // member="publicIdentifier")`): `urn:air:<authority>:[<category>/...]<name>[:<kind>]`,
+    // with the categories opening the name segment, each followed by `/`, and `MCP` -> `mcp`,
     // `AGENT` and `CUSTOM` -> `agent`, `SKILL` -> `skill`, `WEB_BOT` -> `webbot`, and no kind
     // for `GATEWAY`. The rows differ along the subdomain, the number of categories and the
     // record type, which is everything the layout varies over.
@@ -3045,7 +3046,7 @@ async fn associate_publisher_mints_the_public_identifier_in_the_layout_the_model
             record_type: "MCP",
             subdomain: None,
             categories: &[],
-            expected: format!("urn:air:{domain}:weather;mcp"),
+            expected: format!("urn:air:{domain}:weather:mcp"),
         },
         IdentifierCase {
             case: "a subdomain and two categories",
@@ -3053,7 +3054,7 @@ async fn associate_publisher_mints_the_public_identifier_in_the_layout_the_model
             record_type: "AGENT",
             subdomain: Some("agents"),
             categories: &["financial", "money"],
-            expected: format!("urn:air:agents.{domain}:financial:money:finance-agent;agent"),
+            expected: format!("urn:air:agents.{domain}:financial/money/finance-agent:agent"),
         },
         IdentifierCase {
             case: "a record type that carries no kind",
@@ -3061,7 +3062,7 @@ async fn associate_publisher_mints_the_public_identifier_in_the_layout_the_model
             record_type: "GATEWAY",
             subdomain: None,
             categories: &["tools"],
-            expected: format!("urn:air:{domain}:tools:edge-gateway"),
+            expected: format!("urn:air:{domain}:tools/edge-gateway"),
         },
         IdentifierCase {
             case: "a custom record carries the agent kind",
@@ -3069,7 +3070,7 @@ async fn associate_publisher_mints_the_public_identifier_in_the_layout_the_model
             record_type: "CUSTOM",
             subdomain: None,
             categories: &[],
-            expected: format!("urn:air:{domain}:bespoke.thing;agent"),
+            expected: format!("urn:air:{domain}:bespoke.thing:agent"),
         },
         IdentifierCase {
             case: "a skill under a subdomain",
@@ -3077,7 +3078,7 @@ async fn associate_publisher_mints_the_public_identifier_in_the_layout_the_model
             record_type: "SKILL",
             subdomain: Some("skills"),
             categories: &[],
-            expected: format!("urn:air:skills.{domain}:pdf-skill;skill"),
+            expected: format!("urn:air:skills.{domain}:pdf-skill:skill"),
         },
         IdentifierCase {
             case: "a web bot under a deep namespace",
@@ -3085,7 +3086,7 @@ async fn associate_publisher_mints_the_public_identifier_in_the_layout_the_model
             record_type: "WEB_BOT",
             subdomain: None,
             categories: &["search", "crawlers", "public"],
-            expected: format!("urn:air:{domain}:search:crawlers:public:crawler;webbot"),
+            expected: format!("urn:air:{domain}:search/crawlers/public/crawler:webbot"),
         },
     ];
 

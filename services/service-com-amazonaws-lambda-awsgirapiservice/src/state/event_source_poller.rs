@@ -533,10 +533,11 @@ struct ShardSourcedMapping {
     /// How many batches of ONE shard the mapping has in flight at once, from
     /// `ParallelizationFactor` ([`in_flight_batches_per_shard`]).
     in_flight_batches: usize,
-    /// The patterns the mapping's `FilterCriteria` carry, which decide which records of a
-    /// batch the function is invoked with ([`admitted_of`]); empty for a mapping carrying no
-    /// criteria, which admits every record.
-    filters: Vec<String>,
+    /// The patterns the filters the mapping's `FilterCriteria` STATE carry, which decide which
+    /// records of a batch the function is invoked with ([`admitted_of`]); `None` for a mapping
+    /// carrying no criteria at all, which admits every record
+    /// ([`super::event_source_filter::stated_filters`]).
+    filters: Option<Vec<String>>,
     /// Whether the mapping's `FunctionResponseTypes` asks for the function's report of which
     /// records of the batch failed to be read (see [`super::batch_item_failures`]).
     reports_batch_item_failures: bool,
@@ -1122,7 +1123,7 @@ fn run_of(
         meters_event_counts: super::metrics::publishes_event_counts(
             mapping.metrics_config.as_ref(),
         ),
-        filters: super::event_source_filter::patterns_of(mapping.filter_criteria.as_ref()),
+        filters: super::event_source_filter::stated_filters(mapping.filter_criteria.as_ref()),
         reports_batch_item_failures: super::reports_batch_item_failures(
             &mapping.function_response_types,
         ),
@@ -1187,7 +1188,7 @@ async fn move_batches(
     let mut counts = EventCounts::default();
     // The criteria this pass decides each record it reads by, read once for the pass rather
     // than per shard: the patterns are the mapping's and do not change while it runs.
-    let criteria = super::event_source_filter::Filters::of(uuid, &run.filters);
+    let criteria = super::event_source_filter::Filters::of(uuid, run.filters.as_deref());
     // Whether what failed was the FUNCTION's processing of a batch this pass handed over,
     // rather than something the pass could not do at all (see [`Outcome::Failed`]).
     let mut undelivered = false;
@@ -2663,7 +2664,7 @@ mod tests {
             batch_size: 1,
             batching_window: Duration::ZERO,
             in_flight_batches: 1,
-            filters: Vec::new(),
+            filters: None,
             reports_batch_item_failures: false,
             attempts_allowed: None,
             bisects_on_function_error: false,

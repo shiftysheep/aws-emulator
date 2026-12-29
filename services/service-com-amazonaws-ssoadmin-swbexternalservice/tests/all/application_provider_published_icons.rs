@@ -2,25 +2,28 @@
 
 //! The application-provider catalog's PUBLISHED icons, end to end over the `awsJson1_1`
 //! wire: `ListApplicationProviders` and `DescribeApplicationProvider` report where a portal
-//! fetches an entry's icon, and this emulator serves the image there.
+//! fetches an entry's icon.
 //!
 //! The rules under test:
 //!
-//! 1. EVERY entry of the published catalog reports a `DisplayData$IconUrl`, and it is an
-//!    absolute address on the endpoint THIS emulator is published on, at the path of that
-//!    entry's OWN asset (`/app-<asset id>/icons/default.png`) — a PLAIN address, carrying no
-//!    query string, hence no signature and no validity window, and byte-identical on every
-//!    read of one entry. The member's modelled bounds hold
+//! 1. EVERY entry of the published catalog reports a `DisplayData$IconUrl`, and it is the
+//!    address the catalog publishes for that entry's OWN asset: the static asset host the
+//!    catalog addresses its artwork on, the asset segment (`app-<asset id>`), the icon
+//!    collection and the asset's default image — a PLAIN address, carrying no query string,
+//!    hence no signature and no validity window, and byte-identical on every read of one
+//!    entry. The member's modelled bounds hold
 //!    (`smithy_query(query="shape", shape="DisplayData")` — `DisplayName` 1..100, `IconUrl`
 //!    1..768 matching `^(http|https)://.*$`, `Description` 1..128), and both provider reads
 //!    address the same asset for one entry.
-//! 2. The address FOLLOWS the endpoint this emulator is published on — never a fixed host of
-//!    somebody else's, and never an authority read off the request that asked (the `Host` a
-//!    client dialled, the Region it signed for), which a cached or forwarded catalog would
-//!    otherwise carry to a client that never sent it.
-//! 3. Following that address serves THAT entry's icon: a PNG image, the same bytes on every
-//!    fetch, a different image per entry — and an address naming an asset no entry of the
-//!    catalog publishes, or a path this emulator never handed out, is served no image at all.
+//! 2. The address is CATALOG DATA, so it carries nothing of the environment the catalog was
+//!    read through: not the endpoint this emulator is published on, and not an authority read
+//!    off the request that asked (the `Host` a client dialled, the Region it signed for). Two
+//!    emulators published on two endpoints report the identical address for one entry, which is
+//!    what lets a client cache, forward or compare a catalog page.
+//! 3. The asset segment is the only part of one entry's address that differs from another's,
+//!    and the address is not an address of this emulator's own: this service serves no icon at
+//!    the published asset path, because the icon is published by the catalog rather than by the
+//!    API endpoint a caller is talking to.
 //! 4. The catalog is published in its OWN order, and the enumeration reports it in that
 //!    order: the entry at a given position is the same entry on every call, and the
 //!    discover-then-inspect flow — enumerate, then describe the ARN the enumeration
@@ -63,12 +66,9 @@ const DEFAULT_BASE: &str = smithy_server_runtime::UNSERVED_URL_BASE;
 /// cannot pass.
 const PUBLISHED_BASES: [&str; 2] = ["https://sso.emulator.test:9443", "https://127.0.0.1:18443"];
 
-/// The first eight bytes of every PNG file (the PNG signature, RFC 2083 section 3.1), which is
-/// what the `.png` address serves.
+/// The first eight bytes of every PNG file (the PNG signature, RFC 2083 section 3.1), which an
+/// address this emulator does NOT serve must not answer with.
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-
-/// The media type an icon is served under.
-const PNG_MEDIA_TYPE: &str = "image/png";
 
 /// The query fields a SigV4 query-signed address carries, NONE of which a published catalog
 /// address may: each would give the address a validity window and make it differ per read,
@@ -109,6 +109,15 @@ const PUBLISHED_HEAD: &[(&str, Option<&str>)] = &[
     ("catalog/AdobeSign", Some("f0f566e3d73bee15")),
     ("catalog/Panorama9", None),
     ("transfer-webapp", None),
+    ("catalog/TargetProcess", Some("bc7e47720a0ae23a")),
+    // The custom provider is published HERE, among the entries the catalog publishes first.
+    ("custom", Some("efbe0dd582ec4f87")),
+    // The recorded page reports this entry by ARN alone, so no recorded address names its
+    // asset and it is published under the asset derived from its own id.
+    ("appstudio", None),
+    ("catalog/TalentLMS", Some("2ac36751420def3d")),
+    ("catalog/BMCRemedyforce", None),
+    ("catalog/Honeycombio", None),
 ];
 
 /// The access scopes the published catalog reports on an entry's resource server:
@@ -170,41 +179,26 @@ fn provider_arn(id: &str) -> String {
     format!("arn:aws:sso::aws:applicationProvider/{id}")
 }
 
-/// The PATH this emulator serves the icon of `asset_id` at, stated from the published form's
-/// own fixed parts and the entry's asset — so the expectation is that form and not the crate's
-/// builder compared against itself.
-pub(crate) fn published_icon_path(asset_id: &str) -> String {
-    format!("/app-{asset_id}/icons/default.png")
+/// The address the published catalog addresses the icon of `asset_id` at, stated from the
+/// published form's own fixed parts and the entry's asset — so the expectation is that form
+/// and not the crate's builder compared against itself.
+///
+/// SOURCE: recorded behavior — the published catalog addresses every entry's icon on this
+/// static asset host, under the entry's asset, as `icons/default.png`; the model constrains
+/// `DisplayData$IconUrl` only as an `^(http|https)://.*$` of 1..768 characters.
+pub(crate) fn published_icon_address(asset_id: &str) -> String {
+    format!("https://static.global.sso.amazonaws.com/app-{asset_id}/icons/default.png")
 }
 
-/// The origin of an absolute URL (`scheme://host[:port]`) and the rest of it.
-fn split_origin(url: &str) -> (String, String) {
-    let after_scheme = url.find("://").map_or(0, |at| at + 3);
-    let rest_at = url[after_scheme..]
-        .find('/')
-        .map_or(url.len(), |at| after_scheme + at);
-    (url[..rest_at].to_string(), url[rest_at..].to_string())
-}
-
-/// Assert that `url` is the address this emulator published on `base` for the icon of
-/// `asset_id`: the asset's own path on that endpoint, PLAIN — no query string, so no signature
-/// and no validity window — and inside the member's modelled bounds.
-pub(crate) fn assert_published_icon_address_on(
-    case: &str,
-    url: &str,
-    asset_id: &str,
-    base: &str,
-) {
-    let (origin, rest) = split_origin(url);
+/// Assert that `url` is the address the catalog publishes for the icon of `asset_id`: the
+/// published static-asset address of that asset, PLAIN — no query string, so no signature and
+/// no validity window — and inside the member's modelled bounds.
+pub(crate) fn assert_published_icon_address(case: &str, url: &str, asset_id: &str) {
+    let expected = published_icon_address(asset_id);
     assert_eq!(
-        origin, base,
-        "case {case:?}: an icon address must name the endpoint this emulator is published on \
-         ({base}), got {url:?}"
-    );
-    let expected_path = published_icon_path(asset_id);
-    assert_eq!(
-        rest, expected_path,
-        "case {case:?}: expected the path of asset {asset_id:?} ({expected_path}), got {url:?}"
+        url, expected,
+        "case {case:?}: expected the published address of asset {asset_id:?} ({expected}), got \
+         {url:?}"
     );
     assert!(
         !url.contains('?'),
@@ -224,12 +218,6 @@ pub(crate) fn assert_published_icon_address_on(
     );
 }
 
-/// [`assert_published_icon_address_on`] for the default endpoint, which every suite that drives
-/// the shared harness reads the catalog through.
-pub(crate) fn assert_published_icon_address(case: &str, url: &str, asset_id: &str) {
-    assert_published_icon_address_on(case, url, asset_id, DEFAULT_BASE);
-}
-
 /// The same assertion over the address the entry `provider` published.
 pub(crate) fn assert_entry_icon_address(
     case: &str,
@@ -240,8 +228,7 @@ pub(crate) fn assert_entry_icon_address(
 }
 
 /// A router that publishes `base` as the endpoint this emulator is reached on, so a row can
-/// assert that the address of an artifact of this emulator's own follows that endpoint rather
-/// than naming a fixed host.
+/// assert that a published catalog address carries nothing of that endpoint.
 fn router_published_at(base: &str) -> MultiServiceRouter {
     let mut router = router_over(std::sync::Arc::new(engine::InMemoryEngine::new()));
     router.set_url_base(
@@ -251,17 +238,14 @@ fn router_published_at(base: &str) -> MultiServiceRouter {
     router
 }
 
-/// One answer to a [`fetch`] of an address a provider read handed out.
+/// One answer to a [`fetch`] of an address, as a client following one would be served.
 struct Fetched {
     status: u16,
-    content_type: Option<String>,
     body: Vec<u8>,
 }
 
-/// Follow an ABSOLUTE URL a provider read handed out, the way a client follows one: a `GET` of
-/// the address itself with no body, signed for this service as every other request to this
-/// emulator's endpoint is — the published address carries no authentication of its own, so the
-/// fetch of it presents the caller's credential like any other call.
+/// Follow an ABSOLUTE URL the way a client follows one: a `GET` of the address itself with no
+/// body, signed for this service as every other request to this emulator's endpoint is.
 async fn fetch(router: &MultiServiceRouter, url: &str) -> Fetched {
     let request = http::Request::builder()
         .method("GET")
@@ -278,38 +262,8 @@ async fn fetch(router: &MultiServiceRouter, url: &str) -> Fetched {
     let response = router.dispatch(request).await;
     Fetched {
         status: response.status().as_u16(),
-        content_type: response
-            .headers()
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .map(ToString::to_string),
         body: response.body().to_vec(),
     }
-}
-
-/// Fetch `url` and require an icon: HTTP 200, the PNG media type and PNG bytes. Hands back the
-/// exact bytes served.
-async fn fetched_icon(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<u8> {
-    let served = fetch(router, url).await;
-    assert_eq!(
-        served.status, 200,
-        "case {case:?}: following {url:?} must serve the icon, got HTTP {} with {:?}",
-        served.status,
-        String::from_utf8_lossy(&served.body)
-    );
-    assert_eq!(
-        served.content_type.as_deref(),
-        Some(PNG_MEDIA_TYPE),
-        "case {case:?}: the icon must be served as {PNG_MEDIA_TYPE}, got {:?}",
-        served.content_type
-    );
-    assert_eq!(
-        served.body.get(..PNG_SIGNATURE.len()),
-        Some(&PNG_SIGNATURE[..]),
-        "case {case:?}: the served icon must be PNG bytes, got {:?}",
-        served.body.get(..PNG_SIGNATURE.len())
-    );
-    served.body
 }
 
 /// One `DescribeApplicationProvider` addressed at `host` and signed for `region`: the read a
@@ -317,7 +271,7 @@ async fn fetched_icon(router: &MultiServiceRouter, case: &str, url: &str) -> Vec
 ///
 /// `Host` and the credential scope's Region are exactly the parts of a request an address
 /// composed from them would carry, so these are the rows that show the published icon address
-/// follows the emulator's published endpoint and not the request.
+/// is the catalog's own and not the request's.
 async fn describe_addressed_at(
     router: &MultiServiceRouter,
     host: &str,
@@ -417,8 +371,8 @@ async fn list_all(router: &MultiServiceRouter) -> Vec<Value> {
     entries
 }
 
-/// RULE 1 — over EVERY entry of the catalog, on both reads: `IconUrl` is the address this
-/// emulator serves the icon of the entry's own asset at, inside the member's modelled bounds.
+/// RULE 1 — over EVERY entry of the catalog, on both reads: `IconUrl` is the address the
+/// catalog publishes for the entry's own asset, inside the member's modelled bounds.
 #[tokio::test]
 async fn every_entry_reports_the_icon_of_its_own_asset() {
     let router = router();
@@ -488,8 +442,7 @@ async fn every_entry_reports_the_icon_of_its_own_asset() {
 /// The rows differ along what the rule generalises over: the endpoint the emulator is published
 /// on, which entry is read (both id forms, a recorded and a derived asset id), which operation
 /// reports it (the enumeration, the describe's flat member, the describe's whole-provider
-/// structure) and how many times it is read. A client that kept the value from the first read
-/// is then shown to still reach the icon with it.
+/// structure) and how many times it is read.
 #[tokio::test]
 async fn a_published_icon_address_is_plain_and_identical_across_reads() {
     for base in [DEFAULT_BASE, PUBLISHED_BASES[0], PUBLISHED_BASES[1]] {
@@ -550,31 +503,31 @@ async fn a_published_icon_address_is_plain_and_identical_across_reads() {
                      (as of {first_case:?}, {first:?}), got {url:?}"
                 );
             }
-            // The value a client kept from the first read still reaches the entry's icon after
-            // every later read: nothing about it expires or is re-issued.
-            let image = fetched_icon(&router, &first_case, &first).await;
-            assert!(
-                !image.is_empty(),
-                "case {first_case:?}: the kept address must still serve the entry's icon"
-            );
         }
     }
 }
 
-/// RULE 2 — the published address FOLLOWS the endpoint this emulator is published on, and
-/// carries nothing of the request that read the entry.
+/// RULE 2 — the published address is the CATALOG's, so it carries nothing of the environment
+/// the catalog was read through: not the endpoint this emulator is published on, and not the
+/// authority or Region of the request that read it.
 ///
 /// The rows differ along the endpoint the emulator is published on (the default one and two
-/// published ones, so the address follows the endpoint rather than a fixed name) and, on the
-/// default one, along the parts of a request an address composed from it would carry: the
-/// `Host` a client reaches this emulator at — a loopback listener on a port, a forwarding front
-/// end, the service's own regional endpoint — and the Region the caller signs for. The entries
-/// span both id forms and entries with a recorded and with a derived asset id.
+/// published ones, so an address composed from the endpoint cannot pass) and, on the default
+/// one, along the parts of a request an address composed from it would carry: the `Host` a
+/// client reaches this emulator at — a loopback listener on a port, a forwarding front end, the
+/// service's own regional endpoint — and the Region the caller signs for. The entries span both
+/// id forms and entries with a recorded and with a derived asset id.
 #[tokio::test]
-async fn a_published_icon_address_follows_the_published_endpoint() {
+async fn a_published_icon_address_carries_nothing_of_the_endpoint_or_the_request() {
+    let entries = ["custom", "catalog/Statuspage", "glue", "catalog/Zoom"];
+    let mut per_entry: Vec<(String, Vec<String>)> = entries
+        .iter()
+        .map(|id| ((*id).to_string(), Vec::new()))
+        .collect();
+
     for base in [DEFAULT_BASE, PUBLISHED_BASES[0], PUBLISHED_BASES[1]] {
         let router = router_published_at(base);
-        for id in ["custom", "catalog/Statuspage", "glue", "catalog/Zoom"] {
+        for (index, id) in entries.iter().enumerate() {
             let arn = provider_arn(id);
             let record = state::built_in_application_provider(&arn)
                 .unwrap_or_else(|| panic!("case {id:?}: the catalog must hold {id}"));
@@ -590,18 +543,24 @@ async fn a_published_icon_address_follows_the_published_endpoint() {
                 .unwrap_or_else(|| {
                     panic!("case {case:?}: expected a reported IconUrl, got {described}")
                 });
-            assert_published_icon_address_on(&case, icon_url, &record.icon_asset_id(), base);
+            assert_entry_icon_address(&case, icon_url, record);
+            let authority = base.trim_start_matches("https://");
+            assert!(
+                !icon_url.contains(authority),
+                "case {case:?}: the published address must carry nothing of the endpoint this \
+                 emulator is published on ({authority}), got {icon_url:?}"
+            );
+            per_entry[index].1.push(icon_url.to_string());
         }
     }
 
     // On one endpoint, read by clients that dialled different authorities in different
-    // Regions: the address is the published endpoint's, so it carries neither.
+    // Regions: the address is the catalog's, so it carries neither.
     let router = router();
-    for id in ["custom", "catalog/Statuspage", "glue", "catalog/Zoom"] {
+    for (index, id) in entries.iter().enumerate() {
         let arn = provider_arn(id);
         let record = state::built_in_application_provider(&arn)
             .unwrap_or_else(|| panic!("case {id:?}: the catalog must hold {id}"));
-        let mut reported: Vec<String> = Vec::new();
 
         for (host, region) in [
             ("127.0.0.1:9297", TEST_REGION),
@@ -621,13 +580,20 @@ async fn a_published_icon_address_follows_the_published_endpoint() {
                 "case {case:?}: the published address must carry no authority of the request, \
                  got {icon_url:?}"
             );
-            reported.push(icon_url.to_string());
+            assert!(
+                !icon_url.contains(region),
+                "case {case:?}: the published address must carry no Region of the request, got \
+                 {icon_url:?}"
+            );
+            per_entry[index].1.push(icon_url.to_string());
         }
+    }
 
+    for (id, reported) in &per_entry {
         assert!(
             reported.windows(2).all(|pair| pair[0] == pair[1]),
-            "case {id:?}: every read of one entry must address the identical icon, got \
-             {reported:?}"
+            "case {id:?}: every reader of the catalog must be published the identical address, \
+             got {reported:?}"
         );
     }
 }
@@ -687,63 +653,16 @@ async fn an_icon_address_differs_between_entries_in_its_asset_segment_alone() {
     );
 }
 
-/// RULE 3 — following the address a read handed out serves THAT entry's icon, the same bytes
-/// on every fetch and an image of its own per entry.
+/// RULE 3 — the address a read hands out is the CATALOG's, not an address of this emulator's
+/// own: this service serves no image at the published asset path, whichever way the path is
+/// addressed.
 ///
-/// The rows span both id forms, an Amazon Web Services managed provider, the custom provider
-/// and pre-integrated catalog applications, and entries with a recorded and with a derived
-/// asset id, on the default endpoint and on a published one.
+/// The rows differ along how a client could try to fetch an icon from this emulator: the
+/// published address itself, its path on the endpoint this emulator is published on, the same
+/// path under a root segment, and a path whose collection or file segment is another. None of
+/// them is a surface this service serves, because the icon is published by the catalog.
 #[tokio::test]
-async fn following_an_entrys_icon_address_serves_that_entrys_icon() {
-    for base in [DEFAULT_BASE, PUBLISHED_BASES[0]] {
-        let router = router_published_at(base);
-        let mut images: Vec<Vec<u8>> = Vec::new();
-
-        for id in [
-            "custom",
-            "catalog/Statuspage",
-            "glue",
-            "athena",
-            "catalog/AdobeSign",
-            "transfer-webapp",
-            "catalog/Zoom",
-        ] {
-            let arn = provider_arn(id);
-            let (status, described) = describe(&router, &arn).await;
-            assert_eq!(
-                status, 200,
-                "case {id:?}: DescribeApplicationProvider expected 200, got {status} {described}"
-            );
-            let url = described["DisplayData"]["IconUrl"]
-                .as_str()
-                .unwrap_or_else(|| panic!("case {id:?}: expected a reported IconUrl, got {described}"))
-                .to_string();
-            let case = format!("{id} published at {base}");
-
-            let image = fetched_icon(&router, &case, &url).await;
-            let again = fetched_icon(&router, &format!("{case} again"), &url).await;
-            assert_eq!(
-                image, again,
-                "case {case:?}: the same icon address must serve the same image"
-            );
-            assert!(
-                !images.contains(&image),
-                "case {case:?}: every entry must be served an image of its own"
-            );
-            images.push(image);
-        }
-    }
-}
-
-/// RULE 3 — an address naming an asset no entry of the catalog publishes, and a path this
-/// emulator never handed out, are served no image.
-///
-/// The rows differ along how a fetch can miss: a published address whose asset segment is
-/// another (one no entry carries), the same path under the catalog-collection root this
-/// emulator does not publish, and a path whose collection or file segment is not the one the
-/// catalog publishes.
-#[tokio::test]
-async fn an_address_this_catalog_did_not_publish_serves_no_icon() {
+async fn this_emulator_serves_no_image_at_a_published_icon_address() {
     let router = router();
     let arn = provider_arn("catalog/Statuspage");
     let (status, described) = describe(&router, &arn).await;
@@ -758,29 +677,35 @@ async fn an_address_this_catalog_did_not_publish_serves_no_icon() {
     let asset_id = state::built_in_application_provider(&arn)
         .expect("the catalog must hold the entry")
         .icon_asset_id();
+    let on_this_emulator = format!("{DEFAULT_BASE}/app-{asset_id}/icons/default.png");
 
-    // The address as handed out is served the icon: the rows below differ from it in one thing
-    // each.
-    let served = fetched_icon(&router, "the published address", &published).await;
-    assert!(!served.is_empty(), "the icon served must carry bytes");
-
-    let unknown_asset = published.replace(&asset_id, "0000000000000000");
-    let other_collection = published.replace("/icons/", "/images/");
-    let other_file = published.replace("default.png", "icon.png");
-    let under_a_root = published.replace("/app-", "/applicationProviders/app-");
     for (case, url) in [
-        ("an asset no entry publishes", unknown_asset),
-        ("another collection under the asset", other_collection),
-        ("another file under the asset", other_file),
-        ("the asset under a root segment this catalog does not publish", under_a_root),
+        ("the published catalog address", published.clone()),
+        ("the asset path on this emulator", on_this_emulator.clone()),
+        (
+            "the asset path under a root segment",
+            on_this_emulator.replace("/app-", "/applicationProviders/app-"),
+        ),
+        (
+            "another collection under the asset",
+            on_this_emulator.replace("/icons/", "/images/"),
+        ),
+        (
+            "another file under the asset",
+            on_this_emulator.replace("default.png", "icon.png"),
+        ),
     ] {
         let answer = fetch(&router, &url).await;
         assert_ne!(
             answer.status, 200,
-            "case {case:?}: {url:?} is not an address this catalog published, so nothing may be \
-             served for it, got HTTP {} with {:?}",
+            "case {case:?}: {url:?} is not a surface this service serves, got HTTP {} with {:?}",
             answer.status,
             String::from_utf8_lossy(&answer.body)
+        );
+        assert!(
+            !answer.body.starts_with(&PNG_SIGNATURE),
+            "case {case:?}: {url:?} must not be answered with an image, got {} bytes",
+            answer.body.len()
         );
     }
 }
@@ -934,8 +859,8 @@ async fn a_listed_position_round_trips_through_describe() {
 ///
 /// The rows are [`PUBLISHED_HEAD`] — entries of both id forms, with a recorded and with a
 /// derived asset id, including entries no recorded case of this fix cites
-/// (`catalog/Statuspage`, `glue`, `catalog/Buildkite`) — plus the custom provider, which the
-/// head does not hold and whose asset a recorded address names.
+/// (`catalog/Statuspage`, `glue`, `catalog/Buildkite`) — plus an entry the head does NOT hold,
+/// so the address is shown to follow the entry's RECORD rather than its position.
 #[tokio::test]
 async fn the_published_head_of_the_catalog_is_served_in_its_published_order() {
     let router = router();
@@ -982,30 +907,31 @@ async fn the_published_head_of_the_catalog_is_served_in_its_published_order() {
         }
     }
 
-    // The custom provider is not in the head and its asset a recorded address names: the rule
-    // is the record's, not the position's.
-    let arn = provider_arn("custom");
+    // An entry the published head does not hold is addressed by the same rule: the address
+    // comes from the entry's own record, not from where the catalog publishes it.
+    let outside_the_head = state::BUILT_IN_APPLICATION_PROVIDERS
+        .iter()
+        .find(|provider| !PUBLISHED_HEAD.iter().any(|(id, _)| *id == provider.id))
+        .expect("the catalog must hold entries beyond its published head");
+    let arn = provider_arn(outside_the_head.id);
     let (status, described) = describe(&router, &arn).await;
-    assert_eq!(status, 200, "custom: expected 200, got {status} {described}");
-    let custom = state::built_in_application_provider(&arn)
-        .expect("the catalog must hold the custom provider");
+    let case = outside_the_head.id;
     assert_eq!(
-        custom.recorded_icon_asset_id,
-        Some("efbe0dd582ec4f87"),
-        "custom: expected its recorded asset id, got {:?}",
-        custom.recorded_icon_asset_id
+        status, 200,
+        "case {case:?}: expected 200, got {status} {described}"
     );
     assert_entry_icon_address(
-        "custom",
-        described["DisplayData"]["IconUrl"]
-            .as_str()
-            .unwrap_or_else(|| panic!("custom: expected a reported IconUrl, got {described}")),
-        custom,
+        case,
+        described["DisplayData"]["IconUrl"].as_str().unwrap_or_else(|| {
+            panic!("case {case:?}: expected a reported IconUrl, got {described}")
+        }),
+        outside_the_head,
     );
     assert_eq!(
         described["ApplicationProvider"]["DisplayData"]["IconUrl"],
         described["DisplayData"]["IconUrl"],
-        "custom: the whole-provider structure must report the same address, got {described}"
+        "case {case:?}: the whole-provider structure must report the same address, got \
+         {described}"
     );
 }
 

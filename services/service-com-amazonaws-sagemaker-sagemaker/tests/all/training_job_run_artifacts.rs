@@ -241,10 +241,10 @@ async fn a_training_runs_artifacts_are_listable_and_then_deletable() {
         );
 
         // The component is a resource of its own, so losing the job's metadata leaves it
-        // listed — and `DeleteTrialComponent` is what takes it, once the lineage edges the run
-        // auto-tracked are released: a lineage entity that is still the source of an
-        // association is refused, which is the condition the caller clears with
-        // `DeleteAssociation` (the same order the lineage teardown of a run follows).
+        // listed — and `DeleteTrialComponent` is what takes it, whatever lineage edges the run
+        // auto-tracked: the referential-integrity refusal belongs to the ML Lineage entity
+        // deletes (an artifact's, an action's, a context's), not to an Experiments entity's,
+        // so the run's component is released while the edge to what it produced still stands.
         assert_eq!(
             sourced_at(&emulator, case, &job_arn).await,
             vec![component.clone()],
@@ -271,34 +271,6 @@ async fn a_training_runs_artifacts_are_listable_and_then_deletable() {
             !produced.is_empty(),
             "case {case:?}: the run is joined to what it produced, got {edges}"
         );
-        let (status, refused) = emulator
-            .sagemaker(
-                "DeleteTrialComponent",
-                &json!({ "TrialComponentName": &component }),
-            )
-            .await;
-        assert_eq!(
-            (status, message(&refused)),
-            (400, "Cannot delete entity with associations.".to_string()),
-            "case {case:?}: a component still joined to what its run produced is refused, got \
-             {status} with {refused}"
-        );
-        for destination in &produced {
-            emulator
-                .sagemaker_ok(
-                    case,
-                    "DeleteAssociation",
-                    &json!({
-                        "SourceArn": job_trial_component_arn(
-                            &job_arn,
-                            row.name,
-                            COMPONENT_SUFFIX,
-                        ),
-                        "DestinationArn": destination,
-                    }),
-                )
-                .await;
-        }
         emulator
             .sagemaker_ok(
                 case,
@@ -306,6 +278,27 @@ async fn a_training_runs_artifacts_are_listable_and_then_deletable() {
                 &json!({ "TrialComponentName": &component }),
             )
             .await;
+        // Nothing was cascaded: each edge the run auto-tracked is still the one the graph
+        // holds, read from the artifact that still exists.
+        for destination in &produced {
+            let into = emulator
+                .sagemaker_ok(
+                    case,
+                    "ListAssociations",
+                    &json!({ "DestinationArn": destination }),
+                )
+                .await;
+            let edges = into
+                .get("AssociationSummaries")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or_default();
+            assert_eq!(
+                edges, 1,
+                "case {case:?}: the edge into {destination} must survive the component's \
+                 delete, got {into}"
+            );
+        }
         assert_eq!(
             sourced_at(&emulator, case, &job_arn).await,
             Vec::<String>::new(),

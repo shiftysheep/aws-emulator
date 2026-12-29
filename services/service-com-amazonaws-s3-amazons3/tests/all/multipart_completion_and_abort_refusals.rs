@@ -22,11 +22,12 @@
 //! 3. An `x-amz-mp-object-size` that is not the size the named parts come to is 400
 //!    `InvalidRequest` naming the header and BOTH byte counts — the one declared and the one
 //!    computed — whichever side of the real size the declared value falls on.
-//! 4. A completion whose `Checksum*` member names an algorithm the upload was not created
-//!    with asks for a digest of a kind the object has none of: 400 `InvalidRequest` naming the
-//!    kind the upload was created with (`null` for an upload created with none) and the kind
-//!    the completion named. A member under the object's OWN algorithm is judged by its value
-//!    instead, so the right value completes and a wrong one is still `BadDigest`.
+//! 4. A completion whose `Checksum*` member states the OBJECT's digest is judged by its VALUE
+//!    against the checksum the assembly carries, whichever member carried it and whatever
+//!    algorithm that member names: the upload's own algorithm settles which digest the object
+//!    has (the default S3 protects every object with, for an upload created with none), so the
+//!    right value under it completes and any other value is `BadDigest` named for that
+//!    algorithm.
 //! 5. The `Location` a completion publishes names the assembled object with the whole key as
 //!    ONE form-encoded component: every character outside the unreserved set as `%XX`, the `/`
 //!    of a key prefix included, and a space as `+`.
@@ -427,16 +428,6 @@ async fn a_declared_object_size_that_is_not_the_assembled_size_names_both_counts
     );
 }
 
-/// The sentence S3 refuses a completion stating a checksum under an algorithm an upload that
-/// named NONE could not have composed with: the two kinds, each as the `x-amz-checksum-*`
-/// headers spell them (lower case), the upload's own being `null`.
-fn kind_mismatch_message(expected: &str, actual: &str) -> String {
-    format!(
-        "Checksum Type mismatch occurred, expected checksum Type: {expected}, actual checksum \
-         Type: {actual}"
-    )
-}
-
 /// The sentence S3 refuses a whole-object checksum that is not the one the assembled object
 /// carries with — named for the algorithm the object's checksum is computed in, whichever
 /// member the value arrived in.
@@ -446,15 +437,16 @@ fn object_digest_mismatch_message(algorithm: &str) -> String {
 
 /// RULE (4): what a completion states about the OBJECT's checksum is judged against the
 /// checksum the assembly carries — the value whichever member carried it, with a mismatch
-/// reported under the algorithm the object's checksum is computed in — except for an upload
-/// that named NO algorithm, which declared no such checksum at all: there a member naming an
-/// algorithm other than the default S3 protects every object with states a kind the object has
-/// none of, and is refused for the KIND, naming both.
+/// reported under the algorithm the object's checksum is computed in. A member naming an
+/// algorithm OTHER than the upload's own states a digest of the same object, so it is judged
+/// the same way and against the same value: the upload's own checksum algorithm settles which
+/// digest the object carries, and for an upload that named none it is the default S3 protects
+/// every object with.
 ///
 /// The rows differ along the algorithm the upload was CREATED with — none, and three the
 /// model publishes — and the algorithm the completion names.
 #[tokio::test]
-async fn a_checksum_under_another_algorithm_is_refused_for_the_kind() {
+async fn a_checksum_under_another_algorithm_is_judged_against_the_objects_value() {
     let router = router();
     let name = "mpu-checksum-kind";
     bucket(&router, name).await;
@@ -467,15 +459,15 @@ async fn a_checksum_under_another_algorithm_is_refused_for_the_kind() {
             "no algorithm at create, SHA512 at completion",
             None,
             "SHA512",
-            INVALID_REQUEST,
-            kind_mismatch_message("null", "sha512"),
+            "BadDigest",
+            object_digest_mismatch_message("crc64nvme"),
         ),
         (
             "no algorithm at create, SHA256 at completion",
             None,
             "SHA256",
-            INVALID_REQUEST,
-            kind_mismatch_message("null", "sha256"),
+            "BadDigest",
+            object_digest_mismatch_message("crc64nvme"),
         ),
         (
             "CRC32 at create, SHA256 at completion",

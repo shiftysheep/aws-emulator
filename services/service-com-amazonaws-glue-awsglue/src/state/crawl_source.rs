@@ -198,8 +198,14 @@ pub async fn perform_crawl<Eng: ::std::marker::Send + ::std::marker::Sync + 'sta
     // The crawl reads its data stores AS the crawler's role, so what that role is permitted
     // is resolved — once, out of the account's own IAM records — before any of the data is
     // asked for, and consulted before each call the walk makes, whichever store it is made
-    // against.
-    let mut authorization = CrawlReadAuthorization::of_role(engine, &plan.role);
+    // against. A crawler told to read with LAKE FORMATION's credentials instead reads with what
+    // Lake Formation vends for the registered location, so the role's own documents do not
+    // decide its reads ([`CrawlReadAuthorization::reading_with_vended_credentials`]).
+    let mut authorization = if plan.uses_lake_formation_credentials {
+        CrawlReadAuthorization::reading_with_vended_credentials(&plan.role)
+    } else {
+        CrawlReadAuthorization::of_role(engine, &plan.role)
+    };
     let walked = ::tokio::time::timeout(CRAWL_BUDGET, async {
         // The CHANGES this crawl was told about, consumed before any of the data is read so
         // the walk sees the data as it stands after every one of them.

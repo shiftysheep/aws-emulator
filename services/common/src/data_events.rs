@@ -34,6 +34,14 @@
 //! ([`DataEventDelivery`]) and writes the log files, outside every lock and after the
 //! caller's own answer has been rendered. Delivery is BEST EFFORT, as every other delivery
 //! in this tree: a caller is never failed because a log file could not be written.
+//!
+//! The hand-over between the two belongs to the REQUEST being served, so it is scoped to the
+//! TASK serving it: the wrapper opens the slot around the call it serves and the handler of
+//! that call writes into it, whichever thread either poll runs on and however many other calls
+//! the account has in flight at the same time (see `PENDING_DATA_EVENTS`). The layers nested
+//! INSIDE the wrapper may await after the handler returns — a service that meters its own
+//! answers reads what the request named there — and a record belonging to the thread rather
+//! than to the call is lost, or handed to another call, at exactly that await.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -207,35 +215,43 @@ fn resource_members<'a>(record: &'a serde_json::Value, member: &str) -> Vec<&'a 
         .unwrap_or_default()
 }
 
-thread_local! {
-    /// The data events this thread is holding: built as the last thing the handler that served
-    /// the call does, and taken by [`DeliveringDataEvents`] once the response that answers it
-    /// exists — which is the only moment the id the caller was answered under is known.
+::tokio::task_local! {
+    /// The data events the REQUEST this task is serving is holding: built as the last thing the
+    /// handler that served the call does, and taken by [`DeliveringDataEvents`] once the
+    /// response that answers it exists — which is the only moment the id the caller was answered
+    /// under is known.
     ///
     /// A LIST, because one API call can be several data events: a call that acts on the
     /// contents of more than one resource is recorded once per resource, so a trail whose
     /// selectors admit one of them receives that record alone and learns nothing of the
     /// others. A call acting on one resource holds one record, which is the usual case.
     ///
-    /// The two sides are ONE poll apart, the same invariant the management recorder rests on
-    /// ([`crate::audited_operation`]): the framework's sequence serializes the handler's
-    /// result with nothing awaited after `Operation::handle`, and the layer that takes the
-    /// record is the one that awaited that sequence. The records are TAKEN rather than read
-    /// and the slot is cleared before a run uses it, so a record can never be attributed to
-    /// another call: a record naming a request no caller was answered under is the very
-    /// defect `requestID` exists to prevent, so it is dropped instead.
-    static PENDING_DATA_EVENTS: RefCell<Vec<(ServedApiCall, SystemTime)>> =
-        const { RefCell::new(Vec::new()) };
+    /// Scoped to the TASK and not to the thread, because the two sides of the hand-over belong
+    /// to one REQUEST and a request is one task: the server runs its tasks on a work-stealing
+    /// runtime, so the poll that takes the records is not guaranteed to be made on the thread
+    /// that held them, and two requests served on one thread interleave at every await. A
+    /// thread-local slot loses a record in both cases — silently, since delivery is best
+    /// effort — and a task-local one cannot: the slot [`DeliveringDataEvents`] opens around the
+    /// call it serves is the one that call's handler writes into, whichever thread either poll
+    /// runs on.
+    ///
+    /// The records are TAKEN rather than read and the slot belongs to one served call, so a
+    /// record can never be attributed to another: a record naming a request no caller was
+    /// answered under is the very defect `requestID` exists to prevent, so it is dropped
+    /// instead.
+    static PENDING_DATA_EVENTS: RefCell<Vec<(ServedApiCall, SystemTime)>>;
 }
 
-/// The data events this thread is holding, taken out of the slot so they are read once.
+/// The data events the call this task is serving holds, taken out of the slot so they are read
+/// once.
+///
+/// Empty for a call served outside such a slot — an operation no data-event delivery wraps, a
+/// handler driven by a unit test — which is a call that delivers nothing, exactly as a call
+/// holding no record is.
 fn taken_data_events() -> Vec<(ServedApiCall, SystemTime)> {
-    PENDING_DATA_EVENTS.with(|slot| std::mem::take(&mut *slot.borrow_mut()))
-}
-
-/// Drop whatever data events this thread may still hold.
-fn forget_any_undelivered() {
-    drop(taken_data_events());
+    PENDING_DATA_EVENTS
+        .try_with(|slot| std::mem::take(&mut *slot.borrow_mut()))
+        .unwrap_or_default()
 }
 
 /// Hold the data event `call`, served at `served_at`, until the response that answers it
@@ -256,12 +272,18 @@ pub fn hold_data_event(call: ServedApiCall, served_at: SystemTime) {
 /// that acts on the contents of more than one resource is recorded once per resource — the
 /// records of a batch each naming the one resource its part of the batch acted on — so a
 /// trail whose selectors name one of those resources is delivered that record and not the
-/// others. Whatever this thread held before is replaced, exactly as holding one record
-/// replaces it.
+/// others. Whatever this call held before is replaced, exactly as holding one record replaces
+/// it.
 pub fn hold_data_events(calls: Vec<ServedApiCall>, served_at: SystemTime) {
-    forget_any_undelivered();
-    PENDING_DATA_EVENTS.with(|slot| {
-        *slot.borrow_mut() = calls.into_iter().map(|call| (call, served_at)).collect();
+    let held: Vec<(ServedApiCall, SystemTime)> = calls
+        .into_iter()
+        .map(|call| (call, served_at))
+        .collect();
+    // A handler served outside a delivery slot holds nothing: there is no response for its
+    // record to be named on, so the record is dropped rather than left where another call
+    // could take it.
+    let _ = PENDING_DATA_EVENTS.try_with(|slot| {
+        *slot.borrow_mut() = held;
     });
 }
 
@@ -352,11 +374,16 @@ fn delivering_run<'r>(
     ctx: &'r OperationContext<'r>,
 ) -> BoxFuture<'r, RtResponse> {
     Box::pin(async move {
-        // Whatever this thread may still hold belongs to no call this run serves: cleared
-        // before the slot is used, so a record cannot be named on another call's response.
-        forget_any_undelivered();
-        let resp = inner.run(svc, req, ctx).await;
-        let pending = taken_data_events();
+        // The slot this call's own records are held in, opened around the call it serves and
+        // read INSIDE it: the hand-over belongs to this request, so it travels with the task
+        // serving it rather than with whichever thread happens to poll it (see
+        // [`PENDING_DATA_EVENTS`]).
+        let (resp, pending) = PENDING_DATA_EVENTS
+            .scope(RefCell::new(Vec::new()), async move {
+                let resp = inner.run(svc, req, ctx).await;
+                (resp, taken_data_events())
+            })
+            .await;
         let (resp, answered_as) = service.names_the_request(resp);
         for (call, served_at) in pending {
             // Every write is made OUTSIDE the log's lock, after the response the caller
@@ -372,6 +399,119 @@ fn delivering_run<'r>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One data event a handler holds, naming the operation `event_name` served it.
+    ///
+    /// Only the fields an assertion below reads carry anything of their own: what this fixture
+    /// is for is telling one held call from another.
+    fn held_call(event_name: &str) -> ServedApiCall {
+        ServedApiCall {
+            event_name: event_name.to_string(),
+            event_source: "events.amazonaws.com".to_string(),
+            aws_region: "us-east-1".to_string(),
+            read_only: false,
+            access_key_id: None,
+            user_name: None,
+            principal_type: crate::management_events::PRINCIPAL_TYPE_IAM_USER.to_string(),
+            principal_id: None,
+            identity_provider: None,
+            invoked_by: None,
+            session: None,
+            account_id: "000000000000".to_string(),
+            user_agent: None,
+            transport: None,
+            resources: Vec::new(),
+            request_parameters: serde_json::json!({}),
+            response_elements: None,
+            additional_event_data: None,
+            error_code: None,
+            error_message: None,
+        }
+    }
+
+    /// One served call, as the delivery wrapper serves it: the slot for this call's own
+    /// records is opened, the handler holds `held` of them, the layers between the handler and
+    /// the wrapper AWAIT (which is where another call in flight is served), and the wrapper
+    /// then takes what this call held.
+    async fn served(event_name: &str, held: usize, yields: usize) -> Vec<String> {
+        PENDING_DATA_EVENTS
+            .scope(RefCell::new(Vec::new()), async move {
+                let calls: Vec<ServedApiCall> = (0..held)
+                    .map(|index| held_call(&format!("{event_name}-{index}")))
+                    .collect();
+                hold_data_events(calls, SystemTime::UNIX_EPOCH);
+                for _ in 0..yields {
+                    ::tokio::task::yield_now().await;
+                }
+                taken_data_events()
+                    .into_iter()
+                    .map(|(call, _)| call.event_name)
+                    .collect()
+            })
+            .await
+    }
+
+    /// RULE: the records a call holds belong to THAT call — the hand-over is scoped to the
+    /// request being served, not to the thread serving it — so calls served at the same time
+    /// each have their own records delivered, whatever order the runtime polls them in.
+    ///
+    /// Driven on the CURRENT-THREAD runtime `#[tokio::test]` builds, where concurrent calls
+    /// are all served on one thread and interleave at every await: a slot belonging to the
+    /// thread would hand one call's records to another, or drop them.
+    ///
+    /// The rows span what the rule generalises over: how many calls are in flight at once, how
+    /// many records each one holds, and how many times each call's serving yields between
+    /// holding its records and the wrapper taking them.
+    #[tokio::test]
+    async fn the_records_a_call_holds_are_the_records_that_call_delivers() {
+        for (case, calls, held, yields) in [
+            ("one call holding one record", 1_usize, 1_usize, 1_usize),
+            ("two calls in flight at once", 2, 1, 1),
+            ("three calls, each holding several records", 3, 3, 2),
+            ("four calls yielding once each", 4, 1, 1),
+            ("two calls that never yield", 2, 2, 0),
+        ] {
+            let names: Vec<String> = (0..calls).map(|index| format!("call-{index}")).collect();
+            // Each call is served as its own TASK, which is what a request is: on the
+            // current-thread runtime they all run on one thread and interleave at every await.
+            let serving: Vec<::tokio::task::JoinHandle<Vec<String>>> = names
+                .iter()
+                .map(|name| {
+                    let name = name.clone();
+                    ::tokio::spawn(async move { served(&name, held, yields).await })
+                })
+                .collect();
+            let mut delivered: Vec<Vec<String>> = Vec::new();
+            for handle in serving {
+                delivered.push(handle.await.expect("the served call is not cancelled"));
+            }
+            for (name, delivered) in names.iter().zip(&delivered) {
+                let expected: Vec<String> = (0..held)
+                    .map(|index| format!("{name}-{index}"))
+                    .collect();
+                assert_eq!(
+                    delivered, &expected,
+                    "case {case:?}: expected {name} to deliver its own records {expected:?}, \
+                     got {delivered:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: a handler that holds a record OUTSIDE a delivery slot delivers nothing — a record
+    /// no response of this emulator will be named on is dropped rather than left where another
+    /// call could take it.
+    #[tokio::test]
+    async fn a_record_held_outside_a_served_call_is_delivered_for_nothing() {
+        hold_data_event(held_call("unserved"), SystemTime::UNIX_EPOCH);
+        let delivered = served("served", 1, 1).await;
+        assert_eq!(
+            delivered,
+            vec!["served-0".to_string()],
+            "case \"a record held outside a served call\": expected only the served call's own \
+             record, got {delivered:?}"
+        );
+    }
 
     /// The record of one identity-pool data call, as the document writer renders it.
     fn record(resource_type: &str, event_name: &str, read_only: bool) -> serde_json::Value {

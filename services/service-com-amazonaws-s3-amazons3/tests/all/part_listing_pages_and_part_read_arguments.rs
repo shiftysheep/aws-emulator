@@ -22,9 +22,11 @@
 //! 4. A `Range` that states no ONE span of the part — several ranges at once, or a specifier
 //!    that is no range at all — is refused the same way, naming the header it arrived on.
 //! 5. A part read reports the digest the part write recorded — the algorithm the upload was
-//!    initiated with — to a read that enabled the checksum mode, and the part's own
-//!    full-object `CRC64NVME` digest to every read of the whole part, which is the integrity
-//!    value S3 keeps for every part it holds (`Part$ChecksumCRC64NVME`).
+//!    initiated with — to a read that enabled the checksum mode, and that digest ALONE; a part
+//!    of an upload that named no algorithm at all is protected by S3's own default instead, so
+//!    every read of the whole of such a part reports its full-object `CRC64NVME` digest
+//!    (`Part$ChecksumCRC64NVME`: "the object was uploaded without a checksum and Amazon S3 added
+//!    the default checksum, CRC64NVME, to the uploaded object").
 //!
 //! Every assertion drives a real HTTP request through the router, so what is pinned is the wire
 //! behaviour rather than any handler's internals.
@@ -549,12 +551,11 @@ async fn a_part_read_reports_the_digest_the_upload_is_protected_by() {
     let name = "part-read-default-checksum-bucket";
     bucket(&router, name).await;
 
-    // The CRC64NVME digest of the part's own bytes is the integrity value S3 keeps for every
-    // part — "the object was uploaded without a checksum (and Amazon S3 added the default
-    // checksum, CRC64NVME, to the uploaded object)" (`Part$ChecksumCRC64NVME`), and the value a
-    // full-object checksum of the assembled object is composed from — so a part read carrying
-    // the whole part reports it whatever the upload named and whether or not the read enabled
-    // the mode.
+    // The CRC64NVME digest of the part's own bytes is what an upload that named NO algorithm is
+    // protected by — "the object was uploaded without a checksum (and Amazon S3 added the default
+    // checksum, CRC64NVME, to the uploaded object)" (`Part$ChecksumCRC64NVME`) — so a read
+    // carrying the whole of such a part reports it whether or not the read enabled the mode,
+    // while a part of an upload that DID name an algorithm reports that algorithm's digest alone.
     const DEFAULT_ALGORITHM: &str = "CRC64NVME";
     const DEFAULT_HEADER: &str = "x-amz-checksum-crc64nvme";
 
@@ -581,8 +582,8 @@ async fn a_part_read_reports_the_digest_the_upload_is_protected_by() {
         let body = filler(96, key.len() as u8);
         upload_part(&router, name, &key, &upload_id, 1, &body).await;
 
-        // Asked for, the digest the write recorded under the algorithm the upload named — and
-        // the part's own default digest beside it either way.
+        // Asked for, the digest the write recorded under the algorithm the upload named — and,
+        // for an upload that named none, the default digest S3 protects such a part by.
         let enabled = get_part(
             &router,
             name,
@@ -593,6 +594,9 @@ async fn a_part_read_reports_the_digest_the_upload_is_protected_by() {
         )
         .await;
         let plain = get_part(&router, name, &key, &upload_id, 1, &[]).await;
+        // The default digest belongs to the part of an upload that named no algorithm, and to a
+        // part whose upload named the default algorithm itself, which recorded that very value.
+        let default_due = named.is_none_or(|algorithm| algorithm == DEFAULT_ALGORITHM);
         for (asked, answer) in [("with the mode", &enabled), ("without it", &plain)] {
             assert_eq!(
                 answer.status,
@@ -601,17 +605,21 @@ async fn a_part_read_reports_the_digest_the_upload_is_protected_by() {
                 answer.status,
                 text(answer)
             );
+            // The recorded digest of an upload that named the default algorithm is reported only
+            // to the read that enabled the mode, like any algorithm the caller asked for.
+            let due = default_due && (named.is_none() || asked == "with the mode");
             assert_eq!(
                 answer.header(DEFAULT_HEADER).as_deref(),
-                Some(digest(DEFAULT_ALGORITHM, &body).as_str()),
+                due.then(|| digest(DEFAULT_ALGORITHM, &body)).as_deref(),
                 "case {case:?} {asked}: expected {DEFAULT_HEADER} to carry the digest of the \
-                 part's bytes, got {:?}",
+                 part's bytes exactly where the part is protected by it, got {:?}",
                 answer.header(DEFAULT_HEADER)
             );
         }
 
         // The digest the upload ASKED for, in the member its algorithm names, to the read that
-        // enabled the mode and to no other.
+        // enabled the mode and to no other — and no second member beside it, since a part the
+        // upload named an algorithm for is protected by that algorithm's digest alone.
         let Some(algorithm) = named.filter(|algorithm| *algorithm != DEFAULT_ALGORITHM) else {
             continue;
         };
@@ -621,6 +629,13 @@ async fn a_part_read_reports_the_digest_the_upload_is_protected_by() {
             Some(digest(algorithm, &body).as_str()),
             "case {case:?}: expected {header} to carry the digest of the part's bytes, got {:?}",
             enabled.header(&header)
+        );
+        assert_eq!(
+            enabled.header(DEFAULT_HEADER),
+            None,
+            "case {case:?}: the part is protected by {algorithm}, so the read reports no \
+             {DEFAULT_HEADER} beside it, got {:?}",
+            enabled.header(DEFAULT_HEADER)
         );
         assert_eq!(
             plain.header(&header),

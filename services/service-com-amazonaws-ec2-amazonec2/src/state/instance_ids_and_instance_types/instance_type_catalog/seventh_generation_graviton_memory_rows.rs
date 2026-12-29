@@ -80,7 +80,7 @@ pub(super) static SEVENTH_GENERATION_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS: &[Publ
         .ebs(1_250, 6_000, 10_000, 40_000)
         // The megabytes of the whole sustained figure, which carries a fraction of an Mbps the
         // integer member cannot hold.
-        .ebs_baseline_throughput(156.25039999999998)
+        .ebs_baseline_throughput(GRAVITON3_XLARGE_BASELINE_MEGABYTES_PER_SECOND)
         .no_instance_store()
         .network("Up to 12.5 Gigabit")
         .network_bandwidth(1.876, GRAVITON3_NARROW_BURST_GBPS)

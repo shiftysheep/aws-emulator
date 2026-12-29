@@ -216,6 +216,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The provider IS the Lambda function it names, so the value is first read for what
+        // it IS: text that is not the ARN of a Lambda function
+        // ([`crate::state::certificate_provider_function::PROVIDER_FUNCTION`]) names no
+        // function this or any other account could invoke, so there is nothing to resolve and
+        // the create is refused on the value alone with the modelled `InvalidRequestException`
+        // (HTTP 400), before anything is asked about Lambda and before anything is written.
+        if let Some(message) =
+            crate::state::certificate_provider_function::invalid_provider_function_message(
+                &input.lambda_function_arn,
+            )
+        {
+            return Err(
+                CreateCertificateProviderErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The provider IS the Lambda function it names — every `CreateCertificateFromCsr`
         // of the account will invoke it — so that function is resolved against THIS
         // EMULATOR'S OWN AWS Lambda before anything is written: a function Lambda answers

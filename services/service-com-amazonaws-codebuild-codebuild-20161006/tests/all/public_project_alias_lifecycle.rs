@@ -7,7 +7,8 @@
 //! whichever visibility the call asks for, and that identifier then belongs to the project:
 //! that call, every later `UpdateProjectVisibility` and every read of the project report
 //! the same alias, and no other change to the project disturbs it. A project whose
-//! visibility no call has set carries none.
+//! visibility no call has set carries none. The identifier is written in the form AWS
+//! writes a project identifier in: 36 characters, lowercase hex in 8-4-4-4-12 groups.
 //!
 //! The harness (`call`, `create_project`, `emulator`, `expected_arn`) is the one
 //! `project_build_lifecycle` already drives this service with; the refusal and
@@ -142,6 +143,104 @@ async fn the_first_visibility_update_gives_the_project_the_alias_it_then_keeps()
             project["publicProjectAlias"].as_str().map(str::to_string),
             given,
             "case {case:?}: the stored project must report {given:?}, got {project}"
+        );
+    }
+}
+
+/// Why `alias` is not written in the form AWS writes a project identifier in — a
+/// 36-character 8-4-4-4-12 lowercase-hex identifier — or `None` when it is.
+///
+/// The group widths are the ones AWS's own `update-project-visibility` response examples
+/// show (`a1b2c3d4-5678-90ab-cdef-EXAMPLE11111`); the member itself targets
+/// `NonEmptyString`
+/// (`smithy_query(operation="UpdateProjectVisibility")`), which constrains only its
+/// length, so this check is the test's own and not the boundary validator's.
+fn alias_shape_violation(alias: &str) -> Option<String> {
+    const WIDTHS: [usize; 5] = [8, 4, 4, 4, 12];
+    let groups: Vec<&str> = alias.split('-').collect();
+    if groups.len() != WIDTHS.len() {
+        return Some(format!(
+            "expected {} hyphen-separated groups, got {}",
+            WIDTHS.len(),
+            groups.len()
+        ));
+    }
+    for (group, width) in groups.iter().zip(WIDTHS) {
+        if group.len() != width {
+            return Some(format!("expected a group of {width} characters, got {group:?}"));
+        }
+        if let Some(character) = group.chars().find(|c| !matches!(c, '0'..='9' | 'a'..='f')) {
+            return Some(format!(
+                "expected lowercase hex in every group, got {character:?} in {group:?}"
+            ));
+        }
+    }
+    None
+}
+
+/// RULE: the alias the service mints is written in the form AWS writes a project
+/// identifier in — 36 characters, lowercase hex in 8-4-4-4-12 groups — which is the form
+/// a client composing the public build URL out of it, or validating it, expects.
+///
+/// The rows span what the alias is derived from: the project it belongs to (names
+/// differing in length, and in each character a project name may carry) and the
+/// visibility the call that minted it asked for (both values of `ProjectVisibilityType`,
+/// `smithy_query(query="shape",shape="ProjectVisibilityType")`). The alias is read back
+/// through `BatchGetProjects` as well, since one derived value feeds both.
+#[tokio::test]
+async fn the_minted_alias_has_the_shape_of_an_aws_project_identifier() {
+    let router = emulator();
+
+    // `ProjectName`'s @pattern (`^[A-Za-z0-9][A-Za-z0-9\-_]{1,149}$`) admits a leading
+    // alphanumeric character plus 1..=149 more, so this is the longest name a project
+    // may carry.
+    let longest = format!("Z{}", "a".repeat(149));
+    let rows: [(&str, &str, &str); 6] = [
+        ("shortest name, private", "ab", "PRIVATE"),
+        ("shortest name, public", "ac", "PUBLIC_READ"),
+        (
+            "name with dash and underscore, public",
+            "alias_shape-project_1",
+            "PUBLIC_READ",
+        ),
+        ("digits only, private", "01234567890", "PRIVATE"),
+        (
+            "mixed case name, public",
+            "AliasShapeProjectMixedCase",
+            "PUBLIC_READ",
+        ),
+        (
+            "longest name a project may carry, private",
+            longest.as_str(),
+            "PRIVATE",
+        ),
+    ];
+
+    for (case, name, visibility) in rows {
+        create_project(&router, name, json!({})).await;
+        let arn = expected_arn(&format!("project/{name}"));
+
+        let reported = update_visibility(&router, &arn, visibility).await;
+        let alias = reported
+            .clone()
+            .unwrap_or_else(|| panic!("case {case:?}: expected an alias, got {reported:?}"));
+        assert_eq!(
+            alias.chars().count(),
+            36,
+            "case {case:?}: expected a 36-character identifier, got {alias:?}"
+        );
+        assert!(
+            alias_shape_violation(&alias).is_none(),
+            "case {case:?}: {} in the alias {alias:?}",
+            alias_shape_violation(&alias).unwrap_or_default()
+        );
+
+        let project = stored_project(&router, name).await;
+        assert_eq!(
+            project["publicProjectAlias"].as_str(),
+            Some(alias.as_str()),
+            "case {case:?}: BatchGetProjects must report the same alias {alias:?}, \
+             got {project}"
         );
     }
 }

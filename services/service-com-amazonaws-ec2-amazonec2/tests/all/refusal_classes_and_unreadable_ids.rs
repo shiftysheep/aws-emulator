@@ -74,10 +74,13 @@ fn long_id(prefix: &str, identifier: u64) -> String {
     )
 }
 
-/// The highest identifier this service's shared mint has handed out, read out of the store
-/// the handlers read.
+/// The highest identifier this service's shared mint can so far have handed out, read out of
+/// the store the handlers read.
 fn issued_identifier(engine: &engine::InMemoryEngine) -> u64 {
-    engine.state::<Ec2State>().lock().id_counter
+    engine
+        .state::<Ec2State>()
+        .lock()
+        .allotted_long_identifier_reach()
 }
 
 /// The id of one published AMI the account can see, and the id of the snapshot that AMI's

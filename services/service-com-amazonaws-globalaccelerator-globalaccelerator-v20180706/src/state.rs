@@ -15,7 +15,17 @@
 /// property of the address this emulator is served at rather than of a stored record.
 mod announced_dns;
 
+/// The CROSS-ACCOUNT ATTACHMENT records and the readers beside them, carried in a file of
+/// their own so each part of this store holds one concern.
+mod cross_account_attachments;
+
+/// The TAGS this service holds on one resource, read by the ARN that names it — a reading that
+/// spans every map of this store, carried in a file of its own for that reason.
+mod resource_tags;
+
 pub use announced_dns::announced_dns_host;
+pub use cross_account_attachments::*;
+pub use resource_tags::*;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -171,11 +181,13 @@ pub const MAX_DESTINATIONS_PER_ENDPOINT_GROUP: usize = 100;
 /// [`ComAmazonawsGlobalacceleratorGlobalacceleratorV20180706State::prune_idempotency`]
 /// keeps the invariant that every record points at a LIVE resource, so the map is
 /// bounded by the quotas above — the accelerators of both kinds the account may hold,
-/// and the listeners and endpoint groups each of them may hold — rather than by how
-/// many tokens a caller has ever sent.
+/// the listeners and endpoint groups each of them may hold, and the cross-account
+/// attachments the account may hold — rather than by how many tokens a caller has ever
+/// sent.
 pub const MAX_IDEMPOTENCY_RECORDS: usize = ACCELERATOR_KINDS
     * MAX_ACCELERATORS_PER_ACCOUNT
-    * (1 + MAX_LISTENERS_PER_ACCELERATOR + MAX_ENDPOINT_GROUPS_PER_ACCELERATOR);
+    * (1 + MAX_LISTENERS_PER_ACCELERATOR + MAX_ENDPOINT_GROUPS_PER_ACCELERATOR)
+    + MAX_CROSS_ACCOUNT_ATTACHMENTS_PER_ACCOUNT;
 
 /// The largest page any list returns, and the page it returns when the caller names
 /// no `MaxResults`: the model's own `MaxResults` upper bound (range 1..100). A request
@@ -774,6 +786,11 @@ pub struct ComAmazonawsGlobalacceleratorGlobalacceleratorV20180706State {
     /// three flow-log members, and an `AcceleratorArn` identifies one accelerator
     /// whichever kind it is.
     pub accelerator_attributes: BTreeMap<String, StoredAcceleratorAttributes>,
+    /// Cross-account attachments by `AttachmentArn`. An attachment hangs off no
+    /// accelerator — nothing of one names a parent — so it lives in a map of its own, keyed
+    /// the way every call on one addresses it. `BTreeMap` so list pagination has a stable
+    /// total order to resume in.
+    pub cross_account_attachments: BTreeMap<String, StoredAttachment>,
     /// `<kind>:<scope>:<IdempotencyToken>` -> the ARN that token already minted, so a
     /// repeated create returns the same resource instead of a second one. The scope is
     /// what the token identifies a create request WITHIN: an accelerator's token is
@@ -968,6 +985,7 @@ impl ComAmazonawsGlobalacceleratorGlobalacceleratorV20180706State {
             custom_routing_listeners,
             endpoint_groups,
             custom_routing_endpoint_groups,
+            cross_account_attachments,
             idempotency,
             ..
         } = self;
@@ -978,6 +996,7 @@ impl ComAmazonawsGlobalacceleratorGlobalacceleratorV20180706State {
                 || custom_routing_listeners.contains_key(minted)
                 || endpoint_groups.contains_key(minted)
                 || custom_routing_endpoint_groups.contains_key(minted)
+                || cross_account_attachments.contains_key(minted)
         });
         debug_assert!(idempotency.len() <= MAX_IDEMPOTENCY_RECORDS);
     }

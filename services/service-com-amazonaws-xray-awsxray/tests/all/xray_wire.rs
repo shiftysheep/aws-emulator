@@ -778,6 +778,13 @@ pub fn reported_trace_ids(pages: &[Answer]) -> Vec<String> {
     pages.iter().flat_map(reported).collect()
 }
 
+/// The `NextToken` one answer hands out, if any: the one place every suite reads
+/// a cursor off an answer, so none of them can disagree about what carrying one
+/// means.
+pub fn next_token(answer: &Answer) -> Option<String> {
+    answer.get("NextToken").as_str().map(str::to_string)
+}
+
 /// A root segment document with the given times, in progress when `end` is
 /// absent.
 pub fn root_document(id: &str, trace: &str, name: &str, start: f64, end: Option<f64>) -> Value {

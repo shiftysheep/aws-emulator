@@ -175,9 +175,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let now = ::std::time::SystemTime::now();
-        // The zone the name this proxy publishes is written over
-        // (`crate::state::announced_zone`).
-        let zone = crate::state::announced_zone(ctx);
+        // The name this proxy publishes as its `dnsName`: the host of the endpoint this
+        // emulator is served at (`crate::state::announced_dns_name`).
+        let dns_name = crate::state::announced_dns_name(ctx);
         let store = state.lock();
 
         let Some(proxy) = store.proxy(&input.proxy_identifier) else {
@@ -188,6 +188,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        Ok(proxy.to_get_output(now, &zone))
+        Ok(proxy.to_get_output(now, &dns_name))
     }
 }

@@ -12,15 +12,14 @@
 //! that resolves to private IP addresses", `CreateLoadBalancer$Scheme`), and both state the same
 //! condition for it. A value this emulator serves the load balancer at is never answered in place
 //! of those interface addresses, and a value the load balancer never published — a label put in
-//! front of what it did publish, its name under a port nothing of it answers on, another name
-//! beside it in the same zone — resolves to nothing at all.**
+//! front of what it did publish, the published name under a port, another name beside it in the
+//! same zone — resolves to nothing at all.**
 //!
-//! Why the value and not only the name: this emulator publishes as `DNSName` the name minted for
-//! the load balancer ahead of the port of the socket it serves the load balancer at
-//! (`state::load_balancer_endpoint`), because a client outside this process dials that value as it
-//! stands. A client handed it — a Route 53 alias record set whose `AliasTarget.DNSName` carries it
-//! among them — then resolves exactly that value, so it has to come back as the load balancer's
-//! own node addresses rather than as the interface a listener of this process bound.
+//! Why the value and not only the name: what this emulator publishes as `DNSName` IS the name
+//! minted for the load balancer (`state::load_balancer_endpoint`), and a client handed it — a
+//! Route 53 alias record set whose `AliasTarget.DNSName` carries it among them — resolves exactly
+//! that value, so it has to come back as the load balancer's own node addresses rather than as the
+//! interface a listener of this process bound.
 //!
 //! The rows span what the rule generalises over: the scheme (`internal`, whose values stand for
 //! the private addresses of the nodes, and `internet-facing`, whose nodes carry a public address),
@@ -220,12 +219,9 @@ fn spellings(value: &str) -> Vec<(String, String)> {
 }
 
 /// Every value made OUT of what this load balancer published, none of which it published: a zonal
-/// label in front of the published value, the name under a port nothing of this load balancer
-/// answers on, and another name beside it in the same zone.
+/// label in front of the published value, the published name under a port (which no name carries),
+/// and another name beside it in the same zone.
 fn never_published(published: &str, name: &str) -> Vec<(String, String)> {
-    let host = service_common::data_plane_addressing::host_only(published);
-    let port = service_common::data_plane_addressing::addressed_port(Some(published))
-        .unwrap_or_else(|| panic!("the published value {published:?} carries no socket port"));
     let zone = name
         .split_once('.')
         .map_or(name, |(_label, zone)| zone)
@@ -236,8 +232,8 @@ fn never_published(published: &str, name: &str) -> Vec<(String, String)> {
             format!("{ZONE_LABEL}.{published}"),
         ),
         (
-            "the name under a port nothing of it answers on".to_string(),
-            format!("{host}:{}", port.wrapping_add(1)),
+            "the published name under a port, which no name carries".to_string(),
+            format!("{published}:443"),
         ),
         (
             "another name in the zone the published name sits in".to_string(),

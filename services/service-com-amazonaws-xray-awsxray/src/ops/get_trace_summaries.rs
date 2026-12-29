@@ -23,23 +23,25 @@
 //! for the callers of each root segment — so the services a summary reports and
 //! the nodes a service map draws for the same stored segments cannot disagree.
 //!
-//! The answer is PAGED by the BUCKETS OF THE CLOCK the REQUESTED WINDOW reaches
-//! back through: the pages of one query are those buckets, walked from its own
-//! `EndTime` backwards ([`crate::state::trace_pages`]), so a trace of an older
-//! hour is never served on the same page as one of a newer hour — while a window
-//! holding no whole bucket reaches back through no boundary at all and is
-//! answered in ONE page carrying every trace it holds, so a trace just accepted
-//! is in the answer to the minutes-wide window that covers it. `ApproximateTime`
+//! The answer is PAGED by the PAGE-LENGTH STRETCHES OF THE REQUESTED WINDOW,
+//! measured back from that window's own `EndTime`
+//! ([`crate::state::trace_pages`]), so the FIRST page always serves the whole
+//! page-length ending at the bound the request named — a trace recorded moments
+//! before it is in the answer however WIDE the window is, the minutes-wide window
+//! a client reads just after writing and the day-wide one alike — and a trace of
+//! an older stretch is never served on the same page as one of a newer stretch.
+//! `ApproximateTime`
 //! labels the answer with the start of the stretch of time THAT PAGE READS ITS
-//! RESULTS OUT OF: the start of its own bucket for a page reading a whole bucket,
+//! RESULTS OUT OF: the start of the bucket of the clock that stretch ends in for
+//! a page reading a whole page-length,
 //! and where the stretch begins when it reads less than one — the page reaching
-//! the requested `StartTime`, and the one page of a window narrower than a bucket
+//! the requested `StartTime`, and the one page of a window shorter than a stretch
 //! ([`crate::state::WindowPage::approximate_time`]) — so the label is always an
 //! instant inside the window the request's own bounds name, one bucket earlier
 //! per page, and never the clock. A `NextToken` is due while the query has
 //! anything left to serve — the rest of
 //! a page's own stretch holding more summaries than one page carries
-//! ([`TRACE_SUMMARIES_PAGE_SIZE`]), or the bucket before it while the window
+//! ([`TRACE_SUMMARIES_PAGE_SIZE`]), or the stretch before it while the window
 //! reaches into one. That token is OPAQUE: the page and the position it resumes
 //! at travel inside it, authenticated under the store's own secret, so a caller
 //! hands it back unread and nothing of this service's paging is legible on the
@@ -551,23 +553,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // you can use this token to retrieve the next page": a token is due
         // while this query has anything LEFT to serve — the rest of this page's
         // own stretch when that stretch holds more summaries than a page carries,
-        // otherwise the bucket of the clock before it while the requested window
-        // still reaches into one. A page with neither is the last page of the
-        // window, and only such a page answers without a token — so the complete
-        // answer to a window holding no whole bucket carries none at all, which is
-        // what lets a client stop paginating. A window reaching through several
-        // buckets pages on even where a bucket held nothing, because a client that
+        // otherwise the page-length of the window before it while the requested
+        // window still reaches into one. A page with neither is the last page of
+        // the window, and only such a page answers without a token — so the
+        // complete answer to a window no longer than one stretch carries none at
+        // all, which is what lets a client stop paginating. A window reaching
+        // back through several stretches pages on even where a stretch held
+        // nothing, because a client that
         // stops at the first empty page has read only the end of the range it
         // asked about.
         //
         // Whichever of the two it is, the page and the position it names travel
         // inside an OPAQUE token ([`crate::state::page_token`]): a caller hands
         // the value back unread, so no instant, page ordinal or trace id of this
-        // service's paging is published on the wire.
-        //
-        // Whichever of the two it is, the step and the position it names travel
-        // inside an OPAQUE token ([`crate::state::page_token`]): a caller hands
-        // the value back unread, so no instant, step ordinal or trace id of this
         // service's paging is published on the wire.
         let next_token = match (resume_at, page.and_then(|page| page.earlier)) {
             (Some(at), _) => {
@@ -580,11 +578,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetTraceSummariesOutput {
             trace_summaries: Some(selected),
             // "The start time of this page of results": where the stretch of
-            // time THIS PAGE reads its results out of begins — the start of its
-            // own bucket of the clock while the page reads a whole bucket, and
+            // time THIS PAGE reads its results out of begins — the start of the
+            // bucket of the clock that stretch ends in while the page reads a
+            // whole page-length, and
             // where the stretch begins when it reads less than one, which is what
-            // the page reaching the requested `StartTime` and a window narrower
-            // than one bucket are
+            // the page reaching the requested `StartTime` and a window shorter
+            // than one stretch are
             // ([`crate::state::WindowPage::approximate_time`]). Read
             // off the requested bounds and the cursor alone, so the identical
             // query is labelled identically. Never the clock: when this response
@@ -605,8 +604,9 @@ const FILTER_YIELD_EVERY: usize = 32;
 /// How many `TraceSummary` values one page carries.
 ///
 /// The model declares no page size for `GetTraceSummaries`, so this is the
-/// emulator's: it bounds how many summaries one page of one bucket of the window
-/// carries ([`crate::state::TRACE_PAGE_SECONDS`]), and a bucket holding more is
+/// emulator's: it bounds how many summaries one page of one page-length stretch
+/// of the window carries ([`crate::state::TRACE_PAGE_SECONDS`]), and a stretch
+/// holding more is
 /// served over as many pages as it takes — the most recent ones first
 /// ([`crate::state::step_order`]).
 ///

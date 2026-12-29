@@ -460,6 +460,69 @@ mod tests {
         }
     }
 
+    /// The PEM encapsulation boundary a certificate's armour opens with (RFC 7468 section 5),
+    /// and the line ending that opening line — and every line after it — is terminated by.
+    const PEM_BEGIN_LINE: &str = "-----BEGIN CERTIFICATE-----";
+    const PUBLISHED_LINE_ENDING: &str = "\r\n";
+
+    /// RULE: the PEM document a client certificate's material is published in is terminated by
+    /// CRLF on every line — the two encapsulation boundaries and each base64 line between them —
+    /// whatever material the block carries; the framing is a property of the surface rather than
+    /// of the certificate or of the host, and only the base64 body is per-certificate.
+    ///
+    /// Here at the MINT, which is where the ending is chosen ([`PEM_LINE_ENDING`]) and the only
+    /// place the member is produced: the shape of the published block, line by line, is asserted
+    /// over the wire by the suite that reads the member back out of every operation reporting it
+    /// (`tests/all/client_certificate_pem_framing.rs`), so this case asserts the ending and that
+    /// the block it frames still carries this record's certificate, and leaves the rest to it.
+    #[test]
+    fn the_published_armour_is_crlf_framed_whatever_it_carries() {
+        // One pair for the whole table, for the reason the sibling table above gives.
+        let key_pair = mint_client_certificate_key_pair().expect("a key pair");
+
+        // Rows differ along what the armour WRAPS, the only per-certificate part of the document:
+        // the width of the record named in the subject, which lengthens the encoded certificate
+        // and so the number of base64 lines, and a window encoded past 2049 — the year X.509
+        // switches a validity bound from a `UTCTime` to a `GeneralizedTime`, which changes the
+        // length again.
+        let rows: &[(&str, &str, i64)] = &[
+            ("a record of the minted id width", "aa11bb", 1_797_077_412),
+            ("a longer record name", "aa11bb-cc22dd-ee33ff-gg44hh", 1_797_077_412),
+            ("a window encoded past 2049", "zz99yy", 2_524_608_000),
+        ];
+        for (case, id, created) in rows {
+            let created_date = ::aws_smithy_types::DateTime::from_secs(*created);
+            let expiration_date = client_certificate_expiration(created_date);
+            let pem = mint_client_certificate_pem(&key_pair, id, created_date, expiration_date)
+                .unwrap_or_else(|| panic!("case {case}: the material must issue"));
+            assert!(
+                pem.starts_with(&format!("{PEM_BEGIN_LINE}{PUBLISHED_LINE_ENDING}")),
+                "case {case}: expected the armour to open with {PEM_BEGIN_LINE:?} and a CRLF, \
+                 got {pem:?}"
+            );
+            // Every LF of the document is the second half of a CRLF: no line of the block — and
+            // the block is several, since the base64 body is wrapped — is terminated by a bare
+            // one.
+            assert_eq!(
+                pem.matches('\n').count(),
+                pem.matches(PUBLISHED_LINE_ENDING).count(),
+                "case {case}: expected every line terminated by a CRLF, got {pem:?}"
+            );
+            // The framing is only framing: what sits between the boundaries is this record's own
+            // certificate, which a real X.509 reader parses back out of the block.
+            let certificate = parsed(&pem);
+            assert!(
+                certificate
+                    .tbs_certificate
+                    .subject
+                    .to_string()
+                    .contains(*id),
+                "case {case}: expected the wrapped certificate to name the record, got {:?}",
+                certificate.tbs_certificate.subject.to_string()
+            );
+        }
+    }
+
     /// RULE: a certificate is minted PER record, so two records never carry one document —
     /// each bears its own serial number and its own subject.
     #[test]

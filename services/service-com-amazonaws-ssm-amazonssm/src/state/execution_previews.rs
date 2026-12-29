@@ -604,9 +604,16 @@ fn step_resources(
     let mut budget = super::automation::runbook::MAX_RESOLVED_INPUT_BYTES;
     let mut found: BTreeSet<String> = BTreeSet::new();
     'steps: for step in steps {
-        let resolved =
-            super::automation::runbook::resolve_inputs(&step.inputs, &variables, &mut budget)
-                .unwrap_or_else(|_| step.inputs.clone());
+        let resolved = super::automation::runbook::resolve_inputs(
+            &step.inputs,
+            &variables,
+            // A preview resolves the parameters a START would supply, which it reads as the
+            // text each is; nothing of a step's own outputs exists yet, so no reference here
+            // names a value with a type of its own.
+            &::std::collections::BTreeMap::new(),
+            &mut budget,
+        )
+        .unwrap_or_else(|_| step.inputs.clone());
         for text in input_texts(&resolved) {
             for value in text.split(',') {
                 if found.len() >= MAX_IDENTIFIED_RESOURCES {

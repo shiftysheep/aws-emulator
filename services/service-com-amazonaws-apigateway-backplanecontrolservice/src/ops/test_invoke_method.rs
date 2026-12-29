@@ -567,12 +567,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .get(&input.resource_id)
                 .ok_or_else(|| not_found(crate::state::NO_SUCH_RESOURCE))?;
             // The verb is addressed exactly as `GetMethod` addresses it, so a method is
-            // reachable by the spelling it was put under.
+            // reachable by the spelling it was put under, and the method is the record this
+            // call has to find (`crate::state::integration_address`).
             let verb = super::put_method::method_key(&input.http_method);
             let method = resource
-                .methods
-                .get(&verb)
-                .ok_or_else(|| not_found(crate::state::NO_SUCH_METHOD))?;
+                .method(&input.http_method)
+                .map_err(|message| not_found(&message))?;
             (
                 api.clone(),
                 resource.path.clone(),

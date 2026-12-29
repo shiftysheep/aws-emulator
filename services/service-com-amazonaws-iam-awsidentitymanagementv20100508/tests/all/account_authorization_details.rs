@@ -512,7 +512,7 @@ pub(crate) async fn report(router: &MultiServiceRouter, case: &str, filter: &[&s
 /// A `RequestId` is minted per call, so it is not part of what a repeated read of an
 /// unchanged account must answer identically; everything the operation reports from
 /// state is.
-fn without_request_metadata(body: &str) -> String {
+pub(crate) fn without_request_metadata(body: &str) -> String {
     let open = "<ResponseMetadata>";
     let close = "</ResponseMetadata>";
     match body.find(open) {

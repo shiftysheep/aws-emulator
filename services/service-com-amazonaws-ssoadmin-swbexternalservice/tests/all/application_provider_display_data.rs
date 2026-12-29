@@ -10,9 +10,9 @@
 //!    the display name followed by ` Application` — for EVERY entry of the catalog,
 //!    whichever of the two id forms it carries (`catalog/<Name>` for a pre-integrated
 //!    application, a service slug for an Amazon Web Services managed one), and its
-//!    `DisplayData$IconUrl` is the address THIS emulator serves the icon of the
+//!    `DisplayData$IconUrl` is the address the published catalog addresses the icon of the
 //!    entry's own asset at
-//!    (`<the endpoint this emulator is published on>/app-<asset id>/icons/default.png`),
+//!    (`https://static.global.sso.amazonaws.com/app-<asset id>/icons/default.png`),
 //!    reported for EVERY entry.
 //!    `DescribeApplicationProvider` and
 //!    `ListApplicationProviders` compose both through the same builder, so they agree
@@ -85,6 +85,10 @@ const PROVIDER_MEMBERS: &[&str] = &[
 /// product prefix (`AWS Glue`) and one carrying none (`Athena`), a label unrelated to the id
 /// altogether (`codewhisperer` published as `Kiro`), entries with and without published
 /// access scopes, and an entry whose published asset the catalog records none for.
+///
+/// A row's POSITION is the one the catalog publishes that entry at, so the rows are not
+/// contiguous and not in this table's own order of writing: the entry at position 16 is the
+/// custom provider, which the published catalog carries among the entries it publishes first.
 const PUBLISHED_ENTRIES: &[(usize, &str, &str, &str, Option<&str>)] = &[
     (
         0,
@@ -132,6 +136,23 @@ const PUBLISHED_ENTRIES: &[(usize, &str, &str, &str, Option<&str>)] = &[
         "OAUTH",
         "Kiro",
         Some("2c5d6d7f36b1cdfa"),
+    ),
+    (
+        15,
+        "catalog/TargetProcess",
+        "SAML",
+        "TargetProcess",
+        Some("bc7e47720a0ae23a"),
+    ),
+    // The CUSTOM provider is published among the entries the catalog publishes first, at this
+    // position — its label is the one the catalog publishes for it, which its id does not
+    // spell.
+    (
+        16,
+        "custom",
+        "OAUTH",
+        "SSO Custom Application Provider",
+        Some("efbe0dd582ec4f87"),
     ),
 ];
 

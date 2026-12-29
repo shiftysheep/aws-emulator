@@ -232,6 +232,12 @@ service-com-amazonaws-eventbridge-awsevents = { workspace = true }
 # (`state::ops_item_notifications`) reads them off an Amazon SQS queue subscribed to those
 # topics, so Amazon SNS is mounted on the same engine the way the assembled router mounts it.
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
+# The suite about the EKS-optimized node image a cluster resolves by public parameter name
+# (`tests/all/eks_offered_node_image_parameters.rs`) reads WHICH Kubernetes versions are offered
+# from Amazon EKS's own `DescribeClusterVersions`, so that service is mounted on the same engine
+# the way the assembled router mounts it. TEST-ONLY — `src/` resolves a published name against
+# the catalogue the publishing service's state holds instead.
+service-com-amazonaws-eks-awswesleyfrontend = { workspace = true }
 
 [lints]
 workspace = true

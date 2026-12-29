@@ -12,13 +12,16 @@
 //!
 //! 1. A delete is ACCEPTED when it is served, from every status the set can
 //!    be in when the delete arrives (settled in use, settled unused, and the
-//!    transitional status a create opens): the set is GONE from the read surface from
-//!    that instant, so the read of the id it deleted is the service's absence and every
-//!    later read agrees.
-//! 2. An id that resolves to no record is refused under the class this service answers
-//!    that condition with — HTTP 404 `ResourceNotFoundException`, a modelled shape of
-//!    the SERVICE, named in the body's `__type`, its `type` member and the
-//!    `x-amzn-errortype` header alike — and never as a claim about the request's form.
+//!    transitional status a create opens): from that instant the read of the id it
+//!    deleted REPORTS the deletion — `DELETE_PENDING`, then the terminal `DELETED` the
+//!    clock owes it — and nothing walks it back.
+//! 2. An id that resolves to no record at all is refused in the only client-error
+//!    shape these operations declare — HTTP 400 `BadRequestException` in the
+//!    `x-amzn-errortype` header an SDK resolves the error shape from, under this
+//!    service's own rejection class in the body's `__type` and `type`
+//!    (`smithy_query(operation="GetThreatEntitySet")` lists that shape and the 500
+//!    server one, and nothing else) — never in a shape the operation does not declare,
+//!    which no modelled branch of a caller could match.
 //!
 //! The rows differ along what the rules generalise over: the family, the status the set
 //! held when the delete arrived (settled in use, settled unused and the transitional one
@@ -33,10 +36,12 @@ use serde_json::{json, Value};
 use crate::detector_lifecycle::{call, enabled_detector, error_code, error_shape, new_router, Router};
 use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::{
-    BAD_REQUEST_EXCEPTION, ENTITY_SET_NOT_FOUND_MESSAGE, RESOURCE_NOT_FOUND_EXCEPTION,
+    BAD_REQUEST_EXCEPTION, ENTITY_SET_NOT_FOUND_MESSAGE, INVALID_INPUT_EXCEPTION,
+    RESOURCE_NOT_FOUND_EXCEPTION,
 };
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    DELETED_ENTITY_SETS_RETAINED, ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
+    DELETED_ENTITY_SETS_RETAINED, ENTITY_SET_ACTIVE, ENTITY_SET_DELETED,
+    ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may run before the emulator is considered to have left the deletion
@@ -212,8 +217,8 @@ impl Family {
     /// record has been evicted — and answer that id: a value a create really minted,
     /// for which this detector now holds no record at all.
     ///
-    /// A single delete already takes the set off the READ surface; the churn drives the
-    /// record out of the store as well ([`DELETED_ENTITY_SETS_RETAINED`]), so the id
+    /// A single delete leaves the record READABLE so the deletion can be reported; the
+    /// churn drives it out of the store ([`DELETED_ENTITY_SETS_RETAINED`]), so the id
     /// this answers resolves to nothing anywhere.
     async fn evicted_id(&self, router: &Router, detector_id: &str, case: &str) -> String {
         let mut first: Option<String> = None;
@@ -243,11 +248,11 @@ impl Family {
 }
 
 // ---------------------------------------------------------------------------
-// Rule 1: the delete is accepted, and its own read is the absence from then on.
+// Rule 1: the delete is accepted, and its own read reports the deletion.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_delete_is_accepted_and_its_read_reports_the_absence() {
+async fn a_delete_is_accepted_and_its_read_reports_the_deletion() {
     for family in &FAMILIES {
         for row in rows() {
             let case = format!("{}: {}", family.case, row.case);
@@ -276,23 +281,30 @@ async fn a_delete_is_accepted_and_its_read_reports_the_absence() {
                 "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
 
-            // The deletion is IMMEDIATE on the read surface: the read straight after
-            // the delete is the service's absence, and every later read agrees.
+            // The deletion is REPORTED from the instant the delete is served: the read
+            // straight after it answers the deletion's own status, and every later read
+            // agrees — until the clock takes the retained record away, which is the
+            // absence.
             for attempt in 1..=3 {
                 let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                assert_entity_set_absent(
-                    &format!("{case}: read {attempt} after the delete"),
-                    status,
-                    &body,
-                    &set_id,
-                );
+                let read_case = format!("{case}: read {attempt} after the delete");
+                if status == 200 {
+                    let reported = body["status"].as_str().unwrap_or_default();
+                    assert!(
+                        [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED].contains(&reported),
+                        "case {read_case:?}: expected the deletion to be reported, got {body:?}"
+                    );
+                } else {
+                    assert_entity_set_absent(&read_case, status, &body, &set_id);
+                }
             }
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Rule 2: an id that resolves to no record is refused under the NOT-FOUND class.
+// Rule 2: an id that resolves to no record is refused in a shape the operation
+// declares.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -316,32 +328,32 @@ async fn an_unresolvable_entity_set_id_is_refused_under_a_modelled_error() {
                 let case = case.as_str();
                 let (status, got) = call(&router, method, &path, body).await;
 
-                // The status and the class this service answers an identifier that
-                // resolves to no resource under, in the body and in the header alike.
+                // The status and the shape this service envelopes a client rejection
+                // of these operations in, and the class the body names it by.
                 assert_eq!(
-                    status, 404,
-                    "case {case:?}: expected the not-found class's 404, got {status} {got:?}"
+                    status, 400,
+                    "case {case:?}: expected the modelled client error's 400, got {status} {got:?}"
                 );
                 let shape = error_shape(&got);
                 assert_eq!(
-                    shape, RESOURCE_NOT_FOUND_EXCEPTION,
-                    "case {case:?}: expected {RESOURCE_NOT_FOUND_EXCEPTION} in x-amzn-errortype, \
+                    shape, BAD_REQUEST_EXCEPTION,
+                    "case {case:?}: expected {BAD_REQUEST_EXCEPTION} in x-amzn-errortype, \
                      got {shape:?} {got:?}"
                 );
                 assert_ne!(
-                    shape, BAD_REQUEST_EXCEPTION,
-                    "case {case:?}: an absence is not the {BAD_REQUEST_EXCEPTION} a malformed \
-                     request earns, got {got:?}"
+                    shape, RESOURCE_NOT_FOUND_EXCEPTION,
+                    "case {case:?}: these operations declare no {RESOURCE_NOT_FOUND_EXCEPTION}, \
+                     so no SDK could unmarshal one, got {got:?}"
                 );
                 let class = error_code(&got);
                 assert_eq!(
-                    class, RESOURCE_NOT_FOUND_EXCEPTION,
-                    "case {case:?}: expected the {RESOURCE_NOT_FOUND_EXCEPTION} class, got \
+                    class, INVALID_INPUT_EXCEPTION,
+                    "case {case:?}: expected the {INVALID_INPUT_EXCEPTION} class, got \
                      {class:?} {got:?}"
                 );
                 assert_eq!(
                     got["type"].as_str(),
-                    Some(RESOURCE_NOT_FOUND_EXCEPTION),
+                    Some(INVALID_INPUT_EXCEPTION),
                     "case {case:?}: expected the class in the body's type member, got {got:?}"
                 );
                 let message = got["message"].as_str().unwrap_or_default();

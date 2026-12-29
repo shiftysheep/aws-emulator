@@ -43,6 +43,16 @@ pub const ASSEMBLED_OBJECT_SIZE_IN_MBS: i32 = 128;
 /// about is the wait one attempt really takes.
 pub const SPLUNK_ACKNOWLEDGMENT_TIMEOUT_IN_SECONDS: i32 = 180;
 
+/// Whether an Apache Iceberg Tables destination whose configuration names no `AppendOnly`
+/// delivers append-only: "The default value is false"
+/// (`IcebergDestinationConfiguration$AppendOnly`, `IcebergDestinationUpdate$AppendOnly`), so
+/// such a destination delivers updates and deletes as well as inserts.
+///
+/// Read here once by everything that acts on the setting — the description a client reads it
+/// back from and the rule deciding which way an update may move it
+/// ([`super::destination_change`]) — so a client cannot be told one thing and served another.
+pub const DEFAULT_APPEND_ONLY: bool = false;
+
 /// Whether a record format conversion a destination carries is in force: its documented
 /// default.
 ///

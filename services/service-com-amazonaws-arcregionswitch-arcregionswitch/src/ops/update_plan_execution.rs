@@ -72,16 +72,18 @@ use super::types::*;
 // `UpdatePlanExecutionError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json");
 
-// The operation's MODELED errors. `InternalServerException` — a shape the SERVICE models,
-// which this operation does not list — is widened in through `extra_errors`, so an
-// unreachable shared store has a modelled server failure to answer with.
+// `InternalServerException` and `IllegalArgumentException` — shapes the SERVICE models,
+// which this operation does not list — are widened in through `extra_errors`, so an
+// unreachable shared store has a modelled server failure to answer with, and a request
+// carrying an invalid argument is refused with the shape this service models for one.
 #[smithy_macros::operation_error(
     "com.amazonaws.arcregionswitch#UpdatePlanExecution",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["IllegalArgumentException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum UpdatePlanExecutionErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    IllegalArgumentException(IllegalArgumentException),
     IllegalStateException(IllegalStateException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
@@ -155,10 +157,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not declare before this handler runs, so this is unreachable; it refuses the
         // request rather than answering 501, which would mean "not written yet".
         let Some(update) = crate::state::ExecutionUpdate::of(&input.action) else {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "action: {} is not a plan execution action",
-                input.action
-            )));
+            return Err(UpdatePlanExecutionErrorModeled::IllegalArgumentException(
+                IllegalArgumentException {
+                    message: format!("action: {} is not a plan execution action", input.action),
+                },
+            )
+            .into());
         };
 
         let now = ::std::time::SystemTime::now();

@@ -11,14 +11,13 @@
 //! can drift per crate. Five things about a message are this service's own, each a property
 //! of the whole builder rather than of one operation or one member:
 //!
-//! 1. ORDER. Where one member broke a `@length` bound AND its `@pattern`, WHICH of the two
-//!    opens that member's clauses is decided by the bound the value broke: a value past its
-//!    CEILING is reported as too long and then as the wrong shape — the ceiling is a measure of
-//!    the value the expression is then read over — while a value under its FLOOR is reported as
-//!    the wrong shape and then as too short, there being no value for the expression to be read
-//!    over until the floor is met. Every other requirement stays behind the expression
-//!    ([`::service_common::validation_message::in_length_ceiling_first_order`]). The MEMBERS
-//!    stay where the validating walk found them.
+//! 1. ORDER. Where one member broke a `@length` bound AND its `@pattern`, the BOUND opens that
+//!    member's clauses and the expression follows it, whichever of the two bounds the value
+//!    broke: a bound is a measure of the value the expression is then read over, so a value
+//!    past its ceiling is reported as too long and then as the wrong shape, and a value under
+//!    its floor as too short and then as the wrong shape. Every other requirement stays behind
+//!    the expression ([`::service_common::validation_message::in_length_bounds_first_order`]).
+//!    The MEMBERS stay where the validating walk found them.
 //! 2. MEMBER NAME. A clause names the offending input as this service PUBLISHES it, which
 //!    for the package-name input is not the name the model gives that member
 //!    ([`PUBLISHED_MEMBER_NAMES`]).
@@ -353,7 +352,7 @@ pub(super) fn stated_refusal_over_collections(
     lists: &HashMap<String, String>,
 ) -> Option<Refused> {
     let stated: Vec<Violation> =
-        ::service_common::validation_message::in_length_ceiling_first_order(violations)
+        ::service_common::validation_message::in_length_bounds_first_order(violations)
             .into_iter()
             .map(published)
             .map(publishing_the_expression)
@@ -473,11 +472,11 @@ mod tests {
         }
     }
 
-    /// RULE 1: WHICH of a member's two clauses opens them is decided by the bound the value
-    /// broke — the CEILING ahead of the expression, the FLOOR behind it — whichever order the
-    /// walk reported the two violations in.
+    /// RULE 1: the `@length` bound a value broke opens that member's clauses and the
+    /// expression follows it, whichever bound it is and whichever order the walk reported the
+    /// two violations in.
     #[test]
-    fn the_bound_a_value_broke_decides_which_of_its_clauses_opens_them() {
+    fn the_bound_a_value_broke_opens_its_clauses() {
         // (the bound, its requirement, whether it opens the member's clauses, the case)
         let rows: &[(ViolationKind, &str, bool, &str)] = &[
             (
@@ -489,8 +488,8 @@ mod tests {
             (
                 ViolationKind::MinLength(2),
                 "Member must have length greater than or equal to 2",
-                false,
-                "the floor, reported behind the expression",
+                true,
+                "the floor, reported ahead of the expression",
             ),
         ];
         let member = "domain";
@@ -531,29 +530,26 @@ mod tests {
         }
     }
 
-    /// RULE 1 over MORE THAN ONE member at once: each member's own clauses are ordered by the
-    /// bound THAT member's value broke, and the members themselves keep the order the walk
-    /// reported them in — so the order inside a member is decided by the requirement class and
-    /// the order between members by the walk.
+    /// RULE 1 over MORE THAN ONE member at once: each member's own clauses open with the bound
+    /// THAT member's value broke, and the members themselves keep the order the walk reported
+    /// them in — so the order inside a member is decided by the requirement class and the order
+    /// between members by the walk.
     ///
     /// The rows span the pairing: both members past their ceiling, both under their floor, and
     /// one of each, in both walk orders — so neither the per-member order nor the between-member
     /// order can be read off the other.
     #[test]
     fn each_member_orders_its_own_clauses_and_the_members_keep_the_walks_order() {
-        /// The clauses one member earns, in the order the rule requires for `bound`.
-        fn clauses(member: &str, requirement: &str, ceiling: bool) -> Vec<String> {
+        /// The clauses one member earns, in the order the rule requires: the bound it broke
+        /// and then the expression read over the value.
+        fn clauses(member: &str, requirement: &str, _ceiling: bool) -> Vec<String> {
             let pattern = format!(
                 "Value 'D' at '{member}' failed to satisfy constraint: Member must satisfy \
                  regular expression pattern: [a-z]+"
             );
             let bound =
                 format!("Value 'D' at '{member}' failed to satisfy constraint: {requirement}");
-            if ceiling {
-                vec![bound, pattern]
-            } else {
-                vec![pattern, bound]
-            }
+            vec![bound, pattern]
         }
 
         const CEILING: &str = "Member must have length less than or equal to 50";

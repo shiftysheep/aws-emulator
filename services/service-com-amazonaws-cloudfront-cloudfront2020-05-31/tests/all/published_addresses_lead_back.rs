@@ -4,7 +4,7 @@
 //! the regression guard for the one rule those members have oscillated on.
 //!
 //! RULE: a member that publishes an address a client then DIALS — `Distribution$DomainName`
-//! ("the distribution's CloudFront domain name") and `ConnectionGroup$RoutingEndpoint` — carries
+//! ("the distribution's CloudFront domain name") — carries
 //! an address THIS emulator answers on:
 //! the authority of the listener this service opened for that resource
 //! ([`crate::distribution_lifecycle::is_reachable_authority`]), and never a name in a zone
@@ -13,12 +13,12 @@
 //! this process runs on, so a client handed one reaches no resource and may leave the emulated
 //! environment carrying the credentials it holds.
 //!
-//! `ConnectionGroup$RoutingEndpoint` is such a member too: it is "the routing endpoint (also
-//! known as the DNS name) that is assigned to the connection group", the address a DNS record
-//! for a tenant's domain is pointed at and the address a client dials to reach the group, so it
-//! carries the authority of the listener this service opened for that group
-//! ([`crate::published_routing_endpoint`], which owns that rule). Both members are asserted
-//! here, so neither can drift into a zone this emulator does not serve.
+//! `ConnectionGroup$RoutingEndpoint` is NOT such a member: it is "the routing endpoint (also
+//! known as the DNS name) that is assigned to the connection group", the value a DNS record for
+//! a tenant's domain is POINTED AT rather than one anything dials, and only a host name can be
+//! that ([`crate::published_routing_endpoint`], which owns that rule). It is asserted here too,
+//! under its own rule, so the two members cannot drift into one another: the group's dialled
+//! address is the listener read off the store and is published in no modelled member at all.
 //!
 //! The rows span what the rule generalises over: WHICH member publishes the value (two
 //! resources, each given a listener of its own by a different create) and the address the
@@ -46,6 +46,7 @@ use crate::announced_location_uri::addressed_hosts;
 use crate::distribution_lifecycle::{
     call_from_host, config, emulator, is_reachable_authority, Answer, API_VERSION,
 };
+use crate::published_routing_endpoint::assert_published_name;
 
 /// Whether `host` names a zone no client of this emulator resolves to this process: an
 /// endpoint Amazon Web Services publishes its own services at
@@ -172,8 +173,9 @@ async fn every_published_address_leads_back_to_this_emulator() {
             text(&read, "DomainName")
         );
 
-        // A CONNECTION GROUP publishes the address a tenant's own domain is pointed at and a
-        // client dials, which is held to the SAME rule: an address this emulator answers on.
+        // A CONNECTION GROUP publishes the DNS NAME a tenant's own domain is POINTED AT, which
+        // is held to the rule that member has of its own: a host name, and so never a dialled
+        // address.
         let group = created(
             &router,
             case,
@@ -183,16 +185,7 @@ async fn every_published_address_leads_back_to_this_emulator() {
         )
         .await;
         let routing_endpoint = text(&group, "RoutingEndpoint");
-        assert!(
-            is_reachable_authority(&routing_endpoint),
-            "case {case}: expected ConnectionGroup$RoutingEndpoint to publish an address this \
-             emulator answers on, got {routing_endpoint:?}"
-        );
-        assert!(
-            !names_a_zone_aws_serves(&routing_endpoint),
-            "case {case}: expected ConnectionGroup$RoutingEndpoint to publish no name in a zone \
-             Amazon Web Services serves, got {routing_endpoint:?}"
-        );
+        assert_published_name(case, &routing_endpoint);
         let group_id = text(&group, "Id");
         let read_group = call_from_host(
             &router,

@@ -499,17 +499,18 @@ async fn a_created_cluster_reads_back_exactly_as_stored() {
              data, got {:?}",
             described.cluster()["certificateAuthority"]
         );
-        // A request that names no host of its own (the harness sends none) addresses
-        // no endpoint of this emulator, so the cluster announces the regional form
-        // its model documents. WHICH address a cluster publishes its issuer on for a
-        // client that reached an endpoint of this emulator — the address such a
-        // client can actually fetch the issuer's documents from — is
-        // `tests/all/cluster_plane_reported_members.rs`.
+        // A request that names no host of its own (the harness sends none) addresses no
+        // endpoint of this emulator, and this emulator is served nowhere, so the cluster
+        // announces its issuer under the host such a deployment reports for itself, with
+        // the `/id/` path EKS publishes a cluster's issuer under. WHICH address a cluster
+        // publishes its issuer on for a client that reached an endpoint of this emulator —
+        // the address such a client can actually fetch the issuer's documents from — is
+        // `tests/all/cluster_oidc_issuer_is_a_resolvable_address.rs`.
         assert!(
             described.cluster()["identity"]["oidc"]["issuer"]
                 .as_str()
                 .unwrap_or_default()
-                .contains(&format!("oidc.eks.{REGION}.amazonaws.com/id/")),
+                .starts_with("https://emulator.invalid/id/"),
             "case {case:?}: an ACTIVE cluster reports its OIDC issuer, got {:?}",
             described.cluster()["identity"]
         );

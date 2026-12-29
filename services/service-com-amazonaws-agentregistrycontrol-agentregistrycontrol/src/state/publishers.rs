@@ -266,31 +266,43 @@ pub fn domain_challenge_for(domain: &str) -> DomainChallenge {
 const CHALLENGE_LABEL: &str = "_acme-challenge";
 
 /// The authority segment of a record's public identifier: the publisher's domain with the
-/// association's optional subdomain folded in as a leading label.
+/// association's optional subdomain folded in as a leading label, in lower case.
+///
+/// The case is the model's: the authority is "the publisher's domain, prefixed by the
+/// subdomain if you specified one, in lowercase"
+/// (`smithy_query(query="doc", shape="AssociatePublisherResponse",
+/// member="publicIdentifier")`). A DNS name is case-insensitive, so two spellings of one domain
+/// name the same authority, and the fold is the ONE this module states for a DNS name
+/// ([`publisher_key`]) rather than a second spelling of it. The publisher's own `value`
+/// member still reports the domain exactly as the create supplied it.
 ///
 /// It is a property of the ASSOCIATION's placement — the publisher it binds and the
 /// subdomain it was made under — and of nothing about the record, so it is what the store
 /// keeps for an association ([`StoredAssociation::authority`]) and the identifier's other
 /// segments are derived around it.
 pub fn identifier_authority(domain: &str, subdomain: Option<&str>) -> String {
-    match subdomain {
+    let authority = match subdomain {
         Some(label) => format!("{label}.{domain}"),
         None => domain.to_string(),
-    }
+    };
+    publisher_key(&authority)
 }
 
 /// The public identifier an association assigns a registry record, in the layout the model
-/// states for it: `urn:air:[<subdomain>.]<domain>:<namespace>:<identity>[;<kind>]`.
+/// states for it: `urn:air:<authority>:[<category>/...]<name>[:<kind>]`
+/// (`smithy_query(query="doc", shape="AssociatePublisherResponse",
+/// member="publicIdentifier")`).
 ///
 /// * the authority is the publisher's domain with the association's optional subdomain
-///   folded in as a leading label ([`identifier_authority`]);
-/// * the namespace is the association's categories, in the order they were given, each its
-///   own `:`-separated segment and absent altogether when none were supplied;
-/// * the identity is the registry record's name; and
+///   folded in as a leading label, lowercased ([`identifier_authority`]);
+/// * the categories are the association's, "in order, each followed by `/`", and absent
+///   altogether when none were supplied — they open the name segment rather than forming
+///   segments of their own;
+/// * the name is the registry record's name; and
 /// * the kind is the artifact kind of the record's `recordType` ([`record_kind`]), appended
-///   after `;` and absent for a record type that has none.
+///   after `:` and absent for a record type that has none.
 ///
-/// The last two segments are read off the RECORD, so this is a function of the record as it
+/// The last two parts are read off the RECORD, so this is a function of the record as it
 /// stands and not of the record as the association found it: the ONE builder, called both
 /// when an association is made and whenever the record's name or type changes under it
 /// ([`StoredAssociation::public_identifier_for`]).
@@ -302,15 +314,14 @@ pub fn public_identifier_under(
     record_name: &str,
     record_type: &str,
 ) -> String {
-    let mut identifier = format!("urn:air:{authority}");
+    let mut identifier = format!("urn:air:{authority}:");
     for category in categories {
-        identifier.push(':');
         identifier.push_str(category);
+        identifier.push('/');
     }
-    identifier.push(':');
     identifier.push_str(record_name);
     if let Some(kind) = record_kind(record_type) {
-        identifier.push(';');
+        identifier.push(':');
         identifier.push_str(kind);
     }
     identifier
@@ -319,10 +330,12 @@ pub fn public_identifier_under(
 /// The artifact kind a public identifier carries for a record of `record_type`, or `None`
 /// for a record type that carries none.
 ///
-/// The mapping is the one the model states for the identifier's `<kind>` segment: `MCP` is
-/// `mcp`, `AGENT` and `CUSTOM` are `agent`, `SKILL` is `skill`, `WEB_BOT` is `webbot`, and
-/// `GATEWAY` has no kind. A `RecordType` outside that list carries none either, rather than
-/// a kind invented for it. The whole catalogue is `crate::ops::types::RECORD_TYPE_VALUES`.
+/// The mapping is the one the model states for the identifier's kind suffix: `MCP` is `mcp`,
+/// `AGENT` and `CUSTOM` are `agent`, `SKILL` is `skill`, `WEB_BOT` is `webbot`, and a gateway
+/// record has no suffix (`smithy_query(query="doc", shape="AssociatePublisherResponse",
+/// member="publicIdentifier")`). A `RecordType` outside that list carries none either, rather
+/// than a kind invented for it. The whole catalogue is
+/// `crate::ops::types::RECORD_TYPE_VALUES`.
 pub fn record_kind(record_type: &str) -> Option<&'static str> {
     match record_type {
         "MCP" => Some("mcp"),

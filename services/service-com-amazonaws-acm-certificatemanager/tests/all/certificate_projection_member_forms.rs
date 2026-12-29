@@ -6,8 +6,8 @@
 //! RULES under test, each asserted over a table that spans what it generalises over:
 //!
 //! 1. A `ListCertificateDomainValidations` summary's requested configuration names the
-//!    challenge ARM of the domain's validation method and carries none of the evidence ACM
-//!    minted for it, while the configuration IN EFFECT carries that evidence: for a
+//!    challenge ARM of the domain's validation method and carries the evidence ACM
+//!    minted for it, as the configuration IN EFFECT does: for a
 //!    DNS-validated name the `DnsValidationChallenge` with the CNAME to publish
 //!    (`ValidationConfiguration$ValidationChallenge` — "for DNS validation, contains a
 //!    `DnsValidationChallenge` with the CNAME record to add"), which is the same record the
@@ -199,9 +199,9 @@ async fn a_dns_challenge_carries_the_cname_the_detail_publishes() {
                 .clone();
             assert_eq!(
                 requested["ValidationChallenge"],
-                json!({ "DnsValidationChallenge": {} }),
+                json!({ "DnsValidationChallenge": { "ResourceRecord": record } }),
                 "case {row}: the requested configuration names the DNS arm the request stated \
-                 and carries none of the CNAME ACM minted for the name, got {requested}"
+                 and carries the CNAME ACM minted for the name, got {requested}"
             );
             // Once that configuration is in effect it is reported too, carrying the same
             // record.

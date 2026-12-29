@@ -2125,6 +2125,13 @@ pub use instance_requirements_match::*;
 mod image_launch_permissions;
 pub use image_launch_permissions::*;
 
+// The ENA QUEUES one network interface attachment is given: what the card it sits on publishes
+// about them, the shape of a requested count, the pool a card hands out and the queues the
+// interfaces of one card already hold, in a module of its own. Re-exported, so a handler reaches
+// them as `crate::state::<item>` like every other primitive of this module.
+mod ena_queues;
+pub use ena_queues::*;
+
 // The Recycle Bin an EBS snapshot waits in between its deletion and its permanent deletion,
 // and every rule that moves one in or out of it, in a module of its own.
 mod snapshot_recycle_bin;
@@ -2238,6 +2245,13 @@ pub use egress_only_internet_gateways::*;
 /// handler reaches them as `crate::state::<item>` like every other primitive of this module.
 pub mod traffic_mirror_filters;
 pub use traffic_mirror_filters::*;
+
+/// The metric category store's own primitives — the id prefix, the bounds, the byte charge
+/// and the error channel the metric category operations share, with the one write a category
+/// enters the store by. Re-exported, so a handler reaches them as `crate::state::<item>` like
+/// every other primitive of this module.
+pub mod metric_categories;
+pub use metric_categories::*;
 
 /// The Traffic Mirror filter RULE store's own primitives — the id prefix, the direction
 /// words, the bounds, the byte charge and the error channel the Traffic Mirror filter rule
@@ -2501,9 +2515,9 @@ pub use launch_resource_tags::*;
 pub mod launch_template_instance_tags;
 pub use launch_template_instance_tags::*;
 
-/// The security groups a launch-template VERSION declares — on its own members, or on the
-/// network interfaces it declares, which is where a version that declares them names its
-/// groups. The reading every launch from that version shares, this service's own and the one
+/// The launch facts a launch-template VERSION declares — its security groups, on its own
+/// members or on the network interfaces it declares, and the subnet its primary interface
+/// names. The readings every launch from that version shares, this service's own and the one
 /// Amazon EC2 Auto Scaling makes for a group. Everything it declares is re-exported below.
 pub mod launch_template_security_groups;
 pub use launch_template_security_groups::*;
@@ -2673,6 +2687,7 @@ macro_rules! taggable_tag_list_stores {
                 as "local-gateway-route-table-vpc-association",
             local_gateway_route_tables.view as "local-gateway-route-table",
             mac_modification_tasks.view as "mac-modification-task",
+            metric_categories as "metric-category",
             managed_prefix_lists.view as "prefix-list",
             nat_gateways as "natgateway",
             network_acls as "network-acl",
@@ -3202,6 +3217,12 @@ pub use guest_agents::*;
 /// the same reason [`image_usage_reports`] is one.
 pub mod guest_http_client;
 pub use guest_http_client::*;
+
+/// What a PROGRAM inside an instance's guest finds listening on a port OF THAT SAME MACHINE, for
+/// the service that runs such a program and opens the connection itself. A SUBMODULE for the
+/// same reason [`image_usage_reports`] is one, and re-exported the way [`guest_http_client`] is.
+pub mod guest_own_listeners;
+pub use guest_own_listeners::*;
 
 /// Whether the security groups on an interface ADMIT one arriving packet — the one decision
 /// every service whose resource is reached through an interface of this account asks of this

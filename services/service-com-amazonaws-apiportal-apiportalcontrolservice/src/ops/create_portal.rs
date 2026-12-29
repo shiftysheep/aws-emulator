@@ -7,9 +7,11 @@
 //!
 //! A portal "publishes documentation for the products it includes", so every
 //! `includedProductArns` entry naming a product of this account has to be one the account
-//! holds. A portal is created unpublished and unpreviewed, so it reports no
-//! `publishStatus`, no `publishedAt` and no preview until the operations that publish or
-//! preview it make one.
+//! holds. A portal is created with publishing OFF — it reports `publishStatus` `DISABLED`
+//! until `UpdatePortalPublishStatus` moves it, and no `publishedAt` or publish description
+//! until a publish request makes one — and the create STARTS a preview build of the
+//! portal's content, so a reader of the portal finds the preview the recorded service
+//! reports for a freshly created one.
 //!
 //! ## Shape of an operation
 //!
@@ -244,7 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let sequence = store.next_portal_sequence();
         let portal_id = crate::state::portal_id(sequence);
-        let portal = crate::state::Portal {
+        let mut portal = crate::state::Portal {
             portal_arn: crate::state::portal_arn(&region, &portal_id),
             portal_content: crate::state::uploaded_portal_content(
                 input.portal_content,
@@ -253,28 +255,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             authorization: input.authorization,
             // The domains the portal is served on are settled once, here: the default
-            // domain and its hosted zone are the SERVICE's to assign, and a custom domain
-            // is whichever one the request's union alternative brought.
+            // domain is the host this emulator ANSWERS on and its hosted zone is the
+            // Region's — both the SERVICE's to assign — and a custom domain is whichever
+            // one the request's union alternative brought.
             endpoint_configuration: crate::state::portal_endpoint_configuration(
-                crate::state::portal_default_domain_name(&region, &portal_id),
+                crate::state::portal_default_domain_name(ctx.endpoint().as_str()),
                 crate::state::portal_domain_hosted_zone_id(&region),
                 &input.endpoint_configuration,
             ),
             included_product_arns,
             logo_uri: input.logo_uri,
             rum_app_monitor_name: input.rum_app_monitor_name,
-            // Created unpublished and unpreviewed: nothing has published this portal, so
-            // it reports no publish status, no publish description and no instant it was
-            // published at, and nothing has failed for it to carry a status exception.
-            publish_status: ::std::option::Option::None,
+            // Created with publishing off: nothing has published this portal, so it
+            // reports the publish state a portal that was never published is in
+            // (`DISABLED`), no publish description and no instant it was published at, and
+            // nothing has failed for it to carry a status exception.
+            publish_status: Some(crate::state::PUBLISH_STATUS_DISABLED.to_string()),
             publish_description: ::std::option::Option::None,
             published_at_millis: ::std::option::Option::None,
             status_exception: ::std::option::Option::None,
-            preview: ::std::option::Option::None,
+            preview_status: ::std::option::Option::None,
+            preview_ready_due_millis: 0,
             updated_at_millis: now,
             tags,
             portal_id,
         };
+
+        // The create starts a preview build of the content it just persisted, so the
+        // portal carries a preview from the moment it exists (the build falls ready a span
+        // later, which is what a reader polling straight after the create observes).
+        portal.start_preview(now);
 
         // The response is the record that is about to be stored, so a later read of the
         // same portal answers exactly what this create reported.

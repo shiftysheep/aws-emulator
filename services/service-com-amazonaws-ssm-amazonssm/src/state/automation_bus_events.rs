@@ -328,6 +328,9 @@ pub async fn publish_due_automation_events<Eng: Send + Sync + 'static>(
     let Some(state) = super::service_state(&**engine) else {
         return;
     };
+    // The alarms a running execution is watched by are polled before the walk is carried on,
+    // for the reason [`drive_automation_event_clock`] states.
+    super::automation::alarm_watch::settle_automation_alarms(&**engine);
     let changes = {
         let mut store = state.lock();
         store.materialize_due(SystemTime::now());
@@ -449,6 +452,12 @@ pub fn drive_automation_event_clock<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) {
+    // The alarms a running execution's `AlarmConfiguration` names are polled BEFORE anything
+    // walks this store's executions, so an execution an alarm has already stopped is stopped
+    // rather than carried a step further ([`super::automation::alarm_watch`]). Every Automation
+    // operation that reports or signals an execution reaches this function first, and so does
+    // the clock's own tick below, so the poll happens wherever the walk does.
+    super::automation::alarm_watch::settle_automation_alarms(&**engine);
     let Some(state) = super::service_state(&**engine) else {
         return;
     };
@@ -466,11 +475,21 @@ pub fn drive_automation_event_clock<Eng: Send + Sync + 'static>(
     let identity = ctx.identity().clone();
     let engine = Arc::clone(engine);
     let task = runtime.spawn(async move {
-        for _ in 0..MAX_CLOCK_TICKS {
-            ::tokio::time::sleep(CLOCK_TICK).await;
+        for tick in 0..MAX_CLOCK_TICKS {
+            // The FIRST pass is made straight away: the start that armed this clock has already
+            // parked the step its runbook begins with, and that run was owed from the instant
+            // the walk parked it — a client that starts a runbook and polls for its outcome must
+            // not be told the step has not run because a tick had not come round yet. Every pass
+            // after it waits out a tick, so an idle emulator spends nothing on this.
+            if tick > 0 {
+                ::tokio::time::sleep(CLOCK_TICK).await;
+            }
             let Some(state) = super::service_state(&*engine) else {
                 return;
             };
+            // What the watched executions' alarms have made due since the last tick, polled
+            // before the walk below carries any of them on.
+            super::automation::alarm_watch::settle_automation_alarms(&*engine);
             let owed = {
                 let mut store = state.lock();
                 if !store.automation_event_clock.ticked(generation, SystemTime::now()) {
@@ -499,6 +518,9 @@ pub fn drive_automation_event_clock<Eng: Send + Sync + 'static>(
                         region,
                         None,
                         Some(generation),
+                        // Every parked step is this clock's to run as soon as the walk parked
+                        // it: nothing else is performing them.
+                        None,
                     )
                     .await;
                     // And what a step whose work is Amazon EC2's has reached in that service

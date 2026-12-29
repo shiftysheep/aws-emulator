@@ -39,9 +39,10 @@
 use ec2::ops::types::{FilterPortRange, PathFilter, Tag};
 use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, NetworkInsightsPathSpec, DRY_RUN_OPERATION,
-    INVALID_FILTER, INVALID_NETWORK_INSIGHTS_PATH_ID_NOT_FOUND, INVALID_PAGINATION_TOKEN,
-    INVALID_PAGINATION_TOKEN_MESSAGE, INVALID_PARAMETER_VALUE, MAX_FILTERS, MAX_RESOURCE_IDS,
-    NETWORK_INSIGHTS_PATH_ID_PREFIX, RESOURCE_TYPE_NETWORK_INSIGHTS_PATH,
+    INVALID_FILTER, INVALID_MAX_RESULTS, INVALID_NETWORK_INSIGHTS_PATH_ID_NOT_FOUND,
+    INVALID_PAGINATION_TOKEN, INVALID_PAGINATION_TOKEN_MESSAGE, INVALID_PARAMETER_VALUE,
+    MAX_FILTERS, MAX_RESOURCE_IDS, NETWORK_INSIGHTS_PATH_ID_PREFIX,
+    RESOURCE_TYPE_NETWORK_INSIGHTS_PATH,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -1171,12 +1172,13 @@ async fn a_dry_run_reports_the_permitted_outcome_and_no_path() {
 
 /// RULE 6: a dry run asks whether the request WOULD have worked, so one the describe's own
 /// reading of the request would have refused is refused with THAT reason rather than reported
-/// as permitted. A value held to a rule the MODEL declares is a different matter: the request
-/// is not made, so that value is never read at all and the probe's own verdict is what such a
-/// request is answered (`dry_run_precedes_modelled_value_rules.rs` owns that rule). The rows
-/// are an id naming no path of the account, an undocumented filter name, a token this service
-/// did not issue — each read by the describe — and a page size outside the `@range` its member
-/// publishes, which it never reaches.
+/// as permitted — the values this service validates itself, the ones it words its own refusal
+/// for, among them. A value held only to a rule the MODEL declares is a different matter: the
+/// request is not made, so that value is never read at all and the probe's own verdict is what
+/// such a request is answered (`dry_run_precedes_modelled_value_rules.rs` owns that rule). The
+/// rows are an id naming no path of the account, an undocumented filter name, a token this
+/// service did not issue and a page size outside the window its member publishes — each read by
+/// the describe.
 #[tokio::test]
 async fn a_dry_run_that_would_have_been_refused_gets_that_reason() {
     let (router, engine) = super::ec2_query::emulator();
@@ -1198,10 +1200,11 @@ async fn a_dry_run_that_would_have_been_refused_gets_that_reason() {
         (
             "a page size past the published bound",
             vec![param("MaxResults", "101")],
-            // `NetworkInsightsMaxResults` is a modelled `range 1..100`, so the page size is one
-            // of the values a dry run never has read: the probe is answered first.
-            DRY_RUN_STATUS,
-            DRY_RUN_OPERATION,
+            // EC2 words its own refusal for a page size outside the window
+            // (`InvalidMaxResults`), so the page size is one of the values the service reads
+            // for itself: the refusal stands in front of the probe's verdict.
+            400,
+            INVALID_MAX_RESULTS,
         ),
         (
             "a token this service did not issue",

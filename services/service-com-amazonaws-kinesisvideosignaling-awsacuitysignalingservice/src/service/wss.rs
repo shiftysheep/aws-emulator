@@ -17,20 +17,30 @@
 //!    dialled `wss://` or `ws://`, and the TLS half is the core's own server
 //!    ([`::service_common::in_band_tls`]), so this crate never touches a key or a
 //!    certificate.
-//! 2. The HANDSHAKE, decided from the channel REGISTRY and from what the request names:
-//!    the SDKs put the channel in the `X-Amz-ChannelARN` query parameter and a viewer's
-//!    own id in `X-Amz-ClientId`, and a connection naming no client id is the channel's
-//!    MASTER ([`Role`]). A handshake for a channel this emulator does not hold is refused
-//!    404, one naming no readable channel ARN 400, and one a channel cannot take another
-//!    of (a second master, a viewer past the per-channel cap) 403. The implementation
-//!    derives `Sec-WebSocket-Accept` and writes the `101` or the refusal itself; nothing
-//!    about the protocol is written here.
-//! 3. The FRAMES, each routed to the peer the channel's own rule names
+//! 2. The CREDENTIAL the connection presents, verified before anything of the channel is
+//!    read ([`super::handshake_credential`]): the real signaling endpoint is opened with a
+//!    SigV4-presigned URL, and this socket is one this service opened rather than a route of
+//!    the emulator's endpoint, so the front door never asks that question for it and this
+//!    module asks it here. A handshake presenting no credential the emulator admits is
+//!    refused 403.
+//! 3. The HANDSHAKE, decided from the channel REGISTRY, from the ADDRESS the connection
+//!    arrived at and from what the request names: the control plane announces one address
+//!    per side of a channel ([`crate::state::AnnouncedRole`]), and the SDKs put the channel
+//!    in the `X-Amz-ChannelARN` query parameter and a viewer's own id in `X-Amz-ClientId`,
+//!    so a connection naming a client id is that viewer and one naming none is the
+//!    channel's MASTER ([`Role`]) — except at the address announced for a VIEWER, which is
+//!    one "a client can use only to send offers to another MASTER client", so a handshake
+//!    there that names no viewer is refused 400. A handshake for a channel this emulator
+//!    does not hold is refused 404, one naming no readable channel ARN 400, and one a
+//!    channel cannot take another of (a second master, a viewer past the per-channel cap)
+//!    403. The implementation derives `Sec-WebSocket-Accept` and writes the `101` or the
+//!    refusal itself; nothing about the protocol is written here.
+//! 4. The FRAMES, each routed to the peer the channel's own rule names
 //!    ([`routed`]): a viewer's frame goes to the master under the viewer's `ClientId`, and
 //!    the master's goes to the viewer its `recipientClientId` names — or, when that
 //!    recipient holds no socket, to whoever is waiting for that answer, which is how a
 //!    `SendAlexaOfferToMaster` caller is answered by the live master.
-//! 4. The CLOSE, which detaches the peer: from then on the channel has no master, or one
+//! 5. The CLOSE, which detaches the peer: from then on the channel has no master, or one
 //!    fewer viewer.
 //!
 //! Every decision is read from this service's own store under one lock, and a frame is
@@ -39,14 +49,15 @@
 //!
 //! # What this socket does NOT decide
 //!
-//! The handshake makes no AUTHORIZATION decision, while the two modelled routes do
-//! ([`crate::state::authorization`]). Two reasons, and both are properties of this
-//! emulator rather than of the channel: a request's signature is verified by the emulator
-//! itself and never by a service, and what arrives here is not a modelled operation of any
-//! service — it is a connection to a loopback listener this emulator opened, carrying the
-//! query parameters a presigned signaling URL puts there. So the channel the handshake
-//! names is resolved from the REGISTRY, and the identity a frame's sender claims is the
-//! role its own connection holds, never a value inside the frame.
+//! The handshake AUTHENTICATES its caller ([`super::handshake_credential`]) and makes no
+//! AUTHORIZATION decision, while the two modelled routes do
+//! ([`crate::state::authorization`]). The reason is a property of this emulator rather than
+//! of the channel: what arrives here is not a modelled operation of any service — it is a
+//! connection to a loopback listener this emulator opened, carrying the query parameters a
+//! presigned signaling URL puts there — so the credential it presents is verified here
+//! against the same authenticator the front door uses, while the channel it names is
+//! resolved from the REGISTRY, and the identity a frame's sender claims is the role its own
+//! connection holds, never a value inside the frame.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -62,6 +73,7 @@ use ::tokio_tungstenite::tungstenite::handshake::server::{
 use ::tokio_tungstenite::tungstenite::Message;
 
 use crate::state::session::{Attachment, PeerConnection, ICE_CANDIDATE, SDP_ANSWER, SDP_OFFER};
+use crate::state::AnnouncedRole;
 use crate::state::ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState as ServiceStore;
 
 /// The query parameter a handshake names its channel in: what the Kinesis Video Streams
@@ -116,7 +128,8 @@ fn socket_limits() -> ::tokio_tungstenite::tungstenite::protocol::WebSocketConfi
 
 /// Which side of a channel a connection is: the `Role` the control plane's
 /// `GetSignalingChannelEndpoint` resolves an endpoint for (`ChannelRole`: `MASTER` |
-/// `VIEWER`), read here from whether the handshake named a `ClientId`.
+/// `VIEWER`), read here from the address the connection arrived at and from whether the
+/// handshake named a `ClientId`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Role {
     /// The channel's single master peer.
@@ -138,21 +151,29 @@ impl Role {
 /// The handler the core hands each connection accepted on the signaling socket.
 ///
 /// It carries the shared store — so every connection reads the same channel registry the
-/// control plane writes — and the core's TLS server, for a client that dialled `wss://`.
+/// control plane writes — the core's TLS server, for a client that dialled `wss://`, and
+/// the side of a channel the socket it serves is the announced address OF.
 pub struct ChannelSocket {
     state: ::engine::ServiceState<ServiceStore>,
     upgrader: Option<TlsUpgrader>,
+    served: AnnouncedRole,
 }
 
 impl ChannelSocket {
     /// The socket handler over `state`, with the core's TLS server for the `wss://` half
-    /// of the announced address.
+    /// of the announced address, serving the side of a channel `served` names: this socket
+    /// is the address `GetSignalingChannelEndpoint` announced for that role.
     #[must_use]
     pub fn new(
         state: ::engine::ServiceState<ServiceStore>,
         upgrader: Option<TlsUpgrader>,
+        served: AnnouncedRole,
     ) -> Self {
-        Self { state, upgrader }
+        Self {
+            state,
+            upgrader,
+            served,
+        }
     }
 }
 
@@ -162,8 +183,9 @@ impl NativeHandler for ChannelSocket {
     fn serve(&self, conn: ListenerConn) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let state = self.state.clone();
         let upgrader = self.upgrader.clone();
+        let served = self.served;
         Box::pin(async move {
-            serve_connection(state, upgrader, conn).await;
+            serve_connection(state, upgrader, served, conn).await;
         })
     }
 }
@@ -209,6 +231,17 @@ const CHANNEL_FULL: &str = "The signaling channel cannot take another peer of th
 /// What a handshake a browser made from another site is answered with.
 const CROSS_SITE: &str = "This endpoint does not serve cross-site requests.";
 
+/// What a handshake presenting no credential the emulator admits is answered with: the
+/// wording AWS's own SigV4 front door gives a request that presents no credential
+/// ([`::service_common::sigv4_presentation::MISSING_CREDENTIAL_MESSAGE`]), which is the
+/// class this is — the signaling URL a client opens this socket with is presigned.
+const UNSIGNED: &str = ::service_common::sigv4_presentation::MISSING_CREDENTIAL_MESSAGE;
+
+/// What a handshake at the address announced for a VIEWER is answered with when it names
+/// no viewer: that address is one a client can use only to send offers to the channel's
+/// master, so a connection on it has to say which viewer it is.
+const NO_CLIENT_ID: &str = "A viewer must name its ClientId !";
+
 /// Serve one accepted connection: negotiate encryption, decide the handshake, complete (or
 /// refuse) it, attach the peer, then carry frames until either side closes.
 // The handshake callback's `Err` is the REFUSAL RESPONSE the WebSocket implementation writes
@@ -219,6 +252,7 @@ const CROSS_SITE: &str = "This endpoint does not serve cross-site requests.";
 async fn serve_connection(
     state: ::engine::ServiceState<ServiceStore>,
     upgrader: Option<TlsUpgrader>,
+    served: AnnouncedRole,
     conn: ListenerConn,
 ) {
     let Some(conn) = ::service_common::in_band_tls::negotiated(conn, upgrader).await else {
@@ -233,7 +267,7 @@ async fn serve_connection(
     let decide = move |request: &HandshakeRequest,
                        response: HandshakeResponse|
      -> Result<HandshakeResponse, ErrorResponse> {
-        match admission(&deciding_state, request) {
+        match admission(&deciding_state, request, served) {
             Ok(admitted) => {
                 *deciding
                     .lock()
@@ -312,7 +346,7 @@ async fn serve_connection(
 }
 
 /// Whether this opening handshake is completed, and as what: the channel it named and the
-/// role it connects in.
+/// role it connects in, on the socket announced for `served`.
 ///
 /// The browser check the core applies to every request on one of its own HTTP listeners is
 /// applied first, because an RFC 6455 handshake is a request a page can make to a loopback
@@ -320,6 +354,7 @@ async fn serve_connection(
 fn admission(
     state: &::engine::ServiceState<ServiceStore>,
     request: &HandshakeRequest,
+    served: AnnouncedRole,
 ) -> Result<(String, Role), Refusal> {
     let header = |name: &str| {
         request
@@ -344,14 +379,38 @@ fn admission(
         });
     }
 
+    // WHAT the connection presents to authenticate with, asked before anything of the
+    // channel is read: this socket is one this service opened, so the emulator's front door
+    // never verified it and this surface asks the front door's own question itself
+    // ([`super::handshake_credential`]).
+    if !super::handshake_credential::admits(request) {
+        return Err(Refusal {
+            status: 403,
+            message: UNSIGNED,
+        });
+    }
+
     let query = request.uri().query().unwrap_or_default();
     let channel_arn = query_parameter(query, CHANNEL_ARN_PARAMETER).ok_or(Refusal {
         status: 400,
         message: NO_CHANNEL_ARN,
     })?;
-    let role = match query_parameter(query, CLIENT_ID_PARAMETER) {
-        Some(client_id) => Role::Viewer(client_id),
-        None => Role::Master,
+    // Which side this connection holds: the viewer its handshake names, as the protocol
+    // itself carries that — "a viewer's own id in X-Amz-ClientId" is what the SDKs presign a
+    // viewer's signaling URL with — and otherwise the side the ADDRESS it dialled was
+    // announced for. The address announced for a VIEWER is one "a client can use only to
+    // send offers to another MASTER client", so the master's side cannot be taken at it: a
+    // handshake there that names no viewer names no peer the master could answer and is
+    // refused rather than attached as the channel's master.
+    let role = match (query_parameter(query, CLIENT_ID_PARAMETER), served) {
+        (Some(client_id), _) => Role::Viewer(client_id),
+        (None, AnnouncedRole::Master) => Role::Master,
+        (None, AnnouncedRole::Viewer) => {
+            return Err(Refusal {
+                status: 400,
+                message: NO_CLIENT_ID,
+            })
+        }
     };
 
     let store = state.lock();

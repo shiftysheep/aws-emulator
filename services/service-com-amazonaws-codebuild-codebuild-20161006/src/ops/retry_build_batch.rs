@@ -148,7 +148,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         // "Restarts a failed batch build": the batch this call starts was started by
         // whoever called THIS operation, not by whoever started the batch it retries.
-        let initiator = crate::state::request_initiator(ctx.parts());
+        let initiator = crate::state::request_initiator(&*self.engine, ctx);
         let now = crate::state::now_millis();
         // The request as sent, hashed to a fixed size, so a repeat carrying the same
         // idempotency token can be told apart from one that changed a parameter without

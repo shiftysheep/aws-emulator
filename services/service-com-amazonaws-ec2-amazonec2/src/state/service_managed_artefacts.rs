@@ -11,13 +11,16 @@
 //! service's to delete, and a caller that removed it through Amazon EC2's own API would leave
 //! the managing service reporting a backup whose data is gone.
 //!
-//! So a mutation that would REMOVE such a resource is refused: `InvalidParameterValue`, the code
-//! Amazon EC2 answers when "a parameter carries a value the service rejects"
-//! ([`crate::scaffolded::Scaffolded::invalid_parameter_value`]) — the id the request named being
-//! one of a resource this API may not remove — in a sentence naming the resource and the service
-//! that manages it, so a caller is told which API to act through instead. It is the same reading
-//! Amazon EC2 gives every resource it holds for another service (a network interface "managed by
-//! Amazon Web Services" cannot be shared — [`crate::state::managed_network_interface`]).
+//! So a mutation that would REMOVE such a resource is refused, in the class Amazon EC2 answers for
+//! that resource type and with the FIXED sentence it states for it — a sentence that carries no
+//! value from the request and none from state, not the id the request named: what a caller is told
+//! is that the resource belongs to the managing service and which of that service's interfaces to
+//! act through instead, which is the same for every snapshot and every image. A snapshot's deletion
+//! is refused as a parameter value ([`managed_snapshot_not_permitted`]) and an image's
+//! deregistration as an authorization failure ([`managed_image_not_permitted`]), each being the
+//! class that resource type's refusal carries. It is the same reading Amazon EC2 gives every
+//! resource it holds for another service (a network interface "managed by Amazon Web Services"
+//! cannot be shared — [`crate::state::managed_network_interface`]).
 //!
 //! WHICH resources those are is not this service's to know: the managing service records them, as
 //! it creates them, in the register both sides share
@@ -89,31 +92,43 @@ pub fn image_resource_arn(region: &str, image_id: &str) -> String {
 /// The service namespace those ARNs name.
 const EC2_ARN_NAMESPACE: &str = "ec2";
 
-/// Refuse the deletion of the snapshot `snapshot_id` that `owning_service` manages: HTTP 400
-/// `InvalidParameterValue`, naming the snapshot and that service.
+/// Refuse the deletion of a snapshot another service manages: HTTP 400 `InvalidParameterValue`,
+/// carrying [`MESSAGE_MANAGED_SNAPSHOT`].
 ///
-/// The sentence names the resource the request asked about and the service to act through, which
-/// are its only variable parts — a caller that reads it learns which API to delete the backup
-/// with, and the refusal is the same whichever service manages the snapshot.
-pub fn managed_snapshot_not_permitted<E>(
-    snapshot_id: &str,
-    owning_service: &str,
-) -> crate::scaffolded::Scaffolded<E> {
-    crate::scaffolded::Scaffolded::invalid_parameter_value(format!(
-        "The snapshot {snapshot_id} is managed by {owning_service}. Use {owning_service} to delete \
-         it."
-    ))
+/// It takes nothing, because the sentence states nothing of the request: the condition is the
+/// same for every snapshot a service manages, so the refusal is one constant answer rather than a
+/// template filled per call.
+pub fn managed_snapshot_not_permitted<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::invalid_parameter_value(MESSAGE_MANAGED_SNAPSHOT)
 }
 
-/// The same refusal for the deregistration of an AMI `owning_service` manages.
-pub fn managed_image_not_permitted<E>(
-    image_id: &str,
-    owning_service: &str,
-) -> crate::scaffolded::Scaffolded<E> {
-    crate::scaffolded::Scaffolded::invalid_parameter_value(format!(
-        "The image {image_id} is managed by {owning_service}. Use {owning_service} to delete it."
-    ))
+/// The sentence pair that refusal states, FIXED text: the resource is the backup service's, and
+/// the console of that service is where it is removed.
+///
+/// SOURCE: the recorded refusal of `DeleteSnapshot` on a snapshot AWS Backup manages. Backup is
+/// the one service that records a snapshot of this account as its own to manage
+/// (`service_com_amazonaws_backup_cryocontrollerusermanager::state::ec2_recovery_point`), so its
+/// name is part of the fixed text rather than a value read out of the register.
+pub const MESSAGE_MANAGED_SNAPSHOT: &str =
+    "This snapshot is managed by the AWS Backup service and cannot be deleted via EC2 APIs. If you \
+     wish to delete this snapshot, please do so via the Backup console.";
+
+/// Refuse the deregistration of an AMI another service manages: HTTP 400 `AuthFailure`, carrying
+/// [`MESSAGE_MANAGED_IMAGE`].
+///
+/// The CLASS is this resource type's own: a caller that may not remove an image another service
+/// holds is not stating a bad parameter, it is not permitted to act on the resource at all, which
+/// is what `AuthFailure` says ([`crate::scaffolded::Scaffolded::auth_failure`]) — and a client
+/// branching on the code takes the authorization branch rather than the bad-request one.
+pub fn managed_image_not_permitted<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::auth_failure(MESSAGE_MANAGED_IMAGE)
 }
+
+/// The sentence pair THAT refusal states, fixed for the same reason and from the same source: the
+/// recorded refusal of `DeregisterImage` on an AMI AWS Backup manages.
+pub const MESSAGE_MANAGED_IMAGE: &str =
+    "This image is managed by AWS Backup and cannot be deleted via EC2 APIs. To delete this image, \
+     please use the AWS Backup APIs, CLI, or console.";
 
 #[cfg(test)]
 mod tests {
@@ -164,7 +179,8 @@ mod tests {
     }
 
     /// A resource a service RECORDED is managed by it, and the refusal that answers a caller's
-    /// mutation of one names both the resource and that service.
+    /// mutation of one states that call's own fixed sentence pair, with nothing of the request
+    /// in it.
     #[test]
     fn a_recorded_artefact_is_refused_in_the_name_of_its_manager() {
         let engine = ::engine::InMemoryEngine::new();
@@ -199,24 +215,33 @@ mod tests {
              {elsewhere:?}"
         );
 
-        for (case, refusal, expected) in [
+        for (case, refusal, expected_code, expected) in [
             (
                 "a managed snapshot's delete",
-                super::managed_snapshot_not_permitted::<()>("snap-0123456789abcdef0", "AWS Backup"),
-                "The snapshot snap-0123456789abcdef0 is managed by AWS Backup. Use AWS Backup to \
-                 delete it.",
+                super::managed_snapshot_not_permitted::<()>(),
+                "InvalidParameterValue",
+                super::MESSAGE_MANAGED_SNAPSHOT,
             ),
             (
                 "a managed AMI's deregistration",
-                super::managed_image_not_permitted::<()>("ami-0123456789abcdef0", "AWS Backup"),
-                "The image ami-0123456789abcdef0 is managed by AWS Backup. Use AWS Backup to \
-                 delete it.",
+                super::managed_image_not_permitted::<()>(),
+                "AuthFailure",
+                super::MESSAGE_MANAGED_IMAGE,
             ),
         ] {
             let stated = format!("{refusal:?}");
             assert!(
                 stated.contains(expected),
                 "case {case:?}: expected the refusal to state {expected:?}, got {stated:?}"
+            );
+            assert!(
+                stated.contains(expected_code),
+                "case {case:?}: expected the refusal to carry {expected_code:?}, got {stated:?}"
+            );
+            // The sentence carries no identifier of a snapshot or an image: it is fixed text.
+            assert!(
+                !stated.contains("snap-") && !stated.contains("ami-"),
+                "case {case:?}: expected the refusal to name no resource id, got {stated:?}"
             );
         }
     }

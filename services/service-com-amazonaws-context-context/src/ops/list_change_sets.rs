@@ -174,6 +174,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
+
+        // A connected AWS Glue Data Catalog syncs on the catalog's own events rather than
+        // on a schedule, so the change sets that sync publishes are materialised here
+        // too: each was owed one span after the catalog change it projects, whether or
+        // not anybody called. Only the agent context this request addresses is settled,
+        // and the catalog is read from the service that owns it, which is why this runs
+        // before the store is locked.
+        crate::state::settle_catalog_ingestions(
+            &*self.engine,
+            &state,
+            &input.agent_context_id,
+            now,
+        );
+
         let mut store = state.lock();
 
         // The listing reports what the store holds NOW, so every transition the clock

@@ -254,10 +254,10 @@ async fn create_space_round_trips_through_describe_space() {
             );
         }
         // The space is reached through its domain, so its address is the domain's Studio
-        // host with the space on it.
+        // landing address with the space named in its query.
         assert_eq!(
             str_field(&described, "Url"),
-            format!("{}/space/{}", domain_url(&domain_id), row.name),
+            format!("{}?spaceName={}", domain_url(&domain_id), row.name),
             "case {case}: the reader reports the space's address under its domain, got \
              {described}"
         );

@@ -5,9 +5,11 @@
 //!
 //! RULE: a data cells filter is "A structure that describes certain columns on certain rows"
 //! (`smithy_query(query="shape",shape="DataCellsFilter")`) OF one Data Catalog table, so the
-//! columns it names are that table's own. Both lists a filter can name them in — `ColumnNames`
-//! and the wildcard's `ExcludedColumnNames`, which target the same `ColumnNames` list shape
-//! (`smithy_query(query="shape",shape="ColumnWildcard")`) — are checked against the column
+//! columns it names are that table's own. All THREE places a filter names them — `ColumnNames`,
+//! the wildcard's `ExcludedColumnNames`, which target the same `ColumnNames` list shape
+//! (`smithy_query(query="shape",shape="ColumnWildcard")`), and the row predicate
+//! `RowFilter$FilterExpression`, which selects rows BY the values of columns
+//! ([`super::row_filter_columns`]) — are checked against the column
 //! list the catalog records for the table the filter is on, and a name that is not one of
 //! those columns is refused with the modelled `InvalidInputException` (HTTP 400).
 //!
@@ -18,7 +20,9 @@
 //!
 //! The columns belong to GLUE, which owns the table definition, so they are read from its
 //! store in the shared engine rather than kept a second time here
-//! ([`recorded_table_columns`]). Nothing is refused where the catalog does not KNOW the table's
+//! ([`recorded_table_columns`]) — its `StorageDescriptor` columns and its partition keys
+//! alike, both of which are columns of the table. Nothing is refused where the catalog does not
+//! KNOW the table's
 //! columns — a catalog this emulator holds no Data Catalog for, a database or table it does
 //! not hold, or a table stored with no `StorageDescriptor` — for the reason
 //! [`super::missing_grant_entity`] gives: a refusal has to be grounded in what a store says,
@@ -28,6 +32,11 @@ use super::*;
 
 /// The columns the Data Catalog records for one table, in the order it records them — empty
 /// when the catalog holds no such table or holds it with no column list at all.
+///
+/// A table's columns are the ones its `StorageDescriptor` declares AND its PARTITION KEYS: a
+/// partition key is "a list of columns by which the table is partitioned"
+/// (`smithy_query(query="doc",shape="Table",member="PartitionKeys")`, Glue's model), so a
+/// filter may name one exactly as it may name any other column of the table.
 ///
 /// Call this BEFORE locking this service's store: it takes Glue's lock itself, and never holds
 /// the two at the same time.
@@ -54,7 +63,7 @@ pub fn recorded_table_columns<Eng: Send + Sync + 'static>(
     let Some(stored) = database.tables.get(&glue_state::fold_name(table_name)) else {
         return Vec::new();
     };
-    stored
+    let described = stored
         .storage_descriptor
         .as_ref()
         .and_then(|descriptor| descriptor.columns.as_ref())
@@ -64,7 +73,18 @@ pub fn recorded_table_columns<Eng: Send + Sync + 'static>(
                 .map(|column| column.name.clone())
                 .collect::<Vec<String>>()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let partitioned_by = stored
+        .partition_keys
+        .as_ref()
+        .map(|columns| {
+            columns
+                .iter()
+                .map(|column| column.name.clone())
+                .collect::<Vec<String>>()
+        })
+        .unwrap_or_default();
+    described.into_iter().chain(partitioned_by).collect()
 }
 
 /// The TABLE COLUMN a qualified, dot-delimited column path names: the path's FIRST segment,
@@ -107,9 +127,11 @@ fn records_column(columns: &[String], column: &str) -> bool {
 /// catalog records none, where nothing is known and so nothing is refused (see the module
 /// docs).
 ///
-/// The two lists are worded apart, each by its own sentence rather than by one sentence with
-/// the list's name swapped into it, because a caller handed one refusal cannot otherwise tell
-/// which of its lists the service read ([`super::INCLUDED_COLUMN_DOES_NOT_EXIST`] and
+/// The two lists and the predicate: a column named in the `ColumnNames` list or addressed by
+/// the row predicate draws the filter's own sentence, and the wildcard's EXCLUSION list — a
+/// list of what the filter leaves out — draws its own, because a caller handed one refusal
+/// cannot otherwise tell which part of its filter the service read
+/// ([`super::INCLUDED_COLUMN_DOES_NOT_EXIST`] and
 /// [`super::EXCLUDED_COLUMN_DOES_NOT_EXIST`]).
 ///
 /// Call this BEFORE locking this service's store: it reads Glue's
@@ -148,7 +170,44 @@ pub fn unknown_filter_column<Eng: Send + Sync + 'static>(
     {
         return Some(EXCLUDED_COLUMN_DOES_NOT_EXIST.to_string());
     }
+    // The ROW predicate names the table's columns too — it selects rows BY their values — so
+    // the columns it addresses are read out of it ([`super::row_filter_columns`]) and held to
+    // this same list. A path the predicate wrote may be QUALIFIED by the table itself, which
+    // names no column of its own, so such a path is read against the column its qualifier
+    // precedes. A predicate that cannot be read as a predicate addresses nothing that is known,
+    // so nothing is refused for it.
+    let addressed = filter
+        .row_filter
+        .as_ref()
+        .and_then(|row_filter| row_filter.filter_expression.as_deref())
+        .and_then(row_filter_columns)
+        .unwrap_or_default();
+    if addressed
+        .iter()
+        .any(|path| !records_path(&columns, &filter.table_name, path))
+    {
+        return Some(ROW_FILTER_COLUMN_DOES_NOT_EXIST.to_string());
+    }
     None
+}
+
+/// Whether `columns` holds the column the predicate path `path` addresses, where `table` is the
+/// table the predicate is read against.
+///
+/// A path's first segment is the column and the segments after it are attributes inside that
+/// column's value ([`records_column`]) — unless the first segment is the TABLE itself, in which
+/// case the path is that same reading one segment along: `orders.amount` and `amount` address
+/// the same column of the table `orders`.
+fn records_path(columns: &[String], table: &str, path: &str) -> bool {
+    if records_column(columns, path) {
+        return true;
+    }
+    match path.split_once('.') {
+        Some((qualifier, rest)) if qualifier.eq_ignore_ascii_case(table) => {
+            records_column(columns, rest)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

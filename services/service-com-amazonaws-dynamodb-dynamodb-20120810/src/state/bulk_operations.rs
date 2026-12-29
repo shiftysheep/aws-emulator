@@ -396,7 +396,34 @@ pub const BULK_OPERATION_IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE: &str =
     "Specified idempotent token was already used with different request parameters within the \
      idempotency window";
 
-/// One recorded bulk operation: what it wrote, into which table, and how far it got.///
+/// What one bulk operation's writes added to one KIND of secondary index, as the usage
+/// reports it: one entry per index the operation really wrote into, and NO map at all where
+/// it wrote into none — "the bulk put bytes used on each global secondary index affected by
+/// the operation" (`BulkOperationUsage$GlobalSecondaryIndexes`), so an index the operation did
+/// not affect is not an entry reporting zero.
+fn reported_index_bytes(
+    metered: &BTreeMap<String, i64>,
+) -> Option<::std::collections::HashMap<String, BulkOperationBytes>> {
+    if metered.is_empty() {
+        return None;
+    }
+    Some(
+        metered
+            .iter()
+            .map(|(name, bytes)| {
+                (
+                    name.clone(),
+                    BulkOperationBytes {
+                        bulk_put_bytes: Some(*bytes),
+                    },
+                )
+            })
+            .collect(),
+    )
+}
+
+/// One recorded bulk operation: what it wrote, into which table, and how far it got.
+///
 /// The status a reader REPORTS is derived at every read from the stored instants
 /// ([`Self::status`]), the way an import's and a table's are, so the `IN_PROGRESS` ->
 /// terminal transition the clock owes needs no write.
@@ -447,6 +474,13 @@ pub struct BulkOperation {
     /// (`BulkOperationUsage$BulkPutBytes`): the item bytes the writes this operation made
     /// added to the table, as that table meters what it stores.
     pub bulk_put_bytes: i64,
+    /// What those writes added to each GLOBAL secondary index of the table, keyed by index
+    /// name — "the bulk put bytes used on each global secondary index affected by the
+    /// operation" (`BulkOperationUsage$GlobalSecondaryIndexes`), metered where the writes were
+    /// made ([`AppliedBulkPut::global_index_bytes`]).
+    pub global_index_bytes: BTreeMap<String, i64>,
+    /// The same, per LOCAL secondary index (`$LocalSecondaryIndexes`).
+    pub local_index_bytes: BTreeMap<String, i64>,
     /// Why the task could not read its source at all, where it could not: the `FailureCode`
     /// and `FailureMessage` a FAILED operation reports, recorded on it so that every reader
     /// reports the same reason — in the one form this service records a staged source's
@@ -608,18 +642,38 @@ impl BulkOperation {
     /// table it wrote into — one, since a bulk put addresses one table.
     ///
     /// "The number of bulk put bytes for the table, excluding its indexes"
-    /// (`BulkOperationUsage$Table`) is the item bytes the writes added to the table, and
+    /// (`BulkOperationUsage$Table`) is what the writes metered on the table itself, and
     /// "the total number of bulk put bytes used by the operation" (`$BulkPutBytes`) is that
-    /// same figure here: this service keeps no stored entry per secondary index — every index
-    /// is projected from the table's own items on each read — so there are no index bytes to
-    /// report beside it and the per-index maps are left out.
+    /// figure PLUS what they metered on its indexes — the two agree for a table that declares
+    /// none.
+    ///
+    /// Beside them it reports what those same writes added to each secondary index the
+    /// operation AFFECTED — "the bulk put bytes used on each global secondary index affected
+    /// by the operation, keyed by index name" (`$GlobalSecondaryIndexes`, and
+    /// `$LocalSecondaryIndexes` for the other kind) — which is the entry each index holds for
+    /// the items that reached it ([`AppliedBulkPut::global_index_bytes`]). An index no written
+    /// record reached is named by neither map, and a table with no secondary index reports
+    /// neither map at all.
     fn usage(&self) -> BulkOperationUsage {
+        let table_bytes = self.bulk_put_bytes;
+        let index_bytes: i64 = self
+            .global_index_bytes
+            .values()
+            .chain(self.local_index_bytes.values())
+            .fold(0, |total, bytes| total.saturating_add(*bytes));
         BulkOperationUsage {
             table_name: Some(self.table_name.clone()),
-            bulk_put_bytes: Some(self.bulk_put_bytes),
+            // "The total number of bulk put bytes used by the operation" (`$BulkPutBytes`) is
+            // what the whole write cost — the table's own bytes AND the bytes its indexes
+            // took, since "the number of bulk put bytes for the table" beside it is stated
+            // "excluding its indexes" (`$Table`). So the total is the sum of the breakdown
+            // reported under it, and the two figures agree for a table with no index.
+            bulk_put_bytes: Some(table_bytes.saturating_add(index_bytes)),
             table: Some(BulkOperationBytes {
-                bulk_put_bytes: Some(self.bulk_put_bytes),
+                bulk_put_bytes: Some(table_bytes),
             }),
+            global_secondary_indexes: reported_index_bytes(&self.global_index_bytes),
+            local_secondary_indexes: reported_index_bytes(&self.local_index_bytes),
             ..BulkOperationUsage::default()
         }
     }

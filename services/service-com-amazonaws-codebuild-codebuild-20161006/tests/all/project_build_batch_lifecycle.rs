@@ -33,8 +33,8 @@ use crate::project_build_lifecycle::{batch_enabled, merged};
 /// `us-east-1` default, so an ARN assertion proves the region came from the request.
 const REGION: &str = "us-west-2";
 
-/// The access key id every request below is signed with. `BuildBatch$initiator`
-/// reports the calling identity, which is this.
+/// The access key id every request below is signed with. The account holds no identity
+/// record for it, so it speaks for the account's own published credential.
 const ACCESS_KEY_ID: &str = "AKIDCODEBUILDBATCH";
 
 /// One router carrying only this service, over one shared engine — the same assembly
@@ -203,8 +203,8 @@ async fn the_project_to_build_batch_path_is_served_from_stored_state() {
         "StartBuildBatch: a batch build is in the phase it was submitted into, got {batch}"
     );
     assert_eq!(
-        batch["initiator"], ACCESS_KEY_ID,
-        "StartBuildBatch: initiator is the calling identity, got {batch}"
+        batch["initiator"], crate::project_build_lifecycle::INITIATOR,
+        "StartBuildBatch: initiator names the calling identity, got {batch}"
     );
     assert!(
         batch["startTime"].is_number(),

@@ -343,7 +343,9 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 ///
 /// So a key in it is never a caller's to assign: a tagging request that names one is refused
 /// and assigns nothing. `TagKey`'s own `@pattern` admits `:`, so nothing refuses such a key
-/// before a handler runs.
+/// before a handler runs. The tags in that namespace nonetheless EXIST on resources of this
+/// service — AWS's own services write them through no public API — so the reservation is a
+/// rule about WHO names the key ([`tag_key_refusal`]).
 pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 
 /// Whether a tagging request names any key in [`RESERVED_TAG_KEY_PREFIX`] — the keys that are
@@ -365,6 +367,43 @@ pub fn names_reserved_tag_key<'a>(keys: impl IntoIterator<Item = &'a str>) -> bo
 /// so the refusal carries nothing the request chose, and it states the prefix in the casing
 /// the service names it by even though the reservation ignores case.
 pub const RESERVED_TAG_KEY_MESSAGE: &str = "Tags starting with 'AWS:' are reserved for AWS use.";
+
+/// The refusal a request carrying the tag keys `keys` at the map member `path` is answered
+/// with, and `None` for a request whose keys are all the caller's to assign — which is every
+/// request that carries no tags at all.
+///
+/// The two rules a caller-supplied tag key is held to, in the order a request meets them:
+/// the constraints the KEY shape declares, which the validating walk judges by nothing
+/// because it reads a key as the path segment of the entry it descended into
+/// ([`crate::service::element_constraints::outside_map_key_constraints`]), and then the
+/// reserved namespace ([`names_reserved_tag_key`]), which is a rule about a key that shape
+/// admits. Every door onto a tag set asks this, so no two of them disagree about which keys
+/// CloudWatch Logs takes: a tag the dedicated tagging call refuses is refused on the create
+/// that would have carried it in, and nothing is stored either way.
+///
+/// The reserved namespace is a rule about WHOSE key it is, so it is read off `parts`: the keys
+/// in it are the ones AWS's own services write — the provenance a stack records on each
+/// resource it provisions is the shape — and such a call arrives through the in-process path
+/// one emulated service reaches another over, which no client's request can be
+/// ([`crate::state::region_opt_in::is_in_process_call`]). The shape's own constraints hold for
+/// every caller alike.
+pub fn tag_key_refusal<'k>(
+    parts: &::http::request::Parts,
+    path: &str,
+    keys: impl IntoIterator<Item = &'k str>,
+) -> Option<String> {
+    let keys: Vec<&str> = keys.into_iter().collect();
+    if let Some(message) = crate::service::element_constraints::outside_map_key_constraints(
+        path,
+        keys.iter().copied(),
+    ) {
+        return Some(message);
+    }
+    if crate::state::region_opt_in::is_in_process_call(parts) {
+        return None;
+    }
+    names_reserved_tag_key(keys).then(|| RESERVED_TAG_KEY_MESSAGE.to_string())
+}
 
 /// The longest `policyDocument` `PutDataProtectionPolicy` admits, from that member's own
 /// documentation: "The JSON specified in policyDocument can be up to 30,720 characters."

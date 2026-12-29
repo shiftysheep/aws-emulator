@@ -193,6 +193,29 @@ pub const DB_CLUSTER_DELETED: LifecycleEvent = LifecycleEvent {
     message: "DB cluster deleted",
 };
 
+/// A parameter of a parameter group was given a value (`ModifyDBClusterParameterGroup`,
+/// `ModifyDBParameterGroup`), at either of the two levels a group has: `db-parameter-group`
+/// is the one event source type both publish under.
+///
+/// This row's message names the parameter, the value and the apply method of the change, so
+/// it is rendered per OCCURRENCE ([`parameter_updated_message`], which holds its fixed text)
+/// rather than fixed on the row — the only row of this table whose message is not one
+/// sentence for every occurrence, which is why its `message` column is empty. It is recorded
+/// through [`EventLog::record_with_message_at`].
+pub const DB_PARAMETER_GROUP_UPDATED: LifecycleEvent = LifecycleEvent {
+    source_type: "db-parameter-group",
+    event_id: "RDS-EVENT-0037",
+    category: "configuration change",
+    message: "",
+};
+
+/// The message [`DB_PARAMETER_GROUP_UPDATED`] carries for one changed parameter: the three
+/// fixed phrases of the published row around the three values the change itself supplies —
+/// the `ParameterName`, the `ParameterValue` and the `ApplyMethod` the modify settled.
+pub fn parameter_updated_message(name: &str, value: &str, apply_method: &str) -> String {
+    format!("Updated parameter {name} to {value} with apply method {apply_method}")
+}
+
 /// Whether every row above reports a category its source type publishes, so a client that
 /// built an `EventCategories` argument out of `DescribeEventCategories` can narrow a read
 /// to the events this service records. Held to by this module's own test.
@@ -284,6 +307,27 @@ impl super::ComAmazonawsRdsAmazonrdsv19State {
         source_arn: String,
         date: ::aws_smithy_types::DateTime,
     ) {
+        self.record_event_with_message_at(
+            region,
+            event,
+            source_identifier,
+            source_arn,
+            event.message.to_string(),
+            date,
+        );
+    }
+
+    /// [`Self::record_event_at`] for a row whose message is rendered per OCCURRENCE rather
+    /// than fixed on the row ([`DB_PARAMETER_GROUP_UPDATED`]).
+    pub fn record_event_with_message_at(
+        &mut self,
+        region: &str,
+        event: LifecycleEvent,
+        source_identifier: &str,
+        source_arn: String,
+        message: String,
+        date: ::aws_smithy_types::DateTime,
+    ) {
         if !self.events.contains_key(region) && !self.has_room_for_region(region) {
             return;
         }
@@ -291,12 +335,25 @@ impl super::ComAmazonawsRdsAmazonrdsv19State {
             .events
             .entry(region.to_string())
             .or_default()
-            .record_at(event, source_identifier, source_arn, date);
+            .record_with_message_at(event, source_identifier, source_arn, message, date);
         // The same change, queued for the account's default event bus: Amazon RDS publishes
         // every lifecycle change it records, and the envelope is rendered from the record
         // just written so the two cannot disagree (see [`super::bus_events`]).
         self.pending_bus_events
-            .push(super::BusEvent::of(region, record));
+            .push(super::BusEvent::of(region, record.clone()));
+        // And queued for each event subscription whose scope admits it: a subscription
+        // exists to be told, and what it is told is rendered from the SAME record (see
+        // [`super::event_notifications`]). Decided here, under this store's lock, and
+        // published once that lock is released.
+        let owed = super::event_notifications::notifications_owed(self, region, &record);
+        self.pending_event_notifications.extend(owed);
+        let over_notifications = self
+            .pending_event_notifications
+            .len()
+            .saturating_sub(super::MAX_PENDING_EVENT_NOTIFICATIONS);
+        if over_notifications > 0 {
+            self.pending_event_notifications.drain(..over_notifications);
+        }
         // Past the bound the oldest queued publication goes, exactly as the event log
         // itself is a ring; a request drains the queue, so this is the pathological case.
         let over = self
@@ -357,6 +414,26 @@ impl EventLog {
         source_arn: String,
         date: ::aws_smithy_types::DateTime,
     ) -> EventRecord {
+        self.record_with_message_at(
+            event,
+            source_identifier,
+            source_arn,
+            event.message.to_string(),
+            date,
+        )
+    }
+
+    /// [`Self::record_at`] with the message given rather than read off the row, for a row
+    /// whose message names the values of the change itself
+    /// ([`DB_PARAMETER_GROUP_UPDATED`]).
+    pub fn record_with_message_at(
+        &mut self,
+        event: LifecycleEvent,
+        source_identifier: &str,
+        source_arn: String,
+        message: String,
+        date: ::aws_smithy_types::DateTime,
+    ) -> EventRecord {
         self.next_sequence += 1;
         let record = EventRecord {
             sequence: self.next_sequence,
@@ -364,7 +441,7 @@ impl EventLog {
             source_type: event.source_type,
             event_id: event.event_id,
             category: event.category,
-            message: event.message.to_string(),
+            message,
             source_arn,
             // At the resolution an event is dated at, applied where every record is
             // written so the two renderings of one record cannot disagree on its digits

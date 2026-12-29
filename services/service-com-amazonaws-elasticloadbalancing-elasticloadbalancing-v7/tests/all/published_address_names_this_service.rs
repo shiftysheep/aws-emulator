@@ -107,11 +107,11 @@ async fn create(router: &MultiServiceRouter, row: &Row) -> String {
     })
 }
 
-/// Another port of the same host, which nothing was published at.
+/// Another port of the socket the core bound, which nothing was published at.
 fn another_port(authority: &str) -> String {
     let (host, port) = authority
         .rsplit_once(':')
-        .unwrap_or_else(|| panic!("a published address carries a port, got {authority:?}"));
+        .unwrap_or_else(|| panic!("a bound socket carries a port, got {authority:?}"));
     let port: u16 = port
         .parse()
         .unwrap_or_else(|_| panic!("a published port is a number, got {port:?}"));
@@ -152,7 +152,7 @@ async fn every_published_address_resolves_to_this_service() {
 
         // And the addresses nothing was published at resolve to nothing.
         for (which, authority) in [
-            ("another port of the same host", another_port(&published)),
+            ("another port of the bound socket", another_port(&dialled)),
             (
                 "a host nothing published",
                 "nothing-published.localhost:9".to_string(),

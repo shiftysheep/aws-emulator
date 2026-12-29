@@ -26,9 +26,13 @@ use smithy_server_runtime::MultiServiceRouter;
 /// same way, so they share this harness rather than each growing a copy of it.
 pub(crate) const REGION: &str = "us-west-2";
 
-/// The access key id every request below is signed with. `Build$initiator` reports the
-/// calling identity, which is this.
+/// The access key id every request below is signed with. The account holds no identity
+/// record for it, so it speaks for the account's own published credential.
 const ACCESS_KEY_ID: &str = "AKIDCODEBUILDTEST";
+
+/// What `Build$initiator` reports for these requests: "the entity that started the build" is
+/// NAMED, and the identity this credential speaks for is the account's own IAM user.
+pub(crate) const INITIATOR: &str = ::service_common::caller_principal::AMBIENT_USER_NAME;
 
 /// Long enough for a build whose commands state NO time to have reached its outcome.
 ///
@@ -613,8 +617,8 @@ async fn the_project_to_build_path_is_served_from_stored_state() {
         "StartBuild: unexpected projectName in {build}"
     );
     assert_eq!(
-        build["initiator"], ACCESS_KEY_ID,
-        "StartBuild: initiator is the calling identity, got {build}"
+        build["initiator"], INITIATOR,
+        "StartBuild: initiator names the calling identity, got {build}"
     );
     assert!(
         build["startTime"].is_number(),

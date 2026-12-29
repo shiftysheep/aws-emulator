@@ -19,7 +19,10 @@
 //!
 //! The asset identifier is RESOLVED and not constraint-checked: the member carries
 //! `skip_validation` (see [`super::types::recorded_catalog_shapes`]), so an identifier of any
-//! shape reaches this handler and one this catalog holds nothing under is the miss above.
+//! shape reaches this handler and one this catalog holds nothing under is the miss above. A
+//! member carrying NO VALUE names no asset at all, so such a write is refused as invalid input
+//! stating the parameter's requirement
+//! ([`crate::state::asset_identifier_required_refusal`]).
 //!
 //! The form type arrives under EITHER of the two member names this request is published under
 //! for clients — the `FormTypeIdentifier` the model snapshot binds and the `FormTypeId` the
@@ -201,6 +204,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // "The unique identifier of the asset to attach the form to" is how the request names
+        // the resource it addresses, so a member carrying NO VALUE names no asset at all: a
+        // property of the request itself, judged with the request's other shape before the
+        // store is read, with the modelled `InvalidInputException` stating the parameter's
+        // requirement (`crate::state::asset_identifier_required_refusal`) rather than resolved
+        // and answered as an asset that does not exist.
+        if let Some(message) = crate::state::asset_identifier_required_refusal(
+            crate::state::ASSET_IDENTIFIER_MEMBER,
+            &input.asset_identifier,
+        ) {
+            return Err(PutAttachmentErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
 
         // "The identifier of the item within the iterable form. Required when
         // iterableFormName is specified" (`ItemIdentifier`), and the form name is what says

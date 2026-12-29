@@ -355,16 +355,16 @@ pub const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 /// carried the id nor the value itself.
 ///
 /// It is the ENTITY-SET families' absence refusal — a trusted entity set and a
-/// threat entity set, read, updated or deleted — answered under the
-/// [`RESOURCE_NOT_FOUND_EXCEPTION`] class at that shape's own status
-/// ([`crate::state::entity_set_not_found`]), which is what the service answers an
-/// identifier that resolves to no resource with, whatever the single client error
-/// those operations' `errors` lists happen to declare
-/// (`smithy_query(operation="GetThreatEntitySet")`). It is the same
-/// sentence whatever the FORM of the id and whoever minted it: a value no create
-/// ever minted, one minted under another detector, one whose delete has already been
-/// accepted and one whose retained deleted record a later delete evicted are the same
-/// absence. Shared by both families' operations so the two cannot drift.
+/// threat entity set, read, updated or deleted — answered in the only client-error
+/// envelope those operations declare, [`BAD_REQUEST_EXCEPTION`] at its own 400
+/// (`smithy_query(operation="GetThreatEntitySet")`), under this service's rejection
+/// class ([`crate::state::entity_set_not_found`]). It is the same sentence whatever
+/// the FORM of the id and whoever minted it: a value no create ever minted, one minted
+/// under another detector, one whose retained deleted record a later delete evicted and
+/// one whose deletion the clock has by now ended are the same absence. A set whose
+/// delete has been ACCEPTED is not one of them: its record is retained, so the family's
+/// read reports the deletion rather than this refusal. Shared by both families'
+/// operations so the two cannot drift.
 pub const ENTITY_SET_NOT_FOUND_MESSAGE: &str = "The specified entity set does not exist.";
 
 /// `message` of a classified rejection, rendered with the `jsonName` the modeled

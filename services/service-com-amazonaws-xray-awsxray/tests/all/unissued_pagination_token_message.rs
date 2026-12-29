@@ -320,9 +320,9 @@ const QUERY_END: f64 = ALIGNED + 600.0;
 /// One query whose pages are walked with the tokens the service itself issued.
 struct PagingCase {
     label: &'static str,
-    /// How many traces each BUCKET of the clock the window covers holds, counted
-    /// back from the end of the window: `per_step[0]` is the bucket the window
-    /// ends in, which is the first page. Its length is how many whole buckets the
+    /// How many traces each page-length STRETCH of the window holds, counted
+    /// back from the end of the window: `per_step[0]` is the stretch the window
+    /// ends in, which is the first page. Its length is how many stretches the
     /// window is wide.
     per_step: Vec<usize>,
 }
@@ -362,8 +362,8 @@ fn paging_cases() -> Vec<PagingCase> {
     ]
 }
 
-/// How many pages the walk takes: one per step of the window — the query pages
-/// on through a step that held nothing — and as many as it takes for a step
+/// How many pages the walk takes: one per stretch of the window — the query pages
+/// on through a stretch that held nothing — and as many as it takes for a stretch
 /// holding more summaries than one page carries.
 fn expected_pages(per_step: &[usize]) -> usize {
     per_step
@@ -425,11 +425,11 @@ async fn a_token_this_service_issued_still_resumes_the_query() {
             "case {label:?}: paging with the tokens this service issued must yield every trace \
              once, got {seen:?}"
         );
-        // One page per bucket of the clock the window reaches back through: the
-        // window's `EndTime` sits ten minutes into a bucket, so beside the one
-        // bucket each step of the case fills there is the oldest bucket its own
-        // `StartTime` leaves a sliver of, which holds nothing and is served last.
-        let due = expected_pages(&case.per_step) + 1;
+        // One page per page-length of the window, counted back from its own
+        // `EndTime`: each step of the case is one such page-length, and the
+        // window the case asks about is exactly as many of them long, so the
+        // traces it seeded fill every page the walk has.
+        let due = expected_pages(&case.per_step);
         assert_eq!(
             pages.len(),
             due,

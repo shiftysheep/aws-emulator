@@ -384,7 +384,9 @@ async fn a_notification_block_that_names_no_topic_is_refused_for_the_block() {
     // A block naming an Amazon SNS topic is served, so the refusals above are about the ARN
     // that was named and not about carrying a notification block at all. Only the VENDOR of the
     // ARN is required (`SNS_TOPIC` in `src/ops/send_command.rs`), so a topic of another Region
-    // is a topic too and is served as well.
+    // is a topic too and is served as well. The block names the role those notifications are
+    // published by, which a configuration asking for them has to name
+    // (`SendCommandRequest$ServiceRoleArn`).
     for (case, topic) in [
         ("a topic of the Region the call reached", "arn:aws:sns:us-west-2:123456789012:status"),
         ("a topic of another Region", "arn:aws:sns:eu-central-1:123456789012:status"),
@@ -395,6 +397,7 @@ async fn a_notification_block_that_names_no_topic_is_refused_for_the_block() {
             &json!({
                 "DocumentName": AGENT,
                 "InstanceIds": [LINUX],
+                "ServiceRoleArn": "arn:aws:iam::123456789012:role/SSMRunCommandNotifications",
                 "NotificationConfig": {
                     "NotificationArn": topic,
                     "NotificationEvents": ["All"],

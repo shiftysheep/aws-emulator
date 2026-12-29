@@ -13,10 +13,15 @@
 //! Idempotent, as the model declares: the same source sent twice leaves the campaign
 //! exactly as the first call left it.
 //!
-//! A campaign in a terminal lifecycle state takes no further configuration change —
-//! the shared [`crate::state::ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State::configurable_campaign`]
-//! entry point the sibling configuration updates resolve and refuse through — which is
-//! what this operation's modelled `InvalidCampaignStateException` reports.
+//! A campaign in a terminal lifecycle state takes no further configuration change, which
+//! is what THIS operation's own modelled `InvalidCampaignStateException` reports: it
+//! resolves and refuses the campaign through the shared
+//! [`crate::state::ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State::configurable_campaign`]
+//! entry point. Which writers of a campaign that gate judges is enumerated once, on the
+//! gate itself — a list of them restated here would be a second statement of that
+//! membership, free to name a subset of it — and
+//! `tests/all/configuration_gate_membership_is_the_models.rs` holds the membership to each
+//! operation's own declared errors.
 //!
 //! The ARN the source carries is checked first, through the shared
 //! [`crate::state::source_violation`]: for the bare-string union member it is the only

@@ -41,8 +41,8 @@ const HUB: &str = "evaluation-hub";
 /// (`smithy_query(query="shape", shape="JobCategory")`).
 const CATEGORY: &str = "DataQualityEvaluation";
 
-/// The job TYPE that category is named by in the sentence a job the account does not hold is
-/// reported with.
+/// The job TYPE that category is named by in the sentence the READER of a job the account
+/// does not hold is reported with.
 const JOB_TYPE: &str = "DATASET_QUALITY_EVALUATION";
 
 /// Far longer than the span this state lays a job's work out over, so the deadline bounds a
@@ -533,8 +533,25 @@ async fn a_deleted_job_is_gone_from_the_reader_and_the_listing() {
         )
         .await;
 
-    // Rows differ along WHICH operation is asked about the released job.
-    for target in ["DescribeJob", "DeleteJob", "StopJob"] {
+    // Rows differ along WHICH operation is asked about the released job, and with it the
+    // sentence that operation states the one fact with: the READER names the job and the
+    // job type, while the calls that stop or delete a job name the composite job KEY they
+    // probed, as the ARN that key is written as.
+    let job_key = format!(
+        "arn:aws:sagemaker:{REGION}:{ACCOUNT}:job/{CATEGORY}/{}",
+        row.job
+    );
+    for (target, expected) in [
+        (
+            "DescribeJob",
+            format!("Job '{}' not found for jobType {JOB_TYPE}", row.job),
+        ),
+        (
+            "DeleteJob",
+            format!("RFT job not found for key: {job_key}"),
+        ),
+        ("StopJob", format!("RFT job not found for key: {job_key}")),
+    ] {
         let (status, refused) = emulator
             .sagemaker(target, &json!({ "JobName": row.job, "JobCategory": CATEGORY }))
             .await;
@@ -546,7 +563,7 @@ async fn a_deleted_job_is_gone_from_the_reader_and_the_listing() {
         );
         assert_eq!(
             message(&refused),
-            format!("Job '{}' not found for jobType {JOB_TYPE}", row.job),
+            expected,
             "case {target}: the not-found sentence, got {refused}"
         );
     }

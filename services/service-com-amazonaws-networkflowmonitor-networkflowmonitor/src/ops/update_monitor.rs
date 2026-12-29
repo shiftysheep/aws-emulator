@@ -204,11 +204,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // or removes them. Refusing that first is what keeps every later step — the
         // merge's work and the fixed-size digest a remembered `clientToken` keeps —
         // derived from a bounded request.
-        if let Some((member, reason)) = crate::state::request_overflow(&input) {
-            return Err(UpdateMonitorErrorModeled::ValidationException(
-                crate::state::field_validation(member, reason),
-            )
-            .into());
+        if let Some(refusal) = crate::state::request_overflow(&input) {
+            return Err(UpdateMonitorErrorModeled::ValidationException(refusal).into());
         }
 
         // Then the request's own consistency: a resource named in an *ToAdd list

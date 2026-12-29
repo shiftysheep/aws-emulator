@@ -189,13 +189,13 @@ struct PriceRow {
 /// The named pairs, written as LITERALS so a drift in the catalogue fails this test rather
 /// than moving with it.
 ///
-/// Source: this service's published engine rate table
-/// (`state::ENGINE_HOURLY_RATE_FACTOR`, whose keys are the engine tokens of
-/// `state::DB_INSTANCE_ENGINES` as the catalogue's product descriptions spell them) and the
-/// licence models each engine is offered under
+/// Source: this service's published price list
+/// (`state::RESERVED_OFFERING_TERM_PRICE_USD`, one price per published DB instance class and
+/// product description) and the licence models each engine is offered under
 /// (`ops::describe_orderable_db_instance_options::license_models`, drawn from
 /// `CreateDBInstanceMessage$LicenseModel`). Every row states a RELATION, which is what the
-/// catalogue publishes: the absolute figures are the emulator's own.
+/// catalogue publishes: the absolute figures are pinned by the sibling suite
+/// `reserved_offering_published_price_list`.
 const PRICE_ROWS: &[PriceRow] = &[
     PriceRow {
         case: "a community-licensed engine against the Aurora engine of the same family",
@@ -387,8 +387,9 @@ async fn each_published_engine_is_priced_and_the_rate_classes_differ() {
         );
     }
 
-    // One description per rate class of the published table (`state::ENGINE_HOURLY_RATE_FACTOR`,
-    // plus the licence the price covers): each must price differently from every other.
+    // One description per price class of the published list
+    // (`state::RESERVED_OFFERING_TERM_PRICE_USD`, plus the licence the price covers): each
+    // must price differently from every other.
     const RATE_CLASSES: &[&str] = &[
         "mysql",
         "postgresql",

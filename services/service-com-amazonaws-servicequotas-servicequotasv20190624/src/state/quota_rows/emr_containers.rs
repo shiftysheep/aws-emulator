@@ -26,13 +26,15 @@ const BURST_PLANE: &str = "burst";
 ///
 /// SOURCE: the recorded default-quota listing of this service code, which words the burst
 /// plane of its job-submission operation as exactly this sentence and the sustained plane of
-/// its operations as the per-second form of it. The two sentences differ only in the plane
-/// they name, so one constructor fills both and two rows of a plane cannot drift apart.
+/// its operations as the per-second form of it — a form this service words WITHOUT a relative
+/// pronoun before the verb, which is how its own rate rows are published. The two sentences
+/// differ only in the plane they name, so one constructor fills both and two rows of a plane
+/// cannot drift apart.
 fn api_throttle_description(api_name: &str, plane: &str) -> String {
     let bound = if plane == BURST_PLANE {
         "allowed to be processed in one burst"
     } else {
-        "that can be processed per second"
+        "can be processed per second"
     };
     format!(
         "The maximum number of {api_name} API requests {bound} in this account in the current \
@@ -76,6 +78,9 @@ fn api_throttle(code: &str, api_name: &str, plane: &str, calls: f64) -> QuotaRow
 /// job submission is published under no row: the listing binds `L-7A243F80` to that
 /// operation's BURST plane, and the code its sustained rate is published under is not among
 /// the data available here.
+///
+/// That listing also binds `L-153AD8B0` to the BURST plane of the VIRTUAL CLUSTER creation,
+/// at this service's burst figure, so that row is published below under its own code.
 pub(in crate::state) fn emr_containers_quotas() -> Vec<QuotaRow> {
     vec![
         // The SUSTAINED rate of one control-plane operation, and the BURST allowance of
@@ -98,9 +103,16 @@ pub(in crate::state) fn emr_containers_quotas() -> Vec<QuotaRow> {
         api_throttle("L-BA261527", "DescribeManagedEndpoint", RATE_PLANE, 5.0),
         api_throttle("L-0E144DD3", "CreateManagedEndpoint", RATE_PLANE, 1.0),
         api_throttle("L-64915D20", "CancelJobRun", RATE_PLANE, 1.0),
-        // The BURST allowance of the job SUBMISSION, which the recorded listing publishes
-        // under this code at the figure the burst class carries.
+        // The BURST allowance of the job SUBMISSION and of the VIRTUAL CLUSTER creation,
+        // which the recorded listing publishes under these codes at the figure the burst
+        // class carries.
         api_throttle("L-7A243F80", "StartJobRun", BURST_PLANE, BURST_CALLS),
+        api_throttle(
+            "L-153AD8B0",
+            "CreateVirtualCluster",
+            BURST_PLANE,
+            BURST_CALLS,
+        ),
     ]
 }
 

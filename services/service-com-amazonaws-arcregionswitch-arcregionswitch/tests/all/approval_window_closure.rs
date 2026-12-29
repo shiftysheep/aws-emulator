@@ -14,7 +14,7 @@
 //! 2. **A paused execution stays open to the operator.** `UpdatePlanExecutionStep`'s
 //!    `skip` on the failed step moves it to `skipped` and the clock reaches the next step;
 //!    a step the clock has NOT reached is not a step the skip is valid for and is refused
-//!    `ValidationException` without changing anything. An execution that runs out of
+//!    `IllegalArgumentException` without changing anything. An execution that runs out of
 //!    steps
 //!    with a step of it skipped reports `completedWithExceptions`.
 //! 3. **An execution lookup that misses names the bare execution id.** Every operation
@@ -235,8 +235,9 @@ async fn skipping_the_failed_step_carries_the_execution_on() {
             // the REQUEST rather than of the execution's or the step's lifecycle.
             assert_eq!(
                 error_code(&body),
-                "ValidationException",
-                "case {case:?}: skipping {not_started} expected ValidationException, got {body}"
+                "IllegalArgumentException",
+                "case {case:?}: skipping {not_started} expected IllegalArgumentException, \
+                 got {body}"
             );
             assert_eq!(
                 error_message(&body),

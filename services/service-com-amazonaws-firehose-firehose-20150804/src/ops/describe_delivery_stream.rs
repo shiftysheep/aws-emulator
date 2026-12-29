@@ -305,8 +305,10 @@ const DEFAULT_HTTP_ENDPOINT_S3_BACKUP_MODE: &str = "FailedDataOnly";
 /// that named none has its requests sent uncompressed — the first value of the enum, and
 /// the one a recorded description of such a destination reports.
 const DEFAULT_CONTENT_ENCODING: &str = "NONE";
-/// `IcebergDestinationConfiguration$AppendOnly`: "The default value is false."
-const DEFAULT_APPEND_ONLY: bool = false;
+/// `IcebergDestinationConfiguration$AppendOnly`: "The default value is false." The one value
+/// is the state module's, because the setting this reports is also the one the rule deciding
+/// which way an update may move it reads (`crate::state::destination_defaults`).
+const DEFAULT_APPEND_ONLY: bool = crate::state::destination_defaults::DEFAULT_APPEND_ONLY;
 /// `SplunkBufferingHints$IntervalInSeconds`: "The default value is 60 (1 minute)."
 const DEFAULT_SPLUNK_BUFFERING_INTERVAL_IN_SECONDS: i32 = 60;
 /// The acknowledgment wait a Splunk destination created without

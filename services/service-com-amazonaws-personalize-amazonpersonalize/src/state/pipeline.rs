@@ -131,11 +131,11 @@ impl RecipeEntry {
 const SERVICE_CATALOG_ARN_PREFIX: &str = "arn:aws:personalize:::";
 
 // The catalog's own instants. A recipe is not a resource a caller creates — the service
-// publishes it — so neither of its dates is a property of this run or of this read: both
-// are the PUBLISHED catalog's, so `ListRecipes` and `DescribeRecipe` report the same
-// numbers however far apart they are called. The two are not the same number, and the
-// creation one is not one number either: an entry reports when IT was added to the
-// catalog, while the last-update one belongs to the catalog as a whole.
+// publishes it — so its creation is a property of the PUBLISHED catalog rather than of this
+// run or this read: an entry reports when IT was added to the catalog, so `ListRecipes` and
+// `DescribeRecipe` report the same number for it however far apart they are called. The
+// last-update one is not a stored per-entry date at all; see
+// [`recipe_catalog_last_update_for_this_read`].
 
 /// When the published catalog itself was created, which every entry it has carried since
 /// reports as its creation: Amazon Personalize's own general availability,
@@ -156,10 +156,10 @@ const PUBLISHED_ITEM_AFFINITY: u64 = 1_626_307_200;
 const PUBLISHED_ITEM_ATTRIBUTE_AFFINITY: u64 = 1_629_849_600;
 
 /// When the Trending-Now entry was added to the catalog, the release that introduced
-/// trend-based recommendations: 2023-11-01T00:00:00Z. Its own entry's instant, shared with
+/// trend-based recommendations: 2022-10-01T00:00:00Z. Its own entry's instant, shared with
 /// no other entry — the catalog gained it between the user-segmentation entries and the
 /// next-generation ones.
-const PUBLISHED_TRENDING_NOW: u64 = 1_698_796_800;
+const PUBLISHED_TRENDING_NOW: u64 = 1_664_582_400;
 
 /// When the next-generation entries — the two `-v2` recipes and Next-Best-Action — were
 /// added to the catalog: 2024-01-01T00:00:00Z. These entries were added together, so they
@@ -169,26 +169,31 @@ const PUBLISHED_WITH_NEXT_GENERATION_RECIPES: u64 = 1_704_067_200;
 /// When the Semantic-Similarity entry was added to the catalog: 2024-05-07T00:00:00Z.
 const PUBLISHED_SEMANTIC_SIMILARITY: u64 = 1_715_040_000;
 
-/// When the published catalog ITSELF was last revised, which is what every entry reports
-/// as `lastUpdatedDateTime`, "The date and time (in Unix time) that the recipe was last
-/// updated" (`smithy_query(query="shape", shape="RecipeSummary")`): 2025-01-01T00:00:00Z.
-///
-/// The catalog's entries are revised together, so this is ONE instant shared by every
-/// recipe, and it is later than every entry's own publication rather than equal to it: a
-/// recipe that has never been republished still reports the catalog's last revision, which
-/// is why a client cannot read a recipe's creation out of its last-update member.
-const RECIPE_CATALOG_REVISED_SECONDS_SINCE_EPOCH: u64 = 1_735_689_600;
-
-/// The instant `seconds_since_epoch` names, as the catalog's dates are written: whole
-/// seconds since the Unix epoch.
+/// The instant `seconds_since_epoch` names, as the catalog's publication dates are written:
+/// whole seconds since the Unix epoch.
 fn catalog_instant(seconds_since_epoch: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(seconds_since_epoch)
 }
 
-/// The instant every recipe reports as its last update. See
-/// [`RECIPE_CATALOG_REVISED_SECONDS_SINCE_EPOCH`].
-pub fn recipe_catalog_last_updated() -> SystemTime {
-    catalog_instant(RECIPE_CATALOG_REVISED_SECONDS_SINCE_EPOCH)
+/// What a read being served now reports as the published catalog's last update: the instant
+/// the read is answered.
+///
+/// "The date and time (in Unix time) that the recipe was last updated"
+/// (`smithy_query(query="shape", shape="RecipeSummary")`) is not a revision date the catalog
+/// keeps per entry: Amazon Personalize reports ONE instant for every entry a response
+/// carries, at the response's own sub-second resolution and later than every entry's own
+/// publication — the instant the catalog read is served. A recipe that has never been
+/// republished reports it too, which is why a client cannot read a recipe's creation out of
+/// its last-update member.
+///
+/// So it is read from the clock when the read is answered, and is never an instant written
+/// into this build: such a constant would fall further into the past with every day the
+/// build ages and would claim a revision earlier than the read reporting it.
+///
+/// Reading it writes nothing — the value is the clock's, and the catalog is the service's —
+/// and one read stamps it ONCE, so every entry of one response carries the same instant.
+pub fn recipe_catalog_last_update_for_this_read() -> SystemTime {
+    SystemTime::now()
 }
 
 /// The recipes this emulator knows, each with the recipe type that decides which
@@ -220,8 +225,8 @@ pub fn recipe_catalog_last_updated() -> SystemTime {
 /// service does not have. Entries added to the catalog together do report one instant
 /// (the Domain dataset group use cases, the next-generation recipes), and entries added
 /// apart report different ones even when one release made them all selectable. Only
-/// `lastUpdatedDateTime` is the catalog's own
-/// ([`RECIPE_CATALOG_REVISED_SECONDS_SINCE_EPOCH`]).
+/// `lastUpdatedDateTime` is not an entry's at all
+/// ([`recipe_catalog_last_update_for_this_read`]).
 pub const RECIPES: &[RecipeEntry] = &[
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-user-personalization",
@@ -519,10 +524,11 @@ pub fn recipes_for_domain(domain: Option<&str>) -> Vec<&'static RecipeEntry> {
 /// Every member is a property of the published recipe — its name and ARN, the algorithm
 /// and feature transformation it trains with, what it does, its type — so two describes
 /// of one recipe agree and neither writes anything. `status` is `ACTIVE`: a recipe the
-/// service publishes is ready to be used the moment it can be named. The two dates are the
-/// catalog's: the entry's own creation, and the catalog's last revision
-/// ([`recipe_catalog_last_updated`]).
-pub fn recipe_of(entry: &RecipeEntry) -> Recipe {
+/// service publishes is ready to be used the moment it can be named. `creation_date_time` is
+/// the catalog entry's own publication instant, while `read_at` is the instant this read is
+/// being served, which is what the catalog reports as its last update
+/// ([`recipe_catalog_last_update_for_this_read`]).
+pub fn recipe_of(entry: &RecipeEntry, read_at: SystemTime) -> Recipe {
     Recipe {
         name: Some(entry.name().to_string()),
         recipe_arn: Some(entry.arn.to_string()),
@@ -532,7 +538,7 @@ pub fn recipe_of(entry: &RecipeEntry) -> Recipe {
         description: Some(entry.description.to_string()),
         creation_date_time: Some(timestamp_of(entry.creation_date_time())),
         recipe_type: Some(entry.recipe_type.to_string()),
-        last_updated_date_time: Some(timestamp_of(recipe_catalog_last_updated())),
+        last_updated_date_time: Some(timestamp_of(read_at)),
     }
 }
 
@@ -542,13 +548,17 @@ pub fn recipe_of(entry: &RecipeEntry) -> Recipe {
 /// properties of a recipe. For a complete listing, call the DescribeRecipe API" — plus the
 /// `domain` a use case belongs to, and it is built from the SAME entry
 /// [`recipe_of`] reads, so a listing and a describe of one recipe cannot disagree.
-pub fn recipe_summary_of(entry: &RecipeEntry) -> RecipeSummary {
+///
+/// `read_at` is the instant the listing is being served, stamped once for the whole page so
+/// every summary it carries reports the one instant
+/// ([`recipe_catalog_last_update_for_this_read`]).
+pub fn recipe_summary_of(entry: &RecipeEntry, read_at: SystemTime) -> RecipeSummary {
     RecipeSummary {
         name: Some(entry.name().to_string()),
         recipe_arn: Some(entry.arn.to_string()),
         status: Some(STATUS_ACTIVE.to_string()),
         creation_date_time: Some(timestamp_of(entry.creation_date_time())),
-        last_updated_date_time: Some(timestamp_of(recipe_catalog_last_updated())),
+        last_updated_date_time: Some(timestamp_of(read_at)),
         // "The domain of the recipe (if the recipe is a Domain dataset group use case)":
         // absent for a recipe that is not one.
         domain: entry.domain.map(ToString::to_string),

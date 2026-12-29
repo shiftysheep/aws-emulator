@@ -430,27 +430,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEventSubscr
             );
         }
 
+        // "Specifies whether to activate the subscription. If the event notification
+        // subscription isn't activated, the subscription is created but not active." A
+        // request that says nothing gets an activated subscription, which is what the real
+        // service creates.
+        let activated = enabled.unwrap_or(true);
         let record = crate::state::EventSubscriptionRecord::active(
             name.clone(),
             region,
-            sns_topic_arn,
+            sns_topic_arn.clone(),
             // `SubscriptionCreationTime` is the instant this subscription was created,
             // which the model types as a STRING: taken from the clock rather than the
             // request, and rendered by the one renderer every operation that answers with
             // this subscription then reports it from.
             crate::state::event_subscription_creation_time(crate::state::now_as_wire_timestamp()),
-            source_type,
+            source_type.clone(),
             source_ids,
             event_categories,
-            // "Specifies whether to activate the subscription. If the event notification
-            // subscription isn't activated, the subscription is created but not active."
-            // A request that says nothing gets an activated subscription, which is what
-            // the real service creates.
-            enabled.unwrap_or(true),
+            activated,
             tags,
         );
         let event_subscription = record.to_wire();
         store.event_subscriptions.insert(key, record);
+        // The NOTICE the topic is told the subscription by: Amazon RDS publishes it as soon
+        // as an ACTIVATED subscription exists, so a subscriber learns that this service will
+        // be sending it notifications of the source type the subscription covers. A
+        // subscription "created but not activated" delivers nothing at all, this notice
+        // included, so none is queued for one. Queued here and published once this store is
+        // released, exactly as a recorded change's own notifications are
+        // (`crate::state::event_notifications`).
+        let notice = activated
+            .then(|| {
+                crate::state::EventNotification::to_topic(
+                    &sns_topic_arn,
+                    crate::state::RDS_NOTIFICATION_SUBJECT,
+                    crate::state::subscription_confirmation_message(
+                        source_type.as_deref(),
+                        &sns_topic_arn,
+                    ),
+                )
+            })
+            .flatten();
+        if let Some(notice) = notice {
+            store.pending_event_notifications.push(notice);
+        }
 
         Ok(CreateEventSubscriptionOutput {
             event_subscription: Some(event_subscription),

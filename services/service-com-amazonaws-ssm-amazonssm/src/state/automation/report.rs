@@ -313,8 +313,11 @@ impl AutomationExecutionRecord {
             target: self.target.clone(),
             automation_type: Some(self.automation_type().to_string()),
             alarm_configuration: self.alarm_configuration.clone(),
-            // No alarm has been evaluated for this execution, so none was invoked.
-            triggered_alarms: None,
+            // "The CloudWatch alarm that was invoked by the automation": the alarms of that
+            // configuration that STOPPED this execution
+            // ([`super::alarm_watch`]), as the execution read reports them, and nothing for an
+            // execution none stopped.
+            triggered_alarms: self.reported_triggered_alarms(),
             target_locations_url: self.target_locations_url.clone(),
             // The Change Manager members: an automation started through
             // `StartAutomationExecution` is not a change request, so it carries no subtype,

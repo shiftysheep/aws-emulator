@@ -338,15 +338,16 @@ async fn a_connectors_own_credential_and_option_are_published_from_its_row() {
         "case SENDGRID: expected the operations the option applies to, got {version}"
     );
 
-    // A connector whose row records no account of its own key is published with the account its
-    // row does record and the label composed from the key.
+    // A credential key the CONNECTOR itself defines is published under that key as the connector
+    // writes it, where a row recording a label of its own (SENDGRID's, above) is published under
+    // that label.
     let read = describe(&router, "FRESHSALES").await;
     let credential = &read["AuthenticationConfiguration"]["CustomAuthenticationProperties"]
         ["apiKey"];
     assert_eq!(
         credential.get("DisplayName").and_then(Value::as_str),
-        Some("Api Key"),
-        "case FRESHSALES: expected the label composed from the key, got {credential}"
+        Some("apiKey"),
+        "case FRESHSALES: expected the key as the connector writes it, got {credential}"
     );
 }
 

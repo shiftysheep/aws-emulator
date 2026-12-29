@@ -1301,7 +1301,10 @@ const UNMINTED_QUERY_ID: &str = "00000000-0000-4000-8000-00000000beef";
 /// How this service words a `queryId` that names no query it holds: a fixed prefix and
 /// the id the REQUEST carried, in braces. A query carries no ARN of its own, so this is
 /// the query counterpart of the ARN-qualified wordings above.
-fn no_such_query(query_id: &str) -> String {
+///
+/// Reachable from the sibling suites of this target, so the sentence is spelled here and
+/// asserted wherever an operation that MODELS the absence reports one.
+pub fn no_such_query(query_id: &str) -> String {
     format!("There's no query with id {{{query_id}}}")
 }
 

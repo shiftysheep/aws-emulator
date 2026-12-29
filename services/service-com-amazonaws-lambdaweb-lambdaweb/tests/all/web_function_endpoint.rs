@@ -3019,7 +3019,7 @@ async fn an_empty_configuration_object_means_the_same_on_every_write_path() {
 
 /// `POST /web-functions/{functionName}/list-endpoints` — `ListWebFunctionEndpoints`
 /// (model: `smithy_query(query="operation", operation="ListWebFunctionEndpoints")`).
-async fn list_endpoints(emulator: &Emulator, function_name: &str, body: Value) -> Reply {
+pub(crate) async fn list_endpoints(emulator: &Emulator, function_name: &str, body: Value) -> Reply {
     emulator
         .send(
             "POST",

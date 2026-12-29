@@ -41,6 +41,13 @@ pub struct EnvironmentProfile {
     /// The create properties this environment does not take at all, because its own driver
     /// addresses them under no key of its own.
     pub property_exclusions: &'static [&'static str],
+    /// The authentication types a connection reached from THIS environment may be created
+    /// with, where the catalog records a set of its own for it: a driver that reaches the
+    /// source one way alone supports the one type that way of reaching it takes, whatever
+    /// else a connection of the type may be created with. The empty list for an environment
+    /// the catalog records none for, which publishes the TYPE's own set instead
+    /// ([`ConnectionTypeEntry::capabilities`]).
+    pub supported_authentication_types: &'static [&'static str],
 }
 
 /// A row recording nothing yet about `environment`, which every row below states its own data
@@ -53,6 +60,7 @@ const fn environment(environment: &'static str) -> EnvironmentProfile {
         property_name_overrides: &[],
         option_name_overrides: &[],
         property_exclusions: &[],
+        supported_authentication_types: &[],
     }
 }
 
@@ -88,6 +96,27 @@ impl EnvironmentProfile {
     const fn excluding(mut self, excluded: &'static [&'static str]) -> Self {
         self.property_exclusions = excluded;
         self
+    }
+
+    /// The same row, whose environment admits connections created with these authentication
+    /// types and no other.
+    const fn authenticated_by(mut self, types: &'static [&'static str]) -> Self {
+        self.supported_authentication_types = types;
+        self
+    }
+
+    /// The authentication types a connection reached from this environment may be created
+    /// with, as the configuration reports them: the ones the catalog records for THIS
+    /// environment, and otherwise the ones the type itself is published with (`published`).
+    #[must_use]
+    pub fn reported_authentication_types(&self, published: &[String]) -> Vec<String> {
+        if self.supported_authentication_types.is_empty() {
+            return published.to_vec();
+        }
+        self.supported_authentication_types
+            .iter()
+            .map(|kind| (*kind).to_string())
+            .collect()
     }
 
     /// The options this environment's driver takes, over the ones the type publishes for every
@@ -197,10 +226,10 @@ pub const EXPORTING_WAREHOUSE_ENVIRONMENTS: &[EnvironmentProfile] = &[
 /// optional. The catalog records the POSITION it presents each of these at, which is what a
 /// client renders this environment's own form in ([`PropertySpec::at_position`]).
 pub const EXPORTED_QUERY_SPILL_PROPERTIES: &[PropertySpec] = &[
-    SPILL_KMS_KEY_ID.at_position(1),
-    SPILL_ENCRYPTION_SWITCH.at_position(2),
-    SPILL_BUCKET.at_position(3),
-    SPILL_PREFIX.at_position(4),
+    SPILL_KMS_KEY_ID,
+    SPILL_ENCRYPTION_SWITCH,
+    SPILL_BUCKET,
+    SPILL_PREFIX,
     EXPORT_BUCKET.at_position(5),
 ];
 
@@ -269,11 +298,17 @@ pub const FEDERATED_QUERY_ENVIRONMENTS: &[EnvironmentProfile] =
 /// the bucket the rows a query cannot hold in memory are spilled to, where within it they are
 /// written, and how they are encrypted. One set for every source queried that way, because
 /// what is configured there is the federated engine's own spill and not the source's.
+///
+/// The POSITION each of them is presented at is the one its own descriptor records
+/// ([`SPILL_KMS_KEY_ID_ORDER`] states those positions), so the spill is presented the same way
+/// wherever it is published — beside the export location of a warehouse that exports a result
+/// set ([`EXPORTED_QUERY_SPILL_PROPERTIES`]), and beside the parameters a connector of its own
+/// takes ([`HBASE_CONNECTOR_PROPERTIES`]).
 const FEDERATED_QUERY_SPILL_PROPERTIES: &[PropertySpec] = &[
-    SPILL_BUCKET,
-    SPILL_PREFIX,
     SPILL_KMS_KEY_ID,
     SPILL_ENCRYPTION_SWITCH,
+    SPILL_BUCKET,
+    SPILL_PREFIX,
 ];
 
 /// That same spill configuration as a reported property map, keyed as the federated query's
@@ -314,45 +349,69 @@ const SPILL_BUCKET: PropertySpec = PropertySpec::new("spill_bucket", "Spill buck
     .required()
     .labelled("Spill Bucket")
     .documented()
+    .at_position(SPILL_BUCKET_ORDER)
     .matching(S3_BUCKET_NAME_PATTERN, S3_BUCKET_NAME_VALIDATION);
 
 /// Where within it they are written; see [`FEDERATED_QUERY_SPILL_PROPERTIES`].
 const SPILL_PREFIX: PropertySpec = PropertySpec::new("spill_prefix", "Spill prefix.")
     .labelled("Spill Prefix")
-    .documented();
+    .documented()
+    .at_position(SPILL_PREFIX_ORDER);
 
 /// The key they are encrypted with; see [`FEDERATED_QUERY_SPILL_PROPERTIES`]. The value is a
 /// KMS key, which is a FORM, so the descriptor publishes the pattern a client matches it
-/// against.
+/// against, with what that pattern requires of the value
+/// ([`KMS_KEY_VALIDATION`]). The label is the one the catalog publishes the key under, which
+/// names the KEY rather than the words of the property's own name.
 const SPILL_KMS_KEY_ID: PropertySpec = PropertySpec::new("spill_kms_key_id", "KMS Key ID.")
-    .labelled("Spill KMS Key ID")
+    .labelled("KMS Key ID")
     .documented()
-    .matching(KMS_KEY_PATTERN, REGULAR_EXPRESSION_VALIDATION);
+    .at_position(SPILL_KMS_KEY_ID_ORDER)
+    .matching(KMS_KEY_PATTERN, KMS_KEY_VALIDATION);
 
 /// Whether they are written unencrypted; see [`FEDERATED_QUERY_SPILL_PROPERTIES`].
 const SPILL_ENCRYPTION_SWITCH: PropertySpec =
     PropertySpec::new("disable_spill_encryption", "Disable spill encryption.")
         .labelled("Disable Spill Encryption")
         .documented()
+        .at_position(SPILL_ENCRYPTION_SWITCH_ORDER)
         .admitting(SPILL_ENCRYPTION_CHOICES)
         .defaulting_to("false");
 
+/// The positions the connector framework presents its own spill parameters at, which is the
+/// order a client renders that environment's form in: the key the spill is encrypted with, the
+/// switch that turns the encryption off, the bucket the rows are written to and the prefix
+/// within it. One set of positions for every source queried through a connector of this
+/// service's own, because these are the framework's own parameters and not one source's.
+const SPILL_KMS_KEY_ID_ORDER: i32 = 1;
+/// See [`SPILL_KMS_KEY_ID_ORDER`].
+const SPILL_ENCRYPTION_SWITCH_ORDER: i32 = 2;
+/// See [`SPILL_KMS_KEY_ID_ORDER`].
+const SPILL_BUCKET_ORDER: i32 = 3;
+/// See [`SPILL_KMS_KEY_ID_ORDER`].
+const SPILL_PREFIX_ORDER: i32 = 4;
+
 /// The two values the spill-encryption switch admits, each under the label a console renders
-/// it as and with the value as the catalog states it: machine-written metadata, which states
-/// the literal itself rather than a sentence about it.
+/// it as and with what SETTING that value is: the catalog states what turning the switch on
+/// and leaving it off each do to the rows the query spills, which is what a client renders
+/// beside the choice.
 const SPILL_ENCRYPTION_CHOICES: &[PublishedValue] = &[
-    described_value("true", "true").named("True"),
-    described_value("false", "false").named("False"),
+    described_value("true", "If set to 'true', spill encryption is disabled").named("True"),
+    described_value(
+        "false",
+        "If set to 'false' data spilled to S3 is encrypted with AES GCM",
+    )
+    .named("False"),
 ];
 
-/// The form a KMS key is written in: the key's own identifier, an alias of it, or the ARN of
-/// either, which are the ways a key is named to the engine that encrypts the spill with it.
-const KMS_KEY_PATTERN: &str = concat!(
-    r"^(?:arn:(?:aws|aws-cn|aws-us-gov):kms:[a-z0-9-]+:\d{12}:",
-    r"(?:key\/[A-Za-z0-9-]+|alias\/[A-Za-z0-9\/_-]+)",
-    r"|alias\/[A-Za-z0-9\/_-]+",
-    r"|[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12})$",
-);
+/// The form a KMS key is written in: the key's own identifier, or the ARN of a key of this
+/// account in any partition that form names, which are the ways a key is named to the engine
+/// that encrypts the spill with it.
+const KMS_KEY_PATTERN: &str =
+    r"^[a-zA-Z0-9-]*$|^arn:aws[a-z0-9-]*:kms:[a-z0-9-]+:\d{12}:key\/[a-zA-Z0-9-]+$";
+
+/// What that form requires of the value: a key of that service, named as such.
+const KMS_KEY_VALIDATION: &str = "Entry must be a valid KMS key ID";
 
 /// What a validation the catalog publishes as a PATTERN alone requires of the value: that it
 /// match the pattern, which is all such a check states about it.
@@ -375,30 +434,37 @@ pub const HBASE_ENVIRONMENTS: &[EnvironmentProfile] = &[
 
 /// What the connector reaching a wide-column store is configured with; see
 /// [`HBASE_ENVIRONMENTS`].
+///
+/// The spill every federated query is configured with ([`FEDERATED_QUERY_SPILL_PROPERTIES`],
+/// the same four descriptors at the same four positions), and after it the cluster's Kerberos
+/// configuration at the positions the catalog records for it — each under the label and with
+/// the account of the value this connector's own catalog publishes, which is neither composed
+/// from the key nor written about it.
 const HBASE_CONNECTOR_PROPERTIES: &[PropertySpec] = &[
-    SPILL_BUCKET,
-    SPILL_PREFIX,
     SPILL_KMS_KEY_ID,
     SPILL_ENCRYPTION_SWITCH,
-    PropertySpec::new(
-        "kerberos_auth_enabled",
-        "Whether the cluster authenticates the connector's calls with Kerberos.",
-    )
-    .admitting(BOOLEAN_CHOICES)
-    .defaulting_to("false"),
-    PropertySpec::new(
-        "principal_name",
-        "The Kerberos principal the connector's calls to the cluster are made as.",
-    ),
+    SPILL_BUCKET,
+    SPILL_PREFIX,
+    PropertySpec::new("kerberos_auth_enabled", "Kerberos auth enabled")
+        .labelled("Kerberos authentication")
+        .admitting(BOOLEAN_CHOICES)
+        .defaulting_to("false")
+        .at_position(5),
     PropertySpec::new(
         "kerberos_config_files_s3_reference",
-        "The Amazon S3 location the connector reads the cluster's Kerberos configuration files \
-         from.",
-    ),
+        "S3 reference to Kerberos config files",
+    )
+    .labelled("Kerberos config files")
+    .at_position(6),
+    PropertySpec::new("principal_name", "Kerberos principal name")
+        .labelled("Kerberos principal name")
+        .at_position(7),
     PropertySpec::new(
         "hbase_rpc_protection",
-        "The protection the connector's own calls to the cluster are made under.",
-    ),
+        "HBase RPC protection value for Kerberos authentication",
+    )
+    .labelled("HBase RPC protection")
+    .at_position(8),
 ];
 
 /// The compute environments of the vendor's own WAREHOUSE this service maintains the connector
@@ -421,14 +487,19 @@ pub const BIGQUERY_ENVIRONMENTS: &[EnvironmentProfile] = &[
 ];
 
 /// What the connector reaching that warehouse is configured with; see [`BIGQUERY_ENVIRONMENTS`].
+///
+/// The spill every federated query is configured with ([`FEDERATED_QUERY_SPILL_PROPERTIES`]),
+/// and after it the endpoint of the vendor's own API, at the position the catalog records for
+/// it.
 const BIGQUERY_CONNECTOR_PROPERTIES: &[PropertySpec] = &[
-    SPILL_BUCKET,
-    SPILL_PREFIX,
     SPILL_KMS_KEY_ID,
     SPILL_ENCRYPTION_SWITCH,
+    SPILL_BUCKET,
+    SPILL_PREFIX,
     PropertySpec::new("big_query_endpoint", "BigQuery endpoint.")
         .labelled("BigQuery Endpoint")
-        .documented(),
+        .documented()
+        .at_position(5),
 ];
 
 /// The options that connector's driver takes: the project the calls are billed to, the dataset a
@@ -491,6 +562,24 @@ pub const FEDERATED_JDBC_ENVIRONMENTS: &[EnvironmentProfile] = &[
     environment(COMPUTE_ENVIRONMENT_ATHENA).properties(FEDERATED_QUERY_SPILL_PROPERTIES),
 ];
 
+/// The compute environments of the WAREHOUSE a federated query reaches AS A DATABASE USER of
+/// the warehouse: the runtimes reach it the way every federated JDBC engine is reached
+/// ([`FEDERATED_JDBC_ENVIRONMENTS`]), while the engine running the federated query is handed
+/// the warehouse's own account — so the authentication a connection reached from THAT
+/// environment is created with is the account of the warehouse and not the identity the
+/// caller's own credentials speak for, whichever of the two the TYPE is published with.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+pub const FEDERATED_WAREHOUSE_ENVIRONMENTS: &[EnvironmentProfile] = &[
+    environment(COMPUTE_ENVIRONMENT_SPARK)
+        .addressing(JDBC_DRIVER_KEYS)
+        .excluding(&[PORT_PROPERTY, DATABASE_PROPERTY]),
+    environment(COMPUTE_ENVIRONMENT_PYTHON).addressing(JDBC_DRIVER_KEYS),
+    environment(COMPUTE_ENVIRONMENT_ATHENA)
+        .properties(FEDERATED_QUERY_SPILL_PROPERTIES)
+        .authenticated_by(&[AUTHENTICATION_TYPE_BASIC]),
+];
+
 /// The compute environments of a DOCUMENT STORE: the Python shell runtime reaches it through
 /// the same driver the Spark runtime does ([`DOCUMENT_STORE_DRIVER_KEYS`], which is what that
 /// family publishes for the Spark runtime), so the store's address is called the same thing in
@@ -499,6 +588,41 @@ pub const FEDERATED_JDBC_ENVIRONMENTS: &[EnvironmentProfile] = &[
 /// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
 pub const DOCUMENT_STORE_ENVIRONMENTS: &[EnvironmentProfile] =
     &[environment(COMPUTE_ENVIRONMENT_PYTHON).addressing(DOCUMENT_STORE_DRIVER_KEYS)];
+
+/// The compute environments of a document store a FEDERATED CATALOG queries as well: the same
+/// driver reads it from the two runtimes ([`DOCUMENT_STORE_ENVIRONMENTS`]), and the engine
+/// running the federated query hands that store's own connector the spill every federated query
+/// is configured with and the matching of the names it addresses the store's databases and
+/// collections by.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+pub const FEDERATED_DOCUMENT_STORE_ENVIRONMENTS: &[EnvironmentProfile] = &[
+    environment(COMPUTE_ENVIRONMENT_PYTHON).addressing(DOCUMENT_STORE_DRIVER_KEYS),
+    environment(COMPUTE_ENVIRONMENT_ATHENA).properties(DOCUMENT_STORE_FEDERATED_QUERY_PROPERTIES),
+];
+
+/// What the engine running a federated query over a DOCUMENT STORE hands its connector: the
+/// spill every federated query is configured with ([`FEDERATED_QUERY_SPILL_PROPERTIES`], the
+/// same four descriptors at the same four positions) and, at the position the catalog records
+/// for it, whether that connector matches the names of the store's databases and collections
+/// without regard to their case.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]): the matching is a
+/// parameter of the connector that queries such a store, so it is published for the stores that
+/// connector reads rather than for one product.
+const DOCUMENT_STORE_FEDERATED_QUERY_PROPERTIES: &[PropertySpec] = &[
+    SPILL_KMS_KEY_ID,
+    SPILL_ENCRYPTION_SWITCH,
+    SPILL_BUCKET,
+    SPILL_PREFIX,
+    PropertySpec::new(
+        "enable_case_insensitive_match",
+        "Enable case insensitive match.",
+    )
+    .admitting(BOOLEAN_CHOICES)
+    .documented()
+    .at_position(6),
+];
 
 /// The key the driver of a document store is handed the store's address under: the one
 /// connection string it connects with, which is what both runtimes that load it call the
@@ -545,6 +669,10 @@ pub const SEARCH_ENGINE_ENVIRONMENTS: &[EnvironmentProfile] = &[
         )
         .required()
         .matching(WHOLE_SECONDS_PATTERN, WHOLE_SECONDS_VALIDATION),
+        // The spill this connector's row records: the bucket, the prefix within it and the
+        // switch that turns the encryption off, each at the position the connector framework
+        // presents it at ([`SPILL_KMS_KEY_ID_ORDER`] states those positions). This row records
+        // no key for the spill, so the positions it publishes begin at the switch's.
         SPILL_BUCKET,
         SPILL_PREFIX,
         SPILL_ENCRYPTION_SWITCH,
@@ -574,29 +702,56 @@ const VENDOR_DRIVER_EXCLUSIONS: &[&str] = &[ENFORCE_SSL_PROPERTY];
 /// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
 pub const EXPORTING_WAREHOUSE_SF_ENVIRONMENTS: &[EnvironmentProfile] = &[
     environment(COMPUTE_ENVIRONMENT_SPARK)
-        .options(&[
-            PropertySpec::new(
-                "sfDatabase",
-                "The database of the warehouse a job reads or writes.",
-            ),
-            PropertySpec::new(
-                "sfSchema",
-                "The schema of that database a job reads or writes.",
-            ),
-            // The connector evaluates as much of a job's query as it can IN the warehouse
-            // unless a job turns that off, and it names the two states the way its own driver
-            // writes them rather than as the boolean literals.
-            PropertySpec::new(
-                "autopushdown",
-                "Whether the parts of a job's query the warehouse can evaluate are pushed down \
-                 to it.",
-            )
-            .admitting(&[value("on"), value("off")])
-            .defaulting_to("on"),
-        ])
+        .options(SF_CONNECTOR_OPTIONS)
         .addressing(SF_DRIVER_KEYS)
         .addressing_options(SF_DRIVER_OPTION_KEYS),
     environment(COMPUTE_ENVIRONMENT_ATHENA).properties(EXPORTED_QUERY_SPILL_PROPERTIES),
+];
+
+/// The options that connector's own driver takes, over the ones every engine reached that way
+/// publishes and after them, which is the order they are presented in
+/// ([`ConnectionFamily::compute_environment_configurations`] states the positions from that
+/// order): the database and the schema a statement runs in — each due of every job, read from
+/// the create property that names it, which is what its reference and its template publish — and
+/// whether the parts of a job's query the warehouse can evaluate are pushed down to it. The
+/// table a job reads or writes and the query it reads a result set through are the ones every
+/// engine reached by a driver publishes, so this row restates neither.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]): the label each is
+/// published under, the create property it is read from and the operations it applies to are the
+/// connector's own and follow from neither the key nor the family.
+const SF_CONNECTOR_OPTIONS: &[PropertySpec] = &[
+    PropertySpec::new(
+        "sfDatabase",
+        "Enter the database of the warehouse a job reads or writes.",
+    )
+    .required()
+    .labelled("Database")
+    .referencing(DATABASE_PROPERTY)
+    .formatted_as("{DATABASE}")
+    .scoped_to(&[DATA_OPERATION_READ, DATA_OPERATION_WRITE]),
+    PropertySpec::new(
+        "sfSchema",
+        "Enter the schema of that database a job reads or writes.",
+    )
+    .required()
+    .labelled("Schema")
+    .referencing(SCHEMA_PROPERTY)
+    .formatted_as("{SCHEMA}")
+    .scoped_to(&[DATA_OPERATION_READ, DATA_OPERATION_WRITE]),
+    // The connector evaluates as much of a job's query as it can IN the warehouse unless a job
+    // turns that off, and it names the two states the way its own driver writes them rather
+    // than as the boolean literals.
+    PropertySpec::new(
+        "autopushdown",
+        "Select whether the parts of a job's query the warehouse can evaluate are pushed down \
+         to it.",
+    )
+    .required()
+    .labelled("Auto Pushdown")
+    .admitting(&[value("on"), value("off")])
+    .defaulting_to("on")
+    .scoped_to(&[DATA_OPERATION_READ]),
 ];
 
 /// The keys that connector's driver is handed the connection's own properties under; see
@@ -604,8 +759,8 @@ pub const EXPORTING_WAREHOUSE_SF_ENVIRONMENTS: &[EnvironmentProfile] = &[
 const SF_DRIVER_KEYS: &[(&str, &str)] = &[
     (HOST_PROPERTY, "sfUrl"),
     (DATABASE_PROPERTY, "sfDatabase"),
-    ("SCHEMA", "sfSchema"),
-    ("WAREHOUSE", "sfWarehouse"),
+    (SCHEMA_PROPERTY, "sfSchema"),
+    (WAREHOUSE_PROPERTY, "sfWarehouse"),
 ];
 
 /// The key it addresses the type's own option under; see

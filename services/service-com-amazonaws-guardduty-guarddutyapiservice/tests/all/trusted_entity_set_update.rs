@@ -57,7 +57,7 @@ use crate::set_delete_terminality::{
 };
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING,
-    ENTITY_SET_INACTIVE,
+    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
     ENTITY_SET_TRANSITION_MILLIS, TRUSTED_ENTITY_SET_ID_MEMBER,
 };
 
@@ -817,15 +817,20 @@ async fn a_set_whose_delete_was_served_cannot_be_updated() {
             );
 
             // The refused update revived nothing: the read goes on reporting the
-            // absence the delete created and never the name or the location the update
+            // DELETION the delete started and never the name or the location the update
             // asked for.
             let (status, body) = get_set(&router, &detector_id, &set_id).await;
-            assert_entity_set_absent(
-                &format!("{case}: read {attempt}"),
-                status,
-                &body,
-                &set_id,
-            );
+            let read_case = format!("{case}: read {attempt}");
+            if status == 200 {
+                let reported = body["status"].as_str().unwrap_or_default();
+                assert!(
+                    [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED].contains(&reported),
+                    "case {read_case:?}: a read of a deleted set reports the deletion, got \
+                     {body:?}"
+                );
+            } else {
+                assert_entity_set_absent(&read_case, status, &body, &set_id);
+            }
             let written = serde_json::to_string(&body).unwrap_or_default();
             assert!(
                 !written.contains("revived"),

@@ -325,11 +325,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 DeleteConnectInstanceIntegrationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: format!(
-                            "Connect instance {} has no {} integration under the \
-                             integrationIdentifier provided",
-                            input.connect_instance_id,
-                            kind.member_name()
+                        // The sentence this plane states about an identity it holds
+                        // nothing under, from the crate's one home for it, as this
+                        // handler's other two 404 exits take theirs.
+                        message: crate::state::instance_integration_not_found_message(
+                            &input.connect_instance_id,
+                            kind,
                         ),
                         x_amz_error_type: None,
                     },

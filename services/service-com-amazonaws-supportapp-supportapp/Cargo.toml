@@ -41,6 +41,11 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # boundary's own engine cannot apply are held to the declared text itself
 # (`src/state/declared_pattern.rs`).
 regress = "0.10.5"
+# The camelCase-to-kebab-case conversion the modelled `@http` URI of an operation is derived
+# with (`src/state/authorization.rs`): the resource every authorization decision is taken
+# against is `/control/` plus the operation name in kebab case, so the word splitting is this
+# library's reading of that convention rather than a loop kept here.
+heck = "0.5"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

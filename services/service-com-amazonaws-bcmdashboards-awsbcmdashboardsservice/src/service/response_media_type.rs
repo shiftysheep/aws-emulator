@@ -224,8 +224,8 @@ mod tests {
         let refusal = response(
             400,
             &json!({"__type": "ValidationException",
-                    "message": "1 validation error detected: Value at 'maxResults' failed to \
-                                satisfy constraint: Member must have value less than or equal \
+                    "message": "1 validation error detected: Value at 'maxResults' failed \
+                                to satisfy constraint: Member must have value less than or equal \
                                 to 100"}),
         );
         assert!(

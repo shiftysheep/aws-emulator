@@ -2,11 +2,9 @@
 
 //! When an accepted delete of a detector-scoped set ENDS.
 //!
-//! A delete that a set family ACCEPTS takes the set off the detector at once, and
-//! what it leaves on the id it named differs per family: an uploaded list keeps a
-//! readable record reporting the terminal member of its own status enum, so the
-//! deletion is reported rather than being an absence, while an entity set leaves the
-//! read surface with the delete's own answer.
+//! A delete that a set family ACCEPTS takes the set off the detector at once, and the
+//! id it named stays READABLE: every family keeps a record reporting the delete members
+//! of its own status enum, so the deletion is reported rather than being an absence.
 //!
 //! Either way the deletion FINISHES. A record kept to be reported is kept for a
 //! BOUNDED span: once the clock has owed its removal the id resolves to nothing, so a
@@ -21,12 +19,18 @@
 ///
 /// AWS documents no duration for retiring the record of a deleted set, so this span
 /// is CHOSEN, like the spans the set families' own transitions take
-/// ([`super::ENTITY_SET_TRANSITION_MILLIS`], [`super::IP_SET_TRANSITION_MILLIS`]). It
-/// is deliberately non-zero, so a caller reading the id straight after its delete
-/// still observes the terminal status the family reports; and it is short, so the
-/// confirm-delete poll that follows that read ends in the family's absence refusal
-/// within seconds rather than running until the caller's own timeout.
-pub const DELETED_SET_RETENTION_MILLIS: i64 = 3_000;
+/// ([`super::ENTITY_SET_TRANSITION_MILLIS`], [`super::IP_SET_TRANSITION_MILLIS`]). Two
+/// requirements fix its size, and it is the SAME span for every family so none of them
+/// can drift on either:
+///
+/// * it outlasts the interval a confirm-delete poll asks on, so the terminal status a
+///   family reports for a deletion is OBSERVABLE: a caller that deletes a set and then
+///   polls the read every few seconds sees that status rather than finding the id gone
+///   before it ever looked, which would make the delete members of each `Status` enum
+///   (`smithy_query(shape="ThreatEntitySetStatus")`) unreachable through the API;
+/// * it is short, so the poll that follows still ends in the family's absence refusal
+///   within seconds rather than running until the caller's own timeout.
+pub const DELETED_SET_RETENTION_MILLIS: i64 = 15_000;
 
 /// Does the CLOCK already owe the REMOVAL of the record of a set that reached its
 /// terminal deleted status at `terminal_since_millis`?

@@ -39,7 +39,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::schema_creation::{await_creation, get_type, start_creation};
 use crate::source_api_association::{
-    await_terminal_merge, call, create_api, get_path, router, Answer, MERGE_DEADLINE, POLL_SPACING,
+    await_association_gone, await_terminal_merge, call, create_api, get_path, router,
 };
 
 /// A source API that declares its own field on the root `Query` type, as every source API
@@ -712,34 +712,6 @@ fn withdrawals() -> Vec<Withdrawal> {
     ]
 }
 
-/// Read the association until the deletion the clock owes it has been materialised, and
-/// answer the refusal the reader then gives.
-///
-/// A wait on the CONDITION rather than on a fixed time: the transition is one the clock
-/// owes, so the association is read again until it is gone or the association harness's own
-/// clock-wait budget ([`MERGE_DEADLINE`]) passes — the one deadline every wait of these
-/// suites takes, with room for a machine far slower than this one.
-async fn await_association_gone(
-    router: &MultiServiceRouter,
-    label: &str,
-    merged_api_id: &str,
-    association_id: &str,
-) -> Answer {
-    let deadline = tokio::time::Instant::now() + MERGE_DEADLINE;
-    loop {
-        let answer = call(router, "GET", &get_path(merged_api_id, association_id), None).await;
-        if answer.status != 200 {
-            return answer;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "case {label:?}: expected the deletion the clock owes to have been materialised, got \
-             {answer:?}"
-        );
-        tokio::time::sleep(POLL_SPACING).await;
-    }
-}
-
 #[tokio::test]
 async fn a_disassociated_source_apis_types_leave_the_merged_api_with_it() {
     let cases = withdrawals();
@@ -793,11 +765,12 @@ async fn a_disassociated_source_apis_types_leave_the_merged_api_with_it() {
             deleted.body
         );
 
+        // The deletion is a transition the CLOCK owes: the association is read again until
+        // it is gone, through the one poll-until-gone the association suites share.
         let gone = await_association_gone(
             router,
             case.label,
-            merged_api_id,
-            &withdrawn.association_id,
+            &get_path(merged_api_id, &withdrawn.association_id),
         )
         .await;
         assert_eq!(

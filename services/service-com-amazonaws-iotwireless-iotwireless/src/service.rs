@@ -65,6 +65,8 @@ pub mod position_payload_media_type;
 pub mod refusal_envelope;
 pub mod refusal_wording;
 pub mod served_fuota_task_protocol;
+pub mod served_output_members;
+pub mod served_queued_message_priority;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,

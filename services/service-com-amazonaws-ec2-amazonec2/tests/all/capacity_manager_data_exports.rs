@@ -692,9 +692,7 @@ fn export_tags(case: &str, body: &str, id: &str) -> Vec<(String, String)> {
 
 /// An instant as the wire renders a modelled timestamp of this service.
 fn wire_timestamp(millis: u64) -> String {
-    system_time_to_date_time(UNIX_EPOCH + Duration::from_millis(millis))
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .expect("an ISO 8601 rendering of the instant")
+    super::ec2_query::reported_system_instant(UNIX_EPOCH + Duration::from_millis(millis))
 }
 
 /// The members a describe must report for the configuration `seed_one` wrote from `fixture`.

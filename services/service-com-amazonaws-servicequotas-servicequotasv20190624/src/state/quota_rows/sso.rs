@@ -31,7 +31,7 @@ use super::*;
 /// or applications an instance may have configured, 7000), under `L-B44C7A29` (the
 /// permission sets of an instance, 3500), under `L-7E1D4E33` (the groups the instance's
 /// identity store supports) and under `L-3C8D41A0` (the USERS the instance's identity store
-/// supports, 200000, adjustable), beside the sentence it states for each of those.
+/// supports, 1 000 000, adjustable), beside the sentence it states for each of those.
 ///
 /// THE SENTENCE CLASS. This service words the published default of an instance plane as
 /// "The default number of <plane>." — the recorded listing carries that wording for the
@@ -68,10 +68,11 @@ pub(in crate::state) fn sso_quotas() -> Vec<QuotaRow> {
              account, or to an application.",
         ),
         // The USERS the instance's identity store supports, which the recorded listing
-        // publishes under this code at the figure the service states for it. The
+        // publishes under this code at the figure the service states for it — the whole
+        // population one identity store supports, not a fifth of it. The
         // customer-managed-policy count this code used to carry is left to the
         // default-quota-set gap: no source available here states AWS's code for it.
-        quota("Number of users supported in IAM Identity Center", 200_000.0)
+        quota("Number of users supported in IAM Identity Center", 1_000_000.0)
             .code("L-3C8D41A0")
             .describe("The default number of users supported in IAM Identity Center."),
         quota("Number of groups supported in IAM Identity Center", 100_000.0)

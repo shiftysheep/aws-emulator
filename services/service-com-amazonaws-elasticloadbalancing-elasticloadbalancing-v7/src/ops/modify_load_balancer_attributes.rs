@@ -339,40 +339,74 @@ fn check_connection_draining(
     }
 }
 
-/// The additional attributes to write, or the modelled failure for a key this service
-/// does not publish.
+/// One additional attribute this service publishes: the key `AdditionalAttribute$Key`
+/// documents, the values that documentation fixes for it, and the NAME a refusal of a value
+/// outside them states the attribute by.
 ///
-/// `AdditionalAttribute$Key` documents exactly one supported attribute
-/// ([`crate::state::DESYNC_MITIGATION_MODE_KEY`]) with exactly three values, so any other
-/// key is the attribute `LoadBalancerAttributeNotFoundException` is about ("The specified
-/// load balancer attribute does not exist") and any other value is a configuration this
-/// service cannot apply.
+/// The catalog is what a request's `AdditionalAttributes` are judged against, so a key this
+/// service does not publish and a value an attribute does not accept are read off the same
+/// place rather than off a condition written per key.
+struct AdditionalAttributeSpec {
+    /// The attribute name a request spells in `AdditionalAttribute$Key`.
+    key: &'static str,
+    /// Every value the attribute accepts, in the order its documentation lists them.
+    values: &'static [&'static str],
+    /// The attribute as the refusal of an unaccepted value names it — Elastic Load
+    /// Balancing states the ATTRIBUTE there, not the wire key.
+    attribute: &'static str,
+}
+
+/// Every additional attribute this service publishes. `AdditionalAttribute$Key` documents
+/// exactly one ([`crate::state::DESYNC_MITIGATION_MODE_KEY`], with the values
+/// [`crate::state::DESYNC_MITIGATION_MODES`]); a key outside this catalog is one no load
+/// balancer of this service has.
+const ADDITIONAL_ATTRIBUTES: &[AdditionalAttributeSpec] = &[AdditionalAttributeSpec {
+    key: crate::state::DESYNC_MITIGATION_MODE_KEY,
+    values: crate::state::DESYNC_MITIGATION_MODES,
+    attribute: "DesyncMitigationMode",
+}];
+
+/// How this service refuses an `AdditionalAttributes` entry naming an attribute it does not
+/// publish: the key the request carried, verbatim.
+///
+/// `LoadBalancerAttributeNotFoundException` is NOT this refusal — that error is about a
+/// named top-level attribute of a load balancer, while an entry of this list is an argument
+/// of the request, so a key the catalog does not hold is a request this service cannot read
+/// rather than an attribute it could not find.
+fn invalid_additional_attribute_key_message(key: &str) -> String {
+    format!("Invalid AdditionalAttributes passed with key {key}")
+}
+
+/// How this service refuses a VALUE an additional attribute does not accept: the value the
+/// request carried, verbatim, and the attribute it was passed for.
+fn invalid_additional_attribute_value_message(value: &str, attribute: &str) -> String {
+    format!("Invalid value '{value}' passed for AdditionalAttribute corresponding to {attribute}.")
+}
+
+/// The additional attributes to write, or the refusal a request this service cannot accept
+/// earns.
+///
+/// Both refusals are the SAME class — an argument of the request this service cannot accept,
+/// which it answers `400 ValidationError` with ([`crate::scaffolded::Scaffolded::validation_error`],
+/// the one code this service states such a refusal under) — and both are judged against the
+/// catalog of attributes this service publishes ([`ADDITIONAL_ATTRIBUTES`]): a key the
+/// catalog does not hold, and a value the attribute it names does not accept.
 fn checked_additional(
     supplied: Option<&[AdditionalAttribute]>,
 ) -> Result<Vec<(String, String)>, ModifyLoadBalancerAttributesError> {
     let mut updates = Vec::new();
     for attribute in supplied.unwrap_or_default() {
         let key = attribute.key.as_deref().unwrap_or_default();
-        if key != crate::state::DESYNC_MITIGATION_MODE_KEY {
-            return Err(
-                ModifyLoadBalancerAttributesErrorModeled::LoadBalancerAttributeNotFoundException(
-                    LoadBalancerAttributeNotFoundException {
-                        message: Some(format!(
-                            "There is no load balancer attribute named '{key}'; the \
-                             supported additional attribute is '{}'",
-                            crate::state::DESYNC_MITIGATION_MODE_KEY
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
+        let Some(spec) = ADDITIONAL_ATTRIBUTES.iter().find(|spec| spec.key == key) else {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                invalid_additional_attribute_key_message(key),
+            ));
+        };
         let value = attribute.value.as_deref().unwrap_or_default();
-        if !crate::state::DESYNC_MITIGATION_MODES.contains(&value) {
-            return Err(invalid_configuration(format!(
-                "{key} must be one of {:?}; got '{value}'",
-                crate::state::DESYNC_MITIGATION_MODES
-            )));
+        if !spec.values.contains(&value) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                invalid_additional_attribute_value_message(value, spec.attribute),
+            ));
         }
         updates.push((key.to_string(), value.to_string()));
     }

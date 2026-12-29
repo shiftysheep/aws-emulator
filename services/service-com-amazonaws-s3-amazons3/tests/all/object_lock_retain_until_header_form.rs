@@ -9,13 +9,15 @@
 //! it bind it to a HEADER (`GetObjectOutput$ObjectLockRetainUntilDate` and
 //! `HeadObjectOutput$ObjectLockRetainUntilDate` are both `httpHeader
 //! "x-amz-object-lock-retain-until-date"`). A header bound to a `date-time` timestamp states the
-//! instant in RFC 3339 at the one-second resolution such an instant is reported at —
-//! `YYYY-MM-DDTHH:MM:SSZ`, with no fractional-seconds component — which is neither HTTP's own
-//! date format (what the framework renders an unmarked timestamp in) nor the fixed-width
-//! millisecond form this service writes the instants its XML DOCUMENTS carry.
+//! instant in RFC 3339, carrying the sub-second component the instant itself has — stated in
+//! milliseconds, and omitted for an instant that falls on a whole second — which is neither
+//! HTTP's own date format (what the framework renders an unmarked timestamp in) nor the
+//! fixed-width millisecond form this service writes the instants its XML DOCUMENTS carry, where
+//! every instant ends in a three-digit fraction whether or not the record has one.
 //!
-//! Why it matters: clients and tools that compare or parse the retain-until date against a
-//! canonical RFC 3339 seconds string mismatch on every locked object.
+//! Why it matters: clients and tools that compare or parse the retain-until date against the
+//! date they SET mismatch on every object locked to a moment inside a second, and a value
+//! rendered without its fraction names an earlier moment than the one the object is locked to.
 //!
 //! The rows here span the FRACTIONS a caller may spell the date with; the suite beside this one
 //! ([`super::object_lock_retain_until_date_precision`]) spans the sub-second components and the
@@ -34,63 +36,78 @@ use super::object_legal_hold::lock_enabled_bucket;
 /// The bytes every version in this suite holds.
 const PAYLOAD: &[u8] = b"payload";
 
-/// Whether `value` is written in the RFC 3339 `date-time` form at one-second resolution:
-/// `YYYY-MM-DDTHH:MM:SSZ`, exactly twenty characters, with no fraction and no offset but `Z`.
-fn is_rfc3339_seconds(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != 20 {
+/// Whether `value` is written in the RFC 3339 `date-time` form this header carries:
+/// `YYYY-MM-DDTHH:MM:SSZ`, with an optional three-digit millisecond fraction before the `Z`,
+/// and no offset but `Z`.
+fn is_rfc3339_date_time(value: &str) -> bool {
+    let Some(body) = value.strip_suffix('Z') else {
         return false;
-    }
-    let digits_at =
-        |positions: &[usize]| positions.iter().all(|at| bytes[*at].is_ascii_digit());
-    digits_at(&[0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18])
+    };
+    let (seconds, fraction) = match body.split_once('.') {
+        None => (body, None),
+        Some((seconds, fraction)) => (seconds, Some(fraction)),
+    };
+    let bytes = seconds.as_bytes();
+    let seconds_form = bytes.len() == 19
+        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
+            .iter()
+            .all(|at| bytes[*at].is_ascii_digit())
         && bytes[4] == b'-'
         && bytes[7] == b'-'
         && bytes[10] == b'T'
         && bytes[13] == b':'
-        && bytes[16] == b':'
-        && bytes[19] == b'Z'
+        && bytes[16] == b':';
+    // The fraction, where there is one, is the three digits a millisecond is written in.
+    let fraction_form = fraction.is_none_or(|fraction| {
+        fraction.len() == 3 && fraction.bytes().all(|digit| digit.is_ascii_digit())
+    });
+    seconds_form && fraction_form
 }
 
 /// RULE: a read of a locked version reports its retain-until date in the RFC 3339 `date-time`
-/// form at one-second resolution, whichever form the write spelled the date in and whichever
-/// read reports it — while the retention DOCUMENT reports the same instant in the fixed width
-/// this service writes an instant into XML at.
+/// form, carrying the sub-second component the instant the write stated has and none where it
+/// has none, whichever read reports it — while the retention DOCUMENT reports the same instant
+/// in the fixed width this service writes the instants its XML carries at.
 ///
 /// The rows differ along the FRACTION the write's own header carried: none at all, a zero
 /// millisecond fraction, a non-zero one, and one finer than a millisecond.
 #[tokio::test]
-async fn a_locked_version_reports_its_retain_until_date_in_rfc3339_seconds() {
+async fn a_locked_version_reports_its_retain_until_date_in_rfc3339_date_time() {
     let router = router();
     let name = "retain-until-form";
     lock_enabled_bucket(&router, name).await;
     let digest = content_md5(PAYLOAD);
 
-    // (case, the date the write states, the instant that date names in the canonical form)
-    let rows: [(&str, &str, &str); 4] = [
+    // (case, the date the write states, the instant that date names as the header reports it,
+    // the whole-second part of it a DOCUMENT reports)
+    let rows: [(&str, &str, &str, &str); 4] = [
         (
             "the seconds form",
             "2099-01-02T03:04:05Z",
             "2099-01-02T03:04:05Z",
+            "2099-01-02T03:04:05",
         ),
         (
             "a zero millisecond fraction",
             "2099-01-02T03:04:05.000Z",
             "2099-01-02T03:04:05Z",
+            "2099-01-02T03:04:05",
         ),
         (
             "a non-zero millisecond fraction",
             "2099-01-02T03:04:05.750Z",
-            "2099-01-02T03:04:05Z",
+            "2099-01-02T03:04:05.750Z",
+            "2099-01-02T03:04:05",
         ),
         (
             "a fraction finer than a millisecond",
             "2099-01-02T03:04:05.123456789Z",
-            "2099-01-02T03:04:05Z",
+            "2099-01-02T03:04:05.123Z",
+            "2099-01-02T03:04:05",
         ),
     ];
 
-    for (index, (case, stated, canonical)) in rows.into_iter().enumerate() {
+    for (index, (case, stated, canonical, document_seconds)) in rows.into_iter().enumerate() {
         let key = format!("locked-{index}.txt");
         let written = put_object(
             &router,
@@ -129,11 +146,11 @@ async fn a_locked_version_reports_its_retain_until_date_in_rfc3339_seconds() {
             assert_eq!(
                 reported.as_deref(),
                 Some(canonical),
-                "case {case:?} ({read}): expected the RFC 3339 seconds form {canonical:?}, got \
+                "case {case:?} ({read}): expected the RFC 3339 date-time {canonical:?}, got \
                  {reported:?}"
             );
             assert!(
-                reported.as_deref().is_some_and(is_rfc3339_seconds),
+                reported.as_deref().is_some_and(is_rfc3339_date_time),
                 "case {case:?} ({read}): {reported:?} is not written in the modelled date-time \
                  form"
             );
@@ -150,7 +167,7 @@ async fn a_locked_version_reports_its_retain_until_date_in_rfc3339_seconds() {
             "",
         )
         .await;
-        let expected = format!("{}.000Z", canonical.trim_end_matches('Z'));
+        let expected = format!("{document_seconds}.000Z");
         assert_eq!(
             retention.element("RetainUntilDate").as_deref(),
             Some(expected.as_str()),

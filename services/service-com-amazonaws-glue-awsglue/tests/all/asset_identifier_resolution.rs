@@ -21,11 +21,17 @@
 //! expression, carrying punctuation outside it, at the published length bound, one past it and
 //! far past it.
 //!
+//! The one shape that is NOT resolved is a member carrying no value at all: it names no asset,
+//! so it is refused as the missing parameter it is, which the suite's own table below pins over
+//! every operation of the surface.
+//!
 //! `DeleteAsset` is no row of the miss table and is driven by the round-trip suite below
 //! instead: it models no miss at all (`smithy_query(query="operation",
 //! operation="DeleteAsset")` declares no `EntityNotFoundException`), so an identifier it holds
-//! nothing under removes nothing and is still served. `ListIterableForms` is no row either:
-//! that operation is still scaffolded, so what it answers is its own issue.
+//! nothing under removes nothing and is still served. `ListIterableForms` is no row either: it
+//! resolves an `AssetId` the same way, and the suite that drives the whole of that operation
+//! asserts the rule over the same identifier shapes
+//! (`crate::iterable_form_item_listing`).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -145,6 +151,81 @@ async fn an_identifier_of_any_shape_resolves_to_this_surfaces_own_miss() {
             );
         }
     }
+}
+
+/// RULE (the other side of the same member): a member that NAMES the asset a request addresses
+/// and carries NO VALUE names no asset at all, so the request is refused with the operation's
+/// modelled `InvalidInputException` stating that parameter's requirement — `<member> is
+/// required`, the member spelled as the request model publishes it — rather than resolved and
+/// answered as an asset that does not exist.
+///
+/// The rows differ along what the rule generalises over: the operation (the read, the put, the
+/// update, the delete, both attachment operations, both glossary term operations and the
+/// iterable-form batch read) and the member each of them names the asset by (`identifier` where
+/// the asset is the whole address, `assetIdentifier` where it is named beside the resource the
+/// call acts on).
+#[tokio::test]
+async fn an_identifier_carrying_no_value_is_refused_as_a_missing_parameter() {
+    let router = emulator();
+
+    // (case, operation, request, the member the refusal names)
+    let mut rows: Vec<(String, &'static str, Value, &'static str)> = addressed_by("")
+        .into_iter()
+        .map(|(case, operation, request)| {
+            let member = if request.get("AssetIdentifier").is_some() {
+                "assetIdentifier"
+            } else {
+                "identifier"
+            };
+            (case.to_string(), operation, request, member)
+        })
+        .collect();
+    // The two operations the miss table leaves out, because neither resolves an absent asset to
+    // a miss: the put MINTS the record under the identifier, and the delete models no miss.
+    rows.push((
+        "the asset put".to_string(),
+        "PutAsset",
+        json!({
+            "Identifier": "",
+            "Name": "Nameless",
+            "AssetTypeId": CATALOG_ASSET_TYPE,
+            "Forms": {},
+        }),
+        "identifier",
+    ));
+    rows.push((
+        "the asset delete".to_string(),
+        "DeleteAsset",
+        json!({ "Identifier": "" }),
+        "identifier",
+    ));
+
+    for (case, operation, request, member) in &rows {
+        let (status, body) = call(&router, operation, &written_as_reported(request)).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a value-less identifier must be refused with 400, got {status} with \
+             {body}"
+        );
+        assert!(
+            error_code(&body).contains("InvalidInputException"),
+            "case {case:?}: expected InvalidInputException, got {} in {body}",
+            error_code(&body)
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("{member} is required"),
+            "case {case:?}: expected the parameter's requirement, got {body}"
+        );
+    }
+
+    // The control: nothing was written under the empty identifier by any of them, so the put
+    // above minted no record a later read could find.
+    let (status, body) = call(&router, "GetAsset", &json!({ "Identifier": "" })).await;
+    assert_eq!(
+        status, 400,
+        "a read of the empty identifier must stay refused, got {status} with {body}"
+    );
 }
 
 /// RULE: a put stores the identifier its caller chose verbatim, whatever shape it has, and

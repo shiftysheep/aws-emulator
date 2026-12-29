@@ -628,28 +628,40 @@ impl EmulatedService<::engine::InMemoryEngine> {
         }
     }
 
-    /// Whether `req` presents a session credential whose PRINCIPAL the account no longer
-    /// holds, so the access key id it presented resolves to nobody at all
-    /// ([`crate::state::credential_principal_is_withdrawn`] is the rule).
+    /// Whether `req` presents a credential that resolves to NO principal of this account, so
+    /// there is nobody for this service to report, to mint a further session for, or to
+    /// authorize anything as.
     ///
-    /// Every kind of session is in that position once the identity it was minted for is gone:
-    /// the role an `AssumeRole` session was assumed from, and the IAM user a
-    /// `GetSessionToken` session is of or a `GetFederationToken` session was minted by —
-    /// including a principal created again under the same name, which carries a unique id of
-    /// its own and is therefore another principal behind the same ARN. There is then no
-    /// identity left for this service to report and none to mint a further session for, which
-    /// is why the refusal is taken before any operation runs rather than being answered as an
-    /// authorization denial, and why it is taken for the operation that needs no permissions
-    /// too: what fails is resolving the credential, which precedes every document.
+    /// Two credentials are in that position, and neither is a document, so no `Allow` anywhere
+    /// lifts the refusal:
+    ///
+    /// * a SESSION whose principal the account no longer holds
+    ///   ([`crate::state::credential_principal_is_withdrawn`] is the rule). Every kind of
+    ///   session is in that position once the identity it was minted for is gone: the role an
+    ///   `AssumeRole` session was assumed from, and the IAM user a `GetSessionToken` session is
+    ///   of or a `GetFederationToken` session was minted by — including a principal created
+    ///   again under the same name, which carries a unique id of its own and is therefore
+    ///   another principal behind the same ARN; and
+    /// * a credential another service vended for its OWN data plane, scoped to one resource of
+    ///   it ([`::service_common::data_plane_session_credentials`] is the rule, asked for the
+    ///   signing name this endpoint serves under). No token service issued such a key, so this
+    ///   endpoint resolves nothing from it whatever it is presented with.
+    ///
+    /// Which is why the refusal is taken before any operation runs rather than being answered
+    /// as an authorization denial, and why it is taken for the operation that needs no
+    /// permissions too: what fails is resolving the credential, which precedes every document.
     ///
     /// Asked only of a request that both names an operation this service's protocol can route
     /// and presents a credential at all, exactly as the sibling pre-dispatch refusal is
     /// ([`::service_common::unusable_credential::UnusableCredential::refusal_for`]): a request
     /// naming no routable operation has the routing failure as its answer, and one presenting
-    /// no credential presents no session whose principal could be gone.
+    /// no credential presents nothing that could resolve to nobody.
     ///
-    /// A READ of two stores and of nothing else.
-    fn presents_a_withdrawn_credential(&self, req: &aws_smithy_runtime_api::http::Request) -> bool {
+    /// A READ of three stores and of nothing else.
+    fn presents_a_credential_resolving_to_nobody(
+        &self,
+        req: &aws_smithy_runtime_api::http::Request,
+    ) -> bool {
         if self.protocol.routing_key(req).is_err() {
             return false;
         }
@@ -659,6 +671,11 @@ impl EmulatedService<::engine::InMemoryEngine> {
             return false;
         };
         crate::state::credential_principal_is_withdrawn(&*self.engine, &access_key_id)
+            || ::service_common::data_plane_session_credentials::vended_for_another_service(
+                &*self.engine,
+                &access_key_id,
+                self.entry.identity().signing_name(),
+            )
     }
 
     /// Whether `access_key_id` names a credential this emulator ISSUED, and so one an
@@ -793,14 +810,16 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         {
             return Some(refusal);
         }
-        // And a session credential whose PRINCIPAL the account no longer holds: the key id it
-        // presented resolves to nobody, so there is nothing for even a call that needs no
-        // permissions to answer with — deleting the identity a credential was minted for
-        // invalidates that credential outright, and a principal created again under the same
-        // name is another one. Refused in the sentence AWS's credential-resolution stage
-        // carries rather than the token stage's, which is why this service renders it itself
+        // And a credential that resolves to NO principal of this account: a session whose
+        // principal the account no longer holds — deleting the identity a credential was
+        // minted for invalidates that credential outright, and a principal created again under
+        // the same name is another one — and a credential another service vended for its own
+        // data plane, which no token service issued. Either way the key id presented resolves
+        // to nobody, so there is nothing for even a call that needs no permissions to answer
+        // with. Refused in the sentence AWS's credential-resolution stage carries rather than
+        // the token stage's, which is why this service renders it itself
         // ([`withdrawn_credential`]).
-        if self.presents_a_withdrawn_credential(req) {
+        if self.presents_a_credential_resolving_to_nobody(req) {
             return Some(&self.withdrawn_credential);
         }
         let action = self.protocol.routing_key(req).ok()?;

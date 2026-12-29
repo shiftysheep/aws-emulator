@@ -153,9 +153,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::ops::create_vpc_encryption_control::vpc_encryption_controls::{
             ConfigurationPatch, EXCLUSIONS_NOT_ENABLED_IN_MONITOR_MODE, MODE_MONITOR,
-            exclusion_request_member, require_vpc_encryption_controls,
-            require_well_formed_configuration_id, vpc_encryption_control_mode,
-            vpc_encryption_control_mode_refusal_message,
+            require_vpc_encryption_controls, require_well_formed_configuration_id,
+            vpc_encryption_control_mode, vpc_encryption_control_mode_refusal_message,
         };
         use crate::ops::describe_account_vpc_encryption_control::account_configuration::{
             EXCLUDABLE_RESOURCES, ExcludableResource, exclusion_state_input,
@@ -222,10 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             let Some(excluded) = exclusion_state_input(requested) else {
                 return Err(invalid_parameter_value(
-                    crate::state::exclusion_state_refusal_message(
-                        exclusion_request_member(resource),
-                        requested,
-                    ),
+                    crate::state::exclusions_refusal_message(),
                 ));
             };
             patch.exclusions[resource.index()] = Some(excluded);

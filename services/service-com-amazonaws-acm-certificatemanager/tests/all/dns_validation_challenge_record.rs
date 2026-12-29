@@ -97,10 +97,10 @@ fn assert_dns_challenge_carries_the_record(
         })
         .unwrap_or_else(|| panic!("case {case}: no summary for {domain} in {list:?}"));
     let requested = &summary[CONFIGURATION_MEMBER];
-    assert!(
-        requested["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"].is_null(),
-        "case {case}: the requested configuration names the method and carries none of the \
-         record ACM minted for the name, got {requested}"
+    assert_eq!(
+        &requested["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"], record,
+        "case {case}: the requested configuration carries the record the detail reports for the \
+         name, got {requested}"
     );
     let configuration = &summary[ACTIVE_CONFIGURATION_MEMBER];
     let arm = &configuration["ValidationChallenge"]["DnsValidationChallenge"];

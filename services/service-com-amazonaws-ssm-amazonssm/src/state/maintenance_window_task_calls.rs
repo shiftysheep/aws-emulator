@@ -357,6 +357,21 @@ fn stated_run_command(
             stated_notification(notification),
         );
     }
+    // "The Amazon Resource Name (ARN) of the IAM service role for Amazon Web Services Systems
+    // Manager to assume when running a maintenance window task"
+    // (`MaintenanceWindowRunCommandParameters$ServiceRoleArn`) is the role the command's
+    // NOTIFICATIONS are published by, and a send carrying a notification configuration needs it
+    // (`crate::ops::send_command`, which refuses one that asks for notifications without it) —
+    // so the dispatch carries the role the registration stated, exactly as it carries the
+    // configuration itself. The register of such a task is refused without it
+    // (`super::maintenance_window_task_parameters::notification_role_violation`), so the value
+    // is there to carry whenever the block configures notifications.
+    if let Some(service_role_arn) = &parameters.service_role_arn {
+        input.insert(
+            "ServiceRoleArn".to_string(),
+            Value::String(service_role_arn.clone()),
+        );
+    }
     if let Some(cloud_watch) = &parameters.cloud_watch_output_config {
         input.insert(
             "CloudWatchOutputConfig".to_string(),

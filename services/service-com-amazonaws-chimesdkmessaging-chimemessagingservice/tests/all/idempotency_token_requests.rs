@@ -33,7 +33,7 @@ use crate::sub_channels::{
 /// The `Message` a request whose `ClientRequestToken` already stands for a DIFFERENT
 /// request is refused with, as AWS words that refusal: fixed text, with nothing of the
 /// request in it.
-const TOKEN_CONFLICT: &str =
+pub(crate) const TOKEN_CONFLICT: &str =
     "The provided ClientRequestToken is already associated with an existing resource.";
 
 /// The sentence a send whose `Target` the channel cannot address is refused with, and the one
@@ -64,7 +64,11 @@ struct TokenCase {
 }
 
 /// `request` with `member` set to `value`, or with `member` removed when it is `None`.
-fn with_member(request: &Value, member: &str, value: Option<&Value>) -> Value {
+///
+/// `pub(crate)` for the reason every harness in this ONE test binary is shared rather than
+/// copied: the sibling suites that drive the same token rule build their second request
+/// through it.
+pub(crate) fn with_member(request: &Value, member: &str, value: Option<&Value>) -> Value {
     let mut request = request.clone();
     match value {
         Some(value) => request[member] = value.clone(),
@@ -78,8 +82,9 @@ fn with_member(request: &Value, member: &str, value: Option<&Value>) -> Value {
 }
 
 /// Assert `reply` is the modelled token conflict: HTTP 409, `ConflictException` and the one
-/// sentence this service words that refusal with.
-fn assert_token_conflict(case: &str, reply: &Reply) {
+/// sentence this service words that refusal with. `pub(crate)` for the reason
+/// [`with_member`] is.
+pub(crate) fn assert_token_conflict(case: &str, reply: &Reply) {
     assert_eq!(
         reply.status, 409,
         "case {case:?}: a token standing for another request must answer 409, got {} {:?}",

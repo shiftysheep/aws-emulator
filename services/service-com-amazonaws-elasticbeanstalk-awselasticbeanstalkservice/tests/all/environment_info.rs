@@ -779,8 +779,9 @@ async fn a_tail_carries_the_last_lines_of_the_log_and_every_other_type_the_whole
 // ---------------------------------------------------------------------------
 /// RULE: an identifier that names no environment is refused with
 /// `InvalidParameterValue`, naming the member and the value it carried, and a
-/// request that names neither identifier with `MissingRequiredParameter` — by
-/// both operations alike.
+/// request that names neither identifier with the generic query
+/// `MissingParameter`, naming the two members a caller may use — by both
+/// operations alike.
 #[tokio::test]
 async fn an_identifier_that_names_no_environment_is_refused_by_both_operations() {
     let emulator = Emulator::with_object_storage();
@@ -810,8 +811,8 @@ async fn an_identifier_that_names_no_environment_is_refused_by_both_operations()
             Refusal {
                 name: "neither identifier",
                 params: vec![("InfoType", "analyze")],
-                code: "MissingRequiredParameter",
-                message: "Must specify either EnvironmentId or EnvironmentName.".to_string(),
+                code: "MissingParameter",
+                message: eb::state::MISSING_ENVIRONMENT_SELECTOR_MESSAGE.to_string(),
             },
         ]
         .into_iter()

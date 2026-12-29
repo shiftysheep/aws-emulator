@@ -41,7 +41,7 @@ const ONE_STATE: &str = r#"{"StartAt":"Only","States":{"Only":{"Type":"Pass","En
 
 /// A trace id of X-Ray's own form (`1-<8 hex>-<24 hex>`), and a span id (16 hex digits),
 /// for the rows whose caller names a chain of its own.
-const SUPPLIED_ROOT: &str = "1-5759e988-bd862e3fe1be46a994272793";
+pub(crate) const SUPPLIED_ROOT: &str = "1-5759e988-bd862e3fe1be46a994272793";
 const SUPPLIED_SPAN: &str = "53995c3f42cd8ad8";
 
 /// A second chain, for the row that names one in the HTTP header and another in the body.
@@ -50,12 +50,12 @@ const HEADER_ROOT: &str = "1-67891233-abcdef012345678912345678";
 /// The modelled `TraceHeader` bound (len 0..256), from
 /// `smithy_query(query="operation",operation="StartExecution")`: what a reported header may
 /// carry at most, which every row's answer is held to.
-const MAX_TRACE_HEADER_CHARS: usize = 256;
+pub(crate) const MAX_TRACE_HEADER_CHARS: usize = 256;
 
 /// The HTTP header a tracing context travels on, which `traceHeader`'s own documentation
 /// names: "all Amazon Web Services services use the X-Amzn-Trace-Id header from the HTTP
 /// request".
-const TRACE_HEADER: &str = "x-amzn-trace-id";
+pub(crate) const TRACE_HEADER: &str = "x-amzn-trace-id";
 
 /// What a row expects the run to report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,12 +147,15 @@ fn rows() -> Vec<Row> {
 // ---------------------------------------------------------------------------
 
 /// One emulator: Step Functions alone, on its own engine.
-struct Emulator {
+///
+/// The harness every trace-header suite of this crate shares, borrowed through
+/// `tests/all/main.rs` rather than copied (see `crate::execution_trace_header_round_trip`).
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -171,7 +174,12 @@ impl Emulator {
 
     /// One call over this service's `awsJson1_0` wire, requiring a 200, with `headers` put on
     /// the HTTP request beside the signed ones.
-    async fn sfn_with(&self, operation: &str, body: &Value, headers: &[(&str, &str)]) -> Value {
+    pub(crate) async fn sfn_with(
+        &self,
+        operation: &str,
+        body: &Value,
+        headers: &[(&str, &str)],
+    ) -> Value {
         let host = format!("states.{REGION}.amazonaws.com");
         let mut request = http::Request::builder()
             .method("POST")
@@ -204,12 +212,17 @@ impl Emulator {
     }
 
     /// One call with nothing but the signed headers.
-    async fn sfn(&self, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn sfn(&self, operation: &str, body: &Value) -> Value {
         self.sfn_with(operation, body, &[]).await
     }
 
     /// One state machine of `sm_type` running [`ONE_STATE`], with tracing `enabled` or not.
-    async fn given_state_machine(&self, name: &str, sm_type: &str, enabled: bool) -> String {
+    pub(crate) async fn given_state_machine(
+        &self,
+        name: &str,
+        sm_type: &str,
+        enabled: bool,
+    ) -> String {
         let created = self
             .sfn(
                 "CreateStateMachine",
@@ -227,7 +240,7 @@ impl Emulator {
 }
 
 /// The text member `name` of `body`.
-fn text(body: &Value, name: &str) -> String {
+pub(crate) fn text(body: &Value, name: &str) -> String {
     body.get(name)
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("expected a {name:?} in {body}"))
@@ -236,7 +249,7 @@ fn text(body: &Value, name: &str) -> String {
 
 /// Whether `value` is a trace id of X-Ray's own form: `1-<8 hex>-<24 hex>`. Spelled out
 /// here rather than imported, so the test states the form it expects.
-fn is_trace_id(value: &str) -> bool {
+pub(crate) fn is_trace_id(value: &str) -> bool {
     let fields: Vec<&str> = value.split('-').collect();
     let hex = |field: &str, digits: usize| {
         field.len() == digits && field.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -245,7 +258,7 @@ fn is_trace_id(value: &str) -> bool {
 }
 
 /// The value of the field `name` of the tracing header `header`.
-fn field_of<'h>(header: &'h str, name: &str) -> Option<&'h str> {
+pub(crate) fn field_of<'h>(header: &'h str, name: &str) -> Option<&'h str> {
     header
         .split(';')
         .filter_map(|field| field.split_once('='))
@@ -465,11 +478,14 @@ async fn the_http_header_names_the_chain_in_preference_to_the_body() {
 ///
 /// A run belongs to a trace when the state machine's `tracingConfiguration` is enabled —
 /// such a state machine records the runs it is asked about, so the run is correlated by
-/// the chain its segment is recorded under — or when the START supplied a tracing context
-/// of its own, which travels with the run whatever the state machine is configured for. A
-/// run of a state machine that is not tracing whose start supplied none is correlated by
-/// nothing, so it reports NO `traceHeader`: the member is optional, and naming a chain for
-/// such a run would tell a client every execution is traced.
+/// the chain its segment is recorded under — or when the START was GIVEN a tracing context
+/// of its own, which travels with the run whatever the state machine is configured for.
+/// Only a start given no value at all for the member was given no context: the modelled
+/// `TraceHeader` admits every string of 0..256 ASCII characters, so the empty one is a
+/// value a caller supplied as much as any other. A run of a state machine that is not
+/// tracing whose start was given nothing is correlated by nothing, so it reports NO
+/// `traceHeader`: the member is optional, and naming a chain for such a run would tell a
+/// client every execution is traced.
 ///
 /// The rows differ along both halves of that: whether the state machine is tracing, and
 /// whether the start supplied a context (none, the empty value the modelled bound admits,
@@ -505,10 +521,13 @@ async fn only_a_run_that_belongs_to_a_trace_reports_a_chain() {
             None,
         ),
         (
+            // The empty value the modelled bound admits is a value the start supplied, so
+            // the run is correlated by the chain started for it, under the decision it is
+            // recorded with.
             "a state machine that is not tracing, the empty value the bound admits",
             false,
             Some(""),
-            None,
+            Some(Expected::StartedChain { sampled: false }),
         ),
         (
             // The caller's own context travels with the run it was handed to, whatever

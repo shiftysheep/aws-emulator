@@ -90,6 +90,10 @@ pub struct StoredChangeSet {
     /// `generatedBy`: the activity that produced it, or `None` for a change set no
     /// activity of this API version claims.
     pub generated_by: Option<String>,
+    /// The ARN of the connection whose data source produced this change set, or `None`
+    /// for "a change that no connection produced, such as a direct `CreateChangeSet`
+    /// call" (`GetChangeSet`'s `connectionArn`).
+    pub connection_arn: Option<String>,
     /// `changeSetVersion`, which "increases on each edit and each status change".
     pub version: i32,
     /// The items the change set writes — "the nodes and relationships it adds,
@@ -124,6 +128,9 @@ impl StoredChangeSet {
             // the content."
             access_control: ACCESS_CONTROL_NO_ACL.to_string(),
             generated_by: Some(generated_by.to_string()),
+            // A task writes into the agent context it was started on; no connection's
+            // data source produced its content.
+            connection_arn: None,
             version: FIRST_CHANGE_SET_VERSION,
             // A task reports the change sets it wrote as its `outputs`; the items
             // each one carries are not part of what the task's own input records.
@@ -168,6 +175,9 @@ impl StoredChangeSet {
             },
             access_control,
             generated_by: Some(ACTIVITY_DIRECT_MODIFICATION.to_string()),
+            // "Absent for a change that no connection produced, such as a direct
+            // CreateChangeSet call."
+            connection_arn: None,
             version: FIRST_CHANGE_SET_VERSION,
             operations,
             created_at: now,
@@ -203,6 +213,39 @@ impl StoredChangeSet {
     /// final: "AWS Context applied the change set."
     pub fn is_published(&self) -> bool {
         self.status == CHANGE_SET_STATUS_PUBLISHED
+    }
+
+    /// Whether the node IDs this change set's items name are ones AWS CONTEXT BUILT,
+    /// rather than ones a caller sent.
+    ///
+    /// `PutOperation.entity`: a node put a CALLER sends carries an `entity.nodeId` "AWS
+    /// Context ignores", because "a node's ID comes from its properties" and the ID "comes
+    /// from the ID rules of the node type's ontology" — which the read answers as "a
+    /// placeholder of the form `~operations/<index>`, which isn't the node's ID in the
+    /// agent context". A change set a `CreateChangeSet` call made "carries
+    /// DIRECT_MODIFICATION" (`generatedBy`), so that is the write whose node IDs are not
+    /// settled.
+    ///
+    /// Every other change set here was written by AWS Context ITSELF, which had to build
+    /// each node's ID to write the edges that name it ("An edge names its endpoints by
+    /// these built IDs") — so for those the stored `entity.nodeId` IS the node's ID in the
+    /// agent context, and a read that replaced it with a placeholder would report an
+    /// endpoint its own edges name as a node the caller cannot find.
+    pub fn node_ids_are_built(&self) -> bool {
+        self.generated_by
+            .as_deref()
+            .is_some_and(|activity| activity != ACTIVITY_DIRECT_MODIFICATION)
+    }
+
+    /// The ARN of the connection that produced the change set, as a read reports it.
+    ///
+    /// `GetChangeSet`'s `connectionArn`: "Absent for a change that no connection produced,
+    /// such as a direct `CreateChangeSet` call, and for every `ACL_RESTRICTED` change set,
+    /// because the connection would identify the source of the restricted content."
+    pub fn reported_connection_arn(&self) -> Option<String> {
+        (self.access_control != ACCESS_CONTROL_ACL_RESTRICTED)
+            .then(|| self.connection_arn.clone())
+            .flatten()
     }
 
     /// The record as a listing reports it: "A summary of a change set's latest

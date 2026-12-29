@@ -48,6 +48,9 @@ emulator-core-build-support = { workspace = true }
 # One integration-test target rooted at `tests/all/main.rs`: `automod` declares every
 # `tests/all/<name>.rs` beside it as a suite, so adding one is adding a file.
 automod = { workspace = true }
+# The hex rendering a page-token suite assembles a caller-built value in, so the test does
+# not hand-roll an encoder.
+hex = { workspace = true }
 sha2 = { workspace = true }
 # Mounted BESIDE this service in `tests/all/`: the IAM and STS services, whose stores hold
 # the role, its policies and the session the authorization suite's callers present.

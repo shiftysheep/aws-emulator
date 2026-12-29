@@ -218,17 +218,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // An AMI another Amazon Web Services service created and MANAGES is that service's to
         // delete — it exists for a resource of that service, which would be left reporting an
-        // image that is gone — so a caller's own deregistration of one is refused in that
-        // service's name ([`crate::state::service_managed_artefacts`]). The managing service
-        // withdraws its record before it performs the deletion itself, so this refuses the
-        // caller and not the owner.
-        if let Some(owning_service) =
-            state::image_managed_by(&*self.engine, &region, &input.image_id)
-        {
-            return Err(state::managed_image_not_permitted(
-                &input.image_id,
-                &owning_service,
-            ));
+        // image that is gone — so a caller's own deregistration of one is refused as an
+        // authorization failure, in the one fixed sentence that condition carries
+        // ([`crate::state::service_managed_artefacts`]). The managing service withdraws its
+        // record before it performs the deletion itself, so this refuses the caller and not the
+        // owner.
+        if state::image_managed_by(&*self.engine, &region, &input.image_id).is_some() {
+            return Err(state::managed_image_not_permitted());
         }
         // "If `true`, enables deregistration protection" (`Image$DeregistrationProtection`)
         // would refuse this call for an AMI whose owner turned it on, but nothing writes any

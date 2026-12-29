@@ -24,6 +24,12 @@
 //! CodeBuild's own API: the project gains a build that runs to completion, carrying the
 //! overrides the payload forwarded.
 //!
+//! RULE: acting as `Target.RoleArn` is not only a permission the invocation is judged against —
+//! the call is MADE as a session of that role, so the invoked service resolves that session as
+//! its caller. A build is therefore recorded under it: `Build$initiator` is "the entity that
+//! started the build", which for such a call is `<role name>/<session name>` and so names the
+//! schedule's own execution role in its first segment.
+//!
 //! RULE: a call the execution role's permissions WITHHOLD is never made, and a request the
 //! invoked operation REFUSES has no effect at all; either way the failed invocation reaches
 //! the queue `Target.DeadLetterConfig.Arn` names, carrying the request the attempt made and
@@ -212,14 +218,21 @@ async fn given_project(router: &MultiServiceRouter, case: &str, name: &str, role
         .to_string()
 }
 
-/// Every build CodeBuild holds for the project `name`, as its own reader reports them: the
-/// build id and the value its environment carries for [`OVERRIDDEN_VARIABLE`], paired with
-/// whether the build has finished.
-async fn builds_of(
-    router: &MultiServiceRouter,
-    case: &str,
-    name: &str,
-) -> Vec<(String, String, bool)> {
+/// One build CodeBuild holds, as its own reader reports it.
+#[derive(Debug)]
+struct HeldBuild {
+    /// The build's own id, which names the project it belongs to.
+    id: String,
+    /// The value its environment carries for [`OVERRIDDEN_VARIABLE`].
+    overridden: String,
+    /// Whether the build has finished.
+    complete: bool,
+    /// WHO it reports as the entity that started it (`Build$initiator`).
+    initiator: String,
+}
+
+/// Every build CodeBuild holds for the project `name`, as its own reader reports them.
+async fn builds_of(router: &MultiServiceRouter, case: &str, name: &str) -> Vec<HeldBuild> {
     let (status, listed) = codebuild(
         router,
         "ListBuildsForProject",
@@ -265,11 +278,12 @@ async fn builds_of(
                 .find(|variable| variable["name"].as_str() == Some(OVERRIDDEN_VARIABLE))
                 .and_then(|variable| variable["value"].as_str().map(str::to_string))
                 .unwrap_or_default();
-            (
-                build["id"].as_str().unwrap_or_default().to_string(),
-                stated,
-                build["buildComplete"].as_bool().unwrap_or_default(),
-            )
+            HeldBuild {
+                id: build["id"].as_str().unwrap_or_default().to_string(),
+                overridden: stated,
+                complete: build["buildComplete"].as_bool().unwrap_or_default(),
+                initiator: build["initiator"].as_str().unwrap_or_default().to_string(),
+            }
         })
         .collect()
 }
@@ -468,6 +482,9 @@ struct Prepared {
     project: String,
     schedule: String,
     target: String,
+    /// The NAME of the execution role this row's schedule is invoked under, which is what a
+    /// build started by that invocation reports the first segment of its initiator as.
+    role_name: String,
     /// The request the failed invocation of this row is reported as: for a universal target
     /// its `Input`, which IS the request, and for a templated one the request built from the
     /// project its ARN names and the overrides the payload states.
@@ -515,10 +532,11 @@ async fn a_scheduled_codebuild_target_starts_the_build_it_names() {
             Held::TheCallElsewhere => other_project.clone(),
             Held::TheCall => acted_on,
         };
+        let role_name = format!("scheduled-codebuild-role-{index}");
         let role = given_execution_role_granting(
             &emulator,
             case,
-            &format!("scheduled-codebuild-role-{index}"),
+            &role_name,
             &[
                 (SEND_MESSAGE, queue_arn.as_str()),
                 (START_BUILD, granted_on.as_str()),
@@ -569,6 +587,7 @@ async fn a_scheduled_codebuild_target_starts_the_build_it_names() {
             project,
             schedule,
             target,
+            role_name,
             expected_request,
         });
     }
@@ -586,7 +605,7 @@ async fn a_scheduled_codebuild_target_starts_the_build_it_names() {
         let mut started = 0;
         for state in &delivered {
             let held = builds_of(&emulator, state.row.case, &state.project).await;
-            if held.iter().any(|(_, _, complete)| *complete) {
+            if held.iter().any(|build| build.complete) {
                 started += 1;
             }
         }
@@ -613,19 +632,38 @@ async fn a_scheduled_codebuild_target_starts_the_build_it_names() {
             1,
             "case {case:?}: expected the occurrence to start exactly one build, got {held:?}"
         );
-        let (id, value, complete) = &held[0];
+        let build = &held[0];
         assert!(
-            id.starts_with(&format!("{}:", state.project)),
-            "case {case:?}: expected a build of this row's own project, got {id:?}"
+            build.id.starts_with(&format!("{}:", state.project)),
+            "case {case:?}: expected a build of this row's own project, got {:?}",
+            build.id
         );
         assert_eq!(
-            value, &expected,
+            build.overridden, expected,
             "case {case:?}: expected the build to carry the forwarded override {expected:?}, got \
-             {value:?}"
+             {:?}",
+            build.overridden
         );
         assert!(
-            complete,
+            build.complete,
             "case {case:?}: expected the started build to have run to completion, got {held:?}"
+        );
+        // WHO started it: the invocation was made as a session of the schedule's execution
+        // role, so the build names that session — the role's own name, then the session's.
+        let named: Vec<&str> = build.initiator.split('/').collect();
+        assert_eq!(
+            named.first().copied(),
+            Some(state.role_name.as_str()),
+            "case {case:?}: expected the build to be started by a session of the schedule's \
+             execution role {:?}, got the initiator {:?}",
+            state.role_name,
+            build.initiator
+        );
+        assert!(
+            named.len() == 2 && named.iter().all(|segment| !segment.is_empty()),
+            "case {case:?}: expected the initiator to name the role and the session it was \
+             assumed under, got {:?}",
+            build.initiator
         );
     }
 

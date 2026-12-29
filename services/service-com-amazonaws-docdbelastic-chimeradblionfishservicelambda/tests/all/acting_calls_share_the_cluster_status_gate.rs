@@ -3,17 +3,22 @@
 //! Every call that ACTS on a stored elastic cluster is held to the SAME status gate.
 //!
 //! The rule this suite asserts, one level above any single operation: **a call that acts on
-//! a stored cluster and models `ConflictException` first completes the transition the clock
-//! already owes that cluster, then acts only from its settled available status; from any
-//! other status every one of those calls answers the identical access conflict — HTTP 409
-//! `ConflictException`, the same fixed in-use sentence, the cluster in `resourceId` and its
-//! class in `resourceType` — and writes nothing.** The operations the rule covers are the
-//! three this service models `ConflictException` on that act on a cluster
-//! (`smithy_query(query="operation", operation="UpdateCluster,CreateClusterSnapshot,\
-//! ApplyPendingMaintenanceAction")`): a modification of the cluster, a snapshot taken of it,
-//! and an opt-in recorded on one of its pending maintenance actions — that last one writes
-//! `optInStatus` and `currentApplyDate` onto the addressed cluster's own record, so it acts
-//! on the cluster exactly as its two siblings do.
+//! a stored cluster and is served only from that cluster's settled available status first
+//! completes the transition the clock already owes it, then acts from that status alone;
+//! from any other status every one of those calls answers the identical access conflict —
+//! HTTP 409 `ConflictException`, the same fixed in-use sentence, the cluster in `resourceId`
+//! and its class in `resourceType` — and writes nothing.** The operations the rule covers
+//! are the three this service ANSWERS that conflict for: a modification of the cluster, a
+//! snapshot taken of it, and an opt-in recorded on one of its pending maintenance actions —
+//! that last one writes `optInStatus` and `currentApplyDate` onto the addressed cluster's
+//! own record, so it acts on the cluster exactly as its two siblings do.
+//!
+//! Modelling `ConflictException` is not what picks those three out, and this suite does not
+//! treat it as the criterion: `DeleteCluster` models it too
+//! (`smithy_query(query="operation", operation="DeleteCluster")`) and is covered by no row
+//! here, because a delete is SERVED from the transient statuses these three refuse and is
+//! refused, from the stopped ones alone, with `ValidationException` (HTTP 400) — which
+//! `all/cluster_delete_state_gate.rs` is the suite that pins.
 //!
 //! What the per-operation suites (`all/cluster_in_use_wording.rs`,
 //! `all/snapshot_cluster_status_gate.rs`, `all/opt_in_cluster_status_gate.rs`) each pin for

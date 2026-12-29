@@ -2463,14 +2463,32 @@ async fn list_recipes_reports_the_published_catalog_at_every_page_size() {
         }
     }
 
-    // A listing REPORTS: two listings a call apart agree, timestamps included, because a
-    // recipe's dates are the published catalog's and not this read's.
+    // A listing REPORTS: two listings a call apart agree on every published property,
+    // because a recipe's publication instant is the catalog's and not this read's. The
+    // last-update member is the read's own instant (asserted in `recipe_catalog.rs`), so it
+    // is the one member two listings do not share.
     let first = list_recipes_all(&emulator, None, None).await;
     let again = list_recipes_all(&emulator, None, None).await;
     assert_eq!(
-        first, again,
+        catalog_without_the_read_s_own_instant(&first),
+        catalog_without_the_read_s_own_instant(&again),
         "case \"a second listing\": expected a read to change nothing"
     );
+}
+
+/// Every summary of `listed` without the member a read stamps with its own instant, so two
+/// reads of the published catalog can be compared on what the catalog itself holds.
+fn catalog_without_the_read_s_own_instant(listed: &[Value]) -> Vec<Value> {
+    listed
+        .iter()
+        .map(|summary| {
+            let mut summary = summary.clone();
+            if let Some(members) = summary.as_object_mut() {
+                members.remove("lastUpdatedDateTime");
+            }
+            summary
+        })
+        .collect()
 }
 
 #[tokio::test]
@@ -2556,14 +2574,10 @@ async fn describe_recipe_agrees_with_the_listing_for_every_published_recipe() {
         let recipe = &body["recipe"];
 
         // A summary is the describe's answer without the members only a describe serves,
-        // so every member the two share agrees.
-        for member in [
-            "name",
-            "recipeArn",
-            "status",
-            "creationDateTime",
-            "lastUpdatedDateTime",
-        ] {
+        // so every member the two share and the catalog publishes agrees. The last-update
+        // member is the READ's own instant rather than a published one, so the two reads
+        // report two instants; it is asserted in `recipe_catalog.rs`.
+        for member in ["name", "recipeArn", "status", "creationDateTime"] {
             assert_eq!(
                 recipe[member], summary[member],
                 "case {arn:?}: expected the describe's {member} to agree with the listing's, got \
@@ -2598,14 +2612,27 @@ async fn describe_recipe_agrees_with_the_listing_for_every_published_recipe() {
              {recipe}"
         );
 
-        // A pure read: described twice, a recipe reads the same.
+        // A pure read: described twice, a recipe reads the same — every published property
+        // of it, that is. The last-update member is the read's own instant, so the second
+        // describe stamps its own (asserted in `recipe_catalog.rs`).
         let again = emulator
             .control_ok("DescribeRecipe", &json!({"recipeArn": arn}), arn)
             .await;
-        assert_eq!(
-            again, body,
-            "case {arn:?}: expected a read to change nothing"
-        );
+        for member in [
+            "name",
+            "recipeArn",
+            "algorithmArn",
+            "featureTransformationArn",
+            "status",
+            "description",
+            "creationDateTime",
+            "recipeType",
+        ] {
+            assert_eq!(
+                again["recipe"][member], recipe[member],
+                "case {arn:?}: expected a read to change nothing, {member} became {again}"
+            );
+        }
     }
 }
 
@@ -2754,8 +2781,9 @@ async fn list_recipes_resumes_only_from_a_token_it_issued() {
 //    `recipe_catalog.rs`);
 //  * `creationDateTime` is the instant THAT recipe's entry was added to the catalog, so
 //    entries added to the catalog apart report different instants, while
-//    `lastUpdatedDateTime` is the catalog's own last revision: one instant shared by every
-//    entry, later than each entry's own creation;
+//    `lastUpdatedDateTime` is not an entry's date at all: one instant shared by every entry
+//    of a response, later than each entry's own creation, stamped where the read is served
+//    (the cases in `recipe_catalog.rs`);
 //  * `description` is the text the catalog publishes for that recipe, so no two recipes
 //    report the same one.
 
@@ -2838,12 +2866,13 @@ const PUBLISHED_RECIPES: &[(&str, &str, Option<&str>)] = &[
 
 /// Recipes whose entries were added to the catalog APART, so no two of them may report the
 /// same `creationDateTime`: a recipe the catalog has carried since the service launched,
-/// the two user-segmentation entries (added weeks apart), a next-generation one, and the
-/// newest entry.
+/// the two user-segmentation entries (added weeks apart), the trend-based entry, a
+/// next-generation one, and the newest entry.
 const RECIPES_OF_DIFFERENT_RELEASES: &[&str] = &[
     "aws-sims",
     "aws-item-affinity",
     "aws-item-attribute-affinity",
+    "aws-trending-now",
     "aws-personalized-ranking-v2",
     "aws-semantic-similarity",
 ];
@@ -2953,7 +2982,7 @@ async fn a_create_may_name_every_recipe_the_catalog_publishes() {
 }
 
 #[tokio::test]
-async fn recipe_dates_report_each_recipe_s_publication_and_the_catalog_s_last_revision() {
+async fn recipe_dates_report_each_recipe_s_publication_and_the_instant_the_read_is_served() {
     let emulator = Pipeline::new();
     let listed = list_recipes_all(&emulator, None, None).await;
 
@@ -2969,34 +2998,34 @@ async fn recipe_dates_report_each_recipe_s_publication_and_the_catalog_s_last_re
         let created = date_of(summary, "creationDateTime", name);
         let updated = date_of(summary, "lastUpdatedDateTime", name);
 
-        // A catalog date is a published instant, written in whole seconds: neither member
-        // carries a fraction of a second, let alone the host clock's own resolution.
+        // A publication instant is the catalog's own, written in whole seconds.
+        assert_eq!(
+            created.fract(),
+            0.0,
+            "case {name:?}: expected creationDateTime in whole epoch seconds, got {created}"
+        );
         for (member, value) in [("creationDateTime", created), ("lastUpdatedDateTime", updated)] {
-            assert_eq!(
-                value.fract(),
-                0.0,
-                "case {name:?}: expected {member} in whole epoch seconds, got {value}"
-            );
             assert!(
                 value > 0.0,
                 "case {name:?}: expected {member} after the epoch, got {value}"
             );
         }
 
-        // The catalog was revised after every one of its entries was added, so a client
-        // cannot read a recipe's creation out of its last-update member.
+        // The last-update member is the instant this read was served, so it is later than
+        // every entry's own publication and a client cannot read a recipe's creation out of
+        // it.
         assert!(
             updated > created,
-            "case {name:?}: expected the catalog's last revision {updated} to be later than the \
+            "case {name:?}: expected the last-update instant {updated} to be later than the \
              instant the recipe's own entry was added, {created}"
         );
 
-        // ONE last-update instant for the whole catalog.
+        // ONE last-update instant across the whole response.
         match last_updated {
             None => last_updated = Some(updated),
             Some(first) => assert_eq!(
                 updated, first,
-                "case {name:?}: expected the catalog's one last-update instant {first}, got \
+                "case {name:?}: expected the response's one last-update instant {first}, got \
                  {updated}"
             ),
         }
@@ -3024,21 +3053,26 @@ async fn recipe_dates_report_each_recipe_s_publication_and_the_catalog_s_last_re
         );
     }
 
-    // A describe of a recipe reports the same two instants the listing does, and a second
-    // read reports them again: the dates belong to the catalog, not to the read.
+    // A describe of a recipe reports the same publication instant the listing does, and a
+    // second read reports it again: that date belongs to the catalog, not to the read. Its
+    // last-update member is the describe's own instant, so it is not behind the listing's.
     for name in RECIPES_OF_DIFFERENT_RELEASES {
         let arn = format!("arn:aws:personalize:::recipe/{name}");
         let described = emulator
             .control_ok("DescribeRecipe", &json!({"recipeArn": arn}), name)
             .await;
         let summary = summary_named(&listed, name);
-        for member in ["creationDateTime", "lastUpdatedDateTime"] {
-            assert_eq!(
-                described["recipe"][member], summary[member],
-                "case {name:?}: expected the describe's {member} to be the listing's, got \
-                 {described}"
-            );
-        }
+        assert_eq!(
+            described["recipe"]["creationDateTime"], summary["creationDateTime"],
+            "case {name:?}: expected the describe's creationDateTime to be the listing's, got \
+             {described}"
+        );
+        let described_update = date_of(&described["recipe"], "lastUpdatedDateTime", name);
+        assert!(
+            Some(described_update) >= last_updated,
+            "case {name:?}: expected the describe's last-update instant {described_update} not to \
+             be earlier than the listing's {last_updated:?}, got {described}"
+        );
     }
 }
 

@@ -1672,12 +1672,18 @@ const EVENT_COMPONENT_PLACEHOLDER: &str = "{EventName}";
 /// not a property of the source: entries of one source carry different counts, so a row
 /// is written for each entry the catalogue publishes more than one version of.
 const MANAGED_VERSION_COUNTS: &[(&str, u64)] = &[
+    // The API-call entry of a source the catalogue has revised the CloudTrail record of:
+    // the entry is published at more than one version while the other CloudTrail-delivered
+    // entries of the same source stay at one, so the count is written per ENTRY and never
+    // fanned out over the source's family.
+    ("aws.a4b@AWSAPICallviaCloudTrail", 2),
     ("aws.a4b@RoomStateChange", 3),
     ("aws.acm@ACMCertificateApproachingExpiration", 3),
     ("aws.acm@ACMCertificateAvailable", 3),
     ("aws.acm@ACMCertificateExpired", 3),
     ("aws.acm@ACMCertificateRenewalActionRequired", 3),
     ("aws.acm@ACMCertificateRevoked", 2),
+    ("aws.acm-pca@AWSAPICallviaCloudTrail", 2),
     ("aws.aidevops@InvestigationCancelled", 2),
     ("aws.aidevops@InvestigationCompleted", 2),
     ("aws.aidevops@InvestigationCreated", 2),
@@ -1685,9 +1691,25 @@ const MANAGED_VERSION_COUNTS: &[(&str, u64)] = &[
     ("aws.aidevops@InvestigationInProgress", 2),
     ("aws.aidevops@InvestigationLinked", 2),
     ("aws.aidevops@InvestigationPendingTriage", 2),
+    ("aws.amplify@AWSAPICallviaCloudTrail", 2),
+    ("aws.aoss@AWSAPICallviaCloudTrail", 2),
+    // The API-call entry the catalogue publishes THREE versions of: the count is the
+    // published number for that entry, not a flag for "more than one".
+    ("aws.appflow@AWSAPICallviaCloudTrail", 3),
+    // The API-call entry of the zonal-shift source: the catalogue publishes two versions
+    // of it, while the other entries of that source are published at one.
+    ("aws.arc-zonal-shift@AWSAPICallviaCloudTrail", 2),
     ("aws.b2bi@AcknowledgementCompleted", 2),
+    ("aws.emr@EMRInstanceFleetStateChange", 2),
     ("aws.health@AWSHealthEvent", 4),
+    ("aws.internetmonitor@AWSAPICallviaCloudTrail", 2),
+    ("aws.ssm-contacts@AWSAPICallviaCloudTrail", 2),
     ("aws.tag@TagChangeOnResource", 4),
+    // The API-call entry of the tagging namespace, which is the namespace whose calls
+    // CloudTrail records for the tagging API; `aws.tag` above is the delivery namespace of
+    // the tag-change event and a source of its own.
+    ("aws.tagging@AWSAPICallviaCloudTrail", 2),
+    ("aws.waf-regional@AWSAPICallviaCloudTrail", 2),
 ];
 
 /// The number of versions the catalogue publishes for the schema named — see
@@ -2453,6 +2475,22 @@ const MANAGED_PUBLICATIONS: &[(&str, &[&str])] = &[
     (
         "2026-09-17T11:03:18Z",
         &["aws.social-messaging@WhatsAppCallConnect"],
+    ),
+    // The publications of 2026-12 wrote the API-call entry of three sources onboarded
+    // then, days apart: each is the publication that wrote THAT entry, so none covers the
+    // source's other entries, which report the instants the catalogue's own publication
+    // reached them at.
+    (
+        "2026-12-05T12:32:51Z",
+        &["aws.account-resolution-center@AWSAPICallviaCloudTrail"],
+    ),
+    (
+        "2026-12-05T12:54:30Z",
+        &["aws.cti-connect@AWSAPICallviaCloudTrail"],
+    ),
+    (
+        "2026-12-12T14:06:26Z",
+        &["aws.arc-zonal-shift@AWSAPICallviaCloudTrail"],
     ),
 ];
 

@@ -202,7 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the group is looked up by the lowercased name in the region the request was signed
         // for; a name that matches none is the modelled 404, naming the group the request
         // spelled (`crate::state::db_parameter_group_not_found_message`).
-        let key = (region, input.db_parameter_group_name.to_ascii_lowercase());
+        let key = (
+            region.clone(),
+            input.db_parameter_group_name.to_ascii_lowercase(),
+        );
         let Some(group) = store.db_parameter_groups.get(&key) else {
             return Err(
                 ModifyDBParameterGroupErrorModeled::DBParameterGroupNotFoundFault(
@@ -307,12 +310,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::MAX_PARAMETERS_PER_GROUP
             )));
         }
+        let group_name = group.name.clone();
+        // One recorded event per parameter the change settles, rendered BEFORE the settings
+        // are moved into the group: a change to a parameter of a parameter group is a
+        // configuration change of that group, recorded under the one event source type both
+        // levels of group publish under and published to every event subscription scoped to
+        // it (`crate::state::events::DB_PARAMETER_GROUP_UPDATED`), exactly as the
+        // cluster-level modify records its own.
+        let recorded: Vec<String> = settings
+            .iter()
+            .map(|(name, setting)| {
+                crate::state::events::parameter_updated_message(
+                    name,
+                    &setting.value,
+                    &setting.apply_method,
+                )
+            })
+            .collect();
         for (name, setting) in settings {
             group.parameters.insert(name, setting);
         }
 
+        let source_arn = crate::state::parameter_group_event_source_arn(&region, &group_name);
+        for message in recorded {
+            store.record_event_with_message_at(
+                &region,
+                crate::state::events::DB_PARAMETER_GROUP_UPDATED,
+                &group_name,
+                source_arn.clone(),
+                message,
+                crate::state::now_as_wire_timestamp(),
+            );
+        }
+
         Ok(ModifyDBParameterGroupOutput {
-            db_parameter_group_name: Some(group.name.clone()),
+            db_parameter_group_name: Some(group_name),
         })
     }
 }

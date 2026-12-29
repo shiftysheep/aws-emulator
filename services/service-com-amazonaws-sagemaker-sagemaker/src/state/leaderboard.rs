@@ -30,38 +30,37 @@ use crate::ops::types::LeaderboardRequiredMetric;
 /// once here so the create mints and the readers match the same ARN.
 pub const LEADERBOARD_KIND: &str = "leaderboard";
 
-/// The entity label [`does_not_exist`] names a leaderboard by — the resource TYPE name, one
-/// word, as this service spells a kind there: `Leaderboard '<arn>' does not exist.`
+/// The entity label every sentence this family words names a leaderboard by — the resource
+/// TYPE name, one word, as this service spells a kind there: `Leaderboard not found: <arn>`
+/// and `Leaderboard already exists: <arn>`.
 pub const LEADERBOARD_ENTITY: &str = "Leaderboard";
-
-/// The kind label the family's create-time refusal names a leaderboard by: a leaderboard is
-/// created by NAME, so the sentence that refuses a name already taken names the kind in the
-/// caller's own words rather than the shape's. See [`leaderboard_already_exists`].
-pub const LEADERBOARD_KIND_LABEL: &str = "leaderboard";
 
 /// See [`MODEL_QUOTA`]: the same bound on the leaderboard store, which `CreateLeaderboard`
 /// answers `ResourceLimitExceeded` past.
 pub const LEADERBOARD_QUOTA: usize = 1_000;
 
-/// Why a reader could not resolve a leaderboard.
+/// Why a reader could not resolve a leaderboard: the sentence SageMaker words for this
+/// resource — the entity, a colon, then the identifier nothing answers to, unquoted and with
+/// no closing period, the template this service's other `<Entity> not found: <identifier>`
+/// families word theirs with ([`training_session_not_found`]).
 ///
-/// Every operation of this family addresses a leaderboard by its ARN and by nothing else,
-/// so the sentence names the ARN the request carried — never a name the handler cut out of
-/// it — on this service's template for a resource addressed that way
-/// ([`does_not_exist`]).
+/// Every operation of this family addresses a leaderboard by its ARN and by nothing else, so
+/// the identifier the sentence names is the ARN the request carried — never a name the
+/// handler cut out of it.
 pub fn leaderboard_not_found(arn: &str) -> String {
-    does_not_exist(LEADERBOARD_ENTITY, arn)
+    format!("{LEADERBOARD_ENTITY} not found: {arn}")
 }
 
 /// Why a create of a leaderboard name the account already holds in the Region signed for is
 /// refused: "If a leaderboard with the same name already exists, CreateLeaderboard returns a
 /// ResourceAlreadyExists error" (`CreateLeaderboard`).
 ///
-/// The create takes a NAME rather than an ARN, so the sentence names the name the request
-/// carried, the way this service's other name-collision refusals do
-/// ([`inference_router_already_exists`]).
-pub fn leaderboard_already_exists(name: &str) -> String {
-    format!("A {LEADERBOARD_KIND_LABEL} named {name} already exists.")
+/// The create takes a NAME while the family addresses a leaderboard by its ARN, so the
+/// sentence names the ARN of the leaderboard that HOLDS the name — the identifier a
+/// successful create would have answered with — on this service's `<Entity> already exists:
+/// <arn>` collision template ([`project_already_exists`]).
+pub fn leaderboard_already_exists(stored_arn: &str) -> String {
+    format!("{LEADERBOARD_ENTITY} already exists: {stored_arn}")
 }
 
 /// Why a create presenting a `ClientToken` already spent on a DIFFERENT request is refused.
@@ -124,6 +123,19 @@ impl ComAmazonawsSagemakerSagemakerState {
     pub fn leaderboard(&self, region: &str, arn: &str) -> Option<&Leaderboard> {
         arn_resource(arn, region)?;
         self.leaderboards.get(arn)
+    }
+
+    /// Release the leaderboard `arn` names in `region`, answering the record that was taken
+    /// away, or `None` when this account holds none under it there.
+    ///
+    /// "Deletes a leaderboard and its tags" (`DeleteLeaderboard`): the tag set is a FIELD of
+    /// the record ([`Leaderboard::tags`]), so taking the record away is what releases both,
+    /// and nothing else in this store holds the leaderboard. The ARN is held to this
+    /// account in the Region signed for exactly as a reader holds it
+    /// ([`Self::leaderboard`]), so a delete signing for another Region releases nothing.
+    pub fn release_leaderboard(&mut self, region: &str, arn: &str) -> Option<Leaderboard> {
+        self.leaderboard(region, arn)?;
+        self.leaderboards.remove(arn)
     }
 
     /// The leaderboard a retry of `CreateLeaderboard` presenting `client_token` already

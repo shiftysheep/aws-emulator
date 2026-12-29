@@ -77,21 +77,22 @@ pub(crate) const DATA_TYPES: [&str; 5] = ["boolean", "float", "integer", "list",
 /// service supplies that value, the value it supplies ([`SERVICE_SUPPLIED_PARAMETERS`]); these
 /// are the NAMED exceptions, not a licence to omit one.
 ///
-/// The PostgreSQL-compatible cluster list carries five more: the ANSI SQL compatibility
+/// The PostgreSQL-compatible cluster list carries four more: the ANSI SQL compatibility
 /// switches the Amazon Aurora PostgreSQL build adds to the server are published over `0,1` with
 /// no value pinned for any of them, so each reports its domain and no `ParameterValue`, and so
-/// are the two cluster-level facilities that build adds beside them — cluster cache management
-/// and the connect timeout of its write-forwarding layer.
+/// is the cluster cache management that build adds beside them. The settings of its
+/// write-forwarding layer are NOT among them: that layer supplies the value each of them runs
+/// at, so each is published with that value ([`SERVICE_SUPPLIED_PARAMETERS`] is the
+/// per-instance half of the same fact).
 ///
 /// The document engine's list carries one: the recovery point objective of a GLOBAL database is
 /// published with no threshold pinned, since the engine blocks no commit until a caller sets
 /// one.
-pub(crate) const NO_PUBLISHED_VALUE: [&str; 20] = [
+pub(crate) const NO_PUBLISHED_VALUE: [&str; 19] = [
     "ansi_constraint_trigger_ordering",
     "ansi_force_foreign_key_checks",
     "ansi_qualified_update_set_target",
     "apg_ccm_enabled",
-    "apg_write_forward.connect_timeout",
     "aurora_max_alter_table_log_entries",
     "auto_increment_increment",
     "auto_increment_offset",
@@ -124,11 +125,14 @@ pub(crate) const NO_PUBLISHED_VALUE_IN_FAMILY: [(&str, &str); 1] =
 /// EMPTY `Description` rather than a sentence of this emulator's own: the MySQL-compatible
 /// engines' deprecated on-disk temporary-table switch, the address the managed server listens
 /// on, and the switch that writes a nontransactional update straight to the binary log — three
-/// rows the published list of the 8.0 release line carries without text. Every other published
-/// parameter must report its published sentence; these are the NAMED exceptions.
+/// rows the published list of the 8.0 release line carries without text — and, on the
+/// PostgreSQL-compatible CLUSTER list, the read consistency a forwarded session is served at,
+/// which that list publishes with its states and its value and with no sentence. Every other
+/// published parameter must report its published sentence; these are the NAMED exceptions.
 ///
 /// Source: recorded behaviour of those families' published defaults.
-pub(crate) const NO_PUBLISHED_DESCRIPTION: [&str; 3] = [
+pub(crate) const NO_PUBLISHED_DESCRIPTION: [&str; 4] = [
+    "apg_write_forward.consistency_mode",
     "big_tables",
     "bind_address",
     "binlog_direct_non_transactional_updates",

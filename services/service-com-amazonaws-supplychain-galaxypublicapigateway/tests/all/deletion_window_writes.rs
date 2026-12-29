@@ -17,9 +17,11 @@
 //!
 //! The table spans what the rule generalises over — WHICH write the call is: the create, the
 //! update and the delete of each kind of resource an instance holds (namespace, dataset,
-//! flow), the event send, and the tag write and tag removal in both ARN forms a tagging call
-//! addresses (the instance itself, and a resource inside it). Each row is one such write;
-//! the recorded report's namespace create is one of them.
+//! flow), the event send, and BOTH tagging calls — the tag write and the tag removal — in
+//! every ARN form a tagging call addresses: the instance itself, and each kind of resource
+//! inside it (namespace, dataset, flow), which is the other arm of the state gate's ARN
+//! resolution, where the instance is read out of the addressed resource's key. Each row is
+//! one such write; the recorded report's namespace create is one of them.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -191,7 +193,8 @@ impl Emulator {
 
     /// The resources a row's update, delete or tag write addresses, created while the
     /// instance is still `Active`: a namespace carrying a tag, a dataset inside it, and a
-    /// flow — plus a tag on the instance itself.
+    /// flow — each left carrying [`TAG_KEY`], as the instance itself is, so a tag removal
+    /// a row issues would be observable as the key going away.
     async fn seed_resources(&self, case: &str, instance_id: &str) {
         self.expect_served(
             case,
@@ -220,14 +223,16 @@ impl Emulator {
             Some(minimal_flow_request(SEEDED_TARGET_BUCKET)),
         )
         .await;
-        self.expect_served(
-            case,
-            "TagResource",
-            "POST",
-            &tags_path(&instance_arn(instance_id)),
-            Some(json!({ "tags": { TAG_KEY: SEEDED_TAG } })),
-        )
-        .await;
+        for resource in tagged_arns(instance_id) {
+            self.expect_served(
+                case,
+                "TagResource",
+                "POST",
+                &tags_path(&resource.arn),
+                Some(json!({ "tags": { TAG_KEY: SEEDED_TAG } })),
+            )
+            .await;
+        }
     }
 
     /// Send one call and assert it was served, returning its body.
@@ -245,6 +250,55 @@ impl Emulator {
             "case {case:?}: {operation} expected 200, got {status} with {answer}"
         );
         answer
+    }
+
+    /// Send one call issued INSIDE the deletion window, with the answers that say the window
+    /// is already GONE separated out from everything a case asserts about.
+    ///
+    /// The window an accepted deletion opens is bounded — the clock owes the removal — so a
+    /// call can land after the deletion has settled, in which case it observed nothing about
+    /// the window at all: that is `Err` here, carrying the answer it got so a case that never
+    /// manages to observe a window can say what it kept seeing, and the case opens another
+    /// window rather than failing on how fast the host ran.
+    ///
+    /// What tells those apart from a refusal the window itself owes is the INSTANCE's own
+    /// answer rather than this call's, because the refusal a settled deletion leaves depends
+    /// on which resource the call addressed: the authorization failure for an ARN or label
+    /// naming a resource inside the instance, the addressed operation's own not-found for an
+    /// ARN naming the instance itself. So a call that was not served is taken as a lost
+    /// window only once `GetInstance` reports the record gone (404, what
+    /// [`Self::wait_until_deleted`] waits for); while the instance is still there — still
+    /// reporting `Deleting` — every answer is the case's to assert about, so a call wrongly
+    /// refused inside the window fails the case instead of being issued again.
+    async fn in_window(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        instance_id: &str,
+    ) -> Result<(u16, Value), (u16, Value)> {
+        let (status, answer) = self.send(method, path, body).await;
+        if status != 200 && self.get_instance(instance_id).await.0 == 404 {
+            return Err((status, answer));
+        }
+        Ok((status, answer))
+    }
+
+    /// One READ the deletion window must SERVE, issued inside it: its body, or the answer
+    /// that said the window was already gone ([`Self::in_window`]).
+    async fn read_in_window(
+        &self,
+        case: &str,
+        operation: &str,
+        path: &str,
+        instance_id: &str,
+    ) -> Result<Value, (u16, Value)> {
+        let (status, body) = self.in_window("GET", path, None, instance_id).await?;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: {operation} expected 200, got {status} with {body}"
+        );
+        Ok(body)
     }
 
     /// Accept a deletion of `instance_id` and assert the instance reports `Deleting`: every
@@ -317,6 +371,13 @@ fn tags_path(resource_arn: &str) -> String {
     format!("/api/tags/{encoded}")
 }
 
+/// The URI one tag REMOVAL is addressed at: the tagging URI of `resource_arn` naming
+/// [`TAG_KEY`], the key every seeded resource carries, in the `tagKeys` query the model
+/// binds `UntagResource`'s key list to.
+fn untag_path(resource_arn: &str) -> String {
+    format!("{}?tagKeys={TAG_KEY}", tags_path(resource_arn))
+}
+
 /// The ARN of one instance, as this service mints it.
 fn instance_arn(instance_id: &str) -> String {
     format!("arn:aws:scn:{REGION}:{ACCOUNT}:instance/{instance_id}")
@@ -326,6 +387,95 @@ fn instance_arn(instance_id: &str) -> String {
 /// path segments the namespace operations' URIs use.
 fn namespace_arn(instance_id: &str, name: &str) -> String {
     format!("{}/namespaces/{name}", instance_arn(instance_id))
+}
+
+/// The ARN of one data lake dataset: the namespace's resource portion extended along the
+/// path segments the dataset operations' URIs use.
+fn dataset_arn(instance_id: &str, namespace: &str, name: &str) -> String {
+    format!("{}/datasets/{name}", namespace_arn(instance_id, namespace))
+}
+
+/// The ARN of one data-integration flow: the instance's resource portion extended along the
+/// path segments the flow operations' URIs use.
+fn flow_arn(instance_id: &str, name: &str) -> String {
+    format!("{}/data-integration-flows/{name}", instance_arn(instance_id))
+}
+
+/// One resource a tagging call of this service addresses in the instance a case created: the
+/// instance itself, or one of the resources the seed left inside it.
+struct TaggedArn {
+    /// What the ARN names, as every assertion about its tags says it.
+    owner: &'static str,
+    /// What the row writing a tag on it is, named in every assertion that row makes.
+    write_case: &'static str,
+    /// What the row removing that tag from it is, named the same way.
+    removal_case: &'static str,
+    /// The ARN itself, as this service mints it.
+    arn: String,
+}
+
+/// Every ARN form a tagging call of this service addresses, for the instance a case created:
+/// the instance itself, and each kind of resource an instance holds — which is the pair of
+/// arms the state gate resolves an ARN through, the instance named directly and the instance
+/// read out of the addressed resource's key.
+///
+/// The seed tags every one of them, both tagging rows of the table are built from this one
+/// list ([`tagging_writes`]) and so is the assertion about what a refused row left behind
+/// ([`assert_nothing_was_written`]) — so the tag write and the tag removal are in the table
+/// in exactly the same ARN forms, and neither can end up in it in fewer forms than the other.
+fn tagged_arns(instance_id: &str) -> Vec<TaggedArn> {
+    vec![
+        TaggedArn {
+            owner: "the instance",
+            write_case: "a tag write on the instance",
+            removal_case: "a tag removal on the instance",
+            arn: instance_arn(instance_id),
+        },
+        TaggedArn {
+            owner: "the seeded namespace",
+            write_case: "a tag write on a namespace inside the instance",
+            removal_case: "a tag removal on a namespace inside the instance",
+            arn: namespace_arn(instance_id, SEEDED_NAMESPACE),
+        },
+        TaggedArn {
+            owner: "the seeded dataset",
+            write_case: "a tag write on a dataset inside the instance",
+            removal_case: "a tag removal on a dataset inside the instance",
+            arn: dataset_arn(instance_id, SEEDED_NAMESPACE, SEEDED_DATASET),
+        },
+        TaggedArn {
+            owner: "the seeded flow",
+            write_case: "a tag write on a flow inside the instance",
+            removal_case: "a tag removal on a flow inside the instance",
+            arn: flow_arn(instance_id, SEEDED_FLOW),
+        },
+    ]
+}
+
+/// Both tagging calls of this service, in every ARN form one of them addresses: for each
+/// resource of [`tagged_arns`], the tag write that would rewrite the tag the seed left on it,
+/// and the tag removal that would take that tag off. A row's removal follows the write on the
+/// same resource, so the control case can run them one after another.
+fn tagging_writes(instance_id: &str) -> Vec<Write> {
+    tagged_arns(instance_id)
+        .into_iter()
+        .flat_map(|resource| {
+            [
+                Write {
+                    case: resource.write_case,
+                    method: "POST",
+                    path: tags_path(&resource.arn),
+                    body: Some(json!({ "tags": { TAG_KEY: WINDOW_TAG } })),
+                },
+                Write {
+                    case: resource.removal_case,
+                    method: "DELETE",
+                    path: untag_path(&resource.arn),
+                    body: None,
+                },
+            ]
+        })
+        .collect()
 }
 
 /// The smallest dataset schema the service admits.
@@ -385,12 +535,14 @@ struct Write {
 /// Every write of this service's instance-scoped surface, addressed to `instance_id`.
 ///
 /// Each one either adds, changes or removes state addressed by the instance: the create, the
-/// update and the delete of a namespace, of a dataset and of a flow, the event send, and the
-/// two tagging calls in both ARN forms. Ordered so that the control case — the same rows
-/// against an `Active` instance — can run them one after another: a row's delete follows the
-/// create of what it removes.
+/// update and the delete of a namespace, of a dataset and of a flow, the event send, and
+/// both tagging calls — the tag write and the tag removal — in every ARN form a tagging call
+/// addresses: the instance itself, and the namespace, the dataset and the flow inside it.
+/// Ordered so that the control case — the same rows against an `Active` instance — can run
+/// them one after another: a row's delete follows the create of what it removes, and a row's
+/// tag removal follows the tag write on the same resource.
 fn writes(instance_id: &str) -> Vec<Write> {
-    vec![
+    let mut rows = vec![
         Write {
             case: "a namespace create",
             method: "PUT",
@@ -460,25 +612,11 @@ fn writes(instance_id: &str) -> Vec<Write> {
                 "data": "{\"id\": \"one\"}",
             })),
         },
-        Write {
-            case: "a tag write on the instance",
-            method: "POST",
-            path: tags_path(&instance_arn(instance_id)),
-            body: Some(json!({ "tags": { TAG_KEY: WINDOW_TAG } })),
-        },
-        Write {
-            case: "a tag write on a resource inside the instance",
-            method: "POST",
-            path: tags_path(&namespace_arn(instance_id, SEEDED_NAMESPACE)),
-            body: Some(json!({ "tags": { TAG_KEY: WINDOW_TAG } })),
-        },
-        Write {
-            case: "a tag removal on the instance",
-            method: "DELETE",
-            path: format!("{}?tagKeys={TAG_KEY}", tags_path(&instance_arn(instance_id))),
-            body: None,
-        },
-    ]
+    ];
+    // Both tagging calls, in every ARN form one of them addresses, built from the one list
+    // of tagged resources rather than written out per row.
+    rows.extend(tagging_writes(instance_id));
+    rows
 }
 
 /// What a READ of the instance's resources must report while its deletion settles: exactly
@@ -487,16 +625,24 @@ fn writes(instance_id: &str) -> Vec<Write> {
 /// Asserted after every row, so each row's refusal is checked to have touched NOTHING —
 /// whichever resource it addressed — and the reads that check it are themselves the other
 /// half of the rule: they are served throughout the window.
-async fn assert_nothing_was_written(emulator: &Emulator, case: &str, instance_id: &str) {
+///
+/// `Ok(())` once every read above has been made and has held; `Err`, carrying the answer
+/// that said so, when the clock settled the deletion partway through them, so this attempt
+/// observed nothing and the case opens another window (see
+/// [`every_write_into_an_accepted_deletion_is_refused_and_writes_nothing`]).
+async fn observe_nothing_was_written(
+    emulator: &Emulator,
+    case: &str,
+    instance_id: &str,
+) -> Result<(), (u16, Value)> {
     let namespace = emulator
-        .expect_served(
+        .read_in_window(
             case,
             "GetDataLakeNamespace",
-            "GET",
             &namespace_path(instance_id, SEEDED_NAMESPACE),
-            None,
+            instance_id,
         )
-        .await;
+        .await?;
     assert_eq!(
         namespace["namespace"]["description"].as_str(),
         Some(SEEDED_DESCRIPTION),
@@ -505,8 +651,13 @@ async fn assert_nothing_was_written(emulator: &Emulator, case: &str, instance_id
     );
 
     let (status, body) = emulator
-        .send("GET", &namespace_path(instance_id, FRESH_NAMESPACE), None)
-        .await;
+        .in_window(
+            "GET",
+            &namespace_path(instance_id, FRESH_NAMESPACE),
+            None,
+            instance_id,
+        )
+        .await?;
     assert_eq!(
         (status, error_message(&body)),
         (404, namespace_not_found_sentence(FRESH_NAMESPACE)),
@@ -515,14 +666,13 @@ async fn assert_nothing_was_written(emulator: &Emulator, case: &str, instance_id
     );
 
     let dataset = emulator
-        .expect_served(
+        .read_in_window(
             case,
             "GetDataLakeDataset",
-            "GET",
             &dataset_path(instance_id, SEEDED_NAMESPACE, SEEDED_DATASET),
-            None,
+            instance_id,
         )
-        .await;
+        .await?;
     assert_eq!(
         dataset["dataset"]["description"].as_str(),
         Some(SEEDED_DESCRIPTION),
@@ -531,12 +681,13 @@ async fn assert_nothing_was_written(emulator: &Emulator, case: &str, instance_id
     );
 
     let (status, body) = emulator
-        .send(
+        .in_window(
             "GET",
             &dataset_path(instance_id, SEEDED_NAMESPACE, FRESH_DATASET),
             None,
+            instance_id,
         )
-        .await;
+        .await?;
     assert_eq!(
         status, 404,
         "case {case:?}: a refused create must leave the namespace holding no such dataset, got \
@@ -544,14 +695,13 @@ async fn assert_nothing_was_written(emulator: &Emulator, case: &str, instance_id
     );
 
     let flow = emulator
-        .expect_served(
+        .read_in_window(
             case,
             "GetDataIntegrationFlow",
-            "GET",
             &flow_path(instance_id, SEEDED_FLOW),
-            None,
+            instance_id,
         )
-        .await;
+        .await?;
     assert_eq!(
         flow["flow"]["target"]["s3Target"]["bucketName"].as_str(),
         Some(SEEDED_TARGET_BUCKET),
@@ -559,8 +709,8 @@ async fn assert_nothing_was_written(emulator: &Emulator, case: &str, instance_id
     );
 
     let (status, body) = emulator
-        .send("GET", &flow_path(instance_id, FRESH_FLOW), None)
-        .await;
+        .in_window("GET", &flow_path(instance_id, FRESH_FLOW), None, instance_id)
+        .await?;
     assert_eq!(
         status, 404,
         "case {case:?}: a refused create must leave the instance holding no such flow, got \
@@ -568,36 +718,37 @@ async fn assert_nothing_was_written(emulator: &Emulator, case: &str, instance_id
     );
 
     let events = emulator
-        .expect_served(
+        .read_in_window(
             case,
             "ListDataIntegrationEvents",
-            "GET",
             &format!("{}?maxResults=20", events_path(instance_id)),
-            None,
+            instance_id,
         )
-        .await;
+        .await?;
     assert_eq!(
         events["events"].as_array().map(Vec::len),
         Some(0),
         "case {case:?}: a refused send must record no event, got {events}"
     );
 
-    for (owner, arn) in [
-        ("the instance", instance_arn(instance_id)),
-        (
-            "the seeded namespace",
-            namespace_arn(instance_id, SEEDED_NAMESPACE),
-        ),
-    ] {
+    for resource in tagged_arns(instance_id) {
+        let owner = resource.owner;
         let tags = emulator
-            .expect_served(case, "ListTagsForResource", "GET", &tags_path(&arn), None)
-            .await;
+            .read_in_window(
+                case,
+                "ListTagsForResource",
+                &tags_path(&resource.arn),
+                instance_id,
+            )
+            .await?;
         assert_eq!(
             tags["tags"],
             json!({ TAG_KEY: SEEDED_TAG }),
             "case {case:?}: the tags of {owner} must be exactly the ones the seed left, got {tags}"
         );
     }
+
+    Ok(())
 }
 
 /// An `instanceId` of the modelled `UUID` form, used ONLY to enumerate the rows of
@@ -620,36 +771,70 @@ async fn every_write_into_an_accepted_deletion_is_refused_and_writes_nothing() {
         .map(|write| write.case)
         .collect();
     for (index, case) in cases.into_iter().enumerate() {
-        let emulator = Emulator::new();
-        let instance_id = emulator.given_active_instance(case).await;
-        emulator.seed_resources(case, &instance_id).await;
-        emulator.accept_deletion(case, &instance_id).await;
+        // The window an accepted deletion opens is BOUNDED — the clock owes the removal — so
+        // an attempt the clock overtook partway through observed nothing about the window at
+        // all. Such an attempt is made again on a fresh instance rather than failed, so what
+        // the case is about is the refusal inside the window and never how fast the host ran;
+        // the deadline is only there to end a case that can never observe one.
+        let deadline = Instant::now() + POLL_DEADLINE;
+        loop {
+            let emulator = Emulator::new();
+            let instance_id = emulator.given_active_instance(case).await;
+            emulator.seed_resources(case, &instance_id).await;
+            emulator.accept_deletion(case, &instance_id).await;
 
-        let row = writes(&instance_id)
-            .into_iter()
-            .nth(index)
-            .unwrap_or_else(|| panic!("case {case:?}: the rows are built the same way twice"));
-        let (status, answer) = emulator.send(row.method, &row.path, row.body).await;
+            let row = writes(&instance_id)
+                .into_iter()
+                .nth(index)
+                .unwrap_or_else(|| panic!("case {case:?}: the rows are built the same way twice"));
+            let (status, answer) = match emulator
+                .in_window(row.method, &row.path, row.body, &instance_id)
+                .await
+            {
+                Ok(observed) => observed,
+                Err((status, answer)) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "case {case:?}: every attempt's deletion settled before the row reached \
+                         the window it opened; the last answer was {status} with {answer}"
+                    );
+                    tokio::time::sleep(POLL_INTERVAL).await;
+                    continue;
+                }
+            };
 
-        assert_eq!(
-            (status, error_code(&answer).as_str()),
-            (400, "ValidationException"),
-            "case {case:?}: a write into an accepted deletion must be refused by the state gate, \
-             got {status} with {answer}"
-        );
-        assert_eq!(
-            error_message(&answer),
-            NOT_ACTIVE_SENTENCE,
-            "case {case:?}: the refusal must name the state requirement, got {answer}"
-        );
+            assert_eq!(
+                (status, error_code(&answer).as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: a write into an accepted deletion must be refused by the state \
+                 gate, got {status} with {answer}"
+            );
+            assert_eq!(
+                error_message(&answer),
+                NOT_ACTIVE_SENTENCE,
+                "case {case:?}: the refusal must name the state requirement, got {answer}"
+            );
 
-        assert_nothing_was_written(&emulator, case, &instance_id).await;
+            match observe_nothing_was_written(&emulator, case, &instance_id).await {
+                Ok(()) => break,
+                Err((status, answer)) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "case {case:?}: every attempt's deletion settled before the refused row \
+                         could be read back inside the window it opened; the last answer was \
+                         {status} with {answer}"
+                    );
+                    tokio::time::sleep(POLL_INTERVAL).await;
+                }
+            }
+        }
     }
 }
 
 /// RULE, the other way round: the very same requests are SERVED while the instance is
 /// `Active`, so what refused them above is the instance's state and not anything the request
-/// carried.
+/// carried — and each of them really writes, which for the tagging rows is visible as the tag
+/// the seed left being rewritten and then taken off, in every ARN form the calls address.
 #[tokio::test]
 async fn the_same_writes_are_served_while_the_instance_is_active() {
     let emulator = Emulator::new();
@@ -665,6 +850,28 @@ async fn the_same_writes_are_served_while_the_instance_is_active() {
             row.case
         );
     }
+
+    // The served removals TOOK the key off, each in its own ARN form: the row that answered
+    // 200 changed state, so what refuses the same row inside the deletion window is the
+    // instance's state and not a removal that never removes anything.
+    for resource in tagged_arns(&instance_id) {
+        let owner = resource.owner;
+        let tags = emulator
+            .expect_served(
+                case,
+                "ListTagsForResource",
+                "GET",
+                &tags_path(&resource.arn),
+                None,
+            )
+            .await;
+        assert_eq!(
+            tags["tags"],
+            json!({}),
+            "case {case:?}: the served removal must have taken {TAG_KEY} off {owner}, leaving the \
+             modelled empty map, got {tags}"
+        );
+    }
 }
 
 /// RULE, as the reported sequence walks it: a namespace create issued inside the deletion
@@ -673,44 +880,82 @@ async fn the_same_writes_are_served_while_the_instance_is_active() {
 /// caller is ever told a create succeeded for a record the clock then threw away.
 #[tokio::test]
 async fn a_create_in_the_window_is_never_a_success_the_clock_undoes() {
-    let emulator = Emulator::new();
     let case = "the reported sequence";
-    let instance_id = emulator.given_active_instance(case).await;
-    emulator.accept_deletion(case, &instance_id).await;
+    // As above: an attempt the clock overtook observed nothing about the window, so it is
+    // made again on a fresh instance rather than failed.
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let emulator = Emulator::new();
+        let instance_id = emulator.given_active_instance(case).await;
+        emulator.accept_deletion(case, &instance_id).await;
 
-    let (status, body) = emulator
-        .send(
-            "PUT",
-            &namespace_path(&instance_id, FRESH_NAMESPACE),
-            Some(json!({ "description": WINDOW_DESCRIPTION })),
-        )
-        .await;
-    assert_eq!(
-        (status, error_code(&body).as_str()),
-        (400, "ValidationException"),
-        "case {case:?}: the create must be refused by the state gate, got {status} with {body}"
-    );
+        let (status, body) = match emulator
+            .in_window(
+                "PUT",
+                &namespace_path(&instance_id, FRESH_NAMESPACE),
+                Some(json!({ "description": WINDOW_DESCRIPTION })),
+                &instance_id,
+            )
+            .await
+        {
+            Ok(observed) => observed,
+            Err((status, body)) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "case {case:?}: every attempt's deletion settled before the create reached \
+                     the window it opened; the last answer was {status} with {body}"
+                );
+                tokio::time::sleep(POLL_INTERVAL).await;
+                continue;
+            }
+        };
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: the create must be refused by the state gate, got {status} with {body}"
+        );
 
-    // Nothing was inserted: the read of that very name is served — the instance is still
-    // addressable — and reports no namespace.
-    let (status, body) = emulator
-        .send("GET", &namespace_path(&instance_id, FRESH_NAMESPACE), None)
-        .await;
-    assert_eq!(
-        (status, error_message(&body)),
-        (404, namespace_not_found_sentence(FRESH_NAMESPACE)),
-        "case {case:?}: the refused create must have inserted nothing, got {status} with {body}"
-    );
+        // Nothing was inserted: the read of that very name is served — the instance is still
+        // addressable — and reports no namespace.
+        let (status, body) = match emulator
+            .in_window(
+                "GET",
+                &namespace_path(&instance_id, FRESH_NAMESPACE),
+                None,
+                &instance_id,
+            )
+            .await
+        {
+            Ok(observed) => observed,
+            Err((status, body)) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "case {case:?}: every attempt's deletion settled before the refused create \
+                     could be read back inside the window it opened; the last answer was \
+                     {status} with {body}"
+                );
+                tokio::time::sleep(POLL_INTERVAL).await;
+                continue;
+            }
+        };
+        assert_eq!(
+            (status, error_message(&body)),
+            (404, namespace_not_found_sentence(FRESH_NAMESPACE)),
+            "case {case:?}: the refused create must have inserted nothing, got {status} with \
+             {body}"
+        );
 
-    emulator.wait_until_deleted(case, &instance_id).await;
+        emulator.wait_until_deleted(case, &instance_id).await;
 
-    let (status, body) = emulator
-        .send("GET", &namespace_path(&instance_id, FRESH_NAMESPACE), None)
-        .await;
-    assert_eq!(
-        (status, error_message(&body)),
-        (403, instance_authorization_failure(&instance_id)),
-        "case {case:?}: once the deletion has settled the instance names nothing of this \
-         account, got {status} with {body}"
-    );
+        let (status, body) = emulator
+            .send("GET", &namespace_path(&instance_id, FRESH_NAMESPACE), None)
+            .await;
+        assert_eq!(
+            (status, error_message(&body)),
+            (403, instance_authorization_failure(&instance_id)),
+            "case {case:?}: once the deletion has settled the instance names nothing of this \
+             account, got {status} with {body}"
+        );
+        break;
+    }
 }

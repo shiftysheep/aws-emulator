@@ -837,12 +837,20 @@ async fn every_row_carries_its_service_published_voice() {
         let case = format!("codedeploy/{}", quota["QuotaCode"]);
         let described = quota["Description"].as_str().unwrap_or_default();
         // Every limit is stated as a count, except the one this service publishes as a
-        // SHARE: the traffic a Lambda deployment may shift is a maximum percentage.
-        assert!(
+        // SHARE: the traffic a Lambda deployment may shift is a maximum percentage. The
+        // application plane of a Region is the ONE row the recorded listing states the
+        // article-opened sentence for, so that form is keyed to its code rather than accepted
+        // over the whole catalog.
+        let voice = if quota["QuotaCode"].as_str() == Some("L-3F19B6A5") {
+            described.starts_with("The maximum number of ")
+        } else {
             described.starts_with("Maximum number of ")
-                || described.starts_with("Maximum percentage of "),
-            "case {case}: this service states every limit as a count or a percentage, got \
-             {described:?}"
+                || described.starts_with("Maximum percentage of ")
+        };
+        assert!(
+            voice,
+            "case {case}: this service states every limit as a count or a percentage, in the \
+             voice its own code is published in, got {described:?}"
         );
     }
 
@@ -875,12 +883,22 @@ async fn every_row_carries_its_service_published_voice() {
         if !name.contains("throughput") {
             continue;
         }
+        let voice = if quota["QuotaCode"].as_str() == Some("L-2C5B14BD") {
+            // The ACCOUNT-level plane of a PROVISIONED table is the ONE throughput row the
+            // recorded listing states the service's other voice for, so that form is keyed to
+            // its code rather than accepted over the whole catalog.
+            described.contains(
+                "allocated for the account per region; applicable only for tables in \
+                 provisioned read/write capacity mode.",
+            )
+        } else {
+            described.contains("RCUs & RRUs per second")
+                || described.contains("WCUs & WRUs per second")
+        };
         assert!(
-            described.ends_with(KEYSPACES_QUOTAS_PAGE)
-                && (described.contains("RCUs & RRUs per second")
-                    || described.contains("WCUs & WRUs per second")),
-            "case {case}: a throughput row states both units per second and refers to the \
-             service's quotas page, got {described:?}"
+            described.ends_with(KEYSPACES_QUOTAS_PAGE) && voice,
+            "case {case}: a throughput row states the throughput it allows in the voice its own \
+             code is published in and refers to the service's quotas page, got {described:?}"
         );
     }
 }

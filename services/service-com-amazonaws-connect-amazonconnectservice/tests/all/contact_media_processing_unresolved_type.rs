@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! WHICH token the contact media-processing pair names in `Resource not found of Type: <token>`,
+//! for every way the pair of identifiers a request carries can fail to name a contact.
+//!
+//! RULE: these two operations resolve the resources their two identifier members name in the
+//! order those resources are NESTED — the containing INSTANCE first, the contact only inside the
+//! instance that resolved — and report the token of the one that failed: the MEMBER name
+//! `InstanceId` for every value that names no instance this account holds (a value of the minted
+//! form naming none as much as a value outside the form this service mints,
+//! `state::is_resource_id`), the MEMBER name `ContactId` for a contact value outside that minted
+//! form inside an instance that resolved, and the KIND of resource (`CONTACT`) for a contact of
+//! the minted form the resolved instance does not hold.
+//!
+//! The rows span what the rule generalises over: both operations, each of the two members, a
+//! value of the minted form that names nothing, a value in another case, a value carrying an ARN
+//! instead of an identifier (of a resource that exists, of one that does not, and of another
+//! service), a bare name, and a value past the bound the member publishes — plus the pair that
+//! RESOLVES, so the table is not satisfied by a handler that refuses everything.
+
+use serde_json::{json, Value};
+use service_com_amazonaws_connect_amazonconnectservice::state as connect_state;
+
+use super::contact_media_processing::instance_with_a_chat;
+use super::harness::{Answer, Connect};
+
+/// The Region every request of this suite is signed for, as [`Connect::new`] signs them.
+const REGION: &str = "us-east-1";
+
+/// The account id every emulated ARN carries (`engine::EMULATOR_ACCOUNT_ID`).
+const ACCOUNT: &str = "000000000000";
+
+/// An identifier of the form this service mints that names nothing, so a row can address a
+/// resource that was never stored.
+const ABSENT_ID: &str = "11111111-2222-3333-4444-555555555555";
+
+/// A second one, so a row can get BOTH identifiers wrong at once.
+const OTHER_ABSENT_ID: &str = "99999999-8888-7777-6666-555555555555";
+
+/// The modelled `@length` maximum of `com.amazonaws.connect#ContactId`
+/// (`smithy_query(query="shape",shape="ContactId")` -> length min 1 max 256).
+const CONTACT_ID_MAX_LENGTH: usize = 256;
+
+/// The member name reported for an `InstanceId` that resolves to no instance this account holds.
+const INSTANCE_ID_MEMBER: &str = "InstanceId";
+
+/// The member name reported for a `ContactId` that is no identifier this service mints.
+const CONTACT_ID_MEMBER: &str = "ContactId";
+
+/// The resource KIND reported for a contact of the minted form the resolved instance does not
+/// hold.
+const CONTACT_KIND: &str = "CONTACT";
+
+/// One member of `com.amazonaws.connect#ContactMediaProcessingFailureMode`
+/// (`smithy_query(query="shape",shape="ContactMediaProcessingFailureMode")`).
+const DO_NOT_DELIVER_UNPROCESSED: &str = "DO_NOT_DELIVER_UNPROCESSED_MESSAGE";
+
+/// Which of the pair's two operations a row is driven through.
+#[derive(Debug, Clone, Copy)]
+enum Call {
+    /// `StartContactMediaProcessing`: `POST /contact/start-contact-media-processing`.
+    Start,
+    /// `StopContactMediaProcessing`: `POST /contact/stop-contact-media-processing`.
+    Stop,
+}
+
+impl Call {
+    /// This operation's answer to the pair `(instance_id, contact_id)`. The start carries the
+    /// processor and failure mode it cannot act without, so a row of this table is refused for
+    /// the identifiers it names and never for a parameter it left out.
+    async fn answer(self, connect: &Connect, instance_id: &str, contact_id: &str) -> Answer {
+        let processor = format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:process-chat");
+        match self {
+            Self::Start => {
+                connect
+                    .send_answer(
+                        "POST",
+                        "/contact/start-contact-media-processing",
+                        Some(json!({
+                            "InstanceId": instance_id,
+                            "ContactId": contact_id,
+                            "ProcessorArn": processor,
+                            "FailureMode": DO_NOT_DELIVER_UNPROCESSED,
+                        })),
+                    )
+                    .await
+            }
+            Self::Stop => {
+                connect
+                    .send_answer(
+                        "POST",
+                        "/contact/stop-contact-media-processing",
+                        Some(json!({
+                            "InstanceId": instance_id,
+                            "ContactId": contact_id,
+                        })),
+                    )
+                    .await
+            }
+        }
+    }
+}
+
+/// The `Message` an answer carries.
+fn sentence_of(body: &Value) -> String {
+    body.get("Message")
+        .or_else(|| body.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// RULE: the token a 404 of either media-processing operation names is the one of the resource
+/// that failed to resolve, the containing instance judged before the contact inside it: the
+/// member name for a value that names no resource that member could address, and the resource
+/// KIND when the instance resolved and the contact inside it did not.
+#[tokio::test]
+async fn the_unresolved_type_names_the_member_only_when_its_value_is_no_identifier() {
+    let connect = Connect::new();
+    let (instance_id, contact_id) = instance_with_a_chat(&connect, "unresolved-type").await;
+
+    // Every value of the minted form is READABLE, so the form check cannot be what refuses the
+    // rows below that reach the lookup.
+    for (case, value) in [
+        ("the instance this account holds", instance_id.as_str()),
+        ("the contact that instance holds", contact_id.as_str()),
+        ("an identifier that names nothing", ABSENT_ID),
+    ] {
+        assert!(
+            connect_state::is_resource_id(value),
+            "case {case:?}: {value:?} is of the form this service mints"
+        );
+    }
+
+    // `(case, the instance addressed, the contact addressed, the token the 404 names)`.
+    let rows: Vec<(&str, String, String, &str)> = vec![
+        (
+            "an instance of the minted form this account does not hold",
+            ABSENT_ID.to_string(),
+            contact_id.clone(),
+            INSTANCE_ID_MEMBER,
+        ),
+        (
+            "neither identifier naming anything, both of the minted form",
+            ABSENT_ID.to_string(),
+            OTHER_ABSENT_ID.to_string(),
+            INSTANCE_ID_MEMBER,
+        ),
+        (
+            "a contact of the minted form the instance does not hold",
+            instance_id.clone(),
+            ABSENT_ID.to_string(),
+            CONTACT_KIND,
+        ),
+        (
+            "the held contact spelled in another case",
+            instance_id.clone(),
+            contact_id.to_ascii_uppercase(),
+            CONTACT_KIND,
+        ),
+        (
+            "an instance addressed by the ARN of the one this account holds",
+            format!("arn:aws:connect:{REGION}:{ACCOUNT}:instance/{instance_id}"),
+            contact_id.clone(),
+            INSTANCE_ID_MEMBER,
+        ),
+        (
+            "an instance addressed by the ARN of one this account does not hold",
+            format!("arn:aws:connect:{REGION}:{ACCOUNT}:instance/{ABSENT_ID}"),
+            contact_id.clone(),
+            INSTANCE_ID_MEMBER,
+        ),
+        (
+            "an instance addressed by an ARN of another service",
+            format!("arn:aws:connectcases:{REGION}:{ACCOUNT}:instance/{instance_id}"),
+            contact_id.clone(),
+            INSTANCE_ID_MEMBER,
+        ),
+        (
+            "an instance addressed by a bare name",
+            "not-an-instance".to_string(),
+            contact_id.clone(),
+            INSTANCE_ID_MEMBER,
+        ),
+        (
+            "both values unreadable: the instance is named, ahead of the contact it holds",
+            "not-an-instance".to_string(),
+            "pats-chat".to_string(),
+            INSTANCE_ID_MEMBER,
+        ),
+        (
+            "a contact addressed by a bare name",
+            instance_id.clone(),
+            "pats-chat".to_string(),
+            CONTACT_ID_MEMBER,
+        ),
+        (
+            "a contact one character long, the bound its member publishes as a minimum",
+            instance_id.clone(),
+            "c".to_string(),
+            CONTACT_ID_MEMBER,
+        ),
+        (
+            "a contact one character past the maximum its member publishes",
+            instance_id.clone(),
+            "k".repeat(CONTACT_ID_MAX_LENGTH + 1),
+            CONTACT_ID_MEMBER,
+        ),
+    ];
+
+    for call in [Call::Start, Call::Stop] {
+        for (case, instance, contact, token) in &rows {
+            let answer = call.answer(&connect, instance, contact).await;
+            let expected = format!("Resource not found of Type: {token}");
+            let actual = sentence_of(&answer.body);
+            assert_eq!(
+                answer.status, 404,
+                "case {call:?} {case:?}: expected HTTP 404, got {} {}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error_code, "ResourceNotFoundException",
+                "case {call:?} {case:?}: expected ResourceNotFoundException, got {:?} {}",
+                answer.error_code, answer.body
+            );
+            assert_eq!(
+                actual, expected,
+                "case {call:?} {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+
+        // The pair that RESOLVES is served, so the table above refuses each row for its own
+        // broken rule rather than because this operation refuses every request.
+        let served = call.answer(&connect, &instance_id, &contact_id).await;
+        assert_eq!(
+            served.status, 200,
+            "case {call:?}: the contact this instance holds is served, got {} {}",
+            served.status, served.body
+        );
+    }
+}

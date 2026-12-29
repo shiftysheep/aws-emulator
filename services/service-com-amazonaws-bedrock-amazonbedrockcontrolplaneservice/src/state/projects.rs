@@ -112,6 +112,22 @@ pub fn project_arn_names_another_endpoint(identifier: &str, region: &str) -> boo
     arn.partition != served.partition || arn.region != served.region || arn.account != served.account
 }
 
+/// Whether `identifier` is a project ARN of this service's own namespace whose REGION FIELD
+/// places the project it names at an endpoint this service does not serve.
+///
+/// The region is the one field of an ARN that says which endpoint serves what it names
+/// ([`arn_region_field_names_another_region`]), so this is the half of
+/// [`project_arn_names_another_endpoint`] a caller is told about as a REGION rather than as an
+/// ARN this service could not use: the recorded refusals of this service word the two
+/// differently, and which words an operation answers is recorded per operation (see the read of
+/// a project's retention storage, `crate::ops::get_project_data_retention_storage`).
+#[must_use]
+pub fn project_arn_names_another_region(identifier: &str, region: &str) -> bool {
+    ::service_common::arn::parse_of(identifier, ARN_NAMESPACE)
+        .is_some_and(|arn| arn.resource_type() == PROJECT_RESOURCE_TYPE)
+        && arn_region_field_names_another_region(identifier, region)
+}
+
 /// One stored project: the identity `CreateProject` minted, the display name and the
 /// data-retention mode that request named, and the lifecycle a later archive moves.
 ///

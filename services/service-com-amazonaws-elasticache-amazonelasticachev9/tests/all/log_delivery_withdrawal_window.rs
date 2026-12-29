@@ -143,6 +143,14 @@ struct Row {
     /// cache created with no log-delivery configuration at all.
     created_with: Option<&'static str>,
     /// Whether the clock is let settle that configuration before the change is made.
+    ///
+    /// A configuration's settled outcome is owed from the call that asked for it (see
+    /// `crate::log_delivery_settles_on_the_first_report`), so the poll
+    /// `create_available_cluster` makes while waiting for the CLUSTER already settles it: both
+    /// rows below therefore change a configuration that has settled, and this flag selects
+    /// whether the row ASSERTS that settled status first rather than whether the change meets a
+    /// configuration still in its transient phase. The transient phase itself is observable in
+    /// the answer of the call that opened it, which is what every row here asserts.
     settle_first: bool,
     /// The log type the change names, and the destination it asks for — `None` to ask for that
     /// log type to be delivered no longer.
@@ -161,7 +169,7 @@ const ROWS: &[Row] = &[
         reports: &[(SLOW_LOG, FIREHOSE, "enabling")],
     },
     Row {
-        case: "a log type already configured, re-pointed while it is still being set up",
+        case: "a log type already configured, re-pointed",
         cluster: "ldw-repointed",
         created_with: Some(FIREHOSE),
         settle_first: false,
@@ -185,7 +193,7 @@ const ROWS: &[Row] = &[
         reports: &[(SLOW_LOG, FIREHOSE, "disabling")],
     },
     Row {
-        case: "a delivery still being set up, asked for no longer",
+        case: "a delivery asked for no longer without its settled status being read first",
         cluster: "ldw-withdrawn-early",
         created_with: Some(CLOUDWATCH),
         settle_first: false,

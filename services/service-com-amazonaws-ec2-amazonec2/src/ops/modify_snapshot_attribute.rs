@@ -95,11 +95,12 @@ use super::types::*;
 use crate::scaffolded::Scaffolded;
 use crate::state::{
     CREATE_VOLUME_PERMISSION_GROUP_ALL, MAX_SNAPSHOT_ATTRIBUTE_MODIFICATIONS, MAX_STORED_BYTES,
-    SNAPSHOT_ATTRIBUTE_CREATE_VOLUME_PERMISSION, SNAPSHOT_BLOCK_PUBLIC_ACCESS_UNBLOCKED,
+    PERMISSION_GROUP_MEMBER, SNAPSHOT_ATTRIBUTE_CREATE_VOLUME_PERMISSION,
+    SNAPSHOT_BLOCK_PUBLIC_ACCESS_UNBLOCKED,
     aws_account_id_is_well_formed, dry_run_operation, echoed_resource_id,
     invalid_snapshot_id_malformed, invalid_snapshot_id_not_found, invalid_user_id_malformed,
     issued_snapshot_id_is_well_formed, missing_wire_parameter_message, require_service_state,
-    resource_limit_exceeded, unrecognized_attribute, visible_snapshot,
+    resource_limit_exceeded, unpublished_value_refusal, unrecognized_attribute, visible_snapshot,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -429,14 +430,15 @@ impl RequestedModifications {
             // "The possible value is `all`" (`CreateVolumePermission$Group`): the only member
             // of the modelled `PermissionGroup` catalog, which the flat `GroupNames` list is
             // not held to by the model — its member type is a plain string — so the catalog is
-            // enforced here.
+            // enforced here, in the code and the sentence EC2 answers that parameter with,
+            // read from the one place both sides of dispatch read them
+            // ([`crate::state::unpublished_value_refusal`]).
             if !PERMISSION_GROUP_VALUES.contains(&group.as_str()) {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "Value ({}) for parameter {GROUP_PARAMETER} is invalid. The only group \
-                     create volume permissions can be granted to is \
-                     {CREATE_VOLUME_PERMISSION_GROUP_ALL}.",
-                    echoed_resource_id(group)
-                )));
+                return Err(unpublished_value_refusal(
+                    PERMISSION_GROUP_MEMBER,
+                    PERMISSION_GROUP_VALUES,
+                    group,
+                ));
             }
         }
 
@@ -550,8 +552,3 @@ const OPERATION_TYPE_PARAMETER: &str = "OperationType";
 /// The wire's name for `ModifySnapshotAttributeRequest$CreateVolumePermission`, named for the
 /// same refusal: the modification a modify that asked for nothing left out.
 const CREATE_VOLUME_PERMISSION_PARAMETER: &str = "CreateVolumePermission";
-
-/// The name EC2's parameter layer gives the group a permission names, in the refusal of a value
-/// outside the `PermissionGroup` catalog: the member's own name in the case that layer spells a
-/// parameter, the way [`crate::state::SNAPSHOT_IDS_PARAMETER`] is spelled for its own list.
-const GROUP_PARAMETER: &str = "group";

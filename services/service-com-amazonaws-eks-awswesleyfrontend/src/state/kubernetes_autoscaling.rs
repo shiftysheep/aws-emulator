@@ -31,6 +31,16 @@
 //!
 //! # What the cluster MEASURES
 //!
+//! A resource metric is read from the METRICS API, which is not part of the Kubernetes
+//! API server at all: "the Metrics API … is only available if the metrics-server add-on
+//! is deployed in the cluster", and Amazon EKS publishes that add-on as one a client
+//! installs. So a cluster serving no metrics API ([`super::kubernetes_metrics`]) is one
+//! the controller can get NO resource metric on, whatever its pods are doing: it reports
+//! the metric it could not get and leaves the target's replica count alone, which is
+//! exactly what a client observes on a cluster where `kubectl top` reports the API as
+//! unavailable. The controller and that API answer off the one reading, so neither can
+//! see a figure the other cannot.
+//!
 //! A resource metric is "the resource usage of the pods of the target", and the
 //! usage is compared with what those pods ASKED FOR: "the HPA … uses the pod's
 //! requests to compute the utilisation". So the measurement this cluster takes is the
@@ -817,6 +827,10 @@ struct AutoscalerVerdict {
 /// What a resource metric could not be measured for, as the controller words it.
 #[derive(Debug)]
 enum MetricFailure {
+    /// The cluster serves no METRICS API for the controller to read the usage of the
+    /// target's pods from ([`super::kubernetes_metrics`]), so there is no measurement
+    /// to take at all.
+    NoMetricsApi,
     /// The target runs no pod this cluster has a measurement for.
     NoPods,
     /// One container of one pod of the target declares no request for the resource,
@@ -830,6 +844,15 @@ impl MetricFailure {
     #[must_use]
     fn message(&self, resource: &str) -> String {
         match self {
+            // The sentence the controller words a resource metric whose API answered
+            // no such resource in: the aggregated group is discoverable, and the
+            // collection under it is what a cluster running no metrics server holds
+            // none of ([`super::kubernetes_metrics`]).
+            Self::NoMetricsApi => format!(
+                "failed to get {resource} utilization: unable to get metrics for resource \
+                 {resource}: unable to fetch metrics from resource metrics API: the server \
+                 could not find the requested resource (get pods.metrics.k8s.io)"
+            ),
             Self::NoPods => format!(
                 "failed to get {resource} utilization: did not receive metrics for any ready pods"
             ),
@@ -1058,7 +1081,12 @@ impl ClusterObjects {
     /// leaves every caller reading the same cluster. The pods the chosen count needs
     /// are created by the convergence that runs after it
     /// ([`ClusterObjects::reconcile_workloads`]), like every other workload's.
-    pub fn reconcile_autoscalers(&mut self, now: SystemTime) {
+    ///
+    /// `metrics_api` is whether this cluster SERVES the metrics API the controller
+    /// reads a resource metric from ([`super::kubernetes_metrics`]): a cluster that
+    /// serves none is one no resource metric can be got on at all, which is the state
+    /// the controller reports and leaves the target's count alone in.
+    pub fn reconcile_autoscalers(&mut self, now: SystemTime, metrics_api: bool) {
         let due: Vec<(String, String, SystemTime)> = self
             .namespaces
             .iter()
@@ -1072,7 +1100,7 @@ impl ClusterObjects {
             })
             .collect();
         for (namespace, name, due_at) in due {
-            self.sync_autoscaler(&namespace, &name, due_at, now);
+            self.sync_autoscaler(&namespace, &name, due_at, now, metrics_api);
         }
     }
 
@@ -1083,6 +1111,7 @@ impl ClusterObjects {
         name: &str,
         due_at: SystemTime,
         now: SystemTime,
+        metrics_api: bool,
     ) {
         let Some(spec) = self
             .namespaces
@@ -1092,7 +1121,7 @@ impl ClusterObjects {
         else {
             return;
         };
-        let verdict = self.decide_autoscaler(namespace, &spec, due_at);
+        let verdict = self.decide_autoscaler(namespace, &spec, due_at, metrics_api);
         // The count the decision chose, written to the workload it scales exactly as
         // a client writing that workload's `spec.replicas` would — and written ONLY
         // where it differs from the count that spec already states, which is what such
@@ -1229,6 +1258,7 @@ impl ClusterObjects {
         namespace: &str,
         spec: &::serde_json::Value,
         measured_at: SystemTime,
+        metrics_api: bool,
     ) -> AutoscalerVerdict {
         let minimum = spec
             .get("minReplicas")
@@ -1310,7 +1340,14 @@ impl ClusterObjects {
             .map(Vec::as_slice)
             .unwrap_or_default()
         {
-            match self.measured_metric(namespace, resource, &target_name, metric, measured_at) {
+            match self.measured_metric(
+                namespace,
+                resource,
+                &target_name,
+                metric,
+                measured_at,
+                metrics_api,
+            ) {
                 Some(Ok(metric)) => {
                     let proposal = scaled_count(current, metric.measured, metric.wanted);
                     recommended = Some(recommended.unwrap_or(0).max(proposal));
@@ -1367,6 +1404,7 @@ impl ClusterObjects {
         target_name: &str,
         metric: &::serde_json::Value,
         measured_at: SystemTime,
+        metrics_api: bool,
     ) -> Option<Result<MeasuredMetric, (&'static str, String)>> {
         let kind = metric
             .get("type")
@@ -1394,6 +1432,21 @@ impl ClusterObjects {
         let source = metric.get("resource")?;
         let measured_resource = source.get("name").and_then(::serde_json::Value::as_str)?;
         let target = source.get("target")?;
+        // WHERE the controller reads a resource metric: the metrics API, which this
+        // cluster serves only while the add-on that serves it runs
+        // ([`super::kubernetes_metrics`]). A cluster serving none answers that API's
+        // collections with no such resource, so the controller gets no metric for any
+        // pod of the target — the same answer a client reading those collections is
+        // given, rather than a figure only the controller can see.
+        if !metrics_api {
+            return Some(Err((
+                REASON_FAILED_GET_RESOURCE_METRIC,
+                format!(
+                    "the HPA was unable to compute the replica count: {}",
+                    MetricFailure::NoMetricsApi.message(measured_resource)
+                ),
+            )));
+        }
         let taken = match self.measured_resource(
             namespace,
             resource,

@@ -245,7 +245,7 @@ fn refused_rows() -> Vec<Row> {
             operation: Operation::Create,
             body: create_body(
                 "set-facets-kind",
-                "<Type>HTTP_STRING_MATCH</Type><IPAddress>192.0.2.80</IPAddress>",
+                "<Type>HTTP_STRING_MATCH</Type><IPAddress>8.8.8.80</IPAddress>",
             ),
             element: TYPE_ELEMENT,
             violation: pattern_facet("HTTP_STRING_MATCH", TYPE_PATTERN, TYPE_SCHEMA_TYPE),
@@ -255,7 +255,7 @@ fn refused_rows() -> Vec<Row> {
             operation: Operation::Create,
             body: create_body(
                 "set-facets-ping",
-                "<Type>PING</Type><IPAddress>192.0.2.81</IPAddress>",
+                "<Type>PING</Type><IPAddress>8.8.8.81</IPAddress>",
             ),
             element: TYPE_ELEMENT,
             violation: pattern_facet("PING", TYPE_PATTERN, TYPE_SCHEMA_TYPE),

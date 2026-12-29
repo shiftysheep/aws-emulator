@@ -9,10 +9,12 @@
 //!
 //! 1. an `ExclusiveStartKey` that is no key of the schema being paged — HOWEVER it differs from
 //!    that schema — is refused `ValidationException` (400) whose message IS the invalid-token
-//!    sentence, "The provided starting key is invalid", with nothing behind it: the whole message
-//!    is fixed text, so neither the attribute, nor the schema's own key, nor the index being paged
-//!    reaches it. Which paged read carries the token and which projection it asks for change
-//!    nothing, because the token is read through the key schema before any of that is applied.
+//!    lead-in, "The provided starting key is invalid", over the reason clause the key schema
+//!    states for a key that is not the one it declares: the whole message
+//!    is fixed text for that class, so neither the attribute, nor the schema's own key, nor the
+//!    index being paged reaches it. Which paged read carries the token and which projection it
+//!    asks for change nothing, because the token is read through the key schema before any of
+//!    that is applied.
 //! 2. a text an `N` carries that denotes no number at all is refused `ValidationException` (400)
 //!    with the fixed sentence "The parameter cannot be converted to a numeric value", the `: `
 //!    separator belonging to it, and the text the request sent behind that separator; only the
@@ -41,8 +43,10 @@ use crate::table_items::create_active_table;
 
 /// The WHOLE refusal a token that is no key of the schema being paged earns, written out here as
 /// a literal rather than read off the crate under test, so the wording is what these rows are held
-/// to: the invalid-token sentence, with no reason clause behind it.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// to: the invalid-token lead-in and the reason clause the key schema states for a key that is not
+/// the one it declares.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The fixed half of the numeric-conversion template, the separator that introduces the text
 /// included.

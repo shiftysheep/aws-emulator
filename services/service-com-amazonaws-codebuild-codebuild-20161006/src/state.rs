@@ -135,6 +135,8 @@ mod identifiers;
 /// Whether the CALLER's own identity-based IAM policies allow the action a request asks for
 /// on the resource it addresses, decided before anything the request names is resolved.
 pub mod identity_authorization;
+/// WHO a build records as the entity that started it.
+mod build_initiator;
 /// Whether CodeBuild could assume the service role a request hands it, and the sentence a
 /// request naming one it could not is refused with.
 mod service_role_trust;
@@ -182,6 +184,7 @@ pub use build_cache::*;
 pub use build_concurrency::*;
 pub use build_events::*;
 pub use build_image::*;
+pub use build_initiator::*;
 pub use idempotency_token::*;
 pub use project_environment::*;
 pub use build_log_object::*;
@@ -3415,15 +3418,18 @@ pub fn fleet_uuid(name: &str, sequence: i64, created_millis: i64) -> String {
     derived_uuid("fleet", name, sequence, created_millis)
 }
 
-/// An RFC 9562 version-8 (custom, hash-based) UUID over the values that already make
-/// a resource unique: what KIND of resource it is, the name it belongs to, the
-/// sequence number allocated for it under the state lock, and the instant it was
-/// requested at.
+/// A UUID over the values that already make a resource unique: what KIND of resource it
+/// is, the name it belongs to, the sequence number allocated for it under the state
+/// lock, and the instant it was requested at.
 ///
 /// DERIVED, not drawn from a generator, so no two resources of one kind and name can
-/// collide, and the result is the 8-4-4-4-12 hex form a client parses. The digest is
-/// SHA-256 (`sha2`), the same one [`request_fingerprint`] uses, so this needs no
-/// dependency the crate does not already carry. `namespace` keeps two kinds of
+/// collide and a re-read reports the same id. It is RENDERED in the form AWS's own
+/// generated identifiers carry — a 36-character, lowercase-hex 8-4-4-4-12 UUID whose
+/// version and variant fields are the ones an RFC 9562 random UUID has — because a
+/// client takes such an identifier as an opaque token, composes URLs out of it and
+/// validates its form, and nothing in the identifier may be a form AWS never issues.
+/// The digest is SHA-256 (`sha2`), the same one [`request_fingerprint`] uses, so this
+/// needs no dependency the crate does not already carry. `namespace` keeps two kinds of
 /// resource with the same name and sequence number apart.
 fn derived_uuid(namespace: &str, name: &str, sequence: i64, millis: i64) -> String {
     use ::sha2::Digest;
@@ -3439,7 +3445,7 @@ fn derived_uuid(namespace: &str, name: &str, sequence: i64, millis: i64) -> Stri
     bytes.copy_from_slice(&digest.finalize()[..16]);
     // RFC 9562: the version goes in the high nibble of octet 6 and the variant
     // (0b10) in the top bits of octet 8.
-    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let hex = ::hex::encode(bytes);
     format!(
@@ -3473,10 +3479,14 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
-/// Who started a build: the access key id the request was signed with, or
-/// `"default"` on an unsigned request. CodeBuild reports "the entity that started
-/// the build", which is the calling identity and nothing from the request body.
-pub fn request_initiator(parts: &::http::request::Parts) -> String {
+/// The ACCESS KEY ID a request was signed with, or `"default"` on an unsigned
+/// request — the credential a record of the call names it by.
+///
+/// It names the CREDENTIAL and not the principal: which identity that credential
+/// speaks for is a question about the account's identities, answered once in
+/// [`identity_authorization`] and reported as a build's initiator by
+/// [`build_initiator`].
+pub fn request_access_key_id(parts: &::http::request::Parts) -> String {
     ::emulator_server::extract_akid(&parts.headers)
 }
 
@@ -3661,19 +3671,25 @@ pub fn report_group_name_from_arn(arn: &str) -> Option<&str> {
 /// A public project's `publicProjectAlias` — "the project identifier used with the
 /// public build APIs".
 ///
-/// DERIVED, not drawn from a generator, for the same reason [`build_uuid`] is: AWS
-/// documents no format for the alias (the model types it only as `NonEmptyString`), so
-/// this emulator mints it as the first 16 bytes of the SHA-256 of the project's ARN,
-/// hex-encoded. It is therefore a function of the project alone — stable across reads,
-/// the same again whichever visibility the project is later given, and distinct for
-/// distinct projects — rather than a value that changes per run. The digest is SHA-256
-/// (`sha2`), already a dependency of this crate.
+/// DERIVED, not drawn from a generator, for the same reason [`build_uuid`] is, and
+/// rendered in the SAME form every identifier this service hands a client is: the
+/// 8-4-4-4-12 lowercase-hex UUID form ([`derived_uuid`]), which is the form the alias
+/// AWS mints has and the form a client that composes the public build URL
+/// `https://<region>.codebuild.aws/project/<publicProjectAlias>` out of it, or validates
+/// it as an identifier, expects. The model constrains the member only by length, so the
+/// form is not checked for us.
+///
+/// The project's ARN already identifies the project uniquely — account, partition,
+/// region and name — so it is the whole of the digest's input, and the sequence and
+/// instant [`derived_uuid`] also folds in are fixed. The alias is therefore a function
+/// of the project alone: stable across reads, the same again whichever visibility the
+/// project is later given, and distinct for distinct projects, rather than a value that
+/// changes per run.
 ///
 /// WHETHER a project has an alias at all is `UpdateProjectVisibility`'s to decide: a
 /// project is given one when its visibility is set, and keeps it from then on.
 pub fn public_project_alias(project_arn: &str) -> String {
-    use ::sha2::Digest;
-    ::hex::encode(&::sha2::Sha256::digest(project_arn.as_bytes())[..16])
+    derived_uuid("public-project-alias", project_arn, 0, 0)
 }
 
 /// `arn:aws:codebuild:<region>:<account>:fleet/<id>`, where `id` is a fleet's
@@ -3733,7 +3749,7 @@ pub fn fleet_key_in(fleets: &BTreeMap<String, StoredFleet>, identifier: &str) ->
 /// `Webhook$payloadUrl` reports it: the regional CodeBuild webhook endpoint carrying
 /// the opaque token that identifies this webhook, in AWS's `?t=<token>&v=1` form.
 ///
-/// The token is DERIVED, not drawn from a generator: an RFC 9562 version-8 UUID over
+/// The token is DERIVED, not drawn from a generator: a UUID over
 /// the values that already make a webhook unique — the account, the region, the project
 /// it belongs to and the instant it was created — through the same
 /// [`build_uuid`] construction a build id uses. So two webhooks never share a payload

@@ -236,40 +236,19 @@ impl MeteringRecord {
         }
     }
 
-    /// Whether this record meters the usage a key's leading components name — the product,
-    /// the agreement (empty for usage that named none), ONE form of the buyer and the
-    /// dimension. The span the key's last component names is compared by the caller.
-    fn meters_scope(
-        &self,
-        product_code: &str,
-        license_arn: &str,
-        customer: &str,
-        dimension: &str,
-    ) -> bool {
-        self.dimension == *dimension
-            && self.product_code == *product_code
-            && self.license_arn.as_deref().unwrap_or_default() == license_arn
-            && self.customer().names(customer)
-    }
-
-    /// Whether this record occupies `key` — the comparison [`Self::dedup_keys`] expresses,
-    /// taken over the record's own members instead, so looking a key up in the ledger
-    /// builds no key of its own.
+    /// Whether this record occupies `key`: it does exactly where `key` is one of the keys
+    /// the record is INDEXED under ([`Self::dedup_keys`]), so the question a lookup asks
+    /// and the answer the write path indexed are one rule written once.
     #[must_use]
     pub fn occupies(&self, key: &DedupKey) -> bool {
-        let (product_code, license_arn, customer, dimension, timestamp_secs) = key;
-        *timestamp_secs == self.timestamp_secs
-            && self.meters_scope(product_code, license_arn, customer, dimension)
+        self.dedup_keys().any(|own| own == *key)
     }
 
-    /// Whether this record occupies `key`'s HOUR — the comparison [`Self::hour_keys`]
-    /// expresses, taken over the record's own members, so walking the ledger for an hour
-    /// builds no key per record either.
+    /// Whether this record occupies `key`'s HOUR: the same question over the hour keys the
+    /// record is indexed under ([`Self::hour_keys`]).
     #[must_use]
     pub fn occupies_hour(&self, key: &HourKey) -> bool {
-        let (product_code, license_arn, customer, dimension, hour_start_secs) = key;
-        *hour_start_secs == hour_bounds(self.timestamp_secs).0
-            && self.meters_scope(product_code, license_arn, customer, dimension)
+        self.hour_keys().any(|own| own == *key)
     }
 
     /// Every key this record occupies at one span, one per form its buyer is named by, so
@@ -598,9 +577,9 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
     /// one at all. The ledger is oldest-first, so the first match is that record.
     ///
     /// Reached only where an eviction dropped the record an entry named, which a key holds
-    /// more than one record under only in `MeterUsage`'s `ClientToken` regime; the walk
-    /// compares the key against each record's members ([`MeteringRecord::occupies`]) rather
-    /// than building one per record.
+    /// more than one record under only in `MeterUsage`'s `ClientToken` regime; the walk asks
+    /// each record whether it is indexed under the key ([`MeteringRecord::occupies`]), the
+    /// one spelling of that rule.
     fn oldest_dedup_entry(&self, key: &DedupKey) -> Option<DedupEntry> {
         self.metering_records
             .iter()

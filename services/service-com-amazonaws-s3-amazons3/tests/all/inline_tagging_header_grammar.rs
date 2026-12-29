@@ -19,7 +19,9 @@
 //! > that encoding never leaves literal, and a header naming one tag twice encode no tag set
 //! > at all, and are refused for the HEADER: `InvalidArgument` (400) with the sentence stating
 //! > that grammar, `<ArgumentName>` naming the header and `<ArgumentValue>` echoing it as
-//! > sent. The pair's NAME is the tag's key as it stands and what the value half DECODES to is
+//! > sent. A pair whose NAME half is empty names no query parameter at all, so it encodes no
+//! > tag either and the header is refused the same way. The pair's NAME is the tag's key as it
+//! > stands and what the value half DECODES to is
 //! > that tag's value, so a key or a value the published tag restrictions refuse is the other
 //! > refusal — `InvalidTag` about that tag, with the sentence of the half at fault and the
 //! > `<TagKey>` / `<TagValue>` pair naming it — and a header whose pairs break neither is
@@ -30,7 +32,8 @@
 //! characters, an escaped non-ASCII pair), the degenerate forms a query string allows (an
 //! empty value, a pair with no `=`), each way a value half can be outside the grammar — an
 //! escape that is cut short or is not hexadecimal, a character left unescaped, and the same tag
-//! name twice — and, on the other side of that line, a character no tag may carry in the key
+//! name twice — the pair that names no parameter at all, and, on the other side of that line, a
+//! character no tag may carry in the key
 //! half or in what a value half decodes to, which is that TAG's fault and is refused as one.
 //!
 //! Each row is driven through BOTH writes that take a tag set in that header — `PutObject`
@@ -84,7 +87,7 @@ type HeaderRow = (&'static str, &'static str, Outcome);
 
 /// The headers every write delivering a tag set is judged over — see the rows' own classes in
 /// this file's header.
-const HEADER_ROWS: [HeaderRow; 17] = [
+const HEADER_ROWS: [HeaderRow; 19] = [
     ("the example the member's documentation gives", "Key1=Value1", Outcome::Stored),
     ("several pairs", "zeta=3&alpha=1&middle=2", Outcome::Stored),
     ("a pair with an empty value", "emptied=", Outcome::Stored),
@@ -143,6 +146,19 @@ const HEADER_ROWS: [HeaderRow; 17] = [
     (
         "the same tag name twice",
         "project=first&project=second",
+        Outcome::HeaderOutsideTheGrammar,
+    ),
+    (
+        // A query string is a list of `name=value` pairs, so a pair whose name half is empty
+        // names no parameter and encodes no tag: the HEADER is what the caller has to fix,
+        // not a tag key it never spelled.
+        "a pair naming no parameter",
+        "=",
+        Outcome::HeaderOutsideTheGrammar,
+    ),
+    (
+        "a nameless pair among pairs that are fine",
+        "alpha=1&=2",
         Outcome::HeaderOutsideTheGrammar,
     ),
     (

@@ -50,6 +50,11 @@ aws-sdk-s3 = { version = "1", default-features = false }
 # carries the CloudWatch STATE of each alarm the plan associates, which is read through
 # `cloudwatch:DescribeAlarms` (`src/state/alarm_states.rs`).
 aws-sdk-cloudwatch = { version = "1", default-features = false }
+# The digest and the coding a pagination token of this service is serialised with
+# (`src/state/pagination.rs`): the token carries the key of the entry a walk resumes after,
+# tagged with that key's digest so a value this service never issued is refused.
+sha2 = { workspace = true }
+base64 = "0.22"
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
@@ -71,7 +76,8 @@ emulator-core-build-support = { workspace = true }
 # One integration-test target rooted at `tests/all/main.rs`: `automod` declares a module
 # for every suite beside it, so adding a suite is adding a file.
 automod = { workspace = true }
-sha2 = { workspace = true }
+# Declared here as the crate shipped it; the token coding in `src/` uses `sha2` and
+# `base64` from `[dependencies]`.
 hex = { workspace = true }
 # Mounted BESIDE this one in `tests/all/`: the IAM and STS services, whose stores hold the
 # roles and sessions the authorization gate reads; EventBridge and Amazon SQS, which carry
@@ -99,7 +105,6 @@ service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
 # Writes the .zip deployment package the custom-action suite uploads for the functions it
 # has Lambda run, and encodes it the way `CreateFunction`'s `Code.ZipFile` carries one.
 zip = { version = "9", default-features = false, features = ["deflate"] }
-base64 = "0.22"
 
 [lints]
 workspace = true

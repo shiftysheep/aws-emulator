@@ -77,10 +77,14 @@ const UNTAG_RESOURCE: &str = "UntagResource";
 /// the CODE and never on a message, which carries the request's own values.
 const ARC_RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// The code that service answers for a request it refuses as invalid — a plan whose two Regions
-/// name one Region twice is one. Read by [`super::handler_reporting`], which records the
+/// The codes that service answers for a request it refuses as invalid: the shape its model
+/// declares for one ("The request processing has an invalid argument"), which every refusal its
+/// handlers make carries — a plan whose two Regions name one Region twice is one — and the code a
+/// value its model's own constraints refuse carries, which is the boundary validator's rather
+/// than that service's. Read by [`super::handler_reporting`], which records the
 /// `HandlerErrorCode` class this type's provider files such a refusal under.
-pub(in crate::state) const ARC_VALIDATION_EXCEPTION: &str = "ValidationException";
+pub(in crate::state) const ARC_INVALID_REQUEST_CODES: &[&str] =
+    &["IllegalArgumentException", "ValidationException"];
 
 /// The member every call on one plan addresses it by, and the member the plan's own record
 /// carries the ARN that service minted in.

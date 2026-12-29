@@ -135,17 +135,17 @@ pub const GATEWAY_INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";
 /// serves a filter that repeats a status and one that carries more statuses than that maximum.
 ///
 /// Each VALUE is held to the listing's own enum ([`crate::ops::types::GATEWAY_STATUS_VALUES`],
-/// [`crate::ops::types::GATEWAY_ROUTE_STATUS_VALUES`],
-/// [`crate::ops::types::GATEWAY_CLUSTER_ASSOCIATION_STATUS_VALUES`]): a value outside it names no
+/// [`crate::ops::types::GATEWAY_ROUTE_STATUS_VALUES`]): a value outside it names no
 /// status the resource is ever in, so the filter states a set this listing cannot read and is
 /// refused ([`gateway_status_filter_message`]) naming the first such value — whatever else the
 /// filter carries, a published status of the resource beside it included. A caller that names a
 /// status of another resource, a misspelling or a status of a newer or older enum learns which
 /// value the listing could not read rather than being served a page filtered by the rest.
 ///
-/// Every listing of this surface reads its own filter that way, entry by entry — the gateway,
-/// the gateway-route and the gateway-cluster association listings alike — so one surface cannot
-/// answer one condition two ways.
+/// The GATEWAY and the GATEWAY-ROUTE listings read their filters this way. The gateway-cluster
+/// ASSOCIATION listing is recorded answering such a value with the page the rest of its filter
+/// selects instead (`crate::ops::list_gateway_cluster_associations`), so it holds its filter to
+/// no set at all — which is why the set is handed in rather than read off the operation here.
 pub fn gateway_status_filter_violation<'a>(
     requested: &'a [String],
     published: &[&str],

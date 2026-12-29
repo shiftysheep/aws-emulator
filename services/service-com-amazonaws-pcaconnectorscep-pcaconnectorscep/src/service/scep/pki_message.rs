@@ -198,9 +198,15 @@ pub(super) struct PkiMessage {
     /// The `pkcsPKIEnvelope` the message encloses: a `ContentInfo` of `envelopedData`, still
     /// encrypted to the recipient it was addressed to.
     pub(super) enveloped: Vec<u8>,
-    /// The certificates the device enclosed — for a `PKCSReq` its own self-signed one, which
-    /// is the public key the answer is encrypted back to.
-    pub(super) certificates: Vec<Certificate>,
+    /// The certificate this message's own SIGNER named — for a `PKCSReq` the device's own
+    /// self-signed one, which is the public key the answer is encrypted back to — or `None`
+    /// when the message enclosed no certificate its `SignerIdentifier` resolves to.
+    ///
+    /// A `SignedData` carries its certificates as a SET, whose order is the order DER puts
+    /// encodings in and not a statement of whose certificate is whose, so the sender's own is
+    /// the one its `SignerInfo` identifies ([`signer_certificate`]) and never the one the set
+    /// happens to carry first.
+    pub(super) signer_certificate: Option<Certificate>,
     /// What verifying the device's OWN signature over this message came to: RFC 8894 section
     /// 3.1 has the recipient check it before acting on anything the message carries, and a
     /// message that does not verify is answered the `failInfo` that says so.
@@ -223,8 +229,8 @@ pub(super) fn read_pki_message(der: &[u8]) -> Option<PkiMessage> {
         transaction_id,
         sender_nonce: attribute_value(attributes, &ID_SCEP_SENDER_NONCE),
         signature: verified_signature(signer, &certificates, &enveloped),
+        signer_certificate: signer_certificate(signer, &certificates).cloned(),
         enveloped,
-        certificates,
     })
 }
 

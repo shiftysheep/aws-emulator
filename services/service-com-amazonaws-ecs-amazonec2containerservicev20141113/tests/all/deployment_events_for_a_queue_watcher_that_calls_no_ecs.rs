@@ -165,7 +165,10 @@ pub(crate) fn deployment_id(case: &str, envelope: &Value) -> String {
 
 /// Poll the queue at `url` — and ONLY the queue, so not one Amazon ECS request is made while a
 /// rollout settles — until `held` holds of everything delivered, and answer all of it.
-async fn collect_until(
+///
+/// `pub(crate)` because every suite that watches this service's events through a queue waits
+/// the same way, and one copy of the wait keeps them waiting on a CONDITION alike.
+pub(crate) async fn collect_until(
     router: &MultiServiceRouter,
     case: &str,
     url: &str,

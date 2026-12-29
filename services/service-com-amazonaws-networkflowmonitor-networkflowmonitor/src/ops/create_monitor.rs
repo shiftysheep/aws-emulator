@@ -275,20 +275,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Neither resource list carries a `@length`, so the boundary validator caps
         // neither: a monitor this emulator cannot hold is refused here, with the
         // same ceiling `UpdateMonitor` enforces, so the cap cannot be sidestepped by
-        // creating the oversized monitor instead of growing it.
-        for (member, named) in [
-            ("localResources", local_resources.len()),
-            ("remoteResources", remote_resources.len()),
-        ] {
-            if named > crate::state::MAX_MONITOR_RESOURCES {
-                return Err(CreateMonitorErrorModeled::ValidationException(
-                    crate::state::field_validation(
-                        member,
-                        crate::state::too_many_resources(named),
-                    ),
-                )
-                .into());
-            }
+        // creating the oversized monitor instead of growing it. The refusal is
+        // decided in the one place this service holds a list to a ceiling
+        // (`state::list_overflow`), so the create and the update cannot drift.
+        if let Some(refusal) = crate::state::list_overflow(
+            &[
+                ("localResources", local_resources.len()),
+                ("remoteResources", remote_resources.len()),
+            ],
+            crate::state::MAX_MONITOR_RESOURCES,
+            crate::state::too_many_resources,
+        ) {
+            return Err(CreateMonitorErrorModeled::ValidationException(refusal).into());
         }
 
         // Both resource lists carry the Region constraints the model states for

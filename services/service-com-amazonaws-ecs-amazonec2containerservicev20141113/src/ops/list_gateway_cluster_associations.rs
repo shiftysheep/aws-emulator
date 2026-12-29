@@ -5,11 +5,9 @@
 //! request asks and paginated. A `gateway` filter naming a gateway this account resolves
 //! none of is refused, as it is everywhere else on this surface, rather than reported as a
 //! gateway holding no associations. A `status` filter names the SET of statuses to report, and
-//! each VALUE it names is held to `GatewayClusterAssociationStatus`: an entry outside that enum
-//! names no status an association is ever in, so the filter states a set this listing cannot
-//! read and is refused `ClientException` (400) `Invalid status filter value: <the first entry it
-//! could not read as a status>` — whatever else the filter carries, a published status beside it
-//! included.
+//! an entry naming no status an association is in selects nothing, so the listing is SERVED with
+//! the associations the rest of the filter selects — recorded behaviour of this listing, against
+//! the gateway and gateway-route listings, which refuse a value their own enum does not publish.
 //!
 //! ## Shape of an operation
 //!
@@ -171,27 +169,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The association status to filter the results by": a FILTER names the SET of statuses
         // to report, so how MANY entries name them does not matter and neither does a status named
-        // twice — a filter naming only statuses no association is in selects nothing and is served
-        // as the empty listing it is. Each VALUE is held to the statuses an association is ever
-        // in: an entry outside that enum names none of them, so the filter states a set this
-        // listing cannot read and is answered as the client action it is, naming the first value
-        // it could not read as a status — whatever else the filter carries
-        // ([`crate::state::gateway_status_filter_violation`], the one reading every listing of
-        // this surface holds its own filter to).
+        // twice — and an entry that names NO status an association is in selects nothing, so the
+        // filter is served as the narrower listing it states. RECORDED behaviour of THIS listing:
+        // a filter carrying a status of a sibling resource of this surface, and one carrying a
+        // value that is no status of this API at all, are both answered 200 with the associations
+        // the rest of the filter selects — none, where it names no status an association holds.
+        // (The gateway and the gateway-route listings are recorded REFUSING such a value instead,
+        // each naming the first entry it could not read as one of its own statuses —
+        // `crate::state::gateway_status_filter_violation`, which those two hold their filters to.)
         let filtered_statuses = input.status.as_deref();
-        if let Some(value) = filtered_statuses.and_then(|statuses| {
-            crate::state::gateway_status_filter_violation(
-                statuses,
-                GATEWAY_CLUSTER_ASSOCIATION_STATUS_VALUES,
-            )
-        }) {
-            return Err(
-                ListGatewayClusterAssociationsErrorModeled::ClientException(ClientException {
-                    message: Some(crate::state::gateway_status_filter_message(value)),
-                })
-                .into(),
-            );
-        }
 
         // Each filter takes "the name or Amazon Resource Name (ARN)" of a resource, and an ARN
         // is a WHOLE identifier, Region and account included

@@ -261,8 +261,9 @@ struct PollTarget {
     /// arrives meanwhile, instead of invoking its function with the first messages it finds.
     /// Zero (which is the default for a queue source) hands over what one poll found.
     batching_window: Duration,
-    /// The `Pattern` of each of the mapping's `FilterCriteria` filters, as stored.
-    filters: Vec<String>,
+    /// The `Pattern` of each of the filters the mapping's `FilterCriteria` STATE, and `None`
+    /// for a mapping carrying no criteria at all ([`super::event_source_filter::stated_filters`]).
+    filters: Option<Vec<String>>,
     /// Whether the mapping's `FunctionResponseTypes` asks for the function's report of which
     /// messages of the batch failed to be read (see [`super::batch_item_failures`]).
     reports_batch_item_failures: bool,
@@ -1512,7 +1513,8 @@ fn partition_by_filters(
     target: &PollTarget,
     polled: &[PolledMessage],
 ) -> (Vec<String>, Vec<String>) {
-    let criteria = super::event_source_filter::Filters::of(&target.uuid, &target.filters);
+    let criteria =
+        super::event_source_filter::Filters::of(&target.uuid, target.filters.as_deref());
     let mut budget = super::event_source_filter::budget();
     let mut admitted: Vec<String> = Vec::new();
     let mut rejected: Vec<String> = Vec::new();
@@ -1984,7 +1986,7 @@ fn polling_targets(
                 // records before invoking the function": a mapping that states none gathers
                 // for no time at all, which is the default for a queue source.
                 batching_window: batching_window(mapping.maximum_batching_window_in_seconds),
-                filters: super::event_source_filter::patterns_of(
+                filters: super::event_source_filter::stated_filters(
                     mapping.filter_criteria.as_ref(),
                 ),
                 reports_batch_item_failures: reports_batch_item_failures(

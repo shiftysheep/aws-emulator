@@ -19,6 +19,12 @@
 //! It is idempotent: a deregister made for an account that has registered nothing restores
 //! nothing and records nothing, so no reader sees a modification that was not made.
 //!
+//! The removal is a signed call, so it is decided against the CALLER's own identity-based IAM
+//! policies first ([`crate::state::identity_authorization`]): the action is this operation's
+//! own and the resource is every resource of this service in the Region, the action being
+//! published with no resource type at all — so a session allowed only to READ the setting is
+//! refused `AccessDeniedException` and the registration stands.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -163,6 +169,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let region = crate::state::request_region(ctx.parts());
+        // The caller's own identity-based policies decide this call before anything is read or
+        // written, the way AWS settles a signed call at the IAM layer ahead of the service's
+        // own code: a principal no readable policy allows is told it is not authorized and the
+        // registration stands. `ssm:DeregisterDefaultHostManagementConfiguration` is published
+        // with NO resource type, so the resource it is decided against is every resource of
+        // this service in the Region
+        // ([`crate::state::identity_authorization::account_wide_resource`]) rather than any one
+        // record: Default Host Management is one account-level setting, and only a statement
+        // covering the account's resources can allow the action. Asked with no guard held, so
+        // a caller holding no grant is refused whatever the account has registered.
+        if let Some(message) = crate::state::identity_authorization::refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::identity_authorization::account_wide_resource(&region),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(message));
+        }
+
         let mut held = state.lock();
         // What the removal leaves recorded is the restore `ResetServiceSetting` makes of the
         // same setting — the provisioned value at the `Default` status, credited to the

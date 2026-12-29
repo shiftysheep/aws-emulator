@@ -211,10 +211,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // the subnet already has is refused rather than added beside the one that
                 // holds — changing which table a subnet uses is
                 // `ReplaceRouteTableAssociation`.
-                if let Some(associated) = store.route_table_associated_with_subnet(subnet_id) {
+                if store.route_table_associated_with_subnet(subnet_id).is_some() {
                     return Err(state::resource_already_associated_with_route_table(
-                        subnet_id,
-                        &associated,
+                        &input.route_table_id,
                     ));
                 }
             }
@@ -242,10 +241,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // One gateway's traffic follows ONE route table, so an edge association the
                 // gateway already has is refused rather than added beside it — moving a
                 // gateway onto another table is `ReplaceRouteTableAssociation`.
-                if let Some(associated) = store.route_table_associated_with_gateway(gateway_id) {
+                if store.route_table_associated_with_gateway(gateway_id).is_some() {
                     return Err(state::resource_already_associated_with_route_table(
-                        gateway_id,
-                        &associated,
+                        &input.route_table_id,
                     ));
                 }
             }

@@ -154,14 +154,17 @@ async fn an_absent_required_member_states_what_the_request_held() {
         // An operation whose other clauses this service is recorded stating by POSITION
         // ALONE, over a body member of a request addressed through two URI labels
         // (`modelProvider` is `anthropic`, one of the values the model declares for
-        // `DataRetentionStorageModelProvider`).
+        // `DataRetentionStorageModelProvider`). Such an operation states an ABSENCE that way
+        // too: what words its clauses is the validator in front of the operation rather than
+        // the layer that found the member missing, so the slot carries no serialization of the
+        // absence.
         Row {
             case: "PutProjectDataRetentionStorage carrying no storageDestination",
             method: "PUT",
             path: "/v1/projects/retention-project/data_retention/storage/anthropic",
             body: json!({}),
             member: "storageDestination",
-            subject: NULL_SUBJECT,
+            subject: POSITION_SUBJECT,
         },
         // The same operation again, with the absence INSIDE the structure the request carried:
         // `DataRetentionStorageConfiguration` requires `s3BucketOwner` beside the two ARNs

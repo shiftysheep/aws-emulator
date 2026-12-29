@@ -175,7 +175,14 @@ struct WriteRow {
     expected: &'static str,
 }
 
-/// The generic media type of the FORM an `AssetFileBody` carries its content in \u2014 the other
+/// Whether the asset the row's write path stores its file into is one whose item IS that
+/// single file — an artifact, whose file is therefore typed by its own name — rather than a
+/// skill, whose files the plane holds in the form they were authored in.
+fn typed_by_name(written_by: &WrittenBy) -> bool {
+    matches!(written_by, WrittenBy::AssetCreate)
+}
+
+/// The generic media type of the FORM an `AssetFileBody` carries its content in — the other
 /// reading of a stored file, written out here from the rule rather than read off the service.
 fn served_form_media_type(content: &Value) -> &'static str {
     match (
@@ -186,13 +193,6 @@ fn served_form_media_type(content: &Value) -> &'static str {
         (None, Some(_)) => MEDIA_TYPE_OCTET_STREAM,
         (None, None) => panic!("a file's content is text or bytes, got {content}"),
     }
-}
-
-/// Whether the asset the row's write path stores its file into is one whose item IS that
-/// single file — an artifact, whose file is therefore typed by its own name — rather than a
-/// skill, whose files the plane holds in the form they were authored in.
-fn typed_by_name(written_by: &WrittenBy) -> bool {
-    matches!(written_by, WrittenBy::AssetCreate)
 }
 
 /// The rows this suite pins: one per write path, differing along the form the content arrived

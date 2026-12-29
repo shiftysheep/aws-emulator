@@ -184,9 +184,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answered with an empty balance that would read as "you owe nothing".
         let balance_type =
             BalanceType::from_wire(&input.balance_type).ok_or_else(unreadable_balance_type)?;
+        // The two invoice balances select on a due status, which is a comparison
+        // against the instant of the call: an invoice whose due date has passed
+        // belongs to `INVOICES_PAST_DUE` from that day on, with nothing having
+        // changed about the record itself.
+        let now = crate::state::clock_now(&*self.engine);
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unreachable)?;
         let held = state.lock();
-        let amounts = account_balance_amounts(held.financial_records.records(), balance_type);
+        let amounts = account_balance_amounts(held.financial_records.records(), balance_type, now);
         let scope = query_scope(&[Self::NAME, balance_type.as_str()]);
         let (balances, next_token) = page(
             &amounts,

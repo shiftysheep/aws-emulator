@@ -5,7 +5,7 @@
 //! ## What this operation reports
 //!
 //! The service quota warnings of the plans the caller can access: one entry per warning a
-//! plan carries, in plan-ARN order, paged by position.
+//! plan carries, in plan-ARN order, paged on the plan and Region each warning is about.
 //!
 //! A plan is checked only when its `serviceQuotaChecksEnabled` says so, the checks are made
 //! AS the plan's own `executionRole`, and a plan whose role the account does not hold
@@ -109,10 +109,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregi
 // here — hence the `ListServiceQuotaWarningsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.arcregionswitch#ListServiceQuotaWarnings")]
+// `IllegalArgumentException` — a shape the SERVICE models, which this operation does not
+// list — is widened in through `extra_errors`, so a `nextToken` this service never issued
+// is refused with the shape it models for an invalid argument.
+#[smithy_macros::operation_error(
+    "com.amazonaws.arcregionswitch#ListServiceQuotaWarnings",
+    extra_errors = ["IllegalArgumentException"]
+)]
 #[derive(Debug)]
 pub enum ListServiceQuotaWarningsErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    IllegalArgumentException(IllegalArgumentException),
     InternalServerException(InternalServerException),
 }
 
@@ -192,12 +199,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that range allows.
         let page_size = crate::state::page_size(input.max_results);
 
-        // The token is a position in the listing; the only ones this service hands out are
-        // positions strictly inside it. This operation models no client-input error, so a
-        // token it never issued is the 400 the wrapper carries, in this service's one
-        // wording for that.
-        let offset = crate::state::next_token_offset(input.next_token.as_deref())
-            .map_err(crate::scaffolded::Scaffolded::validation)?;
+        // The token names the warning the walk last served — the plan and the Region one
+        // is about; a value this service did not serialise carries no such warning, so it
+        // is an invalid argument, refused with the shape this service models for one, in
+        // this service's one wording for that.
+        let resume_after = crate::state::next_token_key(input.next_token.as_deref()).map_err(
+            |message| {
+                ListServiceQuotaWarningsErrorModeled::IllegalArgumentException(
+                    IllegalArgumentException { message },
+                )
+            },
+        )?;
 
         // The plans the request names, `None` when it names none and so narrows nothing.
         // An ARN naming no accessible plan simply selects nothing, which is how Region
@@ -230,28 +242,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
-        // A position at or past the end of the listing is no token this service issued
-        // either, so it is refused in the same wording rather than answered with an empty
-        // page.
-        let total = warnings.len();
-        if !crate::state::next_token_resumes_inside(offset, total) {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::undecodable_next_token_message(
-                    input.next_token.as_deref().unwrap_or_default(),
-                ),
-            ));
-        }
-        let end = offset.saturating_add(page_size).min(total);
+        // A warning is about one plan in one Region, which is what identifies it in a
+        // listing ordered by that pair: the page resumes at the first warning the listing
+        // reports after the one the token named, so a plan created or deleted between two
+        // pages of a walk costs no other warning its place in it.
+        let keys: Vec<String> = warnings
+            .iter()
+            .map(|warning| {
+                crate::state::compound_key(&[&warning.plan_arn, &warning.quota_region])
+            })
+            .collect();
+        let (page, next_token) = crate::state::page_after(
+            &warnings,
+            &keys,
+            resume_after.as_deref(),
+            page_size,
+            crate::state::KeyOrder::Ascending,
+        );
 
         Ok(ListServiceQuotaWarningsOutput {
-            service_quota_warning_summaries: warnings
-                .into_iter()
-                .skip(offset)
-                .take(page_size)
-                .collect(),
+            service_quota_warning_summaries: page.to_vec(),
             // A token only when a further page exists, so a caller paginating until the
             // token is null terminates.
-            next_token: (end < total).then(|| end.to_string()),
+            next_token,
         })
     }
 }

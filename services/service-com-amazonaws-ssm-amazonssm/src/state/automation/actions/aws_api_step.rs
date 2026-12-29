@@ -21,7 +21,7 @@
 //! not build, a span it did not finish in — is reported as a call that was not made rather
 //! than as a step that produced anything.
 
-use ::serde_json::{Map, Value};
+use ::serde_json::Value;
 
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::aws_api::{
     Answer, AwsAccess, Refusal,
@@ -57,14 +57,10 @@ pub async fn run(claimed: &ClaimedAction, access: Option<&AwsAccess>) -> ActionO
         ));
     };
     // Everything the step declared besides the two action inputs IS the API's own input
-    // document: "specify the API operation's parameters as inputs of the step".
-    let mut parameters = Map::new();
-    for (member, value) in &claimed.inputs {
-        if !ACTION_INPUTS.contains(&member.as_str()) {
-            parameters.insert(member.clone(), value.clone());
-        }
-    }
-    let body = Value::Object(parameters).to_string();
+    // document: "specify the API operation's parameters as inputs of the step" — each stated
+    // as the called API's own model declares it ([`super::called_api_document`]), because a
+    // runbook states its step inputs as text.
+    let body = super::called_api_document(&claimed.inputs, ACTION_INPUTS, &service, &api);
     // The span this call is given: the action's own ceiling, cut short by what is left of the
     // step's own `timeoutSeconds` window ([`super::within`]).
     let within_span = super::within(claimed, ACTION_CEILING);

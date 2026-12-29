@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The refusal this service answers a request whose session credential speaks for a principal
-//! this account NO LONGER HOLDS.
+//! The refusal this service answers a request whose credential resolves to NO principal of
+//! this account.
 //!
-//! A temporary credential is minted FOR an IAM principal of this account — the role an
-//! `AssumeRole` session was assumed from, the IAM user a `GetSessionToken` session is of or a
-//! `GetFederationToken` session was minted by — and that principal is what the credential is.
-//! Once the account stops holding it, the access key id the request presented resolves to
-//! nobody at all, so the request is refused at CREDENTIAL RESOLUTION, before any operation
+//! Two credentials are in that position. A temporary credential is minted FOR an IAM
+//! principal of this account — the role an `AssumeRole` session was assumed from, the IAM user
+//! a `GetSessionToken` session is of or a `GetFederationToken` session was minted by — and
+//! that principal is what the credential is. Once the account stops holding it, the access key
+//! id the request presented resolves to nobody at all. A credential another service vended for
+//! its OWN data plane, scoped to one resource of it
+//! ([`::service_common::data_plane_session_credentials`]), never stood on a principal of this
+//! account to begin with: no token service issued it, so this endpoint resolves nothing from
+//! it. Either way the request is refused at CREDENTIAL RESOLUTION, before any operation
 //! runs and before any document is read: there is no caller to report, none to mint a further
 //! session for, and no identity for even a call that needs no permissions to answer from
-//! ([`crate::state::credential_principal_is_withdrawn`] is the rule itself, the one every
-//! service in this tree refuses such a credential by).
+//! ([`crate::state::credential_principal_is_withdrawn`] is the first rule, the one every
+//! service in this tree refuses such a credential by, and
+//! [`super::EmulatedService::presents_a_credential_resolving_to_nobody`] is where the two are
+//! asked together).
 //!
 //! WHICH refusal that is, is the stage of AWS's front door the request failed at: resolving
 //! the KEY ID the request presented, not resolving the security token presented with it. The

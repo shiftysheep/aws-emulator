@@ -222,17 +222,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A snapshot another Amazon Web Services service created and MANAGES is that service's
         // to delete — it exists for a resource of that service, which would be left reporting
-        // data that is gone — so a caller's own delete of one is refused in that service's name
+        // data that is gone — so a caller's own delete of one is refused in the one fixed
+        // sentence that condition carries
         // ([`crate::state::service_managed_artefacts`]). The managing service withdraws its
         // record before it performs the deletion itself, so this refuses the caller and not the
         // owner.
-        if let Some(owning_service) =
-            crate::state::snapshot_managed_by(&*self.engine, &region, &input.snapshot_id)
-        {
-            return Err(crate::state::managed_snapshot_not_permitted(
-                &input.snapshot_id,
-                &owning_service,
-            ));
+        if crate::state::snapshot_managed_by(&*self.engine, &region, &input.snapshot_id).is_some() {
+            return Err(crate::state::managed_snapshot_not_permitted());
         }
 
         // The request is one that would have succeeded, so a dry run stops HERE: "If you

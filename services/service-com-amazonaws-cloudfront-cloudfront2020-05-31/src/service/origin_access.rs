@@ -473,6 +473,14 @@ fn signing_name(origin_type: &str) -> Option<&'static str> {
 ///   a bucket it holds: a bucket's name is a LABEL of AWS's own host form and a PATH SEGMENT of
 ///   the one address a client on this machine can reach, so that form answers for the `s3` type
 ///   exactly as the host form does.
+///
+/// A BARE address of this emulator ([`addresses_this_emulator`]) is placed by none of those
+/// readings and by nothing else either, so it answers `None` — the kind is UNKNOWN rather than
+/// another one. Such an address is what a service with no hostname of AWS's own to announce
+/// publishes a resource's data plane at, and it carries resources of every service of this
+/// emulator at once, which is why a service cannot be read off it; a hostname that names no
+/// service and no address of this process is a third party's origin, which no type's service
+/// answers for, and stays `Some(false)`.
 pub(crate) fn addresses_an_origin_of_type(
     origin_type: &str,
     domain_name: &str,
@@ -489,6 +497,16 @@ pub(crate) fn addresses_an_origin_of_type(
     }
     if signing_name == S3_ORIGIN_TYPE && emulator_served_bucket(domain_name).is_some() {
         return Some(true);
+    }
+    // A bare ADDRESS OF THIS EMULATOR names no service, so the kind of origin it addresses is
+    // UNKNOWN rather than another one ([`addresses_this_emulator`]): a service with no hostname
+    // of AWS's own to announce publishes a resource's data plane at the one address a client on
+    // this machine can reach, so an address carries resources of EVERY service of this emulator
+    // and nobody can read a service off a `host:port`. The register read above is what places
+    // such an address where a service recorded one for it, so an address it holds is judged on
+    // that record and only an address nothing recorded is left unjudged.
+    if answering_service.is_none() && addresses_this_emulator(domain_name) {
+        return None;
     }
     // Read as a HOSTNAME or not at all, for the reason [`of_origin_access_control`] gives: a
     // value that is not one addresses no service's endpoint.
@@ -686,6 +704,43 @@ fn unserved_emulator_host() -> &'static str {
     ::service_common::data_plane_addressing::url_authority(
         ::smithy_server_runtime::UNSERVED_URL_BASE,
     )
+}
+
+/// Whether `domain_name` is a BARE address of THIS EMULATOR — a `host[:port]` with no path
+/// beneath it, reached on the interface this process is served on.
+///
+/// The address a client on this machine reaches this emulator at is where a service announces a
+/// resource's own data plane whenever it has no hostname of AWS's own to announce, because none
+/// of AWS's hostnames resolve here: it is the host a MediaPackage channel group's egress domain
+/// carries, the host a manifest or ingest URL beneath it is rooted on, and the host every other
+/// such member names. So one address answers for resources of EVERY service of this emulator,
+/// and no service can be read off it — which is what [`addresses_an_origin_of_type`] answers
+/// `None` for.
+///
+/// Which hosts are this emulator's own is the SAME reading [`emulator_served_bucket`] makes of
+/// the authority of a path-style bucket address, so the two cannot disagree: the interface the
+/// core is bound on (`service_common::data_plane_addressing::host_names_the_bound_interface`)
+/// under a value that names no service at all
+/// (`service_common::data_plane_addressing::names_an_emulator_address`, so a hostname a client
+/// resolves elsewhere is nobody's address of this process), and the host this emulator reports
+/// for itself when it is served on no port ([`unserved_emulator_host`]).
+///
+/// A LOCATOR is no bare address: a value carrying a path addresses something BENEATH an address
+/// — a bucket of this emulator, a plane announced under the reserved namespace — and those
+/// readings place it themselves.
+fn addresses_this_emulator(domain_name: &str) -> bool {
+    use ::service_common::data_plane_addressing::{
+        host_names_the_bound_interface, host_only, names_an_emulator_address, url_authority,
+    };
+
+    let addressed = url_authority(domain_name);
+    if addressed.contains('/') {
+        return false;
+    }
+    if host_only(addressed).eq_ignore_ascii_case(unserved_emulator_host()) {
+        return true;
+    }
+    names_an_emulator_address(addressed) && host_names_the_bound_interface(addressed)
 }
 
 /// The bucket an Amazon S3 endpoint host names, or `None` for a host that is not one.

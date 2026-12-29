@@ -45,6 +45,32 @@ use super::*;
 type ProducerDataShare =
     ::service_com_amazonaws_redshiftdata_redshiftdata::state::data_shares::ProducerDataShare;
 
+/// One consumer a producer's database granted the usage of a datashare to, as
+/// that same crate reports it.
+type GrantedConsumer =
+    ::service_com_amazonaws_redshiftdata_redshiftdata::state::data_shares::GrantedConsumer;
+
+/// The consumer one SQL grant named, as THIS control plane names that consumer.
+///
+/// `DataShareAssociation$ConsumerIdentifier` is "the name of the consumer
+/// accounts that have an association with a producer datashare", and the name a
+/// consumer carries there follows how it reaches the share: an account that
+/// reaches it through its Glue Data Catalog — the `VIA DATA CATALOG` form of the
+/// grant — is named by that catalog
+/// ([`namespace_data_shares::data_catalog_consumer`], the same name the datashare
+/// a namespace REGISTRATION creates names its catalog consumer by), and an
+/// account or namespace that reaches it directly is named by the identifier the
+/// grant wrote. So the two forms of one account are two consumers of the share,
+/// each with an association of its own.
+#[must_use]
+fn consumer_identifier(granted: &GrantedConsumer) -> String {
+    if granted.via_data_catalog {
+        data_catalog_consumer(&granted.identifier)
+    } else {
+        granted.identifier.clone()
+    }
+}
+
 /// `DataShare$DataShareType` of a datashare created on a producer's database.
 ///
 /// Source: `smithy_query(query="shape", shape="DataShareType")`, whose enum
@@ -80,10 +106,12 @@ impl ProducerGrants {
     /// because nothing here knows of a grant to hold such a share to, and
     /// nothing is assumed from silence.
     ///
-    /// A grant names a consumer as SQL names one: an account identifier, or a
-    /// namespace identifier. The control plane names the same consumer by its
-    /// account identifier or by the ARN of that namespace, so an ARN whose
-    /// resource ends in the granted identifier names the granted namespace.
+    /// A grant names a consumer as THIS control plane names one
+    /// ([`consumer_identifier`]), and the control plane may name the same
+    /// consumer by the ARN of its namespace instead, so an ARN that names the
+    /// granted namespace or its account names a granted consumer
+    /// ([`association_names_consumer`], the one rule this service resolves a
+    /// consumer name against a namespace ARN by).
     #[must_use]
     pub fn allows_consumer(&self, data_share_arn: &str, consumer: &str) -> bool {
         let Some((_arn, consumers)) = self
@@ -94,9 +122,7 @@ impl ProducerGrants {
             return true;
         };
         consumers.iter().any(|granted| {
-            consumer.eq_ignore_ascii_case(granted)
-                || consumer.ends_with(&format!(":{granted}"))
-                || consumer.ends_with(&format!("/{granted}"))
+            consumer.eq_ignore_ascii_case(granted) || association_names_consumer(granted, consumer)
         })
     }
 }
@@ -220,11 +246,7 @@ fn materialise(
     for (data_share_arn, share) in arns.iter().zip(held) {
         grants.granted.push((
             data_share_arn.clone(),
-            share
-                .consumers
-                .iter()
-                .map(|consumer| consumer.identifier.clone())
-                .collect(),
+            share.consumers.iter().map(consumer_identifier).collect(),
         ));
         let position = shares
             .iter()
@@ -259,12 +281,15 @@ fn materialise(
         stored.allow_publicly_accessible_consumers = Some(share.publicly_accessible);
         stored.managed_by = share.managed_by.clone();
         for consumer in &share.consumers {
+            // The consumer the grant named, under the name this control plane
+            // knows that consumer by ([`consumer_identifier`]).
+            let identifier = consumer_identifier(consumer);
             let associations = stored.data_share_associations.get_or_insert_default();
             // An association this control plane already holds is the one its own
             // writes moved — the authorization, the consumer's acceptance, the
             // rejection — so the grant that created it does not move it back.
             if associations.iter().any(|association| {
-                association.consumer_identifier.as_deref() == Some(consumer.identifier.as_str())
+                association.consumer_identifier.as_deref() == Some(identifier.as_str())
             }) {
                 continue;
             }
@@ -283,7 +308,7 @@ fn materialise(
             };
             association_entry(
                 associations,
-                &consumer.identifier,
+                &identifier,
                 status,
                 ::aws_smithy_types::DateTime::from(consumer.granted_at),
             );

@@ -82,6 +82,10 @@ const MALFORMED_IMAGE_ID: &str = "not-an-ami";
 /// the two rows differ along whether the rendering has a fractional part at all.
 const CREATED_AT_MILLIS: u64 = 1_767_225_600_000;
 const CREATED_AT: &str = "2026-01-01T00:00:00Z";
+/// That same instant as a RESPONSE reports it: EC2 writes every timestamp member in the fixed
+/// millisecond form, so a whole second is reported with the `.000` group — while a caller may
+/// send either spelling as a `creation-time` filter value.
+const CREATED_AT_REPORTED: &str = "2026-01-01T00:00:00.000Z";
 const LATE_CREATED_AT_MILLIS: u64 = 1_767_438_283_305;
 const LATE_CREATED_AT: &str = "2026-01-03T11:04:43.305Z";
 
@@ -601,7 +605,7 @@ async fn an_entry_carries_every_member_the_model_gives_it() {
             resource_type: TYPE_INSTANCE.to_string(),
             usage_count: 3,
             image_id: fixture.image_a.clone(),
-            report_creation_time: CREATED_AT.to_string(),
+            report_creation_time: CREATED_AT_REPORTED.to_string(),
         }],
         "every member: the entry must carry the report's own id, image and creation instant"
     );

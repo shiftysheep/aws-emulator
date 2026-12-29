@@ -16,11 +16,12 @@
 //! must specify values for all required parameters … You can only supply values to parameters
 //! defined in the SSM document" (`InvalidParameters`), so a key that document declares no
 //! parameter of, a parameter it gives no default for that the start left out, and a value its
-//! declaration does not admit are each refused `InvalidParameters` (HTTP 400) — the first in
-//! that refusal's own sentence naming the key, the rest in the sentence the error class
-//! carries — and no session exists afterwards; the values it DOES declare are served, with
-//! its own defaults filling in for the ones the start omitted. A start that names no document
-//! resolves none, so it has no declaration to be read against.
+//! declaration does not admit are each refused `InvalidParameters` (HTTP 400) — a key nothing
+//! declares and a value outside the declared expression each in that refusal's own sentence,
+//! naming the key, and the value and the expression with it, and the rest in the sentence the
+//! error class carries — and no session exists afterwards; the values it DOES declare are
+//! served, with its own defaults filling in for the ones the start omitted. A start that names
+//! no document resolves none, so it has no declaration to be read against.
 //!
 //! Every call goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` ([`call_in_region`], [`error_code`], [`error_message`],
@@ -174,6 +175,18 @@ const INVALID_PARAMETERS: &str = "Parameters provided in document are invalid or
 fn not_defined(parameter: &str) -> String {
     format!("Parameter \"{parameter}\" is not defined in the document.")
 }
+
+/// The sentence a start states a value outside the `allowedPattern` the document declares for
+/// that parameter in: the parameter, the value the start supplied and the expression it had to
+/// match, each in double quotes, ended by a full stop.
+fn not_matching(parameter: &str, value: &str, pattern: &str) -> String {
+    format!("Parameter \"{parameter}\" has value \"{value}\" not matching \"{pattern}\".")
+}
+
+/// The expression every port parameter of a published port-forwarding or SSH session document
+/// declares, which a refusal about such a value quotes back.
+const PUBLISHED_PORT_PATTERN: &str =
+    "^([0-9]|[1-9][0-9]{1,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$";
 
 /// The ARN a document of this account is also addressable by — "the name can be an Amazon
 /// Resource Name (ARN)".
@@ -388,7 +401,7 @@ async fn a_start_holds_its_parameters_to_the_session_document_it_resolved() {
             "a value outside the expression the declaration states",
             SESSION_WITH_DEFAULTS,
             json!({ "portNumber": ["not-a-port"] }),
-            INVALID_PARAMETERS.to_string(),
+            not_matching("portNumber", "not-a-port", "^[0-9]{1,5}$"),
         ),
         (
             "two values for a parameter whose declared type takes one",
@@ -400,7 +413,7 @@ async fn a_start_holds_its_parameters_to_the_session_document_it_resolved() {
             "a value outside a published declaration's own expression",
             PUBLISHED_SSH,
             json!({ "portNumber": ["70000"] }),
-            INVALID_PARAMETERS.to_string(),
+            not_matching("portNumber", "70000", PUBLISHED_PORT_PATTERN),
         ),
     ];
 

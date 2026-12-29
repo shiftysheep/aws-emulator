@@ -219,7 +219,7 @@ fn create_cases() -> Vec<CreateCase> {
                 "domainNameConfigurations": [{
                     "certificateArn": certificate_arn("explicit"),
                     "certificateName": "explicit-cert",
-                    "endpointType": "EDGE",
+                    "endpointType": "REGIONAL",
                     "securityPolicy": "TLS_1_2",
                     "ipAddressType": "dualstack"
                 }],
@@ -227,7 +227,7 @@ fn create_cases() -> Vec<CreateCase> {
             }),
             expect_routing_mode: "ROUTING_RULE_ONLY".to_string(),
             expect_configurations: vec![(
-                "EDGE".to_string(),
+                "REGIONAL".to_string(),
                 "TLS_1_2".to_string(),
                 "dualstack".to_string(),
                 certificate_arn("explicit"),
@@ -241,7 +241,7 @@ fn create_cases() -> Vec<CreateCase> {
                 "domainNameConfigurations": [
                     {"certificateArn": certificate_arn("first"), "ipAddressType": "dualstack"},
                     {"certificateArn": certificate_arn("second"), "securityPolicy": "TLS_1_2"},
-                    {"certificateArn": certificate_arn("third"), "endpointType": "EDGE"}
+                    {"certificateArn": certificate_arn("third"), "endpointType": "REGIONAL"}
                 ],
                 "mutualTlsAuthentication": {
                     "truststoreUri": "s3://truststores/many.pem",
@@ -265,7 +265,7 @@ fn create_cases() -> Vec<CreateCase> {
                     certificate_arn("second"),
                 ),
                 (
-                    "EDGE".to_string(),
+                    "REGIONAL".to_string(),
                     DEFAULT_SECURITY_POLICY.to_string(),
                     DEFAULT_IP_ADDRESS_TYPE.to_string(),
                     certificate_arn("third"),
@@ -531,7 +531,7 @@ fn patch_cases() -> Vec<PatchCase> {
             patch: json!({
                 "domainNameConfigurations": [
                     {"certificateArn": certificate_arn("left")},
-                    {"certificateArn": certificate_arn("right"), "endpointType": "EDGE"}
+                    {"certificateArn": certificate_arn("right"), "endpointType": "REGIONAL"}
                 ]
             }),
             expect_routing_mode: "ROUTING_RULE_ONLY".to_string(),
@@ -1083,7 +1083,7 @@ fn representation_cases() -> Vec<RepresentationCase> {
             domain: "edge-api-two.example.com",
             configurations: json!([
                 { "endpointType": "REGIONAL" },
-                { "endpointType": "EDGE" },
+                { "endpointType": "REGIONAL" },
                 { "endpointType": "REGIONAL", "securityPolicy": "TLS_1_2" }
             ]),
             tags: None,
@@ -1099,7 +1099,7 @@ fn representation_cases() -> Vec<RepresentationCase> {
             case: "a deep name with several tags",
             region: "sa-east-1",
             domain: "gateway.internal.service.example.com",
-            configurations: json!([{ "endpointType": "EDGE" }]),
+            configurations: json!([{ "endpointType": "REGIONAL" }]),
             tags: Some(json!({ "team": "edge", "env": "test" })),
         },
     ]

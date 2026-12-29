@@ -473,7 +473,7 @@ async fn a_callback_carries_what_a_client_sends_to_the_waiting_handler() {
                     .unwrap_or_default();
                 assert_eq!(
                     event["CallbackTimedOutDetails"]["Error"]["Payload"]["ErrorType"].as_str(),
-                    Some("CallbackTimeout"),
+                    Some("Callback.Timeout"),
                     "case {case}: the event carries the timeout as the error it is, got {event}"
                 );
                 // Every signal to a callback that has closed is refused, whichever one it is.

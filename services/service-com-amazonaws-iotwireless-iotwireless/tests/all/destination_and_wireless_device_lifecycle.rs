@@ -982,7 +982,12 @@ async fn walk_pages(
                     .to_string(),
             );
         }
-        match body["NextToken"].as_str() {
+        // The listing reports the token on every page it serves, EMPTY when no further page
+        // follows, so an empty token ends the walk exactly as an absent one does.
+        match body["NextToken"]
+            .as_str()
+            .filter(|next| !next.is_empty())
+        {
             Some(next) => token = Some(next.to_string()),
             None => break,
         }

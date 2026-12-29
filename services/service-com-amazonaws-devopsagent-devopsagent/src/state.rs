@@ -242,6 +242,17 @@ pub const ASSET_TYPE_RULES: &[AssetTypeRule] = &[
     },
 ];
 
+/// Whether a file of an asset of `asset_type` is typed by the NAME it is stored
+/// under ([`AssetTypeRule::files_typed_by_name`]).
+///
+/// A type this table knows nothing about says nothing about what its assets' files
+/// ARE, so a file of one is typed by the only thing the service is told about it:
+/// the form its content arrived in.
+#[must_use]
+pub fn asset_type_files_typed_by_name(asset_type: &str) -> bool {
+    asset_type_rule(asset_type).is_some_and(|rule| rule.files_typed_by_name)
+}
+
 /// The rule for `asset_type`, when this service enforces one for it.
 pub fn asset_type_rule(asset_type: &str) -> Option<&'static AssetTypeRule> {
     ASSET_TYPE_RULES
@@ -326,17 +337,6 @@ pub fn asset_type_holds_one_file(asset_type: &str) -> bool {
 /// about, so no path of its assets is treated as one.
 pub fn asset_type_entry_point(asset_type: &str) -> Option<&'static str> {
     asset_type_rule(asset_type).and_then(|rule| rule.bundle_entry_point)
-}
-
-/// Whether a file of an asset of `asset_type` is typed by the NAME it is stored
-/// under ([`AssetTypeRule::files_typed_by_name`]).
-///
-/// A type this table knows nothing about says nothing about what its assets' files
-/// ARE, so a file of one is typed by the only thing the service is told about it:
-/// the form its content arrived in.
-#[must_use]
-pub fn asset_type_files_typed_by_name(asset_type: &str) -> bool {
-    asset_type_rule(asset_type).is_some_and(|rule| rule.files_typed_by_name)
 }
 
 /// The refusal message for an asset whose metadata omits a field its type requires.
@@ -1748,9 +1748,9 @@ pub struct AssetFileRecord {
 }
 
 impl AssetFileRecord {
-    /// The modelled `AssetFile` for this record, as a file of an asset of
-    /// `asset_type` — which is what decides the media type the service maintains for
-    /// it ([`maintained_media_type`]).
+    /// The modelled `AssetFile` for this record, as a file of an asset of `asset_type` —
+    /// which is what decides the media type the service maintains for it
+    /// ([`maintained_media_type`]).
     pub fn to_api(&self, asset_type: &str) -> AssetFile {
         AssetFile {
             path: self.path.clone(),

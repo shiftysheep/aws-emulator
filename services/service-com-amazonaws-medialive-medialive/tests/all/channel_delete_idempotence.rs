@@ -68,8 +68,13 @@ const NEVER_MINTED: &str = "9999999";
 
 /// Which call deletes the channel: the single-resource operation, or the batch
 /// form that batches exactly its rule.
+///
+/// `pub(crate)` because a channel's delete is sent the same two ways by every
+/// suite whose rule is about what that delete LEAVES BEHIND — the attachment
+/// lifecycle's release of the input included — and one definition is what keeps
+/// them from disagreeing about how it is sent.
 #[derive(Debug, Clone, Copy)]
-enum DeleteForm {
+pub(crate) enum DeleteForm {
     /// `DeleteChannel` — DELETE /prod/channels/{ChannelId}, code 200.
     Single,
     /// `BatchDelete` — POST /prod/batch/delete with `ChannelIds`, code 200, the
@@ -80,7 +85,7 @@ enum DeleteForm {
 /// What a delete answered about one channel: the `State` the record is in, or
 /// the error code and message it was refused with.
 #[derive(Debug)]
-enum Answer {
+pub(crate) enum Answer {
     /// The delete was accepted (or was a repeat of an accepted one): the record
     /// it reports, in this `State`.
     Deleted(String),
@@ -91,7 +96,7 @@ enum Answer {
 impl DeleteForm {
     /// The form's name, as the model spells it — the case label of every
     /// assertion below.
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Single => "DeleteChannel",
             Self::Batch => "BatchDelete",
@@ -99,7 +104,12 @@ impl DeleteForm {
     }
 
     /// Delete `channel_id` through this form and read back what it answered.
-    async fn delete(self, router: &MultiServiceRouter, case: &str, channel_id: &str) -> Answer {
+    pub(crate) async fn delete(
+        self,
+        router: &MultiServiceRouter,
+        case: &str,
+        channel_id: &str,
+    ) -> Answer {
         match self {
             Self::Single => {
                 let (status, body) =

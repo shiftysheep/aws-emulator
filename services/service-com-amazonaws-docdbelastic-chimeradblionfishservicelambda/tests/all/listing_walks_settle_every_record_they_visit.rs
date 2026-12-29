@@ -7,8 +7,9 @@
 //! that started it answered — before it decides whether that record contributes an entry
 //! to the page** — so neither which filter a caller happens to send nor where its page
 //! happens to end decides what status its next call meets. The records the walk never
-//! reaches (those past the end of the page) are untouched, so the work stays bounded by
-//! the page size.
+//! reaches — those past the first record the filters SELECT and the page had no room for
+//! — are untouched; a filter that selects nothing leaves no such record, so such a walk
+//! reaches the end of the collection.
 //!
 //! The rows span what the rule generalises over: which listing walks
 //! (`ListClusterSnapshots`, `ListClusters`), which reason a visited record contributes no
@@ -506,7 +507,8 @@ async fn the_snapshot_listing_settles_the_record_its_page_ends_at() {
     // The walk stops at the first record the page has no room for — the one its cursor
     // names — and that record is looked at just the same, so it is settled too. The
     // records past it were never visited, so they keep the transition their minting call
-    // left on them: the work a listing does stays bounded by the page it answers.
+    // left on them: this listing's filters select every record, so the one past the page
+    // is the one the cursor names and the walk reaches no further.
     let case = "a page that ends before the store does";
     let (router, engine) = emulator();
     let cluster = create_cluster(&router, case, "settlepaging").await;

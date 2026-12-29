@@ -3,10 +3,12 @@
 //! @op GetEvidence
 //! IMPLEMENTED: reports one version of one evidence item of a project — the version the
 //! request named, or the newest one when it named none — exactly as
-//! [`crate::ops::put_evidence`] stored it. The environment, the project, the `evidenceId` and
-//! the version together ADDRESS that evidence, so an address no evidence resolves under is the
-//! modelled `ResourceNotFoundException` about the evidence itself. This operation only
-//! reports: it writes nothing, so reading evidence leaves every later caller the same answer.
+//! [`crate::ops::put_evidence`] stored it and [`crate::ops::update_evidence`] last rewrote
+//! it, with the size of the stored content beside the digest of it. The environment, the
+//! project, the `evidenceId` and the version together ADDRESS that evidence, so an address no
+//! evidence resolves under is the modelled `ResourceNotFoundException` about the evidence
+//! itself. This operation only reports: it writes nothing, so reading evidence leaves every
+//! later caller the same answer.
 //!
 //! ## Shape of an operation
 //!
@@ -155,11 +157,71 @@ impl<Eng> GetEvidence<Eng> {
     }
 }
 
+/// `contentSizeBytes` — the member an evidence read reports the SIZE of the stored content
+/// in, beside the digest of the same bytes, which this checkout's Smithy model does not
+/// declare.
+///
+/// The model a service crate is generated from is a SNAPSHOT of the API, and the wire this
+/// service emulates has moved past it here: `GetEvidenceOutput`
+/// (`smithy_query(query="operation",operation="GetEvidence")`) declares `checksum` with no
+/// size beside it, while every recorded read of content-bearing evidence carries the length
+/// of the document the upload supplied. A member the model does not declare cannot be a
+/// field of a generated shape, so it is written beside the shape's own members by
+/// [`ReportedEvidence`] below.
+///
+/// REMOVE that wrapper when the model is refreshed to a snapshot that declares the member:
+/// it is then a field of `GetEvidenceOutput` like every other.
+const CONTENT_SIZE_BYTES_MEMBER: &str = "contentSizeBytes";
+
+/// The schema that member is written through: a whole-number member of the output shape,
+/// named as the wire names it.
+///
+/// Its position is one past the members the model declares, so no modelled member's position
+/// moves; nothing deserializes a response against it, so the position is only the order the
+/// key is written in.
+static CONTENT_SIZE_BYTES: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+    ::aws_smithy_schema::ShapeId::from_static(
+        "com.amazonaws.assurance#GetEvidenceOutput$contentSizeBytes",
+        "com.amazonaws.assurance",
+        CONTENT_SIZE_BYTES_MEMBER,
+    ),
+    ::aws_smithy_schema::ShapeType::Long,
+    CONTENT_SIZE_BYTES_MEMBER,
+    14,
+);
+
+/// What this operation ANSWERS: the modelled `GetEvidenceOutput`, and the one member this
+/// service's wire carries beside it (see [`CONTENT_SIZE_BYTES_MEMBER`]).
+///
+/// Every modelled member is written by the generated serializer of the shape itself, so
+/// nothing about any of them changes; the size is written after them, and only for evidence
+/// that holds content of its own — a document supplied as a link holds none, so there is no
+/// size of it to report.
+pub struct ReportedEvidence {
+    /// The evidence as the model describes it.
+    pub modelled: GetEvidenceOutput,
+    /// How many bytes of content the version this read reports holds.
+    pub content_size_bytes: Option<i64>,
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for ReportedEvidence {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        self.modelled.serialize_members(serializer)?;
+        if let Some(size) = self.content_size_bytes {
+            serializer.write_long(&CONTENT_SIZE_BYTES, size)?;
+        }
+        Ok(())
+    }
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for GetEvidence<Eng>
 {
     type Input = GetEvidenceInput;
-    type Output = GetEvidenceOutput;
+    type Output = ReportedEvidence;
     type Error = GetEvidenceError;
 
     const NAME: &'static str = "GetEvidence";
@@ -199,25 +261,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|item| item.version(input.evidence_version).map(|held| (item, held)));
         let (item, version) = addressed.ok_or_else(not_found)?;
 
-        Ok(GetEvidenceOutput {
-            evidence_id: item.evidence_id.clone(),
-            version: version.version,
-            title: version.title.clone(),
-            description: version.description.clone(),
-            // The evidence was created when its first version was added, and the version read
-            // was last changed when it was added — a version is written once.
-            created_at: Some(item.created_at),
-            updated_at: Some(version.created_at),
-            status: Some(version.status.clone()),
-            checksum: version.checksum.clone(),
-            reference: version.reference.clone(),
-            linked_controls: Some(version.linked_controls.clone()),
-            uploaded_by: Some(version.uploaded_by.clone()),
-            link_mode: Some(version.link_mode.clone()),
-            purpose: Some(item.purpose.clone()),
-            // "This field is absent if no analysis of this version has started": this
-            // emulator classifies no document, so no analysis of any version has started.
-            last_auto_analysis_started_at: None,
+        Ok(ReportedEvidence {
+            modelled: GetEvidenceOutput {
+                evidence_id: item.evidence_id.clone(),
+                version: version.version,
+                title: version.title.clone(),
+                description: version.description.clone(),
+                // The evidence was created when its first version was added; the version read
+                // was last written when it was added, or by the last update that rewrote it.
+                created_at: Some(item.created_at),
+                updated_at: Some(version.updated_at),
+                status: Some(version.status.clone()),
+                checksum: version.checksum.clone(),
+                reference: version.reference.clone(),
+                linked_controls: Some(version.linked_controls.clone()),
+                uploaded_by: Some(version.uploaded_by.clone()),
+                link_mode: Some(version.link_mode.clone()),
+                purpose: Some(item.purpose.clone()),
+                // "This field is absent if no analysis of this version has started": the
+                // instant the version's own analysis started, which only a version AWS
+                // Assurance analysed the content of carries.
+                last_auto_analysis_started_at: version.last_auto_analysis_started_at,
+            },
+            // The size of the very bytes the digest above is of.
+            content_size_bytes: version.content_size_bytes(),
         })
     }
 }

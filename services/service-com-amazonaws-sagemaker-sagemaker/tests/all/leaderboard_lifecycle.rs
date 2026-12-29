@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end wire tests for SageMaker's LEADERBOARD slice: the `CreateLeaderboard` that
-//! mints one and the `GetLeaderboard` that replays it.
+//! mints one, the `GetLeaderboard` that replays it and the `DeleteLeaderboard` that releases
+//! it.
 //!
 //! The rules under test, each asserted over a TABLE of inputs rather than one recorded call:
 //!
@@ -22,6 +23,12 @@
 //! * a retried `ClientToken` answers the ARN the first call minted and adds no second
 //!   leaderboard, and the same token asking for a different name is refused with the modelled
 //!   `ConflictException` and stores nothing;
+//! * a leaderboard a delete released is gone: the family's readers resolve its ARN to
+//!   nothing, its tags go with it ("deletes a leaderboard and its tags"), a second delete of
+//!   it is refused, and its name is free for a later create;
+//! * the listing reports "the leaderboards in your account in the current Region", pages
+//!   through all of them exactly once whatever `MaxResults` asks for, and refuses a token its
+//!   result set does not hold;
 //! * the tag set a create carried is reachable through the tag path, which is where a
 //!   leaderboard's tags are read, and an ARN this account holds no leaderboard under is
 //!   refused there with the family's own not-found sentence.
@@ -46,10 +53,11 @@ const LONGEST_NAME: &str = "leaderboard-with-the-longest-name-the-modelled-patte
 /// `LeaderboardName`'s modelled maximum length, which [`LONGEST_NAME`] sits exactly at.
 const NAME_MAX_LEN: usize = 63;
 
-/// How close a reported timestamp has to be to the instant the store holds: one microsecond,
-/// the precision an `awsJson` timestamp carries as a number. NOT a wall-clock budget — both
-/// sides are the SAME stored instant, read two ways.
-const TIMESTAMP_PRECISION: f64 = 1e-6;
+/// How far a reported timestamp, read as a count of MILLISECONDS, may sit from a whole one:
+/// a tolerance for reading an epoch-seconds JSON number back through a binary float at this
+/// magnitude (an `f64` names an instant of 2026 to about a quarter of a microsecond), NOT a
+/// wall-clock budget — both sides are the SAME stored instant, read two ways.
+const MILLISECOND_READBACK_TOLERANCE: f64 = 1e-2;
 
 /// One create this suite drives, with only the members it names sent.
 struct Case {
@@ -168,6 +176,24 @@ fn stored_creation_time(emulator: &Emulator, arn: &str) -> f64 {
     epoch_seconds(leaderboard.creation_time)
 }
 
+/// The instant the store holds as `arn`'s creation time, as whole MILLISECONDS since the
+/// epoch — the resolution an epoch-seconds timestamp carries on the wire, with the finer
+/// remainder of the host clock dropped rather than rounded up.
+fn stored_creation_millis(emulator: &Emulator, arn: &str) -> u128 {
+    let store = state::service_state(&*emulator.engine)
+        .expect("the service is mounted on the shared in-memory engine");
+    let guard = store.lock();
+    let leaderboard = guard
+        .leaderboards
+        .get(arn)
+        .unwrap_or_else(|| panic!("the create stored a leaderboard under {arn}"));
+    leaderboard
+        .creation_time
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .expect("an instant after the epoch")
+        .as_millis()
+}
+
 /// How many leaderboards the store holds.
 fn stored_count(emulator: &Emulator) -> usize {
     let store = state::service_state(&*emulator.engine)
@@ -257,15 +283,30 @@ async fn a_created_leaderboard_round_trips_through_get_for_every_request_shape()
                 "case {label:?}: GetLeaderboard must report no Tags member, got {read}"
             );
             // The reported creation instant is the one the store holds, so it is a property of
-            // the leaderboard rather than of the read. Compared to the microsecond, which is
-            // the precision a wire timestamp carries.
+            // the leaderboard rather than of the read — reported at the resolution an
+            // epoch-seconds timestamp carries, thousandths of a second, with the finer part of
+            // the host clock dropped.
             let reported_creation = read
                 .get("CreationTime")
                 .and_then(Value::as_f64)
                 .unwrap_or_else(|| panic!("case {label:?}: expected a CreationTime in {read}"));
+            let reported_millis = reported_creation * 1_000.0;
+            assert!(
+                (reported_millis - reported_millis.round()).abs() < MILLISECOND_READBACK_TOLERANCE,
+                "case {label:?}: expected a timestamp carrying no part finer than a millisecond, \
+                 got {reported_creation} ({reported_millis} ms)"
+            );
+            let stored_millis = stored_creation_millis(&emulator, &expected_arn);
+            assert_eq!(
+                reported_millis.round() as u128,
+                stored_millis,
+                "case {label:?}: expected the stored creation instant {stored_millis} ms, got \
+                 {reported_creation}"
+            );
+            // And it is the same instant the store holds, to within that resolution.
             let stored_creation = stored_creation_time(&emulator, &expected_arn);
             assert!(
-                (reported_creation - stored_creation).abs() < TIMESTAMP_PRECISION,
+                (reported_creation - stored_creation).abs() < 1e-3,
                 "case {label:?}: expected the stored creation instant {stored_creation}, got \
                  {reported_creation}"
             );
@@ -301,7 +342,7 @@ async fn a_created_leaderboard_round_trips_through_get_for_every_request_shape()
             );
             assert_eq!(
                 message(&body),
-                format!("Leaderboard '{expected_arn}' does not exist."),
+                format!("Leaderboard not found: {expected_arn}"),
                 "case {label:?}: the refusal must name the ARN the request carried"
             );
         }
@@ -339,8 +380,8 @@ async fn a_name_already_held_in_the_region_is_refused_and_the_stored_leaderboard
         );
         assert_eq!(
             message(&body),
-            format!("A leaderboard named {} already exists.", case.name),
-            "case {label:?}: the refusal must name the leaderboard the request asked for"
+            format!("Leaderboard already exists: {arn}"),
+            "case {label:?}: the refusal must name the ARN of the leaderboard that holds the name"
         );
         let read = ok_in(&emulator, case.region, "GetLeaderboard", &json!({ "Arn": arn })).await;
         assert_eq!(
@@ -488,7 +529,263 @@ async fn the_tag_path_reaches_a_leaderboards_tags() {
     );
     assert_eq!(
         message(&body),
-        format!("Leaderboard '{unheld}' does not exist."),
+        format!("Leaderboard not found: {unheld}"),
         "case an untaken leaderboard ARN: the tag path must answer the family's own sentence"
     );
+}
+
+/// RULE: the listing reports "the leaderboards in your account in the current Region" — every
+/// one of them and nothing of another Region — with each summary naming the stored ARN, name
+/// and instants; a `MaxResults` page walks the whole set exactly once; a token the set does
+/// not hold is refused; and a released leaderboard leaves the listing.
+#[tokio::test]
+async fn the_listing_reports_this_regions_leaderboards_and_pages_through_all_of_them() {
+    let emulator = Emulator::new();
+    // The rows of this suite, created in their own Regions, plus one more in the Region of
+    // the first row so a page boundary falls inside a Region's own set.
+    let mut created_here: Vec<String> = Vec::new();
+    for case in CASES {
+        let created = ok_in(
+            &emulator,
+            case.region,
+            "CreateLeaderboard",
+            &create_body(case, LEADERBOARD_TYPE_VALUES[0]),
+        )
+        .await;
+        if case.region == CASES[0].region {
+            created_here.push(str_field(&created, "Arn"));
+        }
+    }
+    for extra in ["listed-one", "listed-two", "listed-three"] {
+        let created = ok_in(
+            &emulator,
+            CASES[0].region,
+            "CreateLeaderboard",
+            &json!({ "Name": extra, "Type": LEADERBOARD_TYPE_VALUES[0] }),
+        )
+        .await;
+        created_here.push(str_field(&created, "Arn"));
+    }
+
+    // Rows differ along the page size asked for: none at all (the listing's own default), one
+    // at a time, and more than the whole set.
+    for (case, max_results) in [
+        ("no MaxResults", None),
+        ("one at a time", Some(1)),
+        ("two at a time", Some(2)),
+        ("more than the set holds", Some(100)),
+    ] {
+        let mut listed: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let mut request = json!({});
+            if let Some(max) = max_results {
+                request["MaxResults"] = json!(max);
+            }
+            if let Some(resume) = token.clone() {
+                request["NextToken"] = json!(resume);
+            }
+            let page = ok_in(&emulator, CASES[0].region, "ListLeaderboards", &request).await;
+            let items = page
+                .get("Items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(max) = max_results {
+                assert!(
+                    i32::try_from(items.len()).unwrap_or(i32::MAX) <= max,
+                    "case {case:?}: a page must not exceed the MaxResults asked for, got {page}"
+                );
+            }
+            for item in &items {
+                // Every summary names the leaderboard the create stored.
+                let arn = str_field(item, "Arn");
+                let name = str_field(item, "Name");
+                assert!(
+                    arn.ends_with(&format!("/{name}")),
+                    "case {case:?}: the summary's ARN must name its own leaderboard, got {item}"
+                );
+                assert_eq!(
+                    item.get("CreationTime").and_then(Value::as_f64),
+                    item.get("LastModifiedTime").and_then(Value::as_f64),
+                    "case {case:?}: nothing modifies a leaderboard, so the instants agree, got \
+                     {item}"
+                );
+                listed.push(arn);
+            }
+            match page.get("NextToken").and_then(Value::as_str) {
+                None => break,
+                Some(next) => token = Some(next.to_string()),
+            }
+        }
+        let mut walked = listed.clone();
+        walked.sort();
+        walked.dedup();
+        assert_eq!(
+            walked.len(),
+            listed.len(),
+            "case {case:?}: walking the token must report each leaderboard exactly once, got \
+             {listed:?}"
+        );
+        let mut expected = created_here.clone();
+        expected.sort();
+        assert_eq!(
+            walked, expected,
+            "case {case:?}: expected this Region's leaderboards, got {listed:?}"
+        );
+    }
+
+    // A token naming nothing of the result set is refused rather than answered from an
+    // arbitrary position.
+    let (status, refused) = emulator
+        .call_in(
+            CASES[0].region,
+            "ListLeaderboards",
+            &json!({ "NextToken": "not-a-token-this-service-minted" }),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&refused).as_str()),
+        (400, "ValidationException"),
+        "case an unusable token: expected a 400 ValidationException, got {status} with {refused}"
+    );
+
+    // A released leaderboard leaves the listing.
+    let released = created_here.remove(0);
+    ok_in(
+        &emulator,
+        CASES[0].region,
+        "DeleteLeaderboard",
+        &json!({ "Arn": released }),
+    )
+    .await;
+    let after = ok_in(
+        &emulator,
+        CASES[0].region,
+        "ListLeaderboards",
+        &json!({ "MaxResults": 100 }),
+    )
+    .await;
+    let remaining: Vec<String> = after
+        .get("Items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| str_field(item, "Arn"))
+        .collect();
+    assert!(
+        !remaining.contains(&released) && remaining.len() == created_here.len(),
+        "case a released leaderboard: expected it gone from the listing, got {remaining:?}"
+    );
+}
+
+/// RULE: "deletes a leaderboard and its tags" — a delete releases the leaderboard its ARN
+/// names, so every reader of the family (the read, the delete itself and the tag path)
+/// resolves that ARN to nothing afterwards and the name is free for a later create, while the
+/// leaderboards the delete did not name are untouched.
+#[tokio::test]
+async fn a_deleted_leaderboard_is_gone_from_every_reader_and_frees_its_name() {
+    let emulator = Emulator::new();
+    // Every row is created first, so each delete has to release exactly the one it names out
+    // of a store holding all of them.
+    let mut arns: Vec<String> = Vec::new();
+    for case in CASES {
+        let created = ok_in(
+            &emulator,
+            case.region,
+            "CreateLeaderboard",
+            &create_body(case, LEADERBOARD_TYPE_VALUES[0]),
+        )
+        .await;
+        arns.push(str_field(&created, "Arn"));
+    }
+
+    for (index, case) in CASES.iter().enumerate() {
+        let label = case.case;
+        let arn = arns[index].clone();
+        let held_before = stored_count(&emulator);
+
+        // A delete signing for another Region names no leaderboard of that Region, so it
+        // releases nothing: the ARN carries the Region a leaderboard belongs to.
+        let elsewhere = if case.region == "us-east-2" {
+            "us-east-1"
+        } else {
+            "us-east-2"
+        };
+        let (status, refused) = emulator
+            .call_in(elsewhere, "DeleteLeaderboard", &json!({ "Arn": arn }))
+            .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "ResourceNotFound"),
+            "case {label:?}: a delete signing for {elsewhere} must release nothing, got {status} \
+             with {refused}"
+        );
+        assert_eq!(
+            stored_count(&emulator),
+            held_before,
+            "case {label:?}: the refused delete must leave every leaderboard in place"
+        );
+
+        // The delete of the Region that minted it: it answers 200 and takes exactly one record.
+        let deleted = ok_in(
+            &emulator,
+            case.region,
+            "DeleteLeaderboard",
+            &json!({ "Arn": arn }),
+        )
+        .await;
+        assert!(
+            deleted
+                .as_object()
+                .is_none_or(|members| members.is_empty()),
+            "case {label:?}: the modelled output carries no member, got {deleted}"
+        );
+        assert_eq!(
+            stored_count(&emulator),
+            held_before - 1,
+            "case {label:?}: the delete must release exactly the leaderboard it names"
+        );
+
+        // Every reader of the family now resolves the ARN to nothing, with the family's own
+        // sentence: the read, a second delete, and the tag path the tags were read through.
+        for target in ["GetLeaderboard", "DeleteLeaderboard"] {
+            let (status, body) = emulator
+                .call_in(case.region, target, &json!({ "Arn": arn }))
+                .await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "ResourceNotFound"),
+                "case {label:?}/{target}: a deleted leaderboard must resolve to nothing, got \
+                 {status} with {body}"
+            );
+            assert_eq!(
+                message(&body),
+                format!("Leaderboard not found: {arn}"),
+                "case {label:?}/{target}: the refusal must name the ARN the request carried"
+            );
+        }
+        let (tag_status, tag_body) = emulator
+            .call_in(case.region, "ListTags", &json!({ "ResourceArn": arn }))
+            .await;
+        assert_eq!(
+            tag_status, 400,
+            "case {label:?}: the tags went with the leaderboard, got {tag_status} with {tag_body}"
+        );
+
+        // The name is free again: a create remints the very same ARN.
+        let recreated = ok_in(
+            &emulator,
+            case.region,
+            "CreateLeaderboard",
+            &create_body(case, LEADERBOARD_TYPE_VALUES[0]),
+        )
+        .await;
+        assert_eq!(
+            str_field(&recreated, "Arn"),
+            arn,
+            "case {label:?}: the released name must be free for a later create, got {recreated}"
+        );
+    }
 }

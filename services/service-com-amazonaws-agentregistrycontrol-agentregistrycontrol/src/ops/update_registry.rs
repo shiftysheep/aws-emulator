@@ -160,6 +160,11 @@ impl From<UpdateRegistryErrorModeled> for UpdateRegistryError {
     }
 }
 
+/// The input member this operation carries the registry's discovery settings at, as the model
+/// names it (`smithy_query(query="operation", operation="UpdateRegistry")`): the first segment
+/// of the member path a clause refusing a value under those settings names.
+const DISCOVERY_CONFIGURATION_MEMBER: &str = "discoveryConfiguration";
+
 /// The `UpdateRegistry` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -197,6 +202,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The discovery configuration this edit would set is held to the constraints the
+        // model declares for the members it sets — the same requirements a create's
+        // configuration is held to, since it is the same shape — before any state is read or
+        // written, because a value outside one is a fact about the REQUEST. The framework's
+        // own walk applies none of them: each sits inside a union, whose generated member
+        // schema carries no constraint traits at all (see
+        // [`crate::service::union_member_constraints`]).
+        if let Some(message) = input.discovery_configuration.as_ref().and_then(
+            |configuration| {
+                crate::service::union_member_constraints::updated_discovery_configuration_refusal(
+                    Self::INPUT_SCHEMA,
+                    DISCOVERY_CONFIGURATION_MEMBER,
+                    configuration,
+                )
+            },
+        ) {
+            return Err(UpdateRegistryErrorModeled::ValidationException(
+                ValidationException {
+                    message,
+                    reason: crate::state::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                },
+            )
+            .into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateRegistryErrorModeled::InternalServerException(
                 InternalServerException {
@@ -284,12 +314,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is being deleted has no settled configuration for a patch to apply to, and one
         // whose previous update is still being processed is already carrying out a change —
         // the same rule every other write of this service holds itself to.
-        if registry.status != crate::state::REGISTRY_READY {
+        if !crate::state::registry_accepts_writes(&registry.status) {
             return Err(UpdateRegistryErrorModeled::ConflictException(ConflictException {
-                message: Some(format!(
-                    "registry {registry_id} is in status {}; it can be updated once it is {}",
-                    registry.status,
-                    crate::state::REGISTRY_READY
+                message: Some(crate::state::registry_not_ready_message(
+                    &registry_id,
+                    &registry.status,
+                    "it can be updated",
                 )),
             })
             .into());

@@ -309,8 +309,21 @@ async fn the_export_surface_states_a_compared_name_refusal_under_its_own_opening
     // names its filter carries — the bound on a name it only compares against, and both rules
     // on a map key inside a value it binds — and the SENTENCE it states them under is the
     // opening this surface states its own request refusals with. The rows address the table the
-    // store HOLDS, because the SOURCE TABLE an export reads is resolved before its criteria are
-    // read at all (`tests/all/request_facts_before_resource_lookup.rs` spans that order).
+    // store HOLDS, with its point-in-time recovery turned ON: the SOURCE TABLE an export reads
+    // is resolved and its recovery precondition settled before the criteria's own languages are
+    // read at all (`tests/all/export_precondition_precedes_filter_criteria.rs` spans that
+    // order, `tests/all/request_facts_before_resource_lookup.rs` the rules settled ahead of
+    // the lookup).
+    ok_in(
+        &router,
+        REGION,
+        "UpdateContinuousBackups",
+        json!({
+            "TableName": TABLE,
+            "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": true},
+        }),
+    )
+    .await;
     let refused = format!("Invalid Request: {}", too_large());
     for (case, name, expected) in [
         (
@@ -344,13 +357,17 @@ async fn the_export_surface_states_a_compared_name_refusal_under_its_own_opening
         let (code, stated) = match expected {
             Some(stated) => ("ValidationException".to_string(), stated),
             // A name inside the bound that names a member the value can hold is admitted, so
-            // what answers the request is the state of the TABLE it addressed — whose point in
-            // time recovery this suite never enabled.
-            None => (
-                "PointInTimeRecoveryUnavailableException".to_string(),
-                format!("Point in time recovery is not enabled for table '{TABLE}'"),
-            ),
+            // the export this row asks for is the one the criteria select.
+            None => (String::new(), String::new()),
         };
+        if code.is_empty() {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: criteria every rule admits are served, got {status} with {head:?}",
+                head = head_of(&answered.to_string())
+            );
+            continue;
+        }
         assert_eq!(
             (status, error_code(&answered), head_of(&message(&answered))),
             (400, code, head_of(&stated)),
@@ -360,11 +377,15 @@ async fn the_export_surface_states_a_compared_name_refusal_under_its_own_opening
         );
     }
 
-    // No row started an export: every refusal and every miss recorded nothing.
+    // No row that was REFUSED started an export: the catalogue holds only the export the
+    // admitted row asked for.
     let listed = ok_in(&router, REGION, "ListExports", json!({})).await;
     assert_eq!(
-        listed["ExportSummaries"],
-        json!([]),
-        "case \"the rows recorded nothing\": expected an empty catalogue, got {listed}"
+        listed["ExportSummaries"]
+            .as_array()
+            .map_or(0, Vec::len),
+        1,
+        "case \"the refused rows recorded nothing\": expected only the admitted export, got \
+         {listed}"
     );
 }

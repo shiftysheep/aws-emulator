@@ -46,7 +46,7 @@ pub(super) const SECONDS_PER_HOUR: f64 = 3600.0;
 /// the factors AWS publishes for Reserved Instance size flexibility — one `large` is
 /// four units, one `xlarge` eight, and so on — and they are what makes a bigger size
 /// of one family cost proportionally more in [`on_demand_hourly_price`].
-pub(super) const SIZE_NORMALIZATION_FACTORS: [(&str, f64); 17] = [
+pub(super) const SIZE_NORMALIZATION_FACTORS: [(&str, f64); 18] = [
     ("nano", 0.25),
     ("micro", 0.5),
     ("small", 1.0),
@@ -64,6 +64,7 @@ pub(super) const SIZE_NORMALIZATION_FACTORS: [(&str, f64); 17] = [
     ("16xlarge", 128.0),
     ("18xlarge", 144.0),
     ("24xlarge", 192.0),
+    ("32xlarge", 256.0),
 ];
 
 /// The hourly on-demand rate, in US dollars, of ONE normalization unit of an instance

@@ -101,8 +101,11 @@ const TRUST_POLICY: &str = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect
      \"Principal\":{\"Service\":\"glue.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
 
 /// How long a stage polls for the condition it waits on, and how often it looks. Generous on
-/// purpose: every condition polled for is a state a service reports, never an elapsed time.
-const POLL_DEADLINE: Duration = Duration::from_secs(120);
+/// purpose: every condition polled for is a state a service reports, never an elapsed time, and
+/// this suite stands up a whole estate per row — so the deadline leaves room for a host running
+/// the rest of the workspace's tests beside it, where a stage takes many times what it does on an
+/// idle one. A passing run never waits for it: each stage returns as soon as its condition holds.
+const POLL_DEADLINE: Duration = Duration::from_secs(600);
 /// See [`POLL_DEADLINE`].
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -526,6 +529,36 @@ async fn assert_holds_nothing(
     );
 }
 
+/// Wait until the queue at `url` reports at least `at_least` message(s) waiting.
+///
+/// The publication a write makes is delivered to the queue by work the bucket carries out AFTER it
+/// answers that write, so a stage that has to see a published change waits for the queue to report
+/// it rather than racing that delivery: a crawl started before the delivery lands drains a queue
+/// the change is not on yet, and the change is then still waiting when the stage after it reads the
+/// queue.
+async fn assert_waiting_at_least(
+    client: &aws_sdk_sqs::Client,
+    case: &str,
+    url: &str,
+    at_least: usize,
+) {
+    let arrived = poll_until(|| async move {
+        depth_of(client, case, url)
+            .await
+            .0
+            .parse::<usize>()
+            .unwrap_or_default()
+            >= at_least
+    })
+    .await;
+    let (waiting, in_flight) = depth_of(client, case, url).await;
+    assert!(
+        arrived,
+        "case {case:?}: expected at least {at_least} published change(s) to be waiting on the \
+         event queue, it reports {waiting} waiting and {in_flight} in flight"
+    );
+}
+
 /// Assert the dead-letter queue holds nothing AND hands nothing over to a long poll of it.
 async fn assert_dead_letter_empty(client: &aws_sdk_sqs::Client, case: &str, url: &str) {
     assert_holds_nothing(client, case, "dead-letter queue", url).await;
@@ -684,8 +717,11 @@ async fn drive() {
         );
 
         // The data the FIRST crawl lists in full. The bucket announces it to the event queue, which
-        // that crawl drains along with everything else waiting.
+        // that crawl drains along with everything else waiting — so the announcement has to be
+        // waiting before the crawl starts, or the crawl drains the queue ahead of it and the
+        // announcement is still there when the queue is read below.
         put_object(&router, case, &names, FIRST_PARTITION).await;
+        assert_waiting_at_least(&queues, case, &queue_url, 1).await;
         crawl_and_settle(&router, case, &crawler).await;
         assert_holds_nothing(&queues, case, "event queue", &queue_url).await;
         assert_dead_letter_empty(&queues, case, &dead_letter_url).await;
@@ -708,23 +744,9 @@ async fn drive() {
             .unwrap_or_else(|error| {
                 panic!("case {case:?}: the unreadable body must be queued: {error:?}")
             });
-        let watched = &queues;
-        let watched_url = queue_url.as_str();
-        let queued = poll_until(|| async move {
-            depth_of(watched, case, watched_url)
-                .await
-                .0
-                .parse::<usize>()
-                .unwrap_or_default()
-                >= 2
-        })
-        .await;
-        let (waiting, _) = depth_of(&queues, case, &queue_url).await;
-        assert!(
-            queued,
-            "case {case:?}: expected the published change and the unreadable body to be waiting, \
-             the queue reports {waiting}"
-        );
+        // The published change and the unreadable body both have to be waiting before the crawl
+        // starts, for the same reason the first one did.
+        assert_waiting_at_least(&queues, case, &queue_url, 2).await;
 
         crawl_and_settle(&router, case, &crawler).await;
         assert_holds_nothing(&queues, case, "event queue", &queue_url).await;

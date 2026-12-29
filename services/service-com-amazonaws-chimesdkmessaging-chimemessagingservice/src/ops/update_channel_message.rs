@@ -9,6 +9,11 @@
 //! the channel — not banned from it, and a member or a moderator of it, the gate every
 //! write to a channel's messages passes — and be the message's sender.
 //!
+//! A channel flow processes "New and updated messages", so an edit on a channel that carries
+//! an associated channel flow puts the edited content through that flow's processors: the
+//! message is `PENDING` again until a processor answers for it with a `ChannelFlowCallback`
+//! or the flow's own declaration settles it (`crate::state::channel_flow_processing`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -194,6 +199,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
+        // The channel-flow processing the EDITED content enters, read from the store before
+        // the channel is borrowed to write: a channel an `AssociateChannelFlow` gave a
+        // channel flow puts "New and updated messages" through that flow's processors
+        // (`smithy_query(query="doc", shape="CreateChannelFlow")`), so the content this edit
+        // stores waits for a processor's `ChannelFlowCallback` the way the content a send
+        // stored does, and `None` — a channel with no associated flow — leaves the message's
+        // processing as it stands ([`crate::state::ComAmazonawsChimesdkmessagingChimemessagingserviceState::flow_processing_for_channel`]).
+        // Only a PERSISTED message is ever edited, because a NON_PERSISTENT one is not kept
+        // for this operation to address, so persistence decides nothing more here.
+        let flow_processing = store.flow_processing_for_channel(&input.channel_arn, now);
         // A channel ARN this service cannot resolve names a channel scope the caller
         // cannot reach, which is the modelled `ForbiddenException` — the only terminal
         // client error this operation declares for a resource it will not act on.
@@ -303,7 +318,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         message.content_type = input.content_type;
         message.last_edited_millis = Some(now);
         message.last_updated_millis = now;
-        let status = message.status_structure();
+        // The edited content RE-ENTERS the channel flow processing the channel's associated
+        // flow declares, so an edit is offered to the flow's processors instead of reaching
+        // the channel's recipients unprocessed: the message is `PENDING` from here until a
+        // processor answers for it or the flow's own declaration settles it, and the status
+        // this answer reports is that one
+        // ([`crate::state::ChannelMessageRecord::enter_flow_processing`]).
+        if let Some(processing) = flow_processing {
+            message.enter_flow_processing(processing);
+        }
+        let status = message.status_structure_at(now);
         // The edited content is stored, so the channel's retention budget applies to it the
         // way it applies to the content a send stores: an edit GROWS what the channel
         // retains, and every path that grows it re-applies both bounds. The record this

@@ -1949,15 +1949,19 @@ impl JobRunEntry {
     ///
     /// The run does NOT go straight there. A started run occupies each state of its
     /// lifecycle for a span of its own: it is [`JOB_RUN_STATE_STARTING`] until the span its
-    /// start owes it passes, [`JOB_RUN_STATE_RUNNING`] from then until one further span after
-    /// its script answered, and only then the state that execution came to. So what is
-    /// recorded here is the state the run comes to REST in ([`JobRunEntry::rests_in`]) and
-    /// WHEN — one span after `RUNNING` begins, and never before one span after the execution
-    /// answered, so a slow script keeps its run running for as long as it takes — while the
-    /// `RUNNING` transition the clock already owed stands. A client polling the run for
-    /// progress observes it running whether its script was quick or slow, and
-    /// `JobRun$ExecutionTime` — the whole elapsed time of the run — grows with what the
-    /// script took.
+    /// start owes it passes, [`JOB_RUN_STATE_RUNNING`] for at least one span of its own, and
+    /// then the state that execution came to. So what is recorded here is the state the run
+    /// comes to REST in ([`JobRunEntry::rests_in`]) and WHEN — one span after `RUNNING`
+    /// begins, or the instant the execution ANSWERED where the script took longer than that
+    /// span, whichever is later — while the `RUNNING` transition the clock already owed
+    /// stands. A client polling the run for progress observes it running whether its script
+    /// was quick or slow, and `JobRun$ExecutionTime` — the whole elapsed time of the run —
+    /// grows with what the script took.
+    ///
+    /// The rest is NOT held back a further span past the answer: the work the run reports on
+    /// is over the instant its execution answered, so a run whose script has already occupied
+    /// `RUNNING` for the span the clock owes that state comes to rest then rather than a span
+    /// later — that further span would report a run as still running when nothing of it is.
     ///
     /// A run that is already running is owed the rest directly, because the state it was
     /// going to pass through is the one it is in.
@@ -1994,12 +1998,33 @@ impl JobRunEntry {
             Some(due) => due,
             None => self.last_modified_on,
         };
-        let rests_at = running_from
-            .max(now)
+        // One span of `RUNNING` of its own, or the instant the execution ANSWERED for a
+        // script that took longer than that span — whichever is later. A script that ran past
+        // the span keeps its run `RUNNING` for as long as it ran, and nothing is added past
+        // the answer: the run's work is over when its execution answered.
+        let mut rests_at = running_from
             .checked_add(JOB_RUN_SETTLES_AFTER)
-            .unwrap_or(now);
+            .unwrap_or(running_from)
+            .max(now);
         let rests_in = outcome.job_run_state().to_string();
-        let rests_error = outcome.error_message();
+        let mut rests_error = outcome.error_message();
+        // A run whose script was stopped for taking too long is terminated by the bound
+        // `JobRun$Timeout` documents — "the maximum time that a job run can consume resources
+        // before it is terminated and enters `TIMEOUT` status" — so where the span the script
+        // was given was the run's OWN timeout, the run comes to rest AT the instant that bound
+        // runs out, carrying the reason the run reports for it, rather than at the instant the
+        // script was stopped. Where this emulator's own ceiling clamped that span DOWN
+        // ([`super::JOB_SCRIPT_RUN_CEILING`]), the run never reached its own bound and reports
+        // the ceiling that stopped its script instead.
+        if matches!(outcome, super::JobRunOutcome::TimedOut(_))
+            && timeout_minutes_as_duration(self.timeout, MAX_TIMEOUT_MINUTES)
+                <= super::JOB_SCRIPT_RUN_CEILING
+        {
+            if let Some(due) = self.times_out_at {
+                rests_at = rests_at.max(due);
+                rests_error = Some(job_run_timed_out(self.timeout));
+            }
+        }
         if self.settles_at.is_some() {
             // The `RUNNING` transition is still owed, so the rest falls due after it.
             self.rests_at = Some(rests_at);
@@ -2358,5 +2383,166 @@ impl JobRunEntry {
     /// finished — reports zero, so no consumption is ever reported for work nothing ran.
     pub(super) fn dpu_seconds(&self) -> f64 {
         f64::from(self.execution_time_seconds()) * self.max_capacity.unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::types::{CreateJobInput, JobCommand, StartJobRunInput};
+
+    /// A stored job whose runs are bounded by a `Timeout` of `timeout_minutes`.
+    fn job_with_timeout(timeout_minutes: i32, now: SystemTime) -> JobEntry {
+        JobEntry::from_create_input(
+            &CreateJobInput {
+                name: "timed-job".to_string(),
+                role: "arn:aws:iam::000000000000:role/glue".to_string(),
+                command: JobCommand {
+                    name: Some("pythonshell".to_string()),
+                    script_location: Some("s3://scripts/etl.py".to_string()),
+                    ..JobCommand::default()
+                },
+                timeout: Some(timeout_minutes),
+                ..CreateJobInput::default()
+            },
+            now,
+        )
+    }
+
+    /// One run of that job, started at `now`.
+    fn run_of(job: &JobEntry, now: SystemTime) -> JobRunEntry {
+        JobRunEntry::start(
+            job,
+            &StartJobRunInput {
+                job_name: job.name.clone(),
+                ..StartJobRunInput::default()
+            },
+            "jr_timed".to_string(),
+            now,
+            None,
+            None,
+        )
+    }
+
+    /// The state a run comes to rest in is due the instant its own execution ANSWERED, once the
+    /// run has occupied `RUNNING` for the span the clock owes that state — never a further span
+    /// past the answer, which would report a run as still running when nothing of it is.
+    ///
+    /// The rows differ along how long the execution took relative to that span: answering before
+    /// the run has even reached `RUNNING`, answering just as it does, and answering well past it.
+    #[test]
+    fn a_runs_rest_is_due_when_its_execution_answered() {
+        let began = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let span = JOB_RUN_SETTLES_AFTER;
+        // (case, how long after the start the execution answered, when the rest is due)
+        let rows: [(&str, Duration, Duration); 4] = [
+            (
+                "an execution that answered at once",
+                Duration::ZERO,
+                span * 2,
+            ),
+            (
+                "an execution that answered inside the starting span",
+                span / 2,
+                span * 2,
+            ),
+            ("an execution that answered as RUNNING began", span, span * 2),
+            (
+                "an execution that answered well past that span",
+                Duration::from_secs(120),
+                Duration::from_secs(120),
+            ),
+        ];
+
+        for (case, answered_after, due_after) in rows {
+            let job = job_with_timeout(MAX_TIMEOUT_MINUTES, began);
+            let mut run = run_of(&job, began);
+            run.record_execution(
+                &super::super::JobRunOutcome::Succeeded,
+                true,
+                began + answered_after,
+            );
+            // The `RUNNING` transition the start owed still stands, so the rest is held beside
+            // it until the run has been through it.
+            assert_eq!(
+                run.settles_at,
+                Some(began + span),
+                "case {case:?}: the run still reaches RUNNING one span after its start, got \
+                 {:?}",
+                run.settles_at
+            );
+            assert_eq!(
+                run.rests_at,
+                Some(began + due_after),
+                "case {case:?}: expected the rest due {due_after:?} after the start, got {:?}",
+                run.rests_at
+            );
+            assert_eq!(
+                run.rests_in.as_deref(),
+                Some(JOB_RUN_STATE_SUCCEEDED),
+                "case {case:?}: the run comes to rest in what its execution came to, got {:?}",
+                run.rests_in
+            );
+        }
+    }
+
+    /// A run whose SCRIPT this emulator stopped for taking too long is terminated by the bound
+    /// `JobRun$Timeout` documents — at the instant that bound runs out, carrying the reason the
+    /// run reports for it — rather than at the instant the script was stopped.
+    ///
+    /// The rows differ along the run's own `Timeout`: the shortest the model admits, an hour,
+    /// and the published ceiling, which is past the span this emulator gives one script and so
+    /// is the row where the emulator's own ceiling — not the run's bound — stopped the script.
+    #[test]
+    fn a_script_stopped_for_taking_too_long_rests_on_the_runs_own_timeout() {
+        let began = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000);
+        // The instant the script was stopped at: inside every row's own timeout, which is what
+        // makes the bound the run reports its own rather than the instant of the stop.
+        let stopped_at = began + Duration::from_secs(20);
+
+        for timeout_minutes in [1, 60, MAX_TIMEOUT_MINUTES] {
+            let job = job_with_timeout(timeout_minutes, began);
+            let mut run = run_of(&job, began);
+            run.record_execution(
+                &super::super::JobRunOutcome::TimedOut(
+                    super::super::job_run_script_ceiling_reached(),
+                ),
+                true,
+                stopped_at,
+            );
+            let span = timeout_minutes_as_duration(timeout_minutes, MAX_TIMEOUT_MINUTES);
+            let bounded_by_the_runs_own_timeout = span <= super::super::JOB_SCRIPT_RUN_CEILING;
+            let (expected_due, expected_reason) = if bounded_by_the_runs_own_timeout {
+                (began + span, job_run_timed_out(timeout_minutes))
+            } else {
+                // The span was clamped DOWN by this emulator's own ceiling, so the run never
+                // reached its own bound and reports the ceiling that stopped its script.
+                (
+                    stopped_at,
+                    super::super::job_run_script_ceiling_reached(),
+                )
+            };
+            assert_eq!(
+                run.rests_at,
+                Some(expected_due),
+                "case a timeout of {timeout_minutes} minute(s): expected the rest due at \
+                 {expected_due:?}, got {:?}",
+                run.rests_at
+            );
+            assert_eq!(
+                run.rests_in.as_deref(),
+                Some(JOB_RUN_STATE_TIMEOUT),
+                "case a timeout of {timeout_minutes} minute(s): a run stopped for taking too \
+                 long is terminated in {JOB_RUN_STATE_TIMEOUT}, got {:?}",
+                run.rests_in
+            );
+            assert_eq!(
+                run.rests_error.as_deref(),
+                Some(expected_reason.as_str()),
+                "case a timeout of {timeout_minutes} minute(s): expected the reason \
+                 {expected_reason:?}, got {:?}",
+                run.rests_error
+            );
+        }
     }
 }

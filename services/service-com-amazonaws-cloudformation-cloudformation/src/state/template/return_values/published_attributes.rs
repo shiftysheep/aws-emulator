@@ -45,6 +45,15 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
     {
         return names;
     }
+    // Each of the four AWS Global Accelerator types publishes the ARN that service mints for
+    // the resource, with an accelerator publishing the DNS name it announces and the second one
+    // a dual-stack accelerator also has beside it. Resolved ahead of the table for the reason
+    // the two families above it are.
+    if let Some(names) =
+        crate::state::provisioner::global_accelerator::attribute_names(resource_type)
+    {
+        return names;
+    }
     match resource_type {
         // The newer Lake Formation permission type publishes the two halves of its composite
         // primary identifier, and nothing else: the principal the grant was made to and the
@@ -513,6 +522,11 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // flow, exactly as a knowledge base's do.
         BEDROCK_FLOW => &["Arn", "Id", "Version"],
         BEDROCK_KNOWLEDGE_BASE => &["KnowledgeBaseArn", "KnowledgeBaseId"],
+        // A retrieval instruction's ARN and the id Amazon Bedrock Agent minted are the return
+        // values these naming rules can compute; its two status members and the two instants it
+        // keeps are that service's clock and reach the resource off its own report of the
+        // instruction, exactly as a knowledge base's status and instants do.
+        BEDROCK_RETRIEVAL_INSTRUCTION => BEDROCK_RETRIEVAL_INSTRUCTION_ATTRIBUTES,
         // The id Amazon Bedrock Agent mints for a data source is the one return value these
         // naming rules can compute a stand-in for; its `DataSourceStatus` and the two instants
         // are that service's clock and reach the resource off its own report of the data

@@ -96,7 +96,7 @@ async fn seed(router: &MultiServiceRouter) -> Vec<ListingRow> {
         let reply = create_health_check(
             router,
             &format!("paging-check-{index}"),
-            &format!("<Type>HTTP</Type><IPAddress>192.0.2.{}</IPAddress><Port>80</Port>", index + 1),
+            &format!("<Type>HTTP</Type><IPAddress>8.8.8.{}</IPAddress><Port>80</Port>", index + 1),
         )
         .await;
         assert_eq!(

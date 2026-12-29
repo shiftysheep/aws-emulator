@@ -1288,11 +1288,31 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of link aggregation groups (LAGs) per Region.",
+        description: "The maximum number of link aggregation groups (LAGs) per AWS Region.",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "Direct Connect",
             resource: "LagsPerRegion",
+        },
+        context: None,
+    },
+    // The Direct Connect GATEWAY plane of the ACCOUNT: a count of the account's own
+    // gateways, so it carries no resource scope, metered with the service's resource count
+    // over the window those counts are published over. CLASS-DERIVED: its sentence is the
+    // counted voice this service's per-account rows are published in rather than a cited one.
+    Row {
+        service_code: "directconnect",
+        service_name: "AWS Direct Connect",
+        quota_code: "L-62B7491E",
+        quota_name: "Direct Connect gateways per account",
+        value: 200.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of Direct Connect gateways per account.",
+        period: Some((5, "MINUTE")),
+        metric: Metric::Resources {
+            usage_service: "Direct Connect",
+            resource: "DirectConnectGatewaysPerAccount",
         },
         context: None,
     },

@@ -238,6 +238,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             CachedToken {
                 access_token,
                 expires_at,
+                // Whom the obtained token represents: the end user who consented, whom this
+                // emulator has only the session itself to name.
+                subject: input.session_uri.clone(),
             },
         );
 

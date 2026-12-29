@@ -219,47 +219,9 @@ pub fn network_interface_limit(instance_type: &str) -> Option<i32> {
         .maximum_network_interfaces
 }
 
-/// The most ENA queues ONE network interface on the network card `network_card_index` of an
-/// instance of `instance_type` may be given, or `None` for a card or a type that publishes no
-/// such ceiling.
-///
-/// "The maximum number of the ENA queues for each interface"
-/// (`NetworkCardInfo$MaximumEnaQueueCountPerInterface`) is the figure AWS publishes for the
-/// types whose queue count can be reconfigured at all (`NetworkInfo$FlexibleEnaQueuesSupport`),
-/// and it is per CARD: the cards of one instance need not publish the same ceiling. Read off the
-/// ONE derivation of an instance type's facts ([`instance_type_info`], which is what
-/// `DescribeInstanceTypes` reports) the way [`network_interface_limit`] beside it reads the
-/// interface limit, so the ceiling an attachment is refused by and the ceiling the describe
-/// publishes cannot disagree.
-pub fn ena_queue_limit_per_interface(
-    instance_type: &str,
-    network_card_index: i32,
-) -> Option<i32> {
-    instance_type_info(instance_type)?
-        .network_info?
-        .network_cards?
-        .into_iter()
-        .find(|card| card.network_card_index == Some(network_card_index))?
-        .maximum_ena_queue_count_per_interface
-}
-
-/// How EC2 refuses an interface whose ENA queue count is above what one interface on that
-/// network card may be given: fixed text around the CARD the interface sits on and the ceiling
-/// that card publishes, naming neither the interface nor the count the request asked for.
-///
-/// The ONE definition of that sentence, so the attach and every later writer of an attachment's
-/// queue count word the same refusal; both variable parts come from the request and from the
-/// instance type's published facts ([`ena_queue_limit_per_interface`]), so a type whose ceiling
-/// differs is refused with its own figure.
-pub fn ena_queue_count_exceeds_maximum<E>(
-    network_card_index: i32,
-    maximum: i32,
-) -> Scaffolded<E> {
-    invalid_parameter_value(format!(
-        "The ENA queue count for an interface on network card {network_card_index} exceeds the \
-         maximum allowed value of {maximum}"
-    ))
-}
+// What a network interface attachment's ENA QUEUE COUNT is held to — the ceiling one interface
+// of a card may be given, the pool the whole card hands out and the shape of the count itself —
+// lives in [`crate::state::ena_queues`], a concern of its own beside this one.
 
 /// How many private IPv4 addresses ONE network interface of an instance of `instance_type` may
 /// hold — the primary address counted among them — or `None` for a type this service derives no

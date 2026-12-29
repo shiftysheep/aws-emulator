@@ -17,7 +17,14 @@ pub const INSTANCE_ROLE_MASTER: &str = "master";
 
 /// `InstanceTypeDetails$InstanceRole` for an instance that serves the UltraWarm
 /// storage tier.
-pub const INSTANCE_ROLE_ULTRAWARM: &str = "ultrawarm";
+///
+/// The service names that role `ultra_warm`, with the separator: it is the same role
+/// `LimitsByRole` publishes the warm tier's limits under, and that map's own documentation
+/// names its three roles `data`, `master` and `ultra_warm`
+/// (`smithy_query(query="doc",shape="LimitsByRole")`). One role of a published instance type
+/// carries ONE name wherever the service states it, so the listing reports the warm role
+/// under the same token the limit catalog keys it by ([`LIMITS_ROLE_ULTRAWARM`]).
+pub const INSTANCE_ROLE_ULTRAWARM: &str = "ultra_warm";
 
 /// `InstanceTypeDetails$InstanceRole` for an instance that can serve as a dedicated
 /// coordinator node: one that routes and merges a request across the cluster and holds
@@ -234,9 +241,17 @@ pub(super) const INSTANCE_TYPE_RELEASE_SCOPES: &[(&str, OfferedReleases)] = &[(
 
 /// The instance families neither encryption at rest nor node-to-node encryption is
 /// available on, whatever the engine version
-/// (`InstanceTypeDetails$EncryptionEnabled`). Fine-grained access control requires
-/// both, so it is unavailable on them too.
-pub(super) const UNENCRYPTED_FAMILIES: [&str; 2] = ["m3", "t2"];
+/// (`InstanceTypeDetails$EncryptionEnabled`).
+///
+/// They are the families the service offered BEFORE the hardware generation those two
+/// features arrived with — the general-purpose, memory-optimized and storage-optimized
+/// families of the third generation (`m3`, `r3`, `i2`) and the burstable family beside
+/// them (`t2`) — and AWS publishes encryption at rest as unavailable on exactly those,
+/// which the recorded listings carry: a memory-optimized previous-generation entry is
+/// reported with the pair unsupported on a release that reports it supported for every
+/// current family. A family the service added later carries no such exception, so this
+/// table only ever names the generation that predates the feature.
+pub(super) const UNENCRYPTED_FAMILIES: [&str; 4] = ["m3", "r3", "i2", "t2"];
 
 /// Whether the instance family of `instance_type` is one both encryption features are
 /// available on at all — the hardware half of what
@@ -865,6 +880,9 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "i4i.12xlarge.search",
             "i4i.16xlarge.search",
             "i4i.24xlarge.search",
+            // The generation's largest size, which the recorded listings publish beside
+            // the smaller ones.
+            "i4i.32xlarge.search",
         ],
         roles: ROLES_DATA_AND_MASTER,
         releases: OfferedReleases::SinceElasticsearch(CURRENT_X86_FLEET_SINCE_ELASTICSEARCH),
@@ -1248,14 +1266,19 @@ pub fn publishes_every_modelled_instance_type() -> bool {
 /// `InstanceTypeDetails$WarmEnabled` reports, which the published catalog reports off
 /// this same answer ([`instance_type_details`]).
 ///
-/// UltraWarm cannot be attached to a cluster whose hot tier runs on a burstable family
-/// ([`BURSTABLE_FAMILIES`]), so the warm tier a request asks for on one of those is a
-/// topology the service does not provision ([`warm_instance_type_refusal`]). The ONE
-/// derivation of that capability, so what a create is refused on and what the catalog
-/// publishes for the same instance type cannot disagree.
+/// What the member reports is whether the warm tier can be ATTACHED to a cluster whose hot
+/// tier runs this instance type, so the answer is off for the two kinds of type no such
+/// cluster is built from: UltraWarm cannot be attached to a cluster whose hot tier runs on
+/// a burstable family ([`BURSTABLE_FAMILIES`]), so the warm tier a request asks for on one
+/// of those is a topology the service does not provision
+/// ([`warm_instance_type_refusal`]); and the warm family itself ([`ULTRAWARM_FAMILY`]) is
+/// the warm tier's OWN hardware rather than a hot tier it could be attached to, which is
+/// what the recorded catalog entry of a warm type carries. The ONE derivation of that
+/// capability, so what a create is refused on and what the catalog publishes for the same
+/// instance type cannot disagree.
 pub fn offers_warm_storage(instance_type: &str) -> bool {
     let family = instance_family(instance_type).unwrap_or(instance_type);
-    !BURSTABLE_FAMILIES.contains(&family)
+    !BURSTABLE_FAMILIES.contains(&family) && family != ULTRAWARM_FAMILY
 }
 
 /// The largest instance SIZE the service publishes the dedicated-coordinator role on, as
@@ -1315,9 +1338,13 @@ pub fn instance_roles(instance_type: &str) -> Vec<&'static str> {
 ///   what a configuration naming it is refused on cannot disagree;
 /// * a capability the ENGINE provides — Amazon Cognito authentication, application
 ///   logging and fine-grained access control — is reported off the release that
-///   introduced it, because an engine that does not have the feature cannot serve it on
-///   any instance type. Fine-grained access control needs both encryption features, so
-///   it is reported only where they are;
+///   introduced it and off nothing else, because an engine that does not have the feature
+///   cannot serve it on any instance type and an engine that has it serves it on every
+///   type it runs. So fine-grained access control is reported for a type whose family
+///   offers neither encryption feature too, which is what the recorded entry of such a
+///   type carries on a release past the one that introduced it: what this member reports
+///   is the engine's capability, not whether a domain on that type could be configured to
+///   use it;
 /// * the two encryption features need BOTH — hardware that provides them and an engine
 ///   release that has them — so they are reported off the pairing
 ///   ([`offers_encryption_on`]).
@@ -1342,10 +1369,10 @@ pub fn instance_type_details(
         encryption_enabled: Some(encryption),
         cognito_enabled: Some(version.since_elasticsearch(COGNITO_SINCE_ELASTICSEARCH)),
         app_logs_enabled: Some(version.since_elasticsearch(APP_LOGS_SINCE_ELASTICSEARCH)),
-        // Fine-grained access control requires both encryption features, so it is
-        // available only where they are.
+        // Fine-grained access control is the ENGINE's capability, so it is reported off
+        // the release that introduced it for every instance type that release offers.
         advanced_security_enabled: Some(
-            encryption && version.since_elasticsearch(ADVANCED_SECURITY_SINCE_ELASTICSEARCH),
+            version.since_elasticsearch(ADVANCED_SECURITY_SINCE_ELASTICSEARCH),
         ),
         warm_enabled: Some(offers_warm_storage(instance_type)),
         instance_role: Some(instance_role),
@@ -1373,10 +1400,11 @@ pub const STORAGE_TYPE_EBS: &str = "ebs";
 pub const STORAGE_TYPE_INSTANCE: &str = "instance";
 
 /// The key `LimitsByRole` publishes the UltraWarm tier's limits under. That map's own
-/// documentation names its three roles `data`, `master` and `ultra_warm`, so the warm
-/// key here is NOT [`INSTANCE_ROLE_ULTRAWARM`], which is the value
-/// `InstanceTypeDetails$InstanceRole` reports.
-pub const LIMITS_ROLE_ULTRAWARM: &str = "ultra_warm";
+/// documentation names its three roles `data`, `master` and `ultra_warm`, which is the
+/// ONE name the service gives that role — so this key IS the value
+/// `InstanceTypeDetails$InstanceRole` reports ([`INSTANCE_ROLE_ULTRAWARM`]) rather than a
+/// second spelling of it.
+pub const LIMITS_ROLE_ULTRAWARM: &str = INSTANCE_ROLE_ULTRAWARM;
 
 /// `VolumeType`'s `standard`: a magnetic volume, the one sub-type with its own size cap
 /// ([`MAXIMUM_STANDARD_VOLUME_SIZE_GIB`]).
@@ -1863,14 +1891,7 @@ pub fn instance_type_limits(
     instance_roles(instance_type)
         .into_iter()
         .filter(|role| *role != INSTANCE_ROLE_COORDINATOR)
-        .map(|role| {
-            let key = if role == INSTANCE_ROLE_ULTRAWARM {
-                LIMITS_ROLE_ULTRAWARM
-            } else {
-                role
-            };
-            (key.to_string(), role_limits(instance_type, role, subject))
-        })
+        .map(|role| (role.to_string(), role_limits(instance_type, role, subject)))
         .collect()
 }
 

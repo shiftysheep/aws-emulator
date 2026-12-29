@@ -7,10 +7,11 @@
 //! wordings of one absent registration stay apart — an `UnregisterConnector` states
 //! `Connector with Label `, the label the request carried verbatim and ` does not exist`, with the
 //! capital on `Label` and no terminating period, while an `UpdateConnectorRegistration` states one
-//! generic sentence that interpolates nothing at all, not even the label it was addressed with.
+//! generic sentence that interpolates nothing at all, not even the label it was addressed with,
+//! and a `DescribeConnector` states `Connector with label `, that same label and ` not found.`.
 //! The status (404) and the modelled shape (`ResourceNotFoundException`, whose single member is
-//! `message` — `smithy_query(query="operation", operation="UnregisterConnector,
-//! UpdateConnectorRegistration")`) are the same for both.
+//! `message` — `smithy_query(query="operation", operation="DescribeConnector,
+//! UnregisterConnector,UpdateConnectorRegistration")`) are the same for all three.
 //!
 //! The rows span what the unregister sentence generalises over: the FORM and the LENGTH of the
 //! label the request carries — the character classes `ConnectorLabel` admits
@@ -31,6 +32,12 @@ use crate::flow_lifecycle::{appflow, call, Answer};
 const UNREGISTER: &str = "/unregister-connector";
 const UPDATE_REGISTRATION: &str = "/update-connector-registration";
 const REGISTER: &str = "/register-connector";
+const DESCRIBE: &str = "/describe-connector";
+
+/// The `connectorType` a connector this account registered itself is of, which is what a
+/// `DescribeConnector` addressed by LABEL names
+/// (`smithy_query(query="shape", shape="ConnectorType")`: `CustomConnector`).
+const CUSTOM_CONNECTOR: &str = "CustomConnector";
 
 /// The one provisioning type the model declares
 /// (`smithy_query(query="shape", shape="ConnectorProvisioningType")`: `LAMBDA`).
@@ -85,6 +92,13 @@ fn unregister_absence(connector_label: &str) -> String {
 /// refused with.
 const DESIRED_RESOURCE_ABSENT: &str = "The desired resource does not exist.";
 
+/// The sentence a `DescribeConnector` addressed by a label the account holds no registration
+/// under is refused with: the third of the three wordings, lower-case `label` and a terminating
+/// period, written out here so this suite pins the text rather than the crate's formatter.
+fn describe_absence(connector_label: &str) -> String {
+    format!("Connector with label {connector_label} not found.")
+}
+
 /// Register a custom connector under `label`, as a client deploying one does.
 async fn register(router: &MultiServiceRouter, label: &str) -> Answer {
     call(
@@ -134,6 +148,82 @@ async fn account_without(router: &MultiServiceRouter, absence: Absence, label: &
                 registered.status,
                 registered.body
             );
+        }
+    }
+}
+
+/// RULE, every label-addressed operation at once: the three operations one absent registration can
+/// be addressed by each word that absence with their OWN sentence, so no two of them share one
+/// formatter — the describe states `Connector with label ` + the label + ` not found.`, the
+/// unregister `Connector with Label ` + the label + ` does not exist`, and the update the sentence
+/// that carries no label at all. The status and the modelled shape are the same for all three.
+#[tokio::test]
+async fn each_label_addressed_operation_words_the_absence_in_its_own_sentence() {
+    for absence in [
+        Absence::NeverRegistered,
+        Absence::Unregistered,
+        Absence::AnotherConnectorRegistered,
+    ] {
+        for (case, label) in addressed_labels() {
+            let router = appflow();
+            account_without(&router, absence, &label).await;
+
+            let answers = [
+                (
+                    "DescribeConnector",
+                    call(
+                        &router,
+                        DESCRIBE,
+                        &json!({ "connectorType": CUSTOM_CONNECTOR, "connectorLabel": label }),
+                    )
+                    .await,
+                    describe_absence(&label),
+                ),
+                (
+                    "UnregisterConnector",
+                    call(&router, UNREGISTER, &json!({ "connectorLabel": label })).await,
+                    unregister_absence(&label),
+                ),
+                (
+                    "UpdateConnectorRegistration",
+                    call(
+                        &router,
+                        UPDATE_REGISTRATION,
+                        &json!({ "connectorLabel": label }),
+                    )
+                    .await,
+                    DESIRED_RESOURCE_ABSENT.to_string(),
+                ),
+            ];
+
+            for (operation, answer, expected) in &answers {
+                assert_eq!(
+                    (answer.status, answer.error.as_str()),
+                    (NOT_FOUND_STATUS, NOT_FOUND),
+                    "case {case:?} {absence:?} {operation}: expected the modelled 404, got {} {:?}",
+                    answer.status,
+                    answer.body
+                );
+                assert_eq!(
+                    answer.string("message"),
+                    expected.as_str(),
+                    "case {case:?} {absence:?} {operation}: expected {expected:?}, got {:?}",
+                    answer.body
+                );
+            }
+
+            // No two of the three are one sentence: a shared formatter would collapse them.
+            for (first, second) in [(0usize, 1usize), (0, 2), (1, 2)] {
+                assert_ne!(
+                    answers[first].1.string("message"),
+                    answers[second].1.string("message"),
+                    "case {case:?} {absence:?}: expected {} and {} to word the absence \
+                     differently, got {:?}",
+                    answers[first].0,
+                    answers[second].0,
+                    answers[first].1.string("message")
+                );
+            }
         }
     }
 }

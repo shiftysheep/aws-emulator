@@ -177,15 +177,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.advance_clock(::std::time::SystemTime::now());
 
-        // The listing is of ONE directory's extensions, and the `DirectoryId` is the value it
-        // is FILTERED by: an id this account was ISSUED whose directory is gone — the teardown
-        // took the directory's own records with it — resolves to no extension to report, so
-        // the listing answers empty, exactly as a directory that has been through none does.
-        // An id this account was NEVER issued names no directory to list the extensions of at
-        // all and is refused with the modelled "specified entity could not be found"
-        // (`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::issued_directory_id`
-        // is what tells the two apart).
-        if !store.issued_directory_id(&input.directory_id) {
+        // The listing is of ONE directory's extensions, so it is refused for an id this
+        // account holds no directory under: there is no directory to list the extensions of,
+        // whether the id names a directory that was deleted — the teardown took the
+        // directory's own records with it, and this service keeps no memory of an id it once
+        // minted — or one no directory of this account was ever minted under. Both are the
+        // modelled "specified entity could not be found"
+        // (`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::holds_directory`).
+        if !store.holds_directory(&input.directory_id) {
             return Err(
                 ListSchemaExtensionsErrorModeled::EntityDoesNotExistException(
                     crate::state::refusal(crate::state::no_such_directory(&input.directory_id)),
@@ -196,8 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let directory = store.directories.get(&input.directory_id);
 
         // Every extension of that directory, in the order they were started, from the
-        // cursor on. A directory that has been through none contributes nothing, and so
-        // does an id whose directory is gone.
+        // cursor on. A directory that has been through none contributes nothing.
         let mut selected: Vec<(u64, SchemaExtensionInfo)> = directory
             .map(|directory| {
                 directory

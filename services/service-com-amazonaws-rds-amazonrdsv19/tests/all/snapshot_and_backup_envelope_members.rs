@@ -22,8 +22,8 @@
 //!   the delete released — the tags of a resource that is gone, the restore window of a
 //!   backup nothing can be restored from — reported empty.
 //! * An automated backup is a system record of a deleted cluster rather than a resource of
-//!   the account's own: it carries none of the source cluster's tags, and its ARN is a
-//!   function of that cluster's own immutable resource id.
+//!   the account's own: it carries none of the source cluster's tags, and its ARN names it by
+//!   an id of its own, derived from that cluster's immutable resource id.
 //! * Every export-task record reports the format the export writes its data in, on each of
 //!   the three surfaces that answer one.
 //!
@@ -43,6 +43,7 @@
 use service_com_amazonaws_rds_amazonrdsv19::state as st;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::cluster_automated_backup_arn_resource_id::assert_arn_form;
 use crate::db_instances::{
     call, emulator, expect_ok, optional_text, subtrees, text, texts, REGION,
 };
@@ -58,8 +59,7 @@ const MASTER_PASSWORD: &str = "emu-Secret-99";
 
 /// The `cluster-` prefix a DB cluster's resource id carries
 /// (`smithy_query` shape=DBClusterAutomatedBackup, member DbClusterResourceId: "the resource
-/// ID for the source DB cluster"), which is also the prefix of the resource-id segment of the
-/// `cluster-auto-backup` ARN that names the backup of that cluster.
+/// ID for the source DB cluster").
 const CLUSTER_RESOURCE_ID_PREFIX: &str = "cluster-";
 
 /// `[(name, value.to_string()), ..]` — the query parameters of one call.
@@ -646,19 +646,15 @@ async fn a_retained_cluster_automated_backup_carries_no_tags_and_is_answered_del
     )
     .await;
     let backup = one(case, &report, "DBClusterAutomatedBackup");
-    // The ARN names the backup by the SOURCE CLUSTER's own resource id: the resource-id
-    // segment of a `cluster-auto-backup` ARN is the `DbClusterResourceId` the same envelope
-    // reports, so the two cross-reference, and it is not an id of a form of its own.
-    let arn = text(&backup, "DBClusterAutomatedBackupsArn");
-    assert_eq!(
-        arn,
-        rds_arn(&format!("cluster-auto-backup:{resource_id}")),
-        "case {case:?}: expected a cluster-auto-backup ARN carrying the source cluster's \
-         resource id {resource_id}, got {arn}"
-    );
+    // The ARN names the backup by the BACKUP's own id — the resource-id segment of a
+    // `cluster-auto-backup` ARN is that id, not the `DbClusterResourceId` the same envelope
+    // reports as a member of its own — asserted through the one reading of that form
+    // (`crate::cluster_automated_backup_arn_resource_id`, which pins it across every surface
+    // that publishes one).
+    let arn = assert_arn_form(case, "the retained backup's report", REGION, &backup);
     assert!(
         resource_id.starts_with(CLUSTER_RESOURCE_ID_PREFIX),
-        "case {case:?}: the id the ARN carries is a cluster resource id, got {resource_id}"
+        "case {case:?}: the envelope reports the source cluster's resource id, got {resource_id}"
     );
     // An automated backup is a system record of a deleted cluster, not a resource of the
     // account's own: the tags the cluster carried went with it.

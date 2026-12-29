@@ -706,7 +706,10 @@ impl ProgramFiles for SessionFiles<'_> {
 /// or a removal with whether it happened, so a path it will not take one for is the
 /// `No such file or directory` a session has always reported for it — except a path a program
 /// may only READ, which is the read-only filesystem it is
-/// ([`super::posix_shell_volume::ShellVolume::is_read_only`]). It keeps no mode, owner
+/// ([`super::posix_shell_volume::ShellVolume::is_read_only`]), and a directory a filesystem
+/// with no room left refuses, which is the `No space left on device` it is
+/// ([`super::posix_shell_volume::ShellVolume::has_no_room_for_directory`]). It keeps no mode,
+/// owner
 /// or modification time, so it reports no [`posix_shell_files::FileEntry`] — which is what
 /// makes a long listing a form these sessions do not perform.
 impl ShellFiles for SessionFiles<'_> {
@@ -738,6 +741,8 @@ impl ShellFiles for SessionFiles<'_> {
             Ok(())
         } else if self.session.tree_is_read_only(path) {
             Err(FileRefusal::ReadOnly)
+        } else if self.session.tree_has_no_room_for_directory(path) {
+            Err(FileRefusal::NoSpace)
         } else {
             Err(FileRefusal::NotFound)
         }
@@ -4280,6 +4285,12 @@ mod session_stream_tests;
 /// the ones above have theirs.
 #[cfg(test)]
 mod program_path_tests;
+
+/// The tests of the one rule about a directory a filesystem has no ROOM for
+/// ([`ShellSession::tree_has_no_room_for_directory`]) — their own file, for the reason the
+/// ones above have theirs.
+#[cfg(test)]
+mod directory_room_tests;
 
 /// The UTILITIES this session performs itself ([`BUILT_IN_COMMANDS`], [`VOLUME_COMMANDS`] and
 /// the text filters), each over this session's own streams and its own tree — moved out of

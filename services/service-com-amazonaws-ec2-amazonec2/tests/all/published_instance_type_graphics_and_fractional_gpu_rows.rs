@@ -365,16 +365,16 @@ async fn card_figures_of_a_graphics_type_are_its_published_ones() {
             expected: Some("0"),
         },
         PublishedMember {
-            case: "a size of that family whose row publishes no queue total",
+            case: "a size of that family whose queue total is derived off the adapter's ladder",
             instance_type: "g7.2xlarge",
             path: &["maximumEnaQueueCount"],
-            expected: None,
+            expected: Some("32"),
         },
         PublishedMember {
             case: "the column one card of the whole-host seventh generation size carries",
             instance_type: "g7.48xlarge",
             path: &["networkPerformance"],
-            expected: Some("300 Gigabit"),
+            expected: Some("350 Gigabit"),
         },
     ];
 

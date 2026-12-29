@@ -8,9 +8,10 @@
 //! `ConflictException` (HTTP 409) naming the campaign and that state. Both are the
 //! store's own decision (`dialable_campaign`), shared with
 //! `PutProfileOutboundRequestBatch`, which words the refusal too
-//! (`crate::state::DialRejected::message`), so the two report an absent campaign alike;
-//! this handler keeps only the mapping to the error variants its model declares and its
-//! own per-request failure catalog.
+//! (`crate::state::DialRejected::message`), so the two report an absent campaign alike.
+//! What is per-operation about that gate — what this handler still owns, and so where
+//! the two batch handlers are NOT interchangeable — is stated once where the gate is, in
+//! `dialable_campaign`'s own doc, and not restated here.
 //!
 //! A refusal of the REQUEST's own values — a constraint the model declares on a member
 //! of the batch — arrives nested in the `{ "message": … }` JSON document this
@@ -23,7 +24,10 @@
 //! it was given then, and stores nothing further, whatever a fresh submission of those
 //! same values would earn, and a token whose request has expired holds nothing, since
 //! an expired request is no longer in the campaign's buffer. Past that lookup, a
-//! request for a channel subtype the campaign is not configured for, or one whose
+//! request for a channel subtype the campaign is not configured for, one naming nothing
+//! the contact it asks for cannot be created without (the task channel's contact flow or
+//! task template, which the request or the campaign's stored default config for that
+//! channel must name), or one whose
 //! `expirationTime` the clock has already passed, fails with `InvalidInput`, one
 //! past the campaign's buffer ceiling
 //! (`crate::state::MAX_OUTBOUND_REQUESTS_PER_CAMPAIGN`) with `BufferLimitExceeded`, and
@@ -234,8 +238,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Resolving the campaign and judging whether it takes requests at all is the
         // store's own decision, shared with `PutProfileOutboundRequestBatch` (see
         // `crate::state::...::dialable_campaign`), so the two batch operations cannot
-        // disagree about which campaign dials. What is this operation's own is the
-        // mapping below to the error variants its model declares; the not-found
+        // disagree about which campaign dials. What this handler does with a rejection
+        // is the mapping below to the error variants its model declares; the not-found
         // sentence is the one the plane that ACTS on a campaign states
         // (`crate::state::campaign_absent_message`), naming the campaign the caller
         // asked for.
@@ -313,6 +317,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // own `FailureCode` catalog (`FAILURE_CODE_VALUES` in
             // `crate::ops::types`).
             if !crate::state::dials_requested_channel(
+                configured.as_ref(),
+                &request.channel_subtype_parameters,
+            ) {
+                failed_requests.push(FailedRequest {
+                    client_token: Some(request.client_token.clone()),
+                    id: None,
+                    failure_code: Some("InvalidInput".to_string()),
+                });
+                continue;
+            }
+            // A campaign creates a contact only when everything that contact cannot be
+            // created without is named — for the task channel, the contact flow or task
+            // template `TaskOutboundConfig`'s own documentation requires at task
+            // creation time, by the request itself or by the campaign's stored default
+            // config for that channel. A request naming neither is one no contact could
+            // ever be created from, so it is reported on the same per-request failure
+            // channel, with the same `InvalidInput` code, as one the campaign cannot
+            // serve for any other reason, and the campaign buffers nothing for it. The
+            // pair is weighed by the store's shared
+            // `request_names_what_its_contact_needs`, so this check and the record it
+            // reads cannot disagree about which requests can become a contact.
+            if !crate::state::request_names_what_its_contact_needs(
                 configured.as_ref(),
                 &request.channel_subtype_parameters,
             ) {

@@ -6,10 +6,8 @@
 //! THE RULE UNDER TEST, one level above any one refusal:
 //!
 //! > The body the `execute-api` data plane serves for a refusal it renders from a gateway
-//! > response type's own default template is that document followed only by whatever terminates
-//! > THAT type's own default body (a single line feed for the class a route the deployment
-//! > holds no method for is answered through, and no byte for every other type) — and every
-//! > count the stage
+//! > response type's own default template is that document and nothing past it, for every
+//! > response type alike — and every count the stage
 //! > reports of that answer is that body's own byte count: `$context.responseLength`, the
 //! > variable the stage's access-log format renders the size of the answer through, equals the
 //! > bytes the caller received.
@@ -97,9 +95,8 @@ struct Row {
     /// The headers the request presents beside the media type.
     headers: &'static [(&'static str, &'static str)],
     status: u16,
-    /// The body VERBATIM: the document the answer's rendering produced and whatever terminates
-    /// that response type's own default body, which together are the whole body — and whose
-    /// byte count the stage has to report.
+    /// The body VERBATIM: the document the answer's rendering produced, which is the whole
+    /// body it is served as — and whose byte count the stage has to report.
     document: &'static str,
 }
 
@@ -155,8 +152,8 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// RULE: the body of an answer the stage renders itself is the rendered document and the
-/// terminator that response type's own default body carries and no byte more, and the size the
+/// RULE: the body of an answer the stage renders itself is the rendered document and no byte
+/// more, and the size the
 /// stage reports for it — its access log's `$context.responseLength` — is that body's own byte
 /// count.
 #[tokio::test]

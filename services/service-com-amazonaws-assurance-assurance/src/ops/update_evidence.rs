@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateEvidence
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateEvidence`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateEvidence::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: rewrites the metadata and the control links of an evidence item of a project
+//! WITHOUT adding a version — the latest version of the document is changed in place, so the
+//! version number a read reports is the one it already carried, and
+//! [`crate::ops::get_evidence`] serves the rewritten record. A member the request omits is
+//! left exactly as it was; a mode of `AUTO` starts a new automatic linking analysis of that
+//! version. An environment, a project or an `evidenceId` nothing was stored under is the
+//! modelled `ResourceNotFoundException`; a request that turns linking off, that asks for an
+//! analysis of evidence that cannot be linked to controls at all, that links controls to
+//! such evidence, or that would link one version to more controls than a read can report
+//! ([`crate::state::evidence::MAX_LINKED_CONTROLS_PER_VERSION`]), is the modelled
+//! `ValidationException`.
 //!
 //! ## Shape of an operation
 //!
@@ -160,20 +162,125 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateEvidence` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateEvidenceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateEvidence"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateEvidenceErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        let refused = |message: String| -> UpdateEvidenceError {
+            UpdateEvidenceErrorModeled::ValidationException(ValidationException { message }).into()
+        };
+
+        // "You can't specify DISABLED" (`UpdateEvidenceInput$linkMode`): the mode this call
+        // names decides whether it starts a new analysis of the latest version, so turning
+        // linking off is not one of the answers to it.
+        if input.link_mode.as_deref() == Some(crate::state::evidence::LINK_MODE_DISABLED) {
+            return Err(refused(crate::state::evidence::disabled_link_mode_message()));
+        }
+
+        let updated_at = crate::state::now();
+        let added_links = input.add_control_reference_links.unwrap_or_default();
+        let removed_links = input.remove_control_reference_links.unwrap_or_default();
+        let mut store = state.lock();
+
+        // The evidence lives under a project of an environment, so the whole address is
+        // resolved before anything is rewritten: there is nothing to update otherwise.
+        let environment = store.environment_mut(&input.environment_arn).ok_or_else(|| {
+            UpdateEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::environment_not_found_message(&input.environment_arn),
+            })
+        })?;
+        let project = environment
+            .projects
+            .get_mut(&input.project)
+            .ok_or_else(|| {
+                UpdateEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::project_not_found_message(&input.project),
+                })
+            })?;
+        let item = project
+            .evidence
+            .get_mut(&input.evidence_id)
+            .ok_or_else(|| {
+                UpdateEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::evidence::evidence_not_found_message(),
+                })
+            })?;
+        let purpose = item.purpose.clone();
+
+        // Only control evidence carries control links at all, so neither a link nor the
+        // analysis that would suggest one is accepted for a document of another purpose —
+        // the same two rules an add is held to.
+        if !added_links.is_empty() && purpose != crate::state::evidence::PURPOSE_CONTROL_EVIDENCE {
+            return Err(refused(crate::state::evidence::control_links_purpose_message()));
+        }
+        if input.link_mode.as_deref() == Some(crate::state::evidence::LINK_MODE_AUTO)
+            && purpose != crate::state::evidence::PURPOSE_CONTROL_EVIDENCE
+        {
+            return Err(refused(crate::state::evidence::auto_link_mode_message()));
+        }
+
+        // "without creating a new evidence version" (`UpdateEvidence`), and the analysis a
+        // mode of `AUTO` starts is "an analysis of the LATEST version of the evidence" — so
+        // this call rewrites the version a read that names none is served, and the version
+        // number it carries is unchanged by it.
+        let version = item.latest_mut().ok_or_else(|| {
+            UpdateEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::evidence::evidence_not_found_message(),
+            })
+        })?;
+
+        // The links of one version are bounded: a read reports them in a list the model
+        // bounds at a hundred, and an update ACCUMULATES them across calls — so an update
+        // that would take the version past that bound is refused here, before anything is
+        // written, rather than storing links no read could carry.
+        if version.linked_controls.len().saturating_add(added_links.len())
+            > crate::state::evidence::MAX_LINKED_CONTROLS_PER_VERSION
+        {
+            return Err(refused(crate::state::evidence::linked_control_quota_message(
+                &input.evidence_id,
+            )));
+        }
+
+        // "The optional new title" and "the optional new description"
+        // (`UpdateEvidenceInput$title`/`$description`): each member the request carries is
+        // applied to the stored record on its own, and one it says nothing about keeps the
+        // value the version already carries rather than being cleared by it.
+        if let Some(title) = input.title {
+            version.title = title;
+        }
+        if let Some(description) = input.description {
+            version.description = Some(description);
+        }
+        // "The analysis only adds links. It keeps existing links, and it doesn't suggest
+        // links that you removed": the removals are applied after the additions, so one call
+        // naming a control in both ends with the evidence unlinked from it.
+        crate::state::evidence::link_controls(&mut version.linked_controls, &added_links);
+        crate::state::evidence::unlink_controls(&mut version.linked_controls, &removed_links);
+
+        // `GetEvidenceOutput$linkMode` is "the auto-linking mode in effect for the evidence.
+        // AWS Assurance sets it when you add the evidence, or sets it to AUTO when you start
+        // a new analysis with UpdateEvidence" — so the ONE mode an update puts the evidence
+        // in is the analysing one, and the analysis it starts is of the content this service
+        // holds. A document supplied as a LINK has no content here for an analysis to read,
+        // so none starts for it. `MANUAL` "doesn't run an analysis. This is the default if
+        // you omit this parameter", so naming it does exactly what omitting it does: the
+        // mode the evidence is in, and the instant its most recent analysis started, are
+        // both left as they are.
+        if input.link_mode.as_deref() == Some(crate::state::evidence::LINK_MODE_AUTO) {
+            version.link_mode = crate::state::evidence::LINK_MODE_AUTO.to_string();
+            if version.is_analysed() {
+                version.analysis_started_at(updated_at);
+            }
+        }
+        version.updated_at = updated_at;
+
+        // `UpdateEvidenceOutput` models no members
+        // (`smithy_query(query="operation",operation="UpdateEvidence")`), so what this call
+        // wrote is read back through `GetEvidence` — which reports this very record.
+        Ok(UpdateEvidenceOutput {})
     }
 }

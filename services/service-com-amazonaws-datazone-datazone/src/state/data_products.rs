@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{revision_number, Domain, StoredForm};
+use super::{detailed_glossary_terms, revision_number, Domain, StoredForm, ENTITY_TYPE_ASSET};
 
 /// The `DataProductStatus` members (smithy_query shape="DataProductStatus": CREATED |
 /// CREATING | CREATE_FAILED).
@@ -45,6 +45,25 @@ pub const API_TYPE_NAME_DATA_PRODUCT: &str = "dataProduct";
 /// `DeleteDataProduct`, and `CreateListingChangeSet` for a data-product entity) answers
 /// this one text, so they cannot drift.
 pub const DATA_PRODUCT_NOT_FOUND_MESSAGE: &str = "Requested dataProduct cannot be found in domain";
+
+/// The `ValidationException` message DataZone answers a request whose `items` name data
+/// assets, or asset revisions, the domain holds no record of.
+///
+/// The item set is weighed as part of the REQUEST rather than as a resource the call
+/// addresses: an item names an asset to package by `identifier` and may pin a `revision` of
+/// it, so an identifier or a revision nothing stored answers makes the item list itself
+/// invalid, and the refusal is the operation's `ValidationException` rather than a report of
+/// a missing resource. Fixed text with no variable part: neither the asset identifier nor
+/// the revision appears in it, because the whole identifier set is reported as one. Every
+/// operation that takes an item list (`CreateDataProduct`, `CreateDataProductRevision`)
+/// answers this one text, so they cannot drift.
+pub const DATA_PRODUCT_ITEMS_INVALID_MESSAGE: &str =
+    "One or more assets with versions provided in the input are invalid.";
+
+/// The only `DataProductItemType` member (smithy_query shape="DataProductItemType": ASSET)
+/// — what a data product's items are, so a published product groups the catalog records of
+/// its ASSETS.
+pub const DATA_PRODUCT_ITEM_TYPE_ASSET: &str = "ASSET";
 
 /// The most data products this emulator stores in one domain, bounding the store the way
 /// [`super::MAX_ASSETS_PER_DOMAIN`] bounds a domain's assets, so a create loop cannot grow
@@ -221,7 +240,8 @@ pub fn data_product_items_view(
 /// stores no asset for names nothing to package, and an item pinning a `revision` that
 /// asset has no record of names nothing either — the rule `GetAsset` resolves a pinned
 /// revision by. Shared by every operation that takes an item list (`CreateDataProduct`,
-/// `CreateDataProductRevision`) so they cannot read one differently.
+/// `CreateDataProductRevision`) so they cannot read one differently; each refuses such a
+/// list as an invalid REQUEST ([`DATA_PRODUCT_ITEMS_INVALID_MESSAGE`]).
 #[must_use]
 pub fn absent_data_product_item<'a>(
     domain: &Domain,
@@ -235,6 +255,92 @@ pub fn absent_data_product_item<'a>(
             .as_deref()
             .is_some_and(|pinned| asset.revision(pinned).is_none())
     })
+}
+
+/// The member records a published data product listing keeps, out of the items the
+/// published revision packages.
+///
+/// A member is grouped through the catalog record of its asset, and one domain holds at most
+/// [`super::MAX_LISTINGS_PER_DOMAIN`] of those, so a listing can group no more than that
+/// many however long the item list a request packaged is: the snapshot a publish stores is
+/// taken up to that ceiling. Bounds what one publish copies into the store, the way
+/// [`super::MAX_LISTING_REVISIONS`] bounds how many snapshots one listing keeps.
+#[must_use]
+pub fn listing_member_items(items: &[StoredDataProductItem]) -> Vec<StoredDataProductItem> {
+    items
+        .iter()
+        .take(super::MAX_LISTINGS_PER_DOMAIN)
+        .cloned()
+        .collect()
+}
+
+/// The catalog records of the data assets a published data product packages, as the
+/// modelled `ListingSummaries` a `DataProductListing` groups them in.
+///
+/// A data product listing's `items` are "the data assets of the data product listing"
+/// (smithy_query shape="DataProductListing" member="items") and a `ListingSummary` names a
+/// LISTING — its id, its revision and the glossary terms that listing recorded (smithy_query
+/// shape="ListingSummary") — so each member asset is reported through the catalog record of
+/// that asset ([`member_asset_listings`]). A product that packages nothing groups an EMPTY
+/// list, the way every other list member of a listing is reported.
+#[must_use]
+pub fn data_product_listing_items(
+    domain: &Domain,
+    items: &[StoredDataProductItem],
+) -> Vec<crate::ops::types::ListingSummary> {
+    member_asset_listings(domain, items)
+        .map(|(listing, revision)| crate::ops::types::ListingSummary {
+            listing_id: Some(listing.id.clone()),
+            listing_revision: Some(revision.revision.to_string()),
+            glossary_terms: Some(detailed_glossary_terms(&revision.glossary_terms)),
+        })
+        .collect()
+}
+
+/// The same member records, as the modelled `AssetInDataProductListingItem` list the
+/// SUBSCRIPTION surface reports a subscribed product listing's assets with.
+///
+/// That surface names each published asset by its own identity rather than by its listing
+/// (`entityId`/`entityRevision`/`entityType`, smithy_query
+/// shape="AssetInDataProductListingItem"), so each is read off the catalog record the
+/// product groups: the asset the member listing records, at the revision that record
+/// snapshotted.
+#[must_use]
+pub fn data_product_asset_listings(
+    domain: &Domain,
+    items: &[StoredDataProductItem],
+) -> Vec<crate::ops::types::AssetInDataProductListingItem> {
+    member_asset_listings(domain, items)
+        .map(
+            |(listing, revision)| crate::ops::types::AssetInDataProductListingItem {
+                entity_id: Some(listing.entity_id.clone()),
+                entity_revision: Some(revision.entity_revision.clone()),
+                entity_type: Some(revision.entity_type_name.clone()),
+            },
+        )
+        .collect()
+}
+
+/// The catalog record each item of a published data product's item list is grouped through,
+/// in the order the product listed them.
+///
+/// An item names an ASSET ([`DATA_PRODUCT_ITEM_TYPE_ASSET`] is the only
+/// `DataProductItemType`), and the record of a published asset is its listing, so the lookup
+/// is against the listings `domain` holds. An item whose asset has no catalog record carries
+/// nothing to group and is left out, so what a product listing reports is the member records
+/// that actually exist — the one lookup both projections of a product listing's members
+/// share.
+fn member_asset_listings<'a>(
+    domain: &'a Domain,
+    items: &'a [StoredDataProductItem],
+) -> impl Iterator<Item = (&'a super::Listing, &'a super::ListingRevision)> + 'a {
+    items
+        .iter()
+        .filter(|item| item.item_type == DATA_PRODUCT_ITEM_TYPE_ASSET)
+        .filter_map(|item| {
+            let listing = domain.listing_for_entity(ENTITY_TYPE_ASSET, &item.identifier)?;
+            Some((listing, listing.latest_revision()?))
+        })
 }
 
 impl Domain {

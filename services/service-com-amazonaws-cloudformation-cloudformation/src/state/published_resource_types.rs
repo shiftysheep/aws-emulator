@@ -155,8 +155,9 @@ pub const PUBLISHED_RESOURCE_TYPES: &[&str] = &[
     // a model, the ingestion job that fills a data automation library, the prompt router AWS
     // publishes itself, an EVALUATION JOB, one execution of a flow, a FOUNDATION MODEL, a
     // model IMPORTED into the account and the job that imports one, a batch MODEL INVOCATION
-    // JOB, the resource policy attached to a knowledge base, and the retrieval instruction a
-    // knowledge base is queried with.
+    // JOB, and the resource policy attached to a knowledge base. (The RETRIEVAL INSTRUCTION a
+    // knowledge base is queried with has moved to the template catalogue: a stack really
+    // creates one in Amazon Bedrock Agent's build-time control plane.)
     "AWS::Bedrock::AsyncInvoke",
     "AWS::Bedrock::DataAutomationLibraryIngestionJob",
     "AWS::Bedrock::DefaultPromptRouter",
@@ -167,7 +168,6 @@ pub const PUBLISHED_RESOURCE_TYPES: &[&str] = &[
     "AWS::Bedrock::KnowledgeBasePolicy",
     "AWS::Bedrock::ModelImportJob",
     "AWS::Bedrock::ModelInvocationJob",
-    "AWS::Bedrock::RetrievalInstruction",
     // Amazon Bedrock AgentCore: the API-key credential provider a gateway target authenticates
     // with, and the capacity provider a runtime draws capacity from.
     "AWS::BedrockAgentCore::ApiKeyCredentialProvider",

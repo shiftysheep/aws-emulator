@@ -783,9 +783,11 @@ async fn a_failed_steps_on_failure_and_criticality_decide_the_walk() {
     }
 }
 
-/// An `aws:sleep` step waits out its own span: the span the runbook asked for is spent in HOST
-/// time, so an execution reads `InProgress` at the step until that instant has passed whatever
-/// the length of the wait, a span of no length is over as soon as the step is entered, and a
+/// An `aws:sleep` step waits out its own span: the instant the wait is due at is the step's
+/// own, so the service's own clock carries the walk to it where it falls inside the span that
+/// clock reaches (`automation::OWN_CLOCK_HORIZON`) and the read already reports what the step
+/// came to, while a wait beyond that span leaves the execution `InProgress` at the step until
+/// the instant is reached. A span of no length is over as soon as the step is entered, and a
 /// span the step cannot read fails the step rather than being waited out for a guess.
 #[tokio::test]
 async fn a_sleep_step_waits_out_its_own_span() {
@@ -804,12 +806,15 @@ async fn a_sleep_step_waits_out_its_own_span() {
             "Success",
         ),
         (
+            // Inside the span the service's own clock carries, so the wait is already over
+            // when the execution is read.
             "a span of seconds",
             json!({"Duration": "PT30S"}),
-            "InProgress",
+            "Success",
             "Success",
         ),
         (
+            // Longer than that span, so the execution is left standing at the step.
             "a span of minutes and seconds",
             json!({"Duration": "PT2M30S"}),
             "InProgress",

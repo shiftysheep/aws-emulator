@@ -8,7 +8,10 @@
 //! every deployment-pattern row of that entry carries that one release on both of its
 //! version members, the entry's version listing leads with it, no older release of the
 //! line stands in for it, and the release a client reads out of the listing resolves in
-//! the reads keyed by a version while a release past it resolves nowhere. A listing that
+//! the reads keyed by a version while a release past it resolves nowhere. The releases
+//! BEHIND it stay published and keep resolving, so moving an entry's published release
+//! forward adds a release to the head of its line rather than stranding the one a client
+//! already holds. A listing that
 //! publishes a release behind the newest one answers 200 and still hands every follow-up
 //! call (the pattern read, the version read, a deployment) a version the catalogue does
 //! not publish.
@@ -27,6 +30,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
+use crate::catalogue_published_metadata::PUBLISHED_CATALOGUE;
 use crate::harness::{catalogue, walk_page_list, Harness};
 
 /// The routes the model binds the catalogue reads to.
@@ -231,6 +235,23 @@ async fn every_entry_publishes_the_newest_release_of_its_own_version_line() {
             .into_iter()
             .next()
             .unwrap_or_else(|| panic!("case {workload:?}: no release was reported"));
+
+        // And that release is the one the catalogue publishes THIS entry at, stated per
+        // entry in `crate::catalogue_published_metadata::PUBLISHED_CATALOGUE`: the line's
+        // own shape says which release is newest, this says which release the catalogue
+        // has moved the entry to.
+        let stated = PUBLISHED_CATALOGUE
+            .iter()
+            .find(|entry| entry.workload == workload)
+            .map(|entry| entry.version)
+            .unwrap_or_else(|| {
+                panic!("case {workload:?}: the published catalogue must state this entry")
+            });
+        assert_eq!(
+            published, stated,
+            "case {workload:?}: expected the release the catalogue publishes this entry at \
+             {stated:?}, got {published:?}"
+        );
         published_per_entry.push((workload.clone(), published));
     }
 
@@ -278,6 +299,37 @@ async fn the_release_an_entry_publishes_resolves_while_the_one_past_it_resolves_
                  published, got {resolved}"
             );
 
+            // The whole line that release comes out of.
+            let line = version_line(&harness, &case, &workload, &pattern).await;
+
+            // Every release BEHIND the published one is still published and still
+            // resolves, so moving an entry's published release forward adds a release to
+            // the head of the line rather than stranding the one a client already holds.
+            assert!(
+                line.len() >= 2,
+                "case {case:?}: the line must publish a release behind the published one for \
+                 this row to assert that it still resolves, got {line:?}"
+            );
+            for release in &line {
+                let read = harness
+                    .ok(
+                        &format!("{case}@{release}"),
+                        VERSION_PATH,
+                        json!({
+                            "workloadName": workload,
+                            "deploymentPatternName": pattern,
+                            "deploymentPatternVersionName": release,
+                        }),
+                    )
+                    .await;
+                let reported = text(&case, &read["deploymentPatternVersion"], "deploymentPatternVersionName");
+                assert_eq!(
+                    &reported, release,
+                    "case {case:?}: every release the line publishes must resolve and report \
+                     itself, got {reported:?} for {release:?}"
+                );
+            }
+
             // And the release ONE PAST the published one is a release the catalogue
             // carries nothing under, so it is refused rather than resolving: the entry is
             // published at the newest release the catalogue holds, not at a release the
@@ -285,7 +337,6 @@ async fn the_release_an_entry_publishes_resolves_while_the_one_past_it_resolves_
             let Some(past) = next_release(&published) else {
                 continue;
             };
-            let line = version_line(&harness, &case, &workload, &pattern).await;
             assert!(
                 !line.contains(&past),
                 "case {case:?}: {past:?} must not be published for the row past the newest \

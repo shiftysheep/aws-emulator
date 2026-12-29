@@ -7,7 +7,9 @@
 //! Several members of this service's API are documented as naming an account of
 //! the caller's organization in Organizations: `AssociateAdminAccount`'s
 //! `AdminAccount` ("This account must be a member account of the organization in
-//! Organizations whose resources you want to protect") and
+//! Organizations whose resources you want to protect"), `PutAdminAccount`'s
+//! `AdminAccount` ("The account must be a member of the organization that was
+//! onboarded to Firewall Manager by AssociateAdminAccount") and
 //! `ListDiscoveredResources`' `MemberAccountIds` ("The account must be a member
 //! of your organization"). Who belongs to an organization is Organizations' own
 //! state, so an account such a member names is resolved THERE — the same shared
@@ -16,6 +18,16 @@
 //! organization does not hold is refused with the modelled
 //! `InvalidInputException` ("The parameters of the request were invalid") rather
 //! than written into this service's state.
+//!
+//! Every one of those members takes that decision through ONE predicate
+//! ([`non_member_account_refusal_in`]): the membership test, the stance that an
+//! unknown membership refuses nothing, and the wording of the refusal are one
+//! piece of code, so two operations making the same documented check cannot come
+//! to different answers. An operation that must read the membership set at a
+//! point of its own — before this store's guard is taken, or together with what
+//! this service itself records — hands that set in, while one with nothing to
+//! order around the read reaches the roster through
+//! [`non_member_account_refusal`].
 //!
 //! What Organizations holds about the caller's organization depends on how the
 //! caller belongs to it, and this reads exactly that and no more
@@ -193,9 +205,11 @@ pub fn policy_applies_to_organization_account(
 /// organization for this caller ([`caller_organization_accounts`]).
 ///
 /// `member` is the member the account was sent in, so the caller is told which
-/// value of its request to correct; `account` is that value, echoed back. The
-/// ONE wording this service gives the class, so two operations making the same
-/// documented check cannot word it differently.
+/// value of its request to correct; `account` is that value, echoed back.
+///
+/// The decision itself is [`non_member_account_refusal_in`], against the roster
+/// this reads for its caller; an operation that reads the membership set itself
+/// calls that predicate directly.
 ///
 /// LOCK ORDER: as [`caller_organization_accounts`] — called with no Firewall
 /// Manager store guard held.
@@ -204,8 +218,39 @@ pub fn non_member_account_refusal<Eng: Send + Sync + 'static>(
     member: &str,
     account: &str,
 ) -> Option<InvalidInputException> {
-    let accounts = caller_organization_accounts(engine)?;
-    if accounts.contains(account) {
+    non_member_account_refusal_in(
+        caller_organization_accounts(engine).as_ref(),
+        member,
+        account,
+    )
+}
+
+/// [`non_member_account_refusal`] against a membership set the caller has
+/// ALREADY read: the refusal of a request member documented to name an account of
+/// the caller's organization that names an account `accounts` does not hold, or
+/// `None` when it holds it and when `accounts` is `None`.
+///
+/// The ONE decision this service makes for that class of member — the membership
+/// test, the stance that `None` is "unknown" rather than "empty" and so refuses
+/// nothing, and the wording ([`not_an_organization_member`]) — so no operation
+/// making the same documented check has to re-derive any part of it.
+///
+/// The set is taken as a parameter because WHICH accounts the organization is
+/// known to hold, and WHEN that is read, differ by operation: the roster AWS
+/// Organizations holds, read before this store's guard is taken
+/// ([`caller_organization_accounts`]), or that roster together with what this
+/// service itself records about the organization
+/// ([`organization_member_accounts`], which is a membership that is always
+/// known). The decision taken over it does not.
+///
+/// LOCK ORDER: none — this holds no lock and reads no store, so it is called at
+/// whatever point in an operation its own preconditions put the decision at.
+pub fn non_member_account_refusal_in(
+    accounts: Option<&BTreeSet<String>>,
+    member: &str,
+    account: &str,
+) -> Option<InvalidInputException> {
+    if accounts?.contains(account) {
         return None;
     }
     Some(not_an_organization_member(member, account))

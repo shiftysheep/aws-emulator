@@ -208,20 +208,37 @@ pub fn parameter_not_defined_message(name: &str) -> String {
 /// How a session start states ANY way the values it supplied are not the ones the session
 /// document declares ([`super::commands::ParameterMismatch`]).
 ///
-/// One reading has a sentence of its own, because that is the one this operation's recorded
-/// refusal words: a KEY the document declares no parameter of
-/// ([`parameter_not_defined_message`]). Every other way the values are not the document's —
-/// a required parameter left without a value, a value the declaration does not admit — is
-/// stated in the sentence the `InvalidParameters` class itself carries
-/// ([`super::commands::INVALID_PARAMETERS`]), which every operation of this service that
-/// answers that error answers: the refusal is about the values as a set, and the rule it
-/// states is the error's own ("You must specify values for all required parameters … You can
-/// only supply values to parameters defined in the SSM document").
+/// Two readings have a sentence of their own, because those are the ones this operation's
+/// recorded refusals word:
+///
+/// * a KEY the document declares no parameter of ([`parameter_not_defined_message`]);
+/// * a value outside the `allowedPattern` the document declares for that parameter, stated as
+///   the parameter, the value and the expression it had to match
+///   ([`super::automation::parameter_not_matching_message`], the one sentence this service
+///   words that error class in, which the Automation plane states the same mismatch with).
+///
+/// RECORDED BEHAVIOUR of the second (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.port-session-with-a-port-outside-the-document-pattern-rejected`): a start of the
+/// port-forwarding document carrying a port past the expression that document declares is
+/// answered 400 `InvalidParameters` with that sentence, and no session is opened.
+///
+/// Every other way the values are not the document's — a required parameter left without a
+/// value, a value its declaration does not admit for another reason — is stated in the sentence
+/// the `InvalidParameters` class itself carries ([`super::commands::INVALID_PARAMETERS`]),
+/// which every operation of this service that answers that error answers: the refusal is about
+/// the values as a set, and the rule it states is the error's own ("You must specify values for
+/// all required parameters … You can only supply values to parameters defined in the SSM
+/// document").
 pub fn parameter_refusal_message(mismatch: &super::commands::ParameterMismatch<'_>) -> String {
     match mismatch {
         super::commands::ParameterMismatch::Undeclared(name) => {
             parameter_not_defined_message(name)
         }
+        super::commands::ParameterMismatch::NotMatchingPattern {
+            name,
+            value,
+            pattern,
+        } => super::automation::parameter_not_matching_message(name, value, pattern),
         _ => super::commands::INVALID_PARAMETERS.to_string(),
     }
 }

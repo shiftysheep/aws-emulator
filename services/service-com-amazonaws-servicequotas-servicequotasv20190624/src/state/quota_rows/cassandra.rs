@@ -93,6 +93,17 @@ fn throughput(
 /// carries, which is why the partition-key size is published as NOT adjustable under
 /// `L-324B5396` where this catalog had published it as raisable.
 ///
+/// That listing also states the quota published under `L-2C5B14BD` — the ACCOUNT-level write
+/// throughput of PROVISIONED tables, at 80,000, under the name that states the capacity mode
+/// and with the sentence it states for the plane — and the sentence published under three
+/// codes whose quota is already bound here: the partition-key size (`L-324B5396`) is worded
+/// as the COMPOUND partition key with the metadata overhead of each column INCLUDED IN it,
+/// the static data of a logical partition (`L-5823D982`) closes with the quotas-page
+/// reference in the DETAIL voice, and the concurrent PITR restores (`L-F41E662B`) are counted
+/// PER SUBSCRIBER with the figure stated in the sentence and no closing stop. The table-level
+/// write throughput the first of those bindings displaced is published under `L-29E90199`,
+/// the code it vacated.
+///
 /// The nested-UDT depth, the partition-key column count, the simultaneous CQL connections,
 /// the tables of a Region and the columns of one table the other bindings displaced name no
 /// code any source available here states, so they are published under no row rather than
@@ -125,24 +136,41 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
             true,
             "a table in the region",
         ),
-        // UNSOURCED MEMBER: as above for the account's write throughput.
+        // UNSOURCED BINDING: no source names the quota Keyspaces publishes under
+        // `L-29E90199` — the ACCOUNT-level write throughput it had carried is published under
+        // `L-2C5B14BD` below, in the provisioned-mode form the recorded listing states for
+        // that code — so this code carries the TABLE-level write throughput that binding
+        // displaced rather than resolving to nothing.
+        //
+        // UNSOURCED MEMBER: the plane phrase of the table-level WRITE row is stated by no
+        // source — only the table-level READ row's whole sentence (`L-17766544`) is — so it
+        // carries the class's sentence with the plane its own name states.
         throughput(
             "L-29E90199",
-            "Account-level write throughput quota",
-            80_000.0,
-            false,
-            "all tables in this account in the region",
-        )
-        .fixed(),
-        // UNSOURCED MEMBER: as above for the table-level write throughput, whose plane the
-        // sourced read row states for READS only.
-        throughput(
-            "L-2C5B14BD",
             "Table-level write throughput quota",
             40_000.0,
             false,
             "a table in the region",
-        ),
+        )
+        .fixed(),
+        // The ACCOUNT-level write throughput of PROVISIONED tables, which the recorded
+        // listing publishes under THIS code at 80,000 under the name that states the capacity
+        // mode the default applies in. Keyspaces words this plane OUTSIDE the
+        // allocated-to voice of [`throughput`]: its sentence states the AGGREGATE capacity
+        // units allocated FOR THE ACCOUNT per region and the one capacity mode they apply in,
+        // and then refers the reader to the service's quotas page. The table-level write
+        // throughput this code had carried is published under `L-29E90199` above, the code
+        // this binding vacated.
+        quota(
+            "Account-level write throughput quota (Provisioned mode)",
+            80_000.0,
+        )
+        .code("L-2C5B14BD")
+        .describe(&with_quotas_reference(
+            "The maximum number of aggregate write capacity units (WCUs) allocated for the \
+             account per region; applicable only for tables in provisioned read/write \
+             capacity mode.",
+        )),
         quota("Max number of keyspaces per AWS Region", 256.0)
             .code("L-2FC1B9A1")
             .describe(
@@ -152,17 +180,18 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
         // The PARTITION-KEY size, which the recorded listing publishes under THIS code, in
         // bytes and as NOT adjustable — the adjustability is this code's own published
         // member, which the row it carries does not change. Its sentence is the one that
-        // listing states for the plane: the COMBINED size of the partition key columns, the
-        // metadata overhead each column adds, and the service's quotas-page reference, the
-        // same three parts the clustering-key row above carries.
+        // listing states for the plane: Keyspaces words the partition key as the COMPOUND
+        // key rather than as the columns it combines, names the metadata overhead each column
+        // INCLUDED IN it adds, and closes with the service's quotas-page reference — the same
+        // three parts the clustering-key row above carries, in this plane's own words.
         quota("Max partition key size", 2048.0)
             .code("L-324B5396")
             .unit("Bytes")
             .fixed()
             .describe(&with_quotas_reference(
-                "The maximum combined size of all partition key columns. Up to 3 bytes of \
-                 additional storage are added to the raw size of each partition key column \
-                 for metadata.",
+                "The maximum size of the compound partition key. Up to 3 bytes of additional \
+                 storage are added to the raw size of each column included in the partition \
+                 key for metadata.",
             )),
         // UNSOURCED BINDING: no source names the quota Keyspaces publishes under
         // `L-3D8ED127`, so the code carries the plane the sourced `L-66D0104D` binding
@@ -211,9 +240,9 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
             .code("L-5823D982")
             .unit("Megabytes")
             .fixed()
-            .describe(
+            .describe(&with_quotas_detail_reference(
                 "The maximum aggregate size of static data in a logical partition.",
-            ),
+            )),
         // The change-data-capture plane's write ceiling. Keyspaces publishes it OUTSIDE the
         // throughput voice of the table and account planes: its sentence states the capacity
         // of a CDC-enabled table and the one capacity mode the default applies in, and
@@ -296,21 +325,18 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
             .code("L-E7DB0CFF")
             .describe("The maximum number of partition keys supported in an IN clause."),
         // The concurrent RESTORE plane of point-in-time recovery: the table restores PITR may
-        // run at once, which the recorded listing publishes under THIS code at four. Its
-        // published sentence is not among the data available here, so the row states the
-        // limit its name names in the per-account-per-region voice this service words its
-        // other concurrency plane with (`L-FDBA801F` below), and it is replaced the moment
-        // that sentence is sourced. The simultaneous CQL connections this code had carried
-        // name no code any source available here states, so they are published under no row
-        // (see the module header).
+        // run at once, which the recorded listing publishes under THIS code at four with the
+        // sentence it states for the plane — Keyspaces words this one as a count PER
+        // SUBSCRIBER and states the figure in the sentence itself, closing with no full stop.
+        // The simultaneous CQL connections this code had carried name no code any source
+        // available here states, so they are published under no row (see the module header).
         quota(
             "Max concurrent table restores using Point-in-time Recovery (PITR)",
             4.0,
         )
         .code("L-F41E662B")
         .describe(
-            "The maximum number of concurrent table restores using point-in-time recovery \
-             (PITR) per account per region.",
+            "The maximum number of concurrent table restores using PITR per subscriber is 4",
         ),
         quota("Max amount of direct child UDTs per UDT", 10.0)
             .code("L-F90953AC")

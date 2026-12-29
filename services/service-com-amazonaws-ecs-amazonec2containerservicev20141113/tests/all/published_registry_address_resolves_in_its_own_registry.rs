@@ -15,9 +15,10 @@
 //! > registry holding the image runs; one naming a registry that holds none stops with
 //! > `Task$stopCode` `TaskFailedToStart` and a `CannotPullContainerError` `stoppedReason`.
 //!
-//! (The value Amazon ECR publishes is the `host:port` of the socket serving that repository's
-//! registry, since nothing on the machine this emulator runs on resolves the registry DNS name
-//! AWS publishes.)
+//! (The value Amazon ECR publishes is that registry's own documented host
+//! `<registryId>.dkr.ecr.<region>.<zone>` over the zone and port of the socket serving it, since
+//! the zone AWS serves its own registries in resolves nowhere near the machine this emulator runs
+//! on.)
 //!
 //! The rows differ along the registry the published value addresses — the one the image was
 //! pushed into, and another Region's, which holds the same repository name and no image — and
@@ -81,9 +82,11 @@ async fn a_reference_on_a_published_address_resolves_in_the_registry_that_addres
                 panic!("case {case:?}: expected <authority>/<repository>, got {uri:?}")
             });
         assert!(
-            service_common::data_plane_addressing::authority_names_a_bound_socket(&authority),
-            "case {case:?}: expected Amazon ECR to publish an address of this emulator, got \
-             {uri:?}"
+            service_common::data_plane_addressing::names_the_loopback_interface(
+                service_common::data_plane_addressing::host_only(&authority)
+            ) && service_common::data_plane_addressing::addressed_port(Some(&authority)).is_some(),
+            "case {case:?}: expected Amazon ECR to publish its registry over an address of this \
+             emulator, got {uri:?}"
         );
         if pushed {
             ecr_in(

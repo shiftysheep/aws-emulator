@@ -35,8 +35,9 @@
 //! request stating no value for another required member masks the name form the empty name is
 //! ONE clause naming that member's own minimum, with the submitted value quoted, counted
 //! beside every other member the same request broke. Every other refusal states the 3..255
-//! form a table NAME takes, one clause per rule of it the value breaks — for the empty name
-//! the floor of 3 AND the pattern, since the expression admits one or more characters. The
+//! form a table NAME takes, as the ONE clause a member contributes: the first rule of that
+//! form the value breaks — for the empty name the floor of 3, with nothing of the expression
+//! the same value is also outside of. The
 //! 3..255 form also answers for every value the minimum ADMITS, on every operation alike. The
 //! rows span both groups, the operations inside each, how many other members the same request
 //! breaks, and the names on either side of the minimum.
@@ -295,7 +296,7 @@ async fn a_capped_action_list_quotes_the_rejected_list_at_its_member_and_bound()
     } in rows
     {
         let actions: Vec<Value> = (0..count).map(element).collect();
-        let expected = crate::transact_items_cap_refusal::expected_cap_message();
+        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
         let stated = refusal(
             &router,
             case,
@@ -358,14 +359,10 @@ async fn an_empty_name_is_reported_by_the_bound_the_refusal_states_it_against() 
     let below_the_minimum = "Value '' at 'tableName' failed to satisfy constraint: Member must \
                              have length greater than or equal to 1"
         .to_string();
-    // The two clauses the FORM a table NAME takes earns for the same value: the expression
-    // admits one or more characters, so the name of no characters breaks the floor and the
-    // pattern both.
+    // The clause the FORM a table NAME takes earns for the same value: the form's floor, which
+    // is the ONE rule a refusal reports a member by.
     let below_the_form = "Value '' at 'tableName' failed to satisfy constraint: Member must have \
                           length greater than or equal to 3"
-        .to_string();
-    let outside_the_pattern = "Value '' at 'tableName' failed to satisfy constraint: Member must \
-                               satisfy regular expression pattern: [a-zA-Z0-9_.-]+"
         .to_string();
     let capacity = "Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: \
                     Member must satisfy enum value set: [INDEXES, TOTAL, NONE]"
@@ -405,7 +402,6 @@ async fn an_empty_name_is_reported_by_the_bound_the_refusal_states_it_against() 
             json!({"TableName": "", "ReturnConsumedCapacity": "BOGUS"}),
             vec![
                 below_the_form.clone(),
-                outside_the_pattern.clone(),
                 absent_clause("key"),
                 capacity.clone(),
             ],
@@ -449,7 +445,7 @@ async fn an_empty_name_is_reported_by_the_bound_the_refusal_states_it_against() 
     // The other group, read back beside it: an operation whose refusal of that member is the
     // request validator's own states the FORM for the same value, so the line between the two
     // is visible rather than assumed.
-    let form = validation_envelope(&[below_the_form, outside_the_pattern]);
+    let form = validation_envelope(&[below_the_form]);
     for operation in ["DescribeContinuousBackups", "DescribeTimeToLive"] {
         let case = format!("an empty name on {operation}");
         let stated = refusal(&router, &case, operation, json!({"TableName": ""})).await;

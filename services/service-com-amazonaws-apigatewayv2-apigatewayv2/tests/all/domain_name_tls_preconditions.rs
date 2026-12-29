@@ -201,7 +201,7 @@ fn policy_rows() -> Vec<PolicyRow> {
             domain: "two-on-the-floor.example.com",
             configurations: json!([
                 { "securityPolicy": ENFORCED_SECURITY_POLICY },
-                { "endpointType": "EDGE", "securityPolicy": ENFORCED_SECURITY_POLICY }
+                { "endpointType": "REGIONAL", "securityPolicy": ENFORCED_SECURITY_POLICY }
             ]),
             accepted: Some(vec![ENFORCED_SECURITY_POLICY, ENFORCED_SECURITY_POLICY]),
         },
@@ -218,9 +218,9 @@ fn policy_rows() -> Vec<PolicyRow> {
             accepted: None,
         },
         PolicyRow {
-            case: "the policy below the floor on an edge-optimized endpoint",
-            domain: "below-edge.example.com",
-            configurations: json!([{ "endpointType": "EDGE", "securityPolicy": below }]),
+            case: "the policy below the floor on an entry naming its endpoint type",
+            domain: "below-typed.example.com",
+            configurations: json!([{ "endpointType": "REGIONAL", "securityPolicy": below }]),
             accepted: None,
         },
         PolicyRow {
@@ -362,7 +362,7 @@ async fn update_domain_name_is_held_to_the_same_floor_and_changes_nothing_when_r
             json!({
                 "domainNameConfigurations": [{
                     "securityPolicy": ENFORCED_SECURITY_POLICY,
-                    "endpointType": "EDGE"
+                    "endpointType": "REGIONAL"
                 }]
             }),
             true,

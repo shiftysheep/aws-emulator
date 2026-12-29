@@ -93,8 +93,10 @@ const SECRET_ROWS: &[SecretRow] = &[
         required: false,
     },
     SecretRow {
+        // The other document store of the catalog, whose row records no form of the secret:
+        // `MONGODB`'s records one of its own, which its own row publishes over this one.
         case: "a document store reached by one URL",
-        connection_type: "MONGODB",
+        connection_type: "DOCUMENTDB",
         required: false,
     },
     SecretRow {

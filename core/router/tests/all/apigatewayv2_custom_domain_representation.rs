@@ -23,9 +23,13 @@
 //! Gateway v2 publishes the pair and announces the name, Route 53 holds the record a caller writes
 //! from it and resolves it), so the suite lives here rather than in either of them.
 //!
-//! The rows span what the rule generalises over: the endpoint type of each entry (`REGIONAL`
-//! and the `EDGE` one whose zone is CloudFront's), how many entries one domain name carries,
-//! and how deep the domain name itself is.
+//! The rows span what the rule generalises over: how many entries one domain name carries,
+//! how deep the domain name itself is, and the Region the create is signed for. Every entry is
+//! the one endpoint type this api type serves a custom domain name through — `REGIONAL`, every
+//! other value of the modelled catalog being refused before a record exists at all
+//! (`services/service-com-amazonaws-apigatewayv2-apigatewayv2/tests/all/domain_name_endpoint_type.rs`)
+//! — so the zone a pair of this service names is never CloudFront's, which is the contrast the
+//! out-of-zone leg below is written against.
 //!
 //! What the OWNING crate's own suites pin and this one does not restate: the account-less ARN,
 //! the `tags` member, the per-Region hosted-zone catalog in full, the form of the published
@@ -51,11 +55,17 @@ use crate::query_wire::{element, elements, form_encode, opt_element};
 const CREATED: u16 = 201;
 const OK: u16 = 200;
 
-/// The `EndpointType` of an entry that is fronted by CloudFront, and the one every entry
-/// that names no type is left at (`DomainNameConfiguration$EndpointType` documents `REGIONAL`
-/// as the kind "for a regional API and its custom domain name").
-const EDGE: &str = "EDGE";
+/// The `EndpointType` every entry of this api type's custom domain names describes, and the
+/// one every entry that names no type is left at (`DomainNameConfiguration$EndpointType`
+/// documents `REGIONAL` as the kind "for a regional API and its custom domain name").
 const REGIONAL: &str = "REGIONAL";
+
+/// The one hosted zone Route 53 publishes for a CloudFront distribution
+/// (`AliasTarget$HostedZoneId`, "CloudFront distribution: Specify `Z2FDTNDATAQYW2`") — a zone
+/// that holds distribution names and none of the names this emulator serves a custom domain
+/// name at, which is what the out-of-zone leg below targets an alias with.
+const CLOUDFRONT_ZONE: &str =
+    service_com_amazonaws_apigatewayv2_apigatewayv2::state::CLOUDFRONT_HOSTED_ZONE_ID;
 
 /// The status the custom domain name's own front door turns away a request that no api
 /// mapping of the domain answers — which is every request here, because these rows map no api
@@ -270,22 +280,22 @@ fn rows() -> Vec<Row> {
             tags: Some(json!({ "team": "edge" })),
         },
         Row {
-            case: "an edge-optimized endpoint, no tags",
+            case: "one entry naming its type, in a third Region, no tags",
             region: "ap-northeast-1",
-            domain: "v2-edge.example.com",
-            configurations: json!([{ "endpointType": EDGE }]),
-            endpoint_types: vec![EDGE],
+            domain: "v2-named-type.example.com",
+            configurations: json!([{ "endpointType": REGIONAL }]),
+            endpoint_types: vec![REGIONAL],
             tags: None,
         },
         Row {
-            case: "two entries of different types on a deep name, two tags",
+            case: "two entries on a deep name, two tags",
             region: "us-west-2",
             domain: "api.eu.v2-both-types.example.com",
             configurations: json!([
-                { "endpointType": EDGE },
-                { "endpointType": REGIONAL }
+                { "endpointType": REGIONAL },
+                {}
             ]),
-            endpoint_types: vec![EDGE, REGIONAL],
+            endpoint_types: vec![REGIONAL, REGIONAL],
             tags: Some(json!({ "team": "edge", "env": "test" })),
         },
     ]
@@ -327,9 +337,9 @@ async fn exchange(case: &str, served: &str, host: &str) -> (u16, String) {
 /// The record leg: the value the representation publishes for the endpoint this emulator SERVES
 /// the domain name at is the ADDRESS a client dials, the NAME that endpoint is known by is what an
 /// ALIAS a caller writes in its OWN zone targets, that alias resolves to the interface the endpoint
-/// is answered on, and the pair of an EDGE-fronted entry, whose zone id is CloudFront's own and
-/// therefore holds distribution names, is refused as an alias target outside the zone it was
-/// declared under.
+/// is answered on, and that same name written under the zone CloudFront's distributions live in,
+/// which holds none of the names this emulator serves a domain name at, is refused as an alias
+/// target outside the zone it was declared under.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_record_written_from_the_published_pair_resolves_to_the_served_address() {
     let (router, engine) = build_router();
@@ -340,23 +350,26 @@ async fn a_record_written_from_the_published_pair_resolves_to_the_served_address
     assert_eq!(
         aliased.len(),
         2,
-        "expected the rows aliased here to cover a regional and an edge-fronted entry"
+        "expected the rows aliased here to cover a domain name of one entry and one of two"
     );
 
     for row in aliased {
         let case = row.case;
         let created = create(&router, &row).await;
         let pairs = alias_pairs(case, &created);
-        // The entry whose zone holds the names this emulator serves the domain name at: the
-        // REGIONAL one. An EDGE-fronted entry reports the one CloudFront zone
-        // (`AliasTarget$HostedZoneId`, "CloudFront distribution: Specify `Z2FDTNDATAQYW2`"),
-        // whose names are distributions', so its own pair is the refusal asserted below.
+        // Every entry of this api type's records describes the one endpoint type it serves, so
+        // the pair a caller writes its alias from is that entry's.
         let regional = row
             .endpoint_types
             .iter()
             .position(|endpoint_type| *endpoint_type == REGIONAL)
             .unwrap_or_else(|| panic!("case {case:?}: every aliased row carries a regional entry"));
         let (hosted_zone_id, published) = pairs[regional].clone();
+        assert_ne!(
+            hosted_zone_id, CLOUDFRONT_ZONE,
+            "case {case:?}: this api type fronts no CloudFront distribution, so no entry of its \
+             records publishes {CLOUDFRONT_ZONE}"
+        );
         // The published value is the ADDRESS of the endpoint serving the record — the one value a
         // client handed it can connect to — while the NAME that endpoint is announced under is what
         // an alias target may carry: a portless, multi-label name and never an address literal.
@@ -406,15 +419,12 @@ async fn a_record_written_from_the_published_pair_resolves_to_the_served_address
             .to_string();
         let record_name = format!("api.{zone_name}");
 
-        // The pair of an EDGE-fronted entry names CloudFront's own zone, which holds the names
-        // of distributions and not the host this emulator serves the domain name at, so an
-        // alias written from it targets a name outside the zone it was declared under and is
-        // refused — the one answer that says the pair is read rather than taken on trust.
-        for (index, endpoint_type) in row.endpoint_types.iter().enumerate() {
-            if *endpoint_type != EDGE {
-                continue;
-            }
-            let (edge_zone_id, _edge_published) = pairs[index].clone();
+        // The zone CloudFront's distributions live in holds the names of distributions and not
+        // the host this emulator serves the domain name at, so an alias written under it for
+        // this endpoint's own name targets a name outside the zone it was declared under and is
+        // refused — the one answer that says the zone a pair names is read rather than taken on
+        // trust.
+        {
             let (status, refused) = route53(
                 &router,
                 row.region,
@@ -425,7 +435,7 @@ async fn a_record_written_from_the_published_pair_resolves_to_the_served_address
                      xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"><ChangeBatch>\
                      <Changes><Change><Action>CREATE</Action><ResourceRecordSet>\
                      <Name>edge.{zone_name}</Name><Type>A</Type><AliasTarget>\
-                     <HostedZoneId>{edge_zone_id}</HostedZoneId>\
+                     <HostedZoneId>{CLOUDFRONT_ZONE}</HostedZoneId>\
                      <DNSName>{endpoint_host}</DNSName>\
                      <EvaluateTargetHealth>false</EvaluateTargetHealth></AliasTarget>\
                      </ResourceRecordSet></Change></Changes></ChangeBatch>\
@@ -435,14 +445,14 @@ async fn a_record_written_from_the_published_pair_resolves_to_the_served_address
             .await;
             assert_eq!(
                 status, 400,
-                "case {case:?} (configuration {index}, {endpoint_type}): expected 400 for a \
-                 target outside the zone it was declared under, got {status} with {refused}"
+                "case {case:?}: expected 400 for a target outside the zone it was declared \
+                 under, got {status} with {refused}"
             );
             assert!(
                 refused.contains("InvalidChangeBatch")
                     && refused.contains("does not lie within the target zone"),
-                "case {case:?} (configuration {index}, {endpoint_type}): expected the service's \
-                 own sentence for a target outside its zone, got {refused}"
+                "case {case:?}: expected the service's own sentence for a target outside its \
+                 zone, got {refused}"
             );
         }
 

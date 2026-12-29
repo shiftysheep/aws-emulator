@@ -176,7 +176,15 @@ async fn channel_and_flow(
 }
 
 /// A channel of this app instance with `fallback_actions`' channel flow associated with it.
-async fn channel_with_flow(emulator: &Emulator, token: &str, fallback_actions: &[&str]) -> String {
+///
+/// `pub(crate)` for the reason [`callback_id`] is: the sibling suite that pins what an EDIT of
+/// a flow-associated channel's message enters builds its channel from this ONE statement of
+/// the association rather than copying it.
+pub(crate) async fn channel_with_flow(
+    emulator: &Emulator,
+    token: &str,
+    fallback_actions: &[&str],
+) -> String {
     channel_and_flow(emulator, token, fallback_actions).await.0
 }
 
@@ -205,7 +213,14 @@ async fn update_flow(emulator: &Emulator, case: &str, flow: &str, fallback_actio
 }
 
 /// The `Status.Value` the message carries right now.
-async fn status_now(emulator: &Emulator, case: &str, channel: &str, message_id: &str) -> String {
+///
+/// `pub(crate)` for the reason [`callback_id`] is.
+pub(crate) async fn status_now(
+    emulator: &Emulator,
+    case: &str,
+    channel: &str,
+    message_id: &str,
+) -> String {
     let reply = message_status(emulator, channel, message_id).await;
     assert_eq!(
         reply.status, 200,
@@ -220,7 +235,13 @@ async fn status_now(emulator: &Emulator, case: &str, channel: &str, message_id: 
 
 /// Send one message with every member these cases read back, answering its `MessageId` and
 /// the `Status.Value` the send reported.
-async fn send_message(emulator: &Emulator, channel: &str, token: &str) -> (String, String) {
+///
+/// `pub(crate)` for the reason [`callback_id`] is.
+pub(crate) async fn send_message(
+    emulator: &Emulator,
+    channel: &str,
+    token: &str,
+) -> (String, String) {
     let reply = emulator
         .send_message(
             channel,
@@ -269,7 +290,13 @@ async fn message_status(emulator: &Emulator, channel: &str, message_id: &str) ->
 
 /// `ChannelFlowCallback`: `POST /channels/{ChannelArn}` with the literal
 /// `operation=channel-flow-callback` the model pins on it.
-async fn channel_flow_callback(emulator: &Emulator, channel: &str, request: &Value) -> Reply {
+///
+/// `pub(crate)` for the reason [`callback_id`] is.
+pub(crate) async fn channel_flow_callback(
+    emulator: &Emulator,
+    channel: &str,
+    request: &Value,
+) -> Reply {
     emulator
         .call(
             "POST",
@@ -287,7 +314,14 @@ async fn channel_flow_callback(emulator: &Emulator, channel: &str, request: &Val
 /// Waits for the CONDITION rather than for a span: the loop looks again until the status
 /// leaves `PENDING` or [`SETTLE_DEADLINE`] passes, so nothing here depends on how fast the
 /// host runs.
-async fn settled_status(emulator: &Emulator, case: &str, channel: &str, message_id: &str) -> String {
+///
+/// `pub(crate)` for the reason [`callback_id`] is.
+pub(crate) async fn settled_status(
+    emulator: &Emulator,
+    case: &str,
+    channel: &str,
+    message_id: &str,
+) -> String {
     let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
     loop {
         let reply = message_status(emulator, channel, message_id).await;

@@ -9,13 +9,13 @@
 //! 1. A slot authored with `multipleValuesSetting.allowMultipleValues` "may return more than
 //!    one value in a response", so the values heard for it are held as a `List` whose `values`
 //!    carry them — whatever their number, one included — while a slot of the same intent
-//!    authored without it stays the one value it may hold, carried in `value` alone
-//!    (`smithy_query(query="shape",shape="Shape")` on the runtime's model: Scalar | List |
-//!    Composite; every member of `Slot` is optional, and the shape MARKS a reader's value as
-//!    being somewhere other than `value` — "when the `shape` value is `List`, it indicates that
-//!    the `values` field contains a list of slot values" — so a slot holding a list names
-//!    `List`, and a slot holding the single value in `value`, each entry of such a list
-//!    included, names no shape at all).
+//!    authored without it stays the one value it may hold, carried in `value` under the shape
+//!    `Scalar` (`smithy_query(query="shape",shape="Shape")` on the runtime's model: Scalar |
+//!    List | Composite; every member of `Slot` is optional, and the shape NAMES which member a
+//!    reader's value is in — "when the `shape` value is `List`, it indicates that the `values`
+//!    field contains a list of slot values. When the value is `Scalar`, it indicates that the
+//!    `value` field contains a single value" — so a slot holding a list names `List`, and a slot
+//!    holding the single value in `value`, each entry of such a list included, names `Scalar`).
 //! 2. How many values a slot holds is the bot author's decision and not a function's: a slot a
 //!    code hook returns shaped as a `List` for a slot that can hold only one value is kept as
 //!    that one value.
@@ -416,8 +416,9 @@ def handler(event, context):
 
 /// RULE 1 and 2: the values heard for a multi-valued slot are held as a `List` carrying them,
 /// whatever their number, while a single-valued slot of the same intent holds the one value it
-/// may hold under `value` alone — in the turn's own session state and in the event the code hook
-/// is handed; and a `List` a function returns for a single-valued slot is kept as that one value.
+/// may hold in `value` under the shape `Scalar` — in the turn's own session state and in the
+/// event the code hook is handed; and a `List` a function returns for a single-valued slot is
+/// kept as that one value.
 #[tokio::test]
 async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
     let router = build_router();
@@ -496,7 +497,8 @@ async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
 
         // What the EVENT handed the function, which is what the function reported back: the
         // multi-valued slot as a list of the values heard for it, each one a scalar value of
-        // its own, and its sibling as the one value it may hold.
+        // its own, and its sibling as the one value it may hold, under the shape that names the
+        // member each value is in.
         let reported = said(&turn);
         assert_eq!(
             reported.len(),
@@ -529,9 +531,9 @@ async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
             .collect();
         assert_eq!(
             entry_shapes,
-            vec![Value::Null; expected.len()],
+            vec![json!("Scalar"); expected.len()],
             "case {case:?}: each entry of the list holds its one value in `value`, so it reaches \
-             the hook naming no shape of its own, got {seen}"
+             the hook naming that member's shape, got {seen}"
         );
         assert_eq!(
             (
@@ -539,15 +541,16 @@ async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
                 seen["Base"]["values"].clone(),
                 seen["Base"]["value"].is_string(),
             ),
-            (Value::Null, json!([]), true),
+            (json!("Scalar"), json!([]), true),
             "case {case:?}: the single-valued slot of the same intent reaches the hook as the one \
-             value it holds, carried in `value` with no shape and no list of values, got {seen}"
+             value it holds, carried in `value` under the shape Scalar and with no list of \
+             values, got {seen}"
         );
 
         // And what the TURN reports for the same two slots, read back through the session the
         // turn left behind: the hook answered the single-valued slot with a List, and what the
-        // bot authored for it is one value, so one value — carried in `value` alone, with no
-        // shape marking a reader past it and no `values` list — is what it holds.
+        // bot authored for it is one value, so one value — carried in `value` under the shape
+        // `Scalar` and with no `values` list — is what it holds.
         let read = dispatch(&router, "GET", &fixture.session_path(&session), "").await;
         assert_eq!(
             read.status, 200,
@@ -562,7 +565,7 @@ async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
                     base["shape"].clone(),
                     base["values"].clone(),
                 ),
-                (Some("rowboat"), Value::Null, Value::Null),
+                (Some("rowboat"), json!("Scalar"), Value::Null),
                 "case {case:?} at {door}: a List reply for a single-valued slot keeps the one \
                  value, got {base}"
             );

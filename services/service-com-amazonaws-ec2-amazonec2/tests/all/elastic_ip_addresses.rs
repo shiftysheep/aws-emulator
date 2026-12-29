@@ -368,19 +368,19 @@ async fn allocate_address_refuses_what_it_cannot_allocate() {
             "a public IPv4 pool the account does not own",
             vec![p("PublicIpv4Pool", "ipv4pool-ec2-0123456789abcdef0")],
             400,
-            "InvalidParameterValue",
+            "InvalidPublicIpv4Pool.NotFound",
         ),
         (
             "a customer-owned pool with no Outpost behind it",
             vec![p("CustomerOwnedIpv4Pool", "ipv4pool-coip-0123456789abcdef0")],
             400,
-            "InvalidParameterValue",
+            "InvalidPoolID.NotFound",
         ),
         (
             "an IPAM pool the account does not have",
             vec![p("IpamPoolId", "ipam-pool-0123456789abcdef0")],
             400,
-            "InvalidParameterValue",
+            "InvalidIpamPoolId.NotFound",
         ),
         (
             "two address sources at once",
@@ -454,8 +454,9 @@ async fn allocate_address_refuses_what_it_cannot_allocate() {
     }
 }
 
-/// RULE 2: an address the account still holds is in use, not recoverable — the one `Address`
-/// case that needs an address already allocated.
+/// RULE 2: an address the account still holds is not recoverable either — the one `Address`
+/// case that needs an address already allocated, answered as the address a recovery cannot
+/// have, exactly as one the account never released is.
 #[tokio::test]
 async fn allocate_address_refuses_an_address_already_held() {
     let router = emulator();
@@ -468,8 +469,8 @@ async fn allocate_address_refuses_an_address_already_held() {
     );
     assert_eq!(
         error_code(&body),
-        "InvalidIPAddress.InUse",
-        "case \"an address this account still holds\": expected InvalidIPAddress.InUse, \
+        "InvalidAddress.NotFound",
+        "case \"an address this account still holds\": expected InvalidAddress.NotFound, \
          got {body}"
     );
     assert_eq!(

@@ -447,7 +447,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         service_code: "workspaces",
-        quota_code: "L-011B3C20",
+        quota_code: "L-34278094",
         quota_name: "WorkSpaces",
         value: 1.0,
         unit: "None",

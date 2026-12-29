@@ -408,11 +408,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::assessed_members(framework, &entity.details);
         // `ListingQualitySummary$Tier` / `ListingRecommendationsSummary$Tier`:
         // the quality tier of the listing, at the revision this run read it —
-        // computed from the same listing members the controls are run over, and
-        // reported by the two listing frameworks alone, since the summary
-        // members of the security frameworks carry no tier.
+        // computed from the same listing members the controls are run over,
+        // which is the listing this run assessed field by field
+        // (`crate::state::assessed_listing`): the input the request supplied for
+        // the control that reads a field where it supplied one, and the member
+        // the entity holds for every other field. Reported by the two listing
+        // frameworks alone, since the summary members of the security
+        // frameworks carry no tier.
         let listing = crate::state::LISTING_FRAMEWORKS.contains(&framework);
-        let tier = listing.then(|| crate::state::listing_tier(&submitted).to_string());
+        let tier = listing.then(|| {
+            let assessed = crate::state::assessed_listing(framework, &submitted, &provided);
+            crate::state::listing_tier(&assessed).to_string()
+        });
         let entity_revision = listing.then(|| entity.revision.to_string());
         let assessed: Vec<ControlAssessment> = controls
             .iter()

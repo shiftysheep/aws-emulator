@@ -447,13 +447,17 @@ pub fn not_an_input_validation_refusal(resp: &RtResponse) -> bool {
 /// code.
 ///
 /// The other way a service tells its announcers apart: where the layer in front of the
-/// modelled front door answers under error CODES of its own — codes that name no shape the
-/// service's model declares, while every answer of the modelled front door names a modelled
-/// shape — the code a client branches on is what says which layer answered. A service names
-/// the codes its own extra tier answers with and asks this, rather than spelling the
-/// envelope read out again: `__type` is where both JSON protocols carry that code, and it
-/// may qualify the code by a namespace or a protocol-version prefix, so only the last
-/// segment is the code ([`envelope_shape`]).
+/// modelled front door answers under error CODES of its own, the code a client branches on is
+/// what says which layer answered. A service NAMES the codes its own extra tier answers with
+/// and asks this of a response, rather than spelling the envelope read out again: `__type` is
+/// where both JSON protocols carry that code, and it may qualify the code by a namespace or a
+/// protocol-version prefix, so only the last segment is the code ([`envelope_shape`]).
+///
+/// The question is membership of the named codes, not whether a code names a shape the
+/// service's model declares: a front door answers codes of its own that name no modelled
+/// shape too — the error type of the layer that READS a request
+/// ([`crate::serialization_refusal`]) and the code a framework-rendered routing failure
+/// carries — so that property separates nothing.
 ///
 /// Read off the response a CLIENT receives, like every other predicate here: which internal
 /// seam rendered a refusal is the emulator's business, and the code on the wire is the

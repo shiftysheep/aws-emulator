@@ -70,6 +70,7 @@ pub mod element_constraint_sets;
 pub mod environment_plane;
 pub mod query_error_envelope;
 pub mod reported_instants;
+pub mod unapplied_environment_info_type;
 
 use query_error_envelope::{ElasticBeanstalkDefinition, RequestIdEnvelopeOperation};
 use smithy_server_runtime::{
@@ -290,8 +291,10 @@ fn validation_error_message(violations: &[smithy_server_runtime::Violation]) -> 
     // Every clause is built from the violation as THIS service states it, so the
     // value set an enum violation lists is the published one wherever a clause
     // carries it — a collapsed collection clause and a plain member clause alike.
-    let stated: Vec<smithy_server_runtime::Violation> =
-        violations.iter().map(as_this_service_states_it).collect();
+    let stated: Vec<smithy_server_runtime::Violation> = in_stated_clause_order(violations)
+        .into_iter()
+        .map(as_this_service_states_it)
+        .collect();
     let clauses = violation_clauses(&stated);
     let noun = if clauses.len() == 1 {
         "validation error"
@@ -303,6 +306,28 @@ fn validation_error_message(violations: &[smithy_server_runtime::Violation]) -> 
         clauses.len(),
         clauses.join("; ")
     )
+}
+
+/// The order this service states a refusal's clauses in: by the MEMBER each was found at,
+/// as the front door enumerates them.
+///
+/// Not the walk's own order, which is the input shape's member order: a refusal of a
+/// request whose `EnvironmentName` and `ApplicationName` both break their `@length`
+/// maximum is recorded stating the environment's clause FIRST, where that shape declares
+/// the application's member before it. The order is the one
+/// [`::service_common::validation_message::in_hashed_member_path_order`] states — a front
+/// door that holds what it found per MEMBER in a hash table keyed on the member path, read
+/// by ascending bucket — which is the SAME table this service's refusals list an enumerated
+/// type's value set from ([`as_this_service_states_it`]), so the two readings of one front
+/// door cannot disagree.
+///
+/// STABLE over the path, so two requirements of ONE member keep the order they were put in
+/// — the member's own expression before its bounds ([`constraint_clauses`]) — and only the
+/// members move.
+fn in_stated_clause_order(
+    violations: &[smithy_server_runtime::Violation],
+) -> Vec<&smithy_server_runtime::Violation> {
+    ::service_common::validation_message::in_hashed_member_path_order(violations)
 }
 
 /// `violation` as this service states it: the tree's one restatement of an

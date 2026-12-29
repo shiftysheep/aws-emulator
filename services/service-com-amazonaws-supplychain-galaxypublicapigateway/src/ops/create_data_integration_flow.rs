@@ -226,10 +226,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The rest of that same rule, which needs the DATASET each end names: a deduplication
-        // field a dataset end's strategy ranks records by must be a field of that dataset and
-        // must not be part of its primary key, so a strategy naming any other field is refused
-        // with the modelled 400 rather than stored as a strategy that deduplicates by nothing.
+        // The instance's STATE MACHINE, asked once the address has resolved and every value
+        // the request carries that can be judged WITHOUT reading the store has been judged,
+        // and before this handler reads the store for anything the request names: an accepted
+        // deletion leaves the instance, and everything addressed by it, on its way out of the
+        // store, so a create addressed to an instance whose deletion was accepted is refused
+        // (`ValidationException`, HTTP 400) instead of being served and then thrown away by
+        // the clock — and refused with that sentence rather than with a rule whose judgement
+        // needed the data lake of an instance that is leaving (see
+        // [`crate::service::instance_authorization`] for the order and why it holds).
+        if let Some(message) = crate::service::instance_authorization::instance_mutation_refusal(
+            &store,
+            &input.instance_id,
+        ) {
+            return Err(CreateDataIntegrationFlowErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // The rest of that same configuration rule, which needs the DATASET each end names,
+        // so it is asked AFTER the gate above: a deduplication field a dataset end's strategy
+        // ranks records by must be a field of that dataset and must not be part of its
+        // primary key, so a strategy naming any other field is refused with the modelled 400
+        // rather than stored as a strategy that deduplicates by nothing.
         if let Some(problem) =
             store.flow_dedupe_field_problem(&input.instance_id, &input.sources, &input.target)
         {
@@ -242,22 +264,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let key = crate::state::flow_key(&input.instance_id, &input.name);
-        // The instance's STATE MACHINE, asked once the address has resolved and every value
-        // the request carries has been judged: an accepted deletion leaves the instance, and
-        // everything addressed by it, on its way out of the store, so a create addressed to
-        // an instance whose deletion was accepted is refused (`ValidationException`, HTTP
-        // 400) instead of being served and then thrown away by the clock.
-        if let Some(message) = crate::service::instance_authorization::instance_mutation_refusal(
-            &store,
-            &input.instance_id,
-        ) {
-            return Err(CreateDataIntegrationFlowErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
 
         // Despite the `@idempotent` PUT shape, a name this instance already holds a flow
         // under is a conflict, not an overwrite: the first create owns the name, and

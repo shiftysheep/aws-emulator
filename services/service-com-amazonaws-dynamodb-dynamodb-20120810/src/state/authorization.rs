@@ -169,6 +169,7 @@
 //! resource-based policy is attached to the table, so its statements name the table, and what
 //! it says covers the table together with the indexes that project it.
 
+use ::service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations_store;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 use ::service_common::iam_authorization::{self as iam, Decision};
 
@@ -293,6 +294,34 @@ const SECURE_TRANSPORT_CONDITION_KEY: &str = "aws:SecureTransport";
 /// forward into a second call. So every request this gate decides carries
 /// [`BOOLEAN_FALSE`].
 const VIA_AWS_SERVICE_CONDITION_KEY: &str = "aws:ViaAWSService";
+
+/// The global condition key naming the organization the CALLING principal's account belongs
+/// to: "`aws:PrincipalOrgID` — the identifier of the organization in AWS Organizations to
+/// which the requesting principal belongs" (IAM User Guide, *AWS global condition context
+/// keys*), which is what a data-perimeter grant confining a resource to one organization is
+/// written over.
+const PRINCIPAL_ORG_ID_CONDITION_KEY: &str = "aws:PrincipalOrgID";
+
+/// The global condition key naming the organization the account that OWNS the resource the
+/// call acts on belongs to: "`aws:ResourceOrgID` — the identifier of the organization in AWS
+/// Organizations to which the accessed resource belongs", the other operand of that same
+/// perimeter comparison.
+///
+/// Every table, index and stream this service holds belongs to the one account this emulator
+/// serves, so the owner of the resource a call is decided against IS that account and the two
+/// keys carry one organization — the same reading `aws:ResourceAccount` is answered under
+/// elsewhere in this tree.
+const RESOURCE_ORG_ID_CONDITION_KEY: &str = "aws:ResourceOrgID";
+
+/// The two keys above, which EVERY decision this gate takes answers for: it reads the
+/// membership from AWS Organizations' own store, so a request of an account that belongs to no
+/// organization carries no value for either — which is a fact about the account, exactly as
+/// AWS states it ("included in the request context only if the principal is a member of an
+/// organization") — rather than a key this emulator cannot answer.
+const ORGANIZATION_PUBLISHED_KEYS: &[&str] = &[
+    PRINCIPAL_ORG_ID_CONDITION_KEY,
+    RESOURCE_ORG_ID_CONDITION_KEY,
+];
 
 /// The two literals IAM's `Bool` operator compares a boolean condition key's value against.
 const BOOLEAN_TRUE: &str = "true";
@@ -529,6 +558,13 @@ pub struct Caller {
     /// The connection the request arrived on, which is what the three global keys a direct
     /// call carries values for are answered from ([`Connection`]).
     pub connection: Connection,
+    /// The id of the organization the calling account belongs to, as AWS Organizations holds
+    /// it, or `None` while it belongs to none: the value
+    /// [`PRINCIPAL_ORG_ID_CONDITION_KEY`] and [`RESOURCE_ORG_ID_CONDITION_KEY`] carry.
+    ///
+    /// Read from that service's own store when the caller is resolved, so this gate and
+    /// `organizations:DescribeOrganization` answer one membership.
+    pub organization: Option<String>,
 }
 
 impl Caller {
@@ -633,6 +669,9 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
         federated_claims,
         principal_type,
         connection: Connection::of(ctx.parts()),
+        // Which organization this account belongs to is AWS Organizations' answer, read from
+        // that service's own store before this service's state guard is taken.
+        organization: account_organization(engine),
         ..Caller::default()
     };
     // An assumed-role session is also named by the ARN of the role it is a session of,
@@ -673,6 +712,24 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
     let scoping = sts_store::session_scoping_documents(held.as_deref(), &session_policies);
     caller.scope = scoping;
     caller
+}
+
+/// The id of the organization the account this emulator serves belongs to, or `None` while it
+/// belongs to none: the ONE read behind both organization condition keys this gate answers, so
+/// the principal's and the resource's sides of a perimeter comparison cannot disagree.
+///
+/// Which organization that is belongs to AWS Organizations, so it is read from that service's
+/// own store — the same answer `organizations:DescribeOrganization` gives, and the same
+/// reading of "is this account in an organization, and which one"
+/// ([`organizations_store::ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_organization`]).
+///
+/// LOCKING: this takes that store's lock and no other, and the caller is resolved before this
+/// service's own store guard is taken ([`Caller`]).
+fn account_organization<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<String> {
+    let store = organizations_store::service_state(engine)?;
+    let held = store.lock();
+    held.caller_organization()
+        .map(|organization| organization.id.clone())
 }
 
 /// The ARN of an account's root user, the spelling that stands for the whole account in a
@@ -1287,7 +1344,34 @@ fn principal_context(caller: &Caller) -> Vec<(String, String)> {
     // What the connection this request arrived on answers: facts of the request, so they are
     // answered for every call this gate decides.
     context.extend(caller.connection.context());
+    context.extend(organization_context(caller));
     context
+}
+
+/// The condition values the two ORGANIZATION keys carry for this caller: the id of the
+/// organization the calling account belongs to, under the key naming the PRINCIPAL's
+/// organization and under the key naming the organization of the account that owns the
+/// resource — one value, because every resource this service holds belongs to that same
+/// account ([`RESOURCE_ORG_ID_CONDITION_KEY`]).
+///
+/// An account that belongs to NO organization contributes no value for either, which is what
+/// AWS does ("included in the request context only if the principal is a member of an
+/// organization"); both keys stay published ([`ORGANIZATION_PUBLISHED_KEYS`]), so a clause
+/// over one of them is decided from that absence rather than left undecided.
+fn organization_context(caller: &Caller) -> Vec<(String, String)> {
+    let Some(organization) = caller.organization.as_deref() else {
+        return Vec::new();
+    };
+    vec![
+        (
+            PRINCIPAL_ORG_ID_CONDITION_KEY.to_string(),
+            organization.to_string(),
+        ),
+        (
+            RESOURCE_ORG_ID_CONDITION_KEY.to_string(),
+            organization.to_string(),
+        ),
+    ]
 }
 
 /// The keys EVERY call this gate decides answers for, whatever it asks for: the caller's and
@@ -1307,6 +1391,10 @@ fn published_request_keys(caller: &Caller) -> Vec<&str> {
 /// the caller's and the connection's half of [`published_condition_keys`].
 fn principal_published_keys(caller: &Caller) -> Vec<&str> {
     let mut published = CONNECTION_PUBLISHED_KEYS.to_vec();
+    // The two organization keys are answered for every call this gate decides: it reads the
+    // membership from AWS Organizations' own store, so their absence is the account belonging
+    // to no organization rather than a key this emulator cannot answer.
+    published.extend(ORGANIZATION_PUBLISHED_KEYS);
     if caller.tags_known {
         published.push(PRINCIPAL_TAG_CONDITION_KEY_FAMILY);
     }

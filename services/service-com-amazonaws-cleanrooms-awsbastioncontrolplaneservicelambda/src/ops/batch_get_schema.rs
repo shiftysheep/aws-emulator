@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetSchema
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchGetSchema`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchGetSchema::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The batched form of the schema read: one request names up to twenty-five relation names
+//! of ONE collaboration and the answer reports a row for every one of them — the projected
+//! schema when the collaboration holds a relation under that name, and an error row
+//! carrying that name when it does not. A row that resolves to nothing is NOT a failed
+//! call: the batch answers HTTP 200 with the found schemas and the per-row errors beside
+//! them, and only a decision about the collaboration itself (one the caller is not a party
+//! to) refuses the whole call. The row reports the refusal its own single read would have
+//! answered, so its `code` is that refusal's HTTP status
+//! ([`crate::state::batch_item_error_code`]) and its `message` the sentence the single read
+//! states the same lookup failure in.
+//!
+//! Each row is resolved and projected through exactly the helpers the single read
+//! [`crate::ops::get_schema`] uses
+//! ([`crate::state::CleanRoomsState::schema_source`] and
+//! [`crate::state::CleanRoomsState::schema_view`]), so a relation read in a batch cannot
+//! differ from the same relation read on its own.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +160,111 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchGetSchema` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchGetSchemaErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchGetSchema"))
+        use crate::state as st;
+        use ::std::collections::HashMap;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(BatchGetSchemaErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("cleanrooms state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let region = st::request_region(ctx.parts());
+        let caller = st::caller_account_id();
+
+        // What this read answers from THIS service's store — the collaboration and, for
+        // every requested name, the association that contributes the relation together with
+        // the configured table it refers to — is resolved under this store's guard, and the
+        // guard is released before the datasets behind those tables are reached, so no
+        // guard of another service's store is ever taken while this one is held.
+        let mut resolved: Vec<(ConfiguredTableAssociation, Option<TableReference>)> = Vec::new();
+        let mut errors: Vec<BatchGetSchemaError2> = Vec::new();
+        let record = {
+            let store = state.lock();
+
+            // The collaboration is resolved exactly as every other operation that takes a
+            // `collaborationIdentifier` resolves it, so this read never reports a relation
+            // of a collaboration the caller is not a party to — and the refusal is about
+            // the collaboration, so it refuses the whole call rather than filling the
+            // per-row error list.
+            let Some(record) = store.visible_collaboration(&input.collaboration_identifier, caller)
+            else {
+                return Err(BatchGetSchemaErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        // This operation binds the collaboration identifier as a URI label,
+                        // so the resource the decision was taken on is that collaboration.
+                        message: Some(st::authorization_denied_message(
+                            Self::NAME,
+                            &st::collaboration_arn(&region, &input.collaboration_identifier),
+                        )),
+                        reason: Some(
+                            st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string(),
+                        ),
+                    },
+                )
+                .into());
+            };
+            let record = record.clone();
+
+            // One row per requested name, in request order: the batch answers every name the
+            // request names, either with the relation the collaboration holds under it or
+            // with the error row saying the collaboration holds none.
+            for name in &input.names {
+                match store.schema_source(&record.id, name) {
+                    Some(association) => {
+                        let association = association.clone();
+                        let table_reference = store
+                            .configured_tables
+                            .get(&association.configured_table_id)
+                            .map(|table| table.table_reference.clone());
+                        resolved.push((association, table_reference));
+                    }
+                    // A row of a batched read fails for the same reason a single read of the
+                    // same resource is refused, and the row's `code` reports that refusal's
+                    // HTTP status — see `crate::state::batch_item_error_code`.
+                    None => errors.push(BatchGetSchemaError2 {
+                        name: name.clone(),
+                        code: st::batch_item_error_code(st::BATCH_ITEM_NOT_FOUND_STATUS),
+                        // The same sentence the single read refuses this class with, so one
+                        // lookup failure is worded one way however it was asked for.
+                        message: st::schema_not_found_message(
+                            name,
+                            &input.collaboration_identifier,
+                        ),
+                    }),
+                }
+            }
+            record
+        };
+
+        // The type each column of a relation reports is the type the dataset behind the
+        // configured table declares for it, resolved where that dataset's schema lives. Two
+        // requested relations may rest on ONE configured table, so that dataset is reached
+        // once per distinct table rather than once per row.
+        let mut types_by_table: HashMap<String, HashMap<String, String>> = HashMap::new();
+        for (association, table_reference) in &resolved {
+            if let Some(table_reference) = table_reference {
+                types_by_table
+                    .entry(association.configured_table_id.clone())
+                    .or_insert_with(|| st::underlying_column_types(&*self.engine, table_reference));
+            }
+        }
+
+        let undeclared = HashMap::new();
+        let store = state.lock();
+        let schemas = resolved
+            .iter()
+            .map(|(association, _)| {
+                let column_types = types_by_table
+                    .get(&association.configured_table_id)
+                    .unwrap_or(&undeclared);
+                store.schema_view(&record, association, &region, column_types)
+            })
+            .collect();
+
+        Ok(BatchGetSchemaOutput { schemas, errors })
     }
 }

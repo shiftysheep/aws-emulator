@@ -44,13 +44,12 @@ pub(crate) async fn delete_directory_and_wait(
 }
 
 /// The stage the reporting operation gives for `directory_id`, or `None` once the account
-/// holds no record for it.
+/// holds no directory under it.
 ///
-/// A read FILTERED by an id whose directory this account held and has since deleted reports
-/// nothing under it — the empty page a delete-and-wait client's poll settles on — so the
-/// absence of a record is read off an answered page. An id the account was never issued is the
-/// one such a read is REFUSED over, which this answers `None` for as well, so a poll waiting
-/// for a record to leave the store is written the one way whichever of the two it is given.
+/// A read FILTERED by an id the account holds no directory under is REFUSED with the modelled
+/// not-found error — the answer a delete-and-wait client's poll settles on, and the same one an
+/// id no directory was ever minted under is given — so the absence of a record is read off that
+/// refusal whichever of the two it is.
 pub(crate) async fn reported_stage(
     router: &MultiServiceRouter,
     directory_id: &str,

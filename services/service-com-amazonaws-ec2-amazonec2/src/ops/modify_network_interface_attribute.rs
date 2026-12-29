@@ -612,12 +612,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(state::invalid_attachment_id_not_found(attachment_id));
                 }
                 // And the count asked for has to be one the CARD this interface sits on can
-                // serve: a card hands ONE interface at most the queues it publishes for one
-                // ("the maximum number of the ENA queues for each interface",
+                // serve: a power of two, and no more than the queues that card publishes for one
+                // interface ("the maximum number of the ENA queues for each interface",
                 // `NetworkCardInfo$MaximumEnaQueueCountPerInterface`), read off the instance
-                // the attachment holds this interface on — the same ceiling the attach itself
-                // holds a request to ([`crate::ops::attach_network_interface`]), so one rule
-                // answers wherever an attachment's queue count is written.
+                // the attachment holds this interface on through the ONE check of a requested
+                // count ([`state::validate_ena_queue_count`], which the attach itself and the
+                // launch ask too), in the order an ATTACHMENT write reports the two in — this
+                // operation writes the queue count of an attachment the attach made.
                 if let Some(count) = changes.ena_queue_count {
                     if let Some((instance_id, network_card_index)) = store
                         .network_interface_attachment(network_interface_id)
@@ -633,17 +634,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             .get(&instance_id)
                             .map(|instance| instance.instance_type.clone())
                             .unwrap_or_default();
-                        if let Some(maximum) = state::ena_queue_limit_per_interface(
+                        state::validate_ena_queue_count(
                             &instance_type,
                             network_card_index,
-                        ) {
-                            if count > maximum {
-                                return Err(state::ena_queue_count_exceeds_maximum(
-                                    network_card_index,
-                                    maximum,
-                                ));
-                            }
-                        }
+                            count,
+                            state::EnaQueueCountReading::CountShape,
+                        )?;
                     }
                 }
                 Change::Attachment {

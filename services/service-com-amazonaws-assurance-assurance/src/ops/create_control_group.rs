@@ -4,10 +4,14 @@
 //! IMPLEMENTED: holds a control group under the custom framework VERSION the request names,
 //! inside the governance environment that owns it, so `GetControlGroup` reports the very
 //! record this create wrote. An environment or a framework version no create minted is the
-//! modelled `ResourceNotFoundException`, an identifier the framework version already holds is
+//! modelled `ResourceNotFoundException`, an identifier a node of the framework version's
+//! control tree already holds — a control group or a leaf control, which share one namespace —
+//! is
 //! the modelled `ConflictException`, an identifier outside the id rules this service holds a
 //! new group to — its length and its case — is refused as the modelled `ValidationException`,
-//! and a framework version already holding as many groups as it may is refused. This is the
+//! and a framework version already holding as many groups as it may is refused. A framework
+//! version that has been published holds the definition the publish released, so a create into it
+//! is the modelled `ConflictException` as well. This is the
 //! ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -172,7 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // control identifiers are written in, which the modelled pattern (whose character class
         // admits both cases) does not express, so a create naming a lower-cased one is refused
         // here as well — stating the identifier it would have to resend.
-        if crate::state::control_group_id_is_lower_cased(&input.control_id) {
+        if crate::state::control_id_is_lower_cased(&input.control_id) {
             return Err(CreateControlGroupErrorModeled::ValidationException(
                 ValidationException {
                     message: crate::state::control_group_id_not_upper_case_message(
@@ -218,6 +222,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             })?;
+        // A published framework version is a released one: what it holds is the definition the
+        // publish released, so this create would change it and is refused.
+        if framework.is_published() {
+            return Err(CreateControlGroupErrorModeled::ConflictException(
+                ConflictException {
+                    message: crate::state::framework_published_message(
+                        &input.framework,
+                        &input.framework_version,
+                    ),
+                },
+            )
+            .into());
+        }
+        // A control group and a leaf control are two kinds of node of ONE control tree, so they
+        // are identified out of one namespace within a framework version: an identifier a leaf
+        // control of this version already holds is taken, and a create naming it is refused
+        // rather than leaving the version holding two nodes no later call could tell apart.
+        if framework.controls.contains_key(&input.control_id) {
+            return Err(CreateControlGroupErrorModeled::ConflictException(
+                ConflictException {
+                    message: crate::state::control_holds_id_message(&input.control_id),
+                },
+            )
+            .into());
+        }
         // Read before the map is borrowed for the insert below: whether this framework
         // version may hold another group at all.
         let full = framework.control_groups_are_full();

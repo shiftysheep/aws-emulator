@@ -33,6 +33,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_codestarnotifications_codestarnotifications_20191015 as codestar;
 
 use crate::notification_rule_lifecycle::{error_code, message, string, Emulator};
+use crate::rule_arn_authorization::permissions_refusal;
 use crate::tag_resource::over_tag_limit_message;
 
 /// The one text this service states for a rule-name conflict, whichever operation
@@ -1526,4 +1527,193 @@ fn assert_states_rule_count_bound(case: &str, status: u16, body: &Value, expecte
         !stated.contains("count-bound-"),
         "case {case:?}: the text states the bound, not the request, got {stated:?}"
     );
+}
+
+/// What a refusal may QUOTE of a value a request carried: the value itself while it fits the
+/// one ceiling this tree quotes a submitted value under, and past it a prefix of exactly
+/// that many bytes followed by the marker naming the whole value's byte count.
+///
+/// The ceiling is read off the shared constant that states it, and the rendering is written
+/// out here rather than taken from the helper that produces it, so the assertion is about
+/// what the wire carries rather than about which function built it. Every value this suite
+/// submits is ASCII, so a prefix of that many bytes is a prefix of that many characters; the
+/// multi-byte case is covered by the table in `crate::state`.
+fn quoted(value: &str) -> String {
+    let ceiling = service_common::validation::MAX_RESTORED_ECHO;
+    if value.len() <= ceiling {
+        return value.to_string();
+    }
+    format!("{}... [{} bytes]", &value[..ceiling], value.len())
+}
+
+/// RULE: every refusal this service words itself holds what it quotes of a value the request
+/// carried to the one ceiling this tree quotes a submitted value under, so one submitted
+/// value is reported the same way whichever refusal states it and no request sizes a
+/// response body.
+///
+/// `NotificationRuleArn` declares a `@pattern` and no `@length`
+/// (`smithy_query(query="shape",shape="NotificationRuleArn")`), and every input that carries
+/// the member marks it `skip_validation`, so nothing ahead of a handler bounds the value a
+/// caller puts there: the rows carry an `Arn` far past the ceiling and differ along which
+/// refusal the value earns (the authorization refusal, the constraint clause decided one
+/// branch later on the same string, and the absent-resource and absent-rule texts of the
+/// reporting and the mutating paths) and along where the over-long run sits — in the ARN's
+/// own resource field, or inside the rule id a well-formed rule ARN carries.
+#[tokio::test]
+async fn a_refusal_quotes_a_submitted_value_under_the_one_ceiling_whichever_class_states_it() {
+    let ceiling = service_common::validation::MAX_RESTORED_ECHO;
+    let run = "x".repeat(ceiling + 7);
+    // Reads as an ARN of another service, so it names a resource no policy for these
+    // actions can grant: the authorization refusal.
+    let foreign_arn = format!("arn:aws:s3:::{run}");
+    // No ARN at all: the constraint clause, decided one branch later on the same string.
+    let not_an_arn = run.clone();
+    // A rule ARN this service's expression admits, carrying an over-long rule id.
+    let long_id_arn = absent_rule_arn("us-east-1", &run);
+
+    let by_id = format!(
+        "A notification rule with the Id {} was not found.",
+        quoted(&run)
+    );
+    let reporting = format!(
+        "A notification rule with the following ID cannot be found: {}. Verify that the \
+         notification rule ID is correct, and then try again.",
+        quoted(&run)
+    );
+    let no_resource = format!(
+        "The following resource ARN was not found: {}. Make sure that the resource ARN is \
+         correct and then try again.",
+        quoted(&long_id_arn)
+    );
+    let pattern_clause = format!(
+        "1 validation error detected: Value '{}' at 'arn' failed to satisfy constraint: \
+         Member must satisfy regular expression pattern: {}",
+        quoted(&not_an_arn),
+        codestar::state::RULE_ARN_PATTERN
+    );
+    let target = json!({
+        "TargetType": "SNS",
+        "TargetAddress": "arn:aws:sns:us-east-1:123456789012:topic",
+    });
+
+    // (case, path, request, the value the refusal is about, expected status, code, message)
+    let rows: Vec<(&str, &str, Value, &String, u16, &str, String)> = vec![
+        (
+            "an ARN of another service, refused as an authorization failure",
+            "/deleteNotificationRule",
+            json!({ "Arn": foreign_arn }),
+            &foreign_arn,
+            403,
+            "AccessDeniedException",
+            permissions_refusal(&quoted(&foreign_arn)),
+        ),
+        (
+            "the same length, no ARN at all, refused as outside the modelled form",
+            "/deleteNotificationRule",
+            json!({ "Arn": not_an_arn }),
+            &not_an_arn,
+            400,
+            "ValidationException",
+            pattern_clause.clone(),
+        ),
+        (
+            "a well-formed rule ARN no rule holds, on the reporting path",
+            "/describeNotificationRule",
+            json!({ "Arn": long_id_arn }),
+            &long_id_arn,
+            404,
+            "ResourceNotFoundException",
+            reporting.clone(),
+        ),
+        (
+            "the same ARN on a tag listing",
+            "/listTagsForResource",
+            json!({ "Arn": long_id_arn }),
+            &long_id_arn,
+            404,
+            "ResourceNotFoundException",
+            no_resource.clone(),
+        ),
+        (
+            "the same ARN on a tag write",
+            "/tagResource",
+            json!({ "Arn": long_id_arn, "Tags": { "team": "builders" } }),
+            &long_id_arn,
+            404,
+            "ResourceNotFoundException",
+            no_resource.clone(),
+        ),
+        (
+            "the same ARN on the mutating path that names the rule by the whole ARN",
+            "/subscribe",
+            json!({ "Arn": long_id_arn, "Target": target }),
+            &long_id_arn,
+            404,
+            "ResourceNotFoundException",
+            format!(
+                "A notification rule with the Id {} was not found.",
+                quoted(&long_id_arn)
+            ),
+        ),
+        (
+            "the same ARN on the mutating path that names the rule by its id",
+            "/updateNotificationRule",
+            json!({ "Arn": long_id_arn, "Status": "DISABLED" }),
+            &long_id_arn,
+            404,
+            "ResourceNotFoundException",
+            by_id.clone(),
+        ),
+        (
+            "the same ARN on the path that models no absence error",
+            "/unsubscribe",
+            json!({
+                "Arn": long_id_arn,
+                "TargetAddress": "arn:aws:sns:us-east-1:123456789012:topic",
+            }),
+            &long_id_arn,
+            400,
+            "ValidationException",
+            by_id.clone(),
+        ),
+    ];
+
+    let emulator = Emulator::new();
+
+    for (case, path, request, submitted, expected_status, expected_code, expected_message) in rows
+    {
+        let (status, body) = emulator.post(path, &request).await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected {expected_status}, got {status} with a {} byte body",
+            body.to_string().len()
+        );
+        assert_eq!(
+            error_code(&body),
+            expected_code,
+            "case {case:?}: expected {expected_code}, got {}",
+            error_code(&body)
+        );
+        let stated = message(&body);
+        assert_eq!(
+            stated, expected_message,
+            "case {case:?}: expected a message of {} bytes quoting the submitted value under \
+             the ceiling, got one of {} bytes",
+            expected_message.len(),
+            stated.len()
+        );
+        assert!(
+            !stated.contains(submitted.as_str()),
+            "case {case:?}: the message must not carry the whole submitted value, got {} bytes \
+             for a value of {} bytes",
+            stated.len(),
+            submitted.len()
+        );
+        assert!(
+            stated.contains("... ["),
+            "case {case:?}: expected the quote to be marked as an elision, got a message of {} \
+             bytes",
+            stated.len()
+        );
+    }
 }

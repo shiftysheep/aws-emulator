@@ -60,6 +60,11 @@ struct Row {
 /// The language every job here transcribes.
 const JOB_LANGUAGE: &str = "en-US";
 
+/// The mark a transcript closes the sentence an utterance is with, which every row's
+/// expected text ends in: the rows state the WORDS, and the document reads them as a
+/// sentence.
+const SENTENCE_PUNCTUATION: &str = ".";
+
 /// The rows.
 fn rows() -> Vec<Row> {
     vec![
@@ -186,6 +191,9 @@ async fn transcript_of(
 
 /// The words a transcript document's items carry, in document order — the per-token half
 /// of the same answer its `transcripts[0].transcript` states.
+///
+/// The PRONUNCIATION items: a transcript closes each utterance with a punctuation item of
+/// its own, which is a mark the document writes rather than a word the recogniser heard.
 fn item_words(case: &str, document: &Value) -> Vec<String> {
     document["results"]["items"]
         .as_array()
@@ -193,6 +201,7 @@ fn item_words(case: &str, document: &Value) -> Vec<String> {
             panic!("case {case:?}: a transcript carries an items list, got {document:?}")
         })
         .iter()
+        .filter(|item| item["type"].as_str() == Some("pronunciation"))
         .filter_map(|item| item["alternatives"][0]["content"].as_str())
         .map(str::to_string)
         .collect()
@@ -263,7 +272,8 @@ async fn a_custom_vocabulary_decides_which_terms_a_transcript_can_carry() {
         ] {
             let text = transcript_text(case, document);
             assert_eq!(
-                text, expected,
+                text,
+                format!("{expected}{SENTENCE_PUNCTUATION}"),
                 "case {case:?}: expected the words this job could recognise, got {text:?}"
             );
             // The document's items are the same answer per token, so a term absent from

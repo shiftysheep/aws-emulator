@@ -812,6 +812,21 @@ pub fn parameters_cannot_be_combined<E>(first: &str, second: &str) -> Scaffolded
     ))
 }
 
+/// Refuse two parameters that cannot be given in one request, in the OTHER sentence EC2 words
+/// that rule with: the fixed `Parameter: <first> and Parameter: <second> can not be specified
+/// together.` — same code, same rule, a different fixed text.
+///
+/// Beside [`parameters_cannot_be_combined`] rather than replacing it, because WHICH of the two
+/// sentences an operation answers is a fact of that operation, recorded per operation: the
+/// reads of the fleet surface word the pair this way, naming each parameter as that
+/// operation's wire form spells it. The sentence ends in a full stop, which the other does
+/// not.
+pub fn parameters_may_not_be_specified_together<E>(first: &str, second: &str) -> Scaffolded<E> {
+    invalid_parameter_combination(format!(
+        "Parameter: {first} and Parameter: {second} can not be specified together."
+    ))
+}
+
 /// Refuse a request that named more than one of a SET of members that select mutually
 /// exclusively: HTTP 400 `InvalidParameterCombination`, worded with the sentence EC2 states
 /// such a rule in — the fixed text `You may specify one and only one of `, the members named
@@ -1203,7 +1218,8 @@ pub const IMAGE_IDENTIFIER_SPACING: u64 = 16;
 /// High in the 64-bit space the long id form carries ([`LONG_RESOURCE_ID_DIGITS`] hexadecimal
 /// digits), so the digits of an AMI id read as an identifier rather than as a position in a
 /// sequence and no id the mint hands out sits beside the ids of the OTHER resources of this
-/// store, which are numbered from one ([`ComAmazonawsEc2Amazonec2State::next_id`]) — a value
+/// store, which are allotted from a run of their own
+/// ([`ComAmazonawsEc2Amazonec2State::next_id`]) — a value
 /// one digit from an AMI's id therefore names no resource of any kind.
 ///
 /// Far BELOW the identifiers of the `ami-0123456789abcdef0` shape documentation examples and
@@ -2510,17 +2526,17 @@ impl ComAmazonawsEc2Amazonec2State {
     /// value it cannot decode back to any AMI it could ever have held.
     ///
     /// The AMI reading of [`Self::long_form_id_was_never_issued`], asked against the RUNS of
-    /// the identifier space this store's mints cover: the counter every other kind of resource
-    /// is numbered from, which climbs from one ([`Self::next_id`]), and the AMI mint's own run,
+    /// the identifier space this store's mints cover: the run every other kind of resource is
+    /// allotted from ([`Self::next_id`], reaching
+    /// [`Self::allotted_long_identifier_was_issued`]), and the AMI mint's own run,
     /// which starts at [`FIRST_IMAGE_IDENTIFIER`] and reaches the top of the block it last
     /// allotted from ([`Self::image_identifier_block_top`]). An identifier inside either run is
     /// one this service could have issued, so it is looked up and a readable id the account can
-    /// see no image for is reported absent. One OUTSIDE both — above the AMI run's top, or in
-    /// the gap between the counter and the first identifier the AMI mint ever allots — was
+    /// see no image for is reported absent. One OUTSIDE both — above the AMI run's top and
+    /// above everything the shared mint has reached — was
     /// issued to nothing at all and is no AMI id, however well the printed form reads: the
-    /// `ami-0123456789abcdef0` shape documentation examples reach for sits above the run, and a
-    /// hand-written value whose leading digits are zeros sits in that gap, and neither names an
-    /// AMI this service could ever have held.
+    /// `ami-0123456789abcdef0` shape documentation examples reach for sits above both runs, so
+    /// it names no AMI this service could ever have held.
     ///
     /// An id the store HOLDS an image under, holds a recycled image under, or REMEMBERS having
     /// spent on an AMI is one it issued whatever the runs look like now, so those are read
@@ -2543,7 +2559,7 @@ impl ComAmazonawsEc2Amazonec2State {
         {
             return false;
         }
-        let counted = identifier <= u128::from(self.id_counter);
+        let counted = self.allotted_long_identifier_was_issued(identifier);
         let minted = identifier >= u128::from(FIRST_IMAGE_IDENTIFIER)
             && identifier <= u128::from(self.image_identifier_block_top());
         !counted && !minted
@@ -2556,17 +2572,17 @@ impl ComAmazonawsEc2Amazonec2State {
     /// against the record this store keeps of the AMI ids it issued rather than against a
     /// counter: an AMI and an instance are allotted identifiers of their own
     /// ([`Self::mint_image_id`], [`Self::mint_instance_id`]) while every other resource kind
-    /// is numbered from the ONE [`Self::next_id`] counter, so the identifiers spent on AMIs
-    /// are the ones the
+    /// is allotted one from the ONE run [`Self::next_id`] draws from, so the identifiers spent
+    /// on AMIs are the ones the
     /// catalogue holds, the ones the Recycle Bin still holds — "it can be restored before its
     /// retention period expires" (`DeregisterImage`), so a recycled AMI's id is its own
     /// however invisible the image is — and the ones this store REMEMBERS having spent on an
     /// AMI ([`Self::issued_image_identifiers`]), which is what an AMI that has been
     /// deregistered and permanently deleted keeps: its id was an AMI's, so a question about
     /// that id is still a question about an AMI and is answered as an image the account cannot
-    /// see. A long-form value whose identifier that COUNTER has reached while no AMI ever
+    /// see. A long-form value whose identifier that MINT allotted while no AMI ever
     /// carried it names another kind of resource, so it is no AMI id and is refused before any
-    /// lookup; one the counter has not reached is left to the lookup.
+    /// lookup; one the mint never allotted is left to the lookup.
     pub fn image_id_identifies_another_resource(&self, image_id: &str) -> bool {
         if self.images.contains_key(image_id) || self.images_in_recycle_bin.contains_key(image_id)
         {
@@ -2580,7 +2596,7 @@ impl ComAmazonawsEc2Amazonec2State {
         {
             return false;
         }
-        identifier <= u128::from(self.id_counter)
+        self.allotted_long_identifier_was_spent(identifier)
     }
 
     /// Record that this store spent the identifier `image_id` carries on an AMI.

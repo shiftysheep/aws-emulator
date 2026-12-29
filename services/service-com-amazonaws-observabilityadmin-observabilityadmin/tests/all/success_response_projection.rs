@@ -2618,6 +2618,137 @@ async fn a_tag_key_survives_verbatim_on_every_write_path() {
     }
 }
 
+/// One resource kind the tagging surface names, as the test below drives it: the case,
+/// the create's URI and request, the JSON pointer the create reports the ARN at, and —
+/// where the resource's own read projects a tag map — that read's URI, the input member
+/// it takes the identifier in, and the pointer its tag map sits at.
+type TaggedKind = (
+    &'static str,
+    &'static str,
+    Value,
+    &'static str,
+    Option<(&'static str, &'static str, &'static str)>,
+);
+
+/// The reserved-looking `aws:` key class survives on EVERY resource kind the tagging
+/// operations document by name, through every write and out of every reader.
+///
+/// `ListTagsForResource`, `TagResource` and `UntagResource` document "telemetry rule
+/// resources and telemetry pipeline resources", and `TagKey`'s `@pattern`
+/// (`^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`, `smithy_query(query="shape",shape="TagKey")`)
+/// admits `:` at any position, so `aws:tag:<name>` is a well-formed key for either. The
+/// sequence per kind is the one a client runs: a create carrying one such key, a
+/// `TagResource` adding a second beside a plain one, the whole map read back — through the
+/// listing and, where the resource's own read projects a tag map
+/// (`GetTelemetryPipeline`'s `Pipeline$Tags`; `GetTelemetryRule` models none), through
+/// that too, so the readers cannot drift from the one stored map — then an
+/// `UntagResource` of the reserved-prefix key, which takes that key and leaves the rest.
+#[tokio::test]
+async fn a_reserved_prefix_key_survives_on_every_kind_the_tagging_surface_names() {
+    let kinds: [TaggedKind; 2] = [
+        (
+            "a telemetry rule",
+            "/CreateTelemetryRule",
+            json!({
+                "RuleName": "reserved-prefix-rule",
+                "Rule": { "TelemetryType": "Logs" },
+                "Tags": { "aws:tag:domain": "prod" },
+            }),
+            "/RuleArn",
+            None,
+        ),
+        (
+            "a telemetry pipeline",
+            "/CreateTelemetryPipeline",
+            json!({
+                "Name": "reserved-prefix-pipeline",
+                "Configuration": { "Body": PIPELINE_BODY },
+                "Tags": { "aws:tag:domain": "prod" },
+            }),
+            "/Arn",
+            Some(("/GetTelemetryPipeline", "PipelineIdentifier", "/Pipeline/Tags")),
+        ),
+    ];
+
+    for (case, create_uri, create_request, arn_pointer, own_read) in kinds {
+        let emulator = emulator();
+        let (status, created) = call(&emulator, HOME_REGION, create_uri, &create_request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the create to answer 200, got {status} {created:?}"
+        );
+        let arn = created
+            .pointer(arn_pointer)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !arn.is_empty(),
+            "case {case:?}: expected the create to report the ARN at {arn_pointer}, got {created:?}"
+        );
+
+        // A second reserved-prefix key arrives through the write path, beside a plain one,
+        // so one write carries keys of both classes at once.
+        let (status, written) = tag(
+            &emulator,
+            HOME_REGION,
+            &arn,
+            &json!({ "aws:tag:tier": "1", "purpose": "probe" }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected TagResource to answer 200, got {status} {written:?}"
+        );
+
+        let whole = json!({
+            "aws:tag:domain": "prod",
+            "aws:tag:tier": "1",
+            "purpose": "probe",
+        });
+        let mut readers: Vec<(&str, Option<Value>)> = vec![(
+            "ListTagsForResource",
+            list_tags(&emulator, HOME_REGION, &arn)
+                .await
+                .1
+                .get("Tags")
+                .cloned(),
+        )];
+        if let Some((read_uri, identifier_member, tags_pointer)) = own_read {
+            let (_, read) = call(
+                &emulator,
+                HOME_REGION,
+                read_uri,
+                &json!({ identifier_member: arn.clone() }),
+            )
+            .await;
+            readers.push((read_uri, read.pointer(tags_pointer).cloned()));
+        }
+        for (reader, reported) in readers {
+            assert_eq!(
+                reported.as_ref(),
+                Some(&whole),
+                "case {case:?}: expected {reader} to report {whole}, got {reported:?}"
+            );
+        }
+
+        // The removal takes the reserved-prefix key it names and nothing else.
+        let (status, removed) =
+            untag(&emulator, HOME_REGION, &arn, &json!(["aws:tag:domain"])).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected UntagResource to answer 200, got {status} {removed:?}"
+        );
+        let (_, listed) = list_tags(&emulator, HOME_REGION, &arn).await;
+        assert_eq!(
+            listed.get("Tags"),
+            Some(&json!({ "aws:tag:tier": "1", "purpose": "probe" })),
+            "case {case:?}: expected the removal to have taken only the key it named, got \
+             {listed:?}"
+        );
+    }
+}
+
 async fn tag(emulator: &Emulator, region: &str, arn: &str, tags: &Value) -> (u16, Value) {
     call(
         emulator,
@@ -2772,9 +2903,11 @@ async fn a_tagging_write_lands_on_the_tag_map_a_listing_reports() {
 }
 
 /// A tagging write of an ARN no record of the caller's own endpoint answers is the
-/// modelled 404 — worded as a read of the addressed resource kind words it, carrying the
-/// requested ARN as `ResourceId` and that kind's own API name as `ResourceType` — and it
-/// stores nothing, so the tags the resource that ARN names elsewhere holds are untouched.
+/// modelled 404 — worded as a WRITE words a resource nothing answers, by naming the ARN the
+/// request carried, with that ARN as `ResourceId` and the addressed kind's own API name as
+/// `ResourceType` — and it stores nothing, so the tags the resource that ARN names
+/// elsewhere holds are untouched. The tag LISTING of the same ARN keeps the read path's own
+/// sentence, so the two refusals stay distinguishable.
 #[tokio::test]
 async fn a_tagging_write_of_an_unheld_resource_is_the_modelled_not_found() {
     let emulator = emulator();
@@ -2801,7 +2934,11 @@ async fn a_tagging_write_of_an_unheld_resource_is_the_modelled_not_found() {
 
     let arn_of =
         |resource: &str| format!("arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:{resource}");
-    // (case, the ARN the write names, the endpoint it is asked at, the message, the type)
+    // (case, the ARN the write names, the endpoint it is asked at, the sentence the tag
+    // LISTING of the same ARN keeps, the type). The rows differ along what the rule
+    // generalises over: which resource kind the ARN addresses, whether it addresses one of
+    // this service's kinds at all, and whether the ARN names a resource that exists
+    // somewhere else — the write's own sentence is the same shape in every one of them.
     let rows: Vec<(&str, String, &str, String, Option<&str>)> = vec![
         (
             "a telemetry rule no create stored",
@@ -2843,7 +2980,11 @@ async fn a_tagging_write_of_an_unheld_resource_is_the_modelled_not_found() {
         ),
     ];
 
-    for (case, arn, region, message, resource_type) in rows {
+    for (case, arn, region, read_message, resource_type) in rows {
+        // A write MUTATES the resource it addresses, so its refusal names that resource by
+        // the ARN the request carried — the one variable part of the sentence — whatever
+        // kind that ARN addresses, the write having no other identifier to word it around.
+        let message = format!("Resource {arn} does not exist.");
         for (operation, (status, refused)) in [
             ("TagResource", tag(&emulator, region, &arn, &json!({ "env": "prod" })).await),
             ("UntagResource", untag(&emulator, region, &arn, &json!(["env"])).await),
@@ -2874,6 +3015,16 @@ async fn a_tagging_write_of_an_unheld_resource_is_the_modelled_not_found() {
                 "case {case:?}: expected the ResourceType {resource_type:?}, got {refused:?}"
             );
         }
+
+        // The READ of the same ARN keeps the addressed kind's own sentence: the two
+        // refusals are distinguishable.
+        let (status, listed) = list_tags(&emulator, region, &arn).await;
+        assert_eq!(
+            (status, listed.get("Message").and_then(Value::as_str)),
+            (404, Some(read_message.as_str())),
+            "case {case:?}: expected the tag listing to keep its own sentence \
+             {read_message:?}, got {status} {listed:?}"
+        );
     }
 
     // Every write above was refused, so the rule that IS held still carries exactly the

@@ -152,6 +152,37 @@ impl CrawlReadAuthorization {
         }
     }
 
+    /// The same records, for a crawl that reads with the credentials LAKE FORMATION vends
+    /// rather than with the crawler's own role credentials
+    /// ([`super::crawl_uses_lake_formation_credentials`]).
+    ///
+    /// `UseLakeFormationCredentials` "specifies whether to use Lake Formation credentials for
+    /// the crawler instead of the IAM role credentials", so the identity-based documents on the
+    /// role are NOT what admits the reads of such a crawl: Lake Formation vends the credentials
+    /// for the registered location to a principal it grants `DATA_LOCATION_ACCESS` there, which
+    /// is the grant the crawler's own write was held to
+    /// ([`super::crawl_data_location_refusal`]). So this authorization shows nothing about the
+    /// role's documents — the same "nothing can be shown" a role the account holds no record of
+    /// leaves behind — while the STORE's own resource policy stays in force whatever credential
+    /// the read is made with, so an explicit `Deny` in it withholds the call on its own.
+    #[must_use]
+    pub fn reading_with_vended_credentials(role: &str) -> Self {
+        let role = role.trim();
+        if role.is_empty() {
+            return Self::default();
+        }
+        let arn = glue_role_reference(role).arn;
+        let mut principals = vec![arn.clone()];
+        principals.extend(authorization::account_principals(&arn));
+        Self {
+            role_arn: Some(arn),
+            principals,
+            identity: None,
+            policies: HashMap::new(),
+            table_policies: HashMap::new(),
+        }
+    }
+
     /// Why the records withhold the LISTING of the objects under `prefix` in `bucket` from the
     /// crawl role, or `None` when the crawl may list them.
     ///

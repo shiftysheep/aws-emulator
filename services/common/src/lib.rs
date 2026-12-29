@@ -561,6 +561,11 @@ pub mod due_object_deliveries;
 /// a host names a service at all — for every service that serves one, so the planes cannot
 /// drift on which requests they claim.
 pub mod data_plane_addressing;
+/// The credentials a service vends for its OWN data plane — which access key id names one and
+/// which signing names it authenticates requests for — written by the service that MINTS such
+/// a credential and read by every service one can be presented to, so a credential scoped to
+/// one service's resource resolves to nothing anywhere else.
+pub mod data_plane_session_credentials;
 /// WHICH service answers at an ADDRESS this emulator published for a resource's own data
 /// plane — recorded by the service that OPENED the core listener and read by whatever has to
 /// route an in-process client that was handed that address, which cannot read a service off
@@ -605,6 +610,11 @@ pub mod cgi_scripts;
 /// client of this emulator that was handed one of those addresses, so the connection it opens
 /// is a pipe to that plane's own handler rather than a socket.
 pub mod dialable_data_planes;
+/// The servers the MACHINE a program runs inside is listening with, as a connection that program
+/// opens itself reaches them — answered by the service that owns the machine and carried by the
+/// one that runs the program, so a port its own machine is listening on is accepted whatever the
+/// program opened the connection with.
+pub mod guest_machine_listeners;
 /// What DNS FIREWALL decides about a query asked inside a VPC — recorded by the service that
 /// owns the rule groups, and read by whatever ANSWERS such a query, so the decision is made
 /// over that service's own live records rather than over a copy of them.

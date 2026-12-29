@@ -399,18 +399,38 @@ pub const MARKETPLACE_PRODUCTS_PARAMETER: &str = "marketplaceProducts";
 ///
 /// Stated in the service's `Invalid parameter at '<member>' failed to satisfy constraint:
 /// '<rule>'` template over the member the request carried the list at, so the refusal says
-/// WHICH member was wrong; none of the ids the request listed is quoted back.
+/// WHICH member was wrong; none of the ids the request listed is quoted back. The rule is
+/// the service's OWN check rather than a modelled constraint the validating walk reported,
+/// so the clause is the service's own sentence — no leading `Member` qualifier, and it
+/// carries the remediation the service states with it ([`DUPLICATE_PRODUCTS_RULE`]).
 pub fn repeated_marketplace_product(products: &[String]) -> Option<String> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     products
         .iter()
         .any(|product| !seen.insert(product.as_str()))
-        .then(|| {
-            format!(
-                "Invalid parameter at '{MARKETPLACE_PRODUCTS_PARAMETER}' failed to satisfy \
-                 constraint: 'Member must not contain duplicate product IDs'"
-            )
-        })
+        .then(|| duplicate_products_message(MARKETPLACE_PRODUCTS_PARAMETER))
+}
+
+/// The rule a Marketplace product list that names one product more than once did not
+/// satisfy, as this service words it: what the list must be, and what the caller does about
+/// it.
+///
+/// Fixed text in full — nothing of the request appears in it, because what is wrong with the
+/// request is the repetition itself rather than any one id it listed.
+pub const DUPLICATE_PRODUCTS_RULE: &str =
+    "must not contain duplicates. Remove the duplicate product IDs and retry.";
+
+/// [`DUPLICATE_PRODUCTS_RULE`] stated at `member`, the input member the offending list
+/// arrived on — the only variable part of the refusal, read off the request.
+///
+/// Separate from [`repeated_marketplace_product`] because the rule belongs to the LIST
+/// shape, not to one operation: every operation carrying a `MarketplaceProductIdList`
+/// states it at the member that operation spells the list as.
+pub fn duplicate_products_message(member: &str) -> String {
+    format!(
+        "Invalid parameter at '{member}' failed to satisfy constraint: \
+         '{DUPLICATE_PRODUCTS_RULE}'"
+    )
 }
 
 /// Whether the account that owns this registry is a verified Amazon Web Services

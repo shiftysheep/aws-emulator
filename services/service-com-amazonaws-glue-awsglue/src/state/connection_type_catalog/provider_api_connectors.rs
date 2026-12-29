@@ -56,12 +56,42 @@ const fn provider_credential(name: &'static str, description: &'static str) -> P
         .labelled(name)
 }
 
+/// The template a credential sent under the BASIC scheme is written into; see
+/// [`BEARER_FORMAT`].
+const BASIC_FORMAT: &str = "Basic {value}";
+
+/// The same credential where the provider takes it in the one header an AUTHORIZATION scheme
+/// names, written into that scheme's own template: the scheme a provider presents its own key
+/// under is published per connector, because the scheme is the provider's to name — a bearer
+/// token, an account's own basic credentials, or a scheme the provider named after itself.
+const fn authorization_credential(
+    name: &'static str,
+    description: &'static str,
+    format: &'static str,
+) -> PropertySpec {
+    provider_credential(name, description)
+        .sent_as(AUTHORIZATION_HEADER)
+        .formatted_as(format)
+}
+
 /// The same credential where the provider takes it as a BEARER token: sent in the one header
 /// that scheme names, written into that scheme's own template ([`BEARER_FORMAT`]).
 const fn bearer_credential(name: &'static str, description: &'static str) -> PropertySpec {
+    authorization_credential(name, description, BEARER_FORMAT)
+}
+
+/// The same credential where the provider takes it under the BASIC scheme
+/// ([`BASIC_FORMAT`]).
+const fn basic_credential(name: &'static str, description: &'static str) -> PropertySpec {
+    authorization_credential(name, description, BASIC_FORMAT)
+}
+
+/// A credential the provider takes in a parameter of the request's QUERY rather than in a
+/// header, under the key that provider names it by.
+const fn query_credential(name: &'static str, description: &'static str) -> PropertySpec {
     provider_credential(name, description)
-        .sent_as(AUTHORIZATION_HEADER)
-        .formatted_as(BEARER_FORMAT)
+        .located_in(PROPERTY_LOCATION_QUERY_PARAM)
+        .sent_as(name)
 }
 
 /// A header the CONNECTOR itself states on every request it makes — the version of the
@@ -73,10 +103,21 @@ const fn published_header(
     description: &'static str,
     default_value: &'static str,
 ) -> PropertySpec {
+    published_parameter(name, description, default_value, PROPERTY_LOCATION_HEADER)
+}
+
+/// The same value where the connector writes it somewhere else in the request it makes — a
+/// parameter of the query rather than a header; see [`published_header`].
+const fn published_parameter(
+    name: &'static str,
+    description: &'static str,
+    default_value: &'static str,
+    location: &'static str,
+) -> PropertySpec {
     PropertySpec::new(name, description)
         .required()
         .published()
-        .located_in(PROPERTY_LOCATION_HEADER)
+        .located_in(location)
         .defaulting_to(default_value)
         .labelled(name)
 }
@@ -248,9 +289,205 @@ const GUSTO_TOKEN_URLS: &[PublishedValue] = &[
 /// provider's catalog names it; see [`PRODUCTION_ENVIRONMENT`](super::PRODUCTION_ENVIRONMENT).
 const DEMO_ENVIRONMENT: &str = "Demo";
 
+/// The base addresses of the Amplitude Experiment management API, one per region the provider
+/// serves an account's own data in.
+const AMPLITUDE_EXPERIMENT_ENDPOINTS: &[PublishedValue] = &[
+    described_value(
+        "https://experiment.amplitude.com",
+        "The Amplitude Experiment API for an account served outside the European Union.",
+    ),
+    described_value(
+        "https://experiment.eu.amplitude.com",
+        "The Amplitude Experiment API for an account served in the European Union.",
+    ),
+];
+
+/// The base addresses of the Avalara AvaTax API, one per environment of the product an account
+/// is created against.
+const AVALARA_ENDPOINTS: &[PublishedValue] = &[
+    described_value(
+        "https://rest.avatax.com",
+        "The production environment of the Avalara AvaTax API.",
+    )
+    .named(PRODUCTION_ENVIRONMENT),
+    described_value(
+        "https://sandbox-rest.avatax.com",
+        "The customer's own test environment of the Avalara AvaTax API.",
+    )
+    .named(SANDBOX_ENVIRONMENT),
+];
+
+/// The base addresses of the Honeycomb API, one per region the provider serves an account's own
+/// data in.
+const HONEYCOMB_ENDPOINTS: &[PublishedValue] = &[
+    described_value(
+        "https://api.honeycomb.io",
+        "The Honeycomb API for an account served outside the European Union.",
+    ),
+    described_value(
+        "https://api.eu1.honeycomb.io",
+        "The Honeycomb API for an account served in the European Union.",
+    ),
+];
+
+/// The release of the GoCardless API this connector reads through, which is the version its
+/// requests state under that provider's own header.
+const GOCARDLESS_API_VERSION: &str = "2015-07-06";
+
+/// The release of the Klaviyo API this connector reads through, which that provider names a
+/// REVISION and takes under a header of that name.
+const KLAVIYO_API_REVISION: &str = "2024-10-15";
+
+/// The scheme the Klaviyo API presents a provider-issued key under: the scheme that provider
+/// named after itself, which carries the key in place of the template's placeholder.
+const KLAVIYO_API_KEY_FORMAT: &str = "Klaviyo-API-Key {value}";
+
 /// One row per connector read over its provider's own API whose published catalog the service
 /// records; see this module's own documentation for what a row holds.
 pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
+    // The experimentation platform, read through the MANAGEMENT key its provider issues and
+    // presented as a bearer token, at the address of the region the account's data is served
+    // in.
+    profile("AMPLITUDE-EXPERIMENT")
+        .properties(&[base_address_among(AMPLITUDE_EXPERIMENT_ENDPOINTS)])
+        .credentials(&[bearer_credential(
+            "management_api_key",
+            "The management API key Amplitude Experiment issues for your account.",
+        )]),
+    // The CRM read with the key its provider issues, presented as a bearer token: the connector
+    // states the media type it accepts on every request it makes.
+    profile("ATTIO")
+        .properties(&[accepts_json(
+            "The media type the Attio API answers this connector in.",
+        )])
+        .credentials(&[bearer_credential(
+            "api_key",
+            "The API key Attio issues for your workspace.",
+        )]),
+    // The tax platform, read with the key its provider issues under the BASIC scheme, in the
+    // environment of the product the account was created against.
+    profile("AVALARA")
+        .properties(&[base_address_among(AVALARA_ENDPOINTS)])
+        .credentials(&[basic_credential(
+            "api_key",
+            "The API key Avalara AvaTax issues for your account.",
+        )]),
+    // The publishing platform, whose content API takes the key it issues as a parameter of the
+    // QUERY rather than in a header, and whose requests state how many records of a collection
+    // the connector reads at a time.
+    profile("GHOST")
+        .properties(&[published_parameter(
+            "limit",
+            "How many records of a Ghost collection this connector reads at a time.",
+            "all",
+            PROPERTY_LOCATION_QUERY_PARAM,
+        )])
+        .credentials(&[query_credential(
+            "key",
+            "The content API key Ghost issues for your site.",
+        )]),
+    // The payments platform: its API is read with the access token it issues, presented as a
+    // bearer token, and every request states the version of that API the connector reads
+    // through, at the one address the provider serves it on.
+    profile("GOCARDLESS")
+        .properties(&[
+            published_header(
+                "GoCardless-Version",
+                "The version of the GoCardless API this connector reads through.",
+                GOCARDLESS_API_VERSION,
+            ),
+            published_base_address("https://api.gocardless.com")
+                .published()
+                .required(),
+        ])
+        .credentials(&[bearer_credential(
+            "accessToken",
+            "The access token GoCardless issues for your account.",
+        )]),
+    // The software-delivery platform: its API takes the key it issues under a header of its own
+    // naming, and a request addresses the ACCOUNT whose pipelines it reads in the query the
+    // connector writes.
+    profile("HARNESS")
+        .properties(&[
+            addressed_by(
+                "accountIdentifier",
+                "Enter the identifier of the Harness account this connection reads.",
+                PROPERTY_LOCATION_QUERY_PARAM,
+            ),
+            published_base_address("https://app.harness.io"),
+        ])
+        .credentials(&[provider_credential(
+            "apiKey",
+            "The API key Harness issues for your account.",
+        )
+        .sent_as("x-api-key")]),
+    // The analytics workspace served on the account's OWN host: the subdomain that host is
+    // published under is the one thing a create has to name, and the address the connector
+    // reaches is written over it.
+    profile("HEX")
+        .properties(&[
+            addressed_by(
+                "SUBDOMAIN",
+                "Enter the subdomain of the Hex workspace this connection reads.",
+                PROPERTY_LOCATION_PATH,
+            )
+            .supplied_at_connection_creation(),
+            published_base_address("https://{SUBDOMAIN}.hex.tech"),
+        ])
+        .credentials(&[bearer_credential(
+            "accessToken",
+            "The access token Hex issues for your workspace.",
+        )]),
+    // The observability platform, read with the key its provider issues presented as a bearer
+    // token, at the address of the region the account's data is served in: a request addresses
+    // the TEAM whose datasets it reads through a segment of the address.
+    profile("HONEYCOMB")
+        .properties(&[
+            addressed_by(
+                "team",
+                "Enter the slug of the Honeycomb team this connection reads.",
+                PROPERTY_LOCATION_PATH,
+            ),
+            base_address_among(HONEYCOMB_ENDPOINTS),
+        ])
+        .credentials(&[bearer_credential(
+            "apiKey",
+            "The API key Honeycomb issues for your team.",
+        )]),
+    // The CRM served on the POD the account's data lives on: the key its provider issues is
+    // taken under the BASIC scheme, and the address the connector reaches is written over that
+    // pod.
+    profile("INSIGHTLY")
+        .properties(&[
+            addressed_by(
+                "POD",
+                "Enter the pod the Insightly account this connection reads lives on.",
+                PROPERTY_LOCATION_PATH,
+            )
+            .supplied_at_connection_creation(),
+            published_base_address("https://api.{POD}.insightly.com"),
+        ])
+        .credentials(&[basic_credential(
+            "api_key",
+            "The API key Insightly issues for your account.",
+        )]),
+    // The marketing platform, read with the key its provider issues under a scheme that
+    // provider named after itself, and whose requests state the REVISION of the API the
+    // connector reads through.
+    profile("KLAVIYO")
+        .properties(&[
+            published_header(
+                "revision",
+                "The revision of the Klaviyo API this connector reads through.",
+                KLAVIYO_API_REVISION,
+            ),
+            published_base_address("https://a.klaviyo.com"),
+        ])
+        .credentials(&[authorization_credential(
+            "api_key",
+            "The API key Klaviyo issues for your account.",
+            KLAVIYO_API_KEY_FORMAT,
+        )]),
     // The customer-messaging platform: its API is called with an account's own user name and
     // password ([`REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS`](super::REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS)),
     // and every request states the TIER the connector reads the account's data through, under a

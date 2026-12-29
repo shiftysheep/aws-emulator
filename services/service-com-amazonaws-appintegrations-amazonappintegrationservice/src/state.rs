@@ -37,8 +37,18 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 pub const ARN_NAMESPACE: &str = "app-integrations";
 
 /// The page size a paginated `List` uses when the caller sends no `MaxResults`: the
-/// largest page the model allows (`MaxResults` range 1..50 on both
-/// `ListEventIntegrations` and `ListDataIntegrations`).
+/// largest page the model allows.
+///
+/// Every listing of this service binds the same `MaxResults` `range 1..50` and reports a
+/// page under the same `@length 1..50`, so one number serves them all —
+/// `ListApplications`, `ListApplicationAssociations`, `ListDataIntegrations`,
+/// `ListDataIntegrationAssociations`, `ListEventIntegrations` and
+/// `ListEventIntegrationAssociations` (`smithy_query(query="operation",
+/// operation="ListApplications,ListApplicationAssociations,ListDataIntegrations,
+/// ListDataIntegrationAssociations,ListEventIntegrations,ListEventIntegrationAssociations")`).
+/// That census is the whole listing surface, since each of those six derives its page
+/// size from here through [`page_size`]: a listing added or re-bound with another range
+/// is what would make this number wrong, and all six are where to check it.
 pub const DEFAULT_MAX_RESULTS: usize = 50;
 
 /// The most event integrations this emulator stores at once.
@@ -136,6 +146,51 @@ fn remember_minted_resource(
     }
     if index.len() < ceiling {
         index.insert(token, minted);
+    }
+}
+
+/// What a create answers a request carrying a `ClientToken` with: the resource the token
+/// already minted, nothing (the token minted nothing, so the create may proceed), or the
+/// refusal sentence for a token that minted ANOTHER resource than this request addresses.
+///
+/// The ONE implementation of the READ half of this service's idempotency rule, the
+/// counterpart of [`remember_minted_resource`] — which every `ClientToken` index is
+/// written through — and of [`client_token_minted_other_resource`] — which words every
+/// such refusal: look the token up in this resource type's index, resolve it through the
+/// store that index points into, and answer with the stored record only when it is the
+/// resource this request addresses; otherwise refuse, because a token replayed against
+/// another resource asks for one the earlier call never created. Every `Create*` of this
+/// service resolves its replay through this body, so they cannot come to disagree about
+/// the scope of a replay, and a create added later cannot forget the scope check.
+///
+/// `addresses` answers whether a stored record is the one this request addresses. The
+/// identity differs per resource — an application's (`Namespace`, `Name`) pair, an
+/// integration's `Name`, an association's parent integration — so it is a parameter,
+/// together with the index and the store, rather than a comparison written out here;
+/// that also lets this one body serve stores holding records of different types.
+///
+/// `resource_type` and `addressed_by` are what the refusal names: the type of resource
+/// the token minted something else of, and every member this request identifies its
+/// resource by with the value the caller sent. The handler reports the returned sentence
+/// as the invalid-request error its own model declares.
+pub(crate) fn minted_resource_replay<'a, R>(
+    index: &BTreeMap<String, String>,
+    store: &'a BTreeMap<String, R>,
+    client_token: Option<&str>,
+    addresses: &dyn Fn(&R) -> bool,
+    resource_type: &str,
+    addressed_by: &[(&str, &str)],
+) -> Result<Option<&'a R>, String> {
+    match client_token
+        .and_then(|token| index.get(token))
+        .and_then(|minted| store.get(minted))
+    {
+        Some(record) if addresses(record) => Ok(Some(record)),
+        Some(_) => Err(client_token_minted_other_resource(
+            resource_type,
+            addressed_by,
+        )),
+        None => Ok(None),
     }
 }
 

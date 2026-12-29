@@ -102,10 +102,12 @@ const ROWS: [Row; 5] = [
 
 impl Row {
     /// The spacing this row's own configuration asks its checks to come at — stated from the
-    /// row, held so that the whole run of checks its thresholds count falls inside the span this
-    /// emulator holds a client's poll at (`elb::spacing_ceiling`, read from the crate rather than
-    /// re-derived) — so the wait below is the rule's arithmetic rather than a restatement of the
-    /// handler's.
+    /// row: the cadence its create asked for, at the value it carries, since nothing shortens a
+    /// duration the caller configured. A row that asked for NO cadence is checked at the span
+    /// this emulator owes a transition of its own in, held so the whole run of checks its
+    /// thresholds count falls inside one such span (`elb::spacing_ceiling`, read from the crate
+    /// rather than re-derived) — so the wait below is the rule's arithmetic rather than a
+    /// restatement of the handler's.
     fn spacing(&self) -> Duration {
         let threshold = self
             .threshold
@@ -113,9 +115,8 @@ impl Row {
             .expect("the row states a threshold");
         // Both thresholds are written from this one value ([`target_group`]).
         let ceiling = elb::spacing_ceiling(threshold, threshold);
-        self.interval.map_or(elb::SETTLE_AFTER, |interval| {
+        self.interval.map_or(elb::SETTLE_AFTER.min(ceiling), |interval| {
             Duration::from_secs(interval.parse::<u64>().expect("the row states a cadence"))
-                .min(ceiling)
         })
     }
 

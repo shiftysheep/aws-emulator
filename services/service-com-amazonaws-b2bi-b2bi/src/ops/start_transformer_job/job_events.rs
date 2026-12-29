@@ -691,9 +691,11 @@ async fn a_run_announces_every_outcome_it_reaches_and_no_other() {
                         == Some(&json!("FILE_TRANSFORM_FAILED"))
                     && failed.pointer(DETAIL_OUTPUT_KEY).is_none()
                     && failed.pointer(DETAIL_ACK_KEY).is_none()
-                    && failed.pointer(DETAIL_VALIDATION_STATUS) == Some(&json!("FAILED"))
-                    && failed.pointer(DETAIL_ACK_GENERATION_STATUS) == Some(&json!("FAILED")),
-                "case {case:?}: a failure says why and wrote no file to name, got {failed}"
+                    && failed.pointer(DETAIL_VALIDATION_STATUS) == Some(&json!("NOT_ATTEMPTED"))
+                    && failed.pointer(DETAIL_ACK_GENERATION_STATUS)
+                        == Some(&json!("NOT_ATTEMPTED")),
+                "case {case:?}: a failure says why, wrote no file to name and reports neither \
+                 step as attempted, got {failed}"
             );
         }
 

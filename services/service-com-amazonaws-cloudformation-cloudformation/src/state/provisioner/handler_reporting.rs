@@ -284,11 +284,12 @@ impl Provisioner {
         // `arc-region-switch__cloudformation.deploy-arcregionswitch-plan-duplicate-regions-\
         // rejected`, whose reason closes `HandlerErrorCode: GeneralServiceException`), and
         // decided — as everywhere here — by the CODE that service answered rather than by its
-        // message, so every refusal it answers under that code is reported this way whichever
-        // value earned it. Its refusals carrying another code keep the class their own codes
-        // fall in, the missing-plan exception of its own read and delete among them.
+        // message, so every refusal it answers under either of the codes a refused request
+        // carries is reported this way whichever value earned it. Its refusals carrying another
+        // code keep the class their own codes fall in, the missing-plan exception of its own read
+        // and delete among them.
         if matches!(self, Self::ArcRegionSwitchPlan)
-            && code == arc_region_switch_plans::ARC_VALIDATION_EXCEPTION
+            && arc_region_switch_plans::ARC_INVALID_REQUEST_CODES.contains(&code)
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }

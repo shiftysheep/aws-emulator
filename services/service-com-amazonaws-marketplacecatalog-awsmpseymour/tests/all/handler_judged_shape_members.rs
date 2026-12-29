@@ -10,8 +10,8 @@
 //! its `@httpError(422)` and its bracketed `Message` — never the request boundary's
 //! pre-dispatch refusal, which takes the protocol's 400 and words the fault its own way.
 //!
-//! Three members are such members, and all three are outside what their modelled
-//! `@pattern` admits:
+//! Three members of those two shapes are such members, and all three are outside what
+//! their modelled `@pattern` admits:
 //!
 //! * `Entity$Type` names a type at a SCHEMA VERSION, where `EntityType`'s `@pattern`
 //!   (`^[a-zA-Z]+$`, `smithy_query(query="shape", shape="Entity")`) admits no separator;

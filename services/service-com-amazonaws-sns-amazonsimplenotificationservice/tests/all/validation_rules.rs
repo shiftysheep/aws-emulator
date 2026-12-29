@@ -783,8 +783,9 @@ async fn a_subscription_is_refused_where_its_topology_could_not_deliver() {
         ),
     );
 
-    // A dead-letter queue takes a message only of its own kind, so it is a FIFO queue
-    // exactly when the subscription's topic is a FIFO topic.
+    // A FIFO queue takes a message only from a sender that states the ordering members it
+    // requires, so a FIFO SUBSCRIBER's dead-letter queue is a FIFO queue; a standard
+    // subscriber's may be of either kind.
     let redrive = |queue: &str| format!(r#"{{"deadLetterTargetArn":"{queue}"}}"#);
     for (case, topic, queue, dead_letter, accepted) in [
         (
@@ -799,7 +800,7 @@ async fn a_subscription_is_refused_where_its_topology_could_not_deliver() {
             &standard,
             "arn:aws:sqs:us-east-1:000000000000:dlq-standard-two",
             "arn:aws:sqs:us-east-1:000000000000:dlq.fifo",
-            false,
+            true,
         ),
         (
             "a FIFO dead-letter queue on a FIFO topic",
@@ -837,20 +838,15 @@ async fn a_subscription_is_refused_where_its_topology_could_not_deliver() {
                 answer.status, answer.body
             );
         } else {
-            let reason = if topic == &fifo {
-                "must use a FIFO queue as DLQ for a FIFO Subscription to a FIFO Topic."
-            } else {
-                "must use a standard queue as DLQ for a Standard Subscription to a \
-                 Standard Topic."
-            };
             assert_refused(
                 case,
                 &answer,
                 400,
                 "InvalidParameter",
-                Some(&format!(
-                    "Invalid parameter: Attributes Reason: RedrivePolicy: {reason}"
-                )),
+                Some(
+                    "Invalid parameter: Attributes Reason: RedrivePolicy: must use a FIFO \
+                     queue as DLQ for a FIFO Subscription to a FIFO Topic.",
+                ),
             );
         }
     }

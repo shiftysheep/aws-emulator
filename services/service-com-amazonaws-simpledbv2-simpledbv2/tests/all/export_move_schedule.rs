@@ -31,8 +31,8 @@ use service_com_amazonaws_simpledbv2_simpledbv2::state::{
 };
 
 use crate::domain_export_lifecycle::{
-    declare_domains, emulator_over, member, ok_call, poll_get_export, poll_until_succeeded,
-    ACCOUNT, REGION,
+    answer_export_run_as_written, declare_domains, emulator_over, member, ok_call,
+    poll_get_export, poll_until_succeeded, ACCOUNT, REGION,
 };
 
 /// The bucket every export below is pointed at — a name the modelled `S3BucketName`
@@ -139,6 +139,9 @@ async fn a_started_export_carries_one_schedule_and_moves_through_it() {
     )
     .await;
     let export_arn = member(&started, "exportArn").expect("the start minted an ARN");
+    // A single-service router has no Amazon S3, so nothing answers the export's write: the
+    // answer the terminal move is settled off is recorded through the store's own seam.
+    answer_export_run_as_written(&engine, &export_arn);
 
     // The record the start stored carries ONE schedule: whatever instant its two due
     // instants were counted from, both are that instant's own pair — which is what a

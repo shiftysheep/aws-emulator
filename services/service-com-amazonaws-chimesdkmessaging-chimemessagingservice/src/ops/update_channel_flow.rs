@@ -6,7 +6,7 @@
 //! `Name` and the `Processors` the request declares REPLACE the stored ones, so every
 //! reader of the flow — `DescribeChannelFlow` and `ListChannelFlows` — reports what this
 //! call wrote. The processors are resolved before anything is written, exactly as
-//! `CreateChannelFlow` resolves them (see [`crate::state::unmodelled_processor_value`] and
+//! `CreateChannelFlow` resolves them (see
 //! [`crate::state::unresolvable_processor_lambdas`]), because they are the same declaration
 //! of the same resource.
 //!
@@ -180,13 +180,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::ArnMember::ChannelFlow(&input.channel_flow_arn),
         ]) {
             return Err(input_arn_refused(refusal));
-        }
-
-        // The processors a channel flow carries are declared the same way by the two
-        // operations that write them, so they are read the same way: the modelled value
-        // catalogs first, which needs nothing but the request.
-        if let Some(reason) = crate::state::unmodelled_processor_value(&input.processors) {
-            return Err(bad_request(reason));
         }
 
         // An ARN this service holds no channel flow for names a resource it cannot resolve

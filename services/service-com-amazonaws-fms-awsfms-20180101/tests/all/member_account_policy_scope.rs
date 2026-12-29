@@ -74,6 +74,14 @@ mod governing_account_scope;
 #[path = "member_account_policy_scope/organizations_roster_scope.rs"]
 mod organizations_roster_scope;
 
+// The ORGANIZATIONAL UNIT half of the same two scope maps, declared here for the
+// same reason: an `ORG_UNIT` key names "all accounts in the OU and in any of its
+// child OUs", which is the hierarchy AWS Organizations holds, and that suite reads
+// these same surfaces against a hierarchy seeded in the Organizations store on the
+// shared engine.
+#[path = "member_account_policy_scope/organizational_unit_scope.rs"]
+mod organizational_unit_scope;
+
 /// The security-service type `GetProtectionStatus` reports for ("If you created a
 /// Shield Advanced policy, returns policy-level attack summary information …
 /// Other policy types are currently unsupported"), so every row's policy is one:
@@ -143,10 +151,12 @@ pub(crate) fn rows() -> Vec<ScopeRow> {
         },
         ScopeRow {
             name: "organizational-units-only",
-            // An OU is "the equivalent of specifying all accounts in the OU and
-            // in any of its child OUs", which is membership Organizations holds
-            // and this emulator stands in for no Organizations — so the policy
-            // applies to no account this store can name.
+            // An OU is "the equivalent of specifying all accounts in the OU and in
+            // any of its child OUs", and no account of this organisation sits in
+            // any unit at all — which units hold which accounts is AWS
+            // Organizations' state, and the child suite
+            // [`organizational_unit_scope`] seeds a hierarchy to read the same
+            // rule the other way.
             include: Some(json!({ "ORG_UNIT": ["ou-abc1-12345678"] })),
             exclude: None,
             in_scope: &[],

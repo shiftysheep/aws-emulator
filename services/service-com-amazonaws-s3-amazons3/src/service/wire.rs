@@ -2054,10 +2054,19 @@ pub(crate) fn rejected_request_payer<'p>(
 /// multipart upload request"): text that is no count at all is a header S3 refuses by naming
 /// it and the text it carried ([`crate::state::unreadable_size_header_message`]), where the
 /// codec could only report that the text is not an `i64`.
-const HEADER_VALUES_READ_BY_THE_HANDLER: [&str; 3] = [
+/// The DATE an object write locks the version it stores until is the fourth
+/// (`PutObjectRequest$ObjectLockRetainUntilDate`, a `date-time` timestamp): text that names no
+/// instant is a header S3 refuses by naming it, the value it carried and the FORM such a date
+/// has to be written in ([`crate::state::RETAIN_UNTIL_DATE_NOT_ISO_8601_MESSAGE`]), where the
+/// codec could only report that the text is no RFC 3339 date-time. The three writes that bind
+/// it read it off the request's own headers
+/// (`crate::service::object_write::rejected_object_lock_header`), because a withheld value
+/// binds no member to tell it by.
+const HEADER_VALUES_READ_BY_THE_HANDLER: [&str; 4] = [
     crate::state::IF_MATCH_SIZE_CONDITION,
     crate::state::IF_MATCH_LAST_MODIFIED_TIME_CONDITION,
     crate::state::MP_OBJECT_SIZE_HEADER,
+    crate::state::OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER,
 ];
 
 /// Whether `name` is one of [`HEADER_VALUES_READ_BY_THE_HANDLER`].
@@ -2206,6 +2215,46 @@ fn unreadable_bound_value(member: &Schema, name: &str, value: &str) -> bool {
             && as_bound_timestamp(value, format).is_none();
     }
     unreadable_header_value(member, name, value)
+}
+
+/// The value `parts` carried in `header` when the TIMESTAMP member that header binds cannot
+/// read it as an instant at all — or `None` for a value it can read, for a request that sent
+/// no such header, and for an operation binding no timestamp member from it.
+///
+/// The one place a WITHHELD timestamp header is recovered for the operation that answers S3's
+/// own refusal of it ([`HEADER_VALUES_READ_BY_THE_HANDLER`] is what withholds it), through the
+/// very reading that withheld it ([`unreadable_bound_value`]) — so the boundary that drops a
+/// value and the handler that refuses it cannot disagree about which texts are instants.
+pub(crate) fn unreadable_timestamp_header<'p>(
+    parts: &'p ::http::request::Parts,
+    input_schema: &Schema,
+    header: &str,
+) -> Option<&'p str> {
+    let value = parts
+        .headers
+        .get(header)
+        .and_then(|value| value.to_str().ok())?;
+    let member = header_member(input_schema, header)?;
+    if !matches!(member.shape_type(), ShapeType::Timestamp) {
+        return None;
+    }
+    unreadable_bound_value(member, header, value).then_some(value)
+}
+
+/// The text `parts` carried in `header`, exactly as the request spelled it, or `None` for a
+/// request that sent none.
+///
+/// What an `<ArgumentValue>` echoes for a value refused in a HEADER, the way
+/// [`spelled_in_request`] is what it echoes for one refused inside a request DOCUMENT: the
+/// parsed input has lost the caller's spelling — a timestamp parses to an instant, which can
+/// be written several ways and is no longer the text that arrived — and a client matching the
+/// envelope against what it sent reads that text.
+pub(crate) fn header_as_sent(parts: &::http::request::Parts, header: &str) -> Option<String> {
+    parts
+        .headers
+        .get(header)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
 }
 
 /// The `max-buckets` value `parts` carried that bounds no page of buckets, with the fault it
@@ -3685,22 +3734,36 @@ fn with_date_time_timestamp_headers(
     response
 }
 
-/// `instant` rendered the way the model's `date-time` format writes one into a HEADER: the
-/// RFC 3339 spelling the `date-time` trait names, at the ONE-SECOND resolution S3 reports such
-/// an instant at — `YYYY-MM-DDTHH:MM:SSZ`, with no fractional-seconds component at all.
+/// `instant` rendered the way the model's `date-time` format writes one into a HEADER: the RFC
+/// 3339 spelling the `date-time` trait names, carrying the instant's OWN sub-second component
+/// — `YYYY-MM-DDTHH:MM:SS.mmmZ` for an instant that falls inside a second, and
+/// `YYYY-MM-DDTHH:MM:SSZ` for one that falls on a whole second.
 ///
-/// A header bound to a `date-time` timestamp states the instant in that format and nothing
-/// else, and the instants these headers report are whole seconds: a retention period runs to a
-/// date a caller stated or to one a default retention measured in days or years lands on, and
-/// neither is a sub-second quantity, so anything finer than a second is resolution no answer
-/// carries and is dropped rather than rendered. A DOCUMENT is another matter: S3 writes the
-/// instants its XML carries at a fixed width with a three-digit fraction
-/// ([`as_second_resolution_date_time`]), which is why the two renderings are separate.
+/// The header REPORTS the instant the record holds, so the resolution it is written at is the
+/// record's own rather than a resolution chosen here: an instant a caller stated with a
+/// fractional-seconds component names a moment inside a second, and a value re-rendered without
+/// that component names an EARLIER moment than the one the version is locked to — which is the
+/// one thing a client reading this header to learn when an object becomes deletable must not be
+/// told. An instant that falls on a whole second carries no fraction to state, and a
+/// fractional-seconds component of zero is not part of the value, so none is written for it.
+///
+/// The fraction is stated in MILLISECONDS, the resolution S3 writes an instant at
+/// ([`as_fixed_width_date_time`] writes those three digits, and is what the instants in a
+/// DOCUMENT are written through as well — see [`as_second_resolution_date_time`] for why the
+/// two renderings stay separate): anything finer in the stored instant is resolution no answer
+/// of this service states.
 fn as_date_time_header(instant: DateTime) -> Option<String> {
-    DateTime::from_secs(instant.secs())
-        .fmt(aws_smithy_types::date_time::Format::DateTime)
-        .ok()
+    match instant.subsec_nanos() / NANOSECONDS_PER_MILLISECOND {
+        0 => DateTime::from_secs(instant.secs())
+            .fmt(aws_smithy_types::date_time::Format::DateTime)
+            .ok(),
+        milliseconds => as_fixed_width_date_time(instant, milliseconds),
+    }
 }
+
+/// How many nanoseconds one millisecond is, for reading the millisecond fraction off an
+/// instant's own sub-second component.
+const NANOSECONDS_PER_MILLISECOND: u32 = 1_000_000;
 
 /// The instant `instant` names with `milliseconds` as its fraction, in the fixed width S3
 /// writes an instant in: the whole seconds the library renders (the calendar is its own) and a

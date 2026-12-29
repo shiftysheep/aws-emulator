@@ -220,8 +220,11 @@ const PUT_BUCKET_ACL_ACTION: &str = "s3:PutBucketAcl";
 /// `s3:PutBucketVersioning` permissions are required" (same documentation).
 const PUT_BUCKET_OBJECT_LOCK_CONFIGURATION_ACTION: &str = "s3:PutBucketObjectLockConfiguration";
 
-/// The other one. See [`PUT_BUCKET_OBJECT_LOCK_CONFIGURATION_ACTION`].
-const PUT_BUCKET_VERSIONING_ACTION: &str = "s3:PutBucketVersioning";
+/// The other one. See [`PUT_BUCKET_OBJECT_LOCK_CONFIGURATION_ACTION`]. Named ONCE for the
+/// whole service, where every action name of this gate lives, so the create that turns
+/// versioning on and the operation that sets that state later are charged for the same action.
+const PUT_BUCKET_VERSIONING_ACTION: &str =
+    crate::service::request_authorization::PUT_BUCKET_VERSIONING_ACTION;
 
 /// The further action a create that names an Object Ownership setting needs: "if your
 /// `CreateBucket` request includes the `x-amz-object-ownership` header, then the

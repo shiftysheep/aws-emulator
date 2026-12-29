@@ -19,12 +19,14 @@ use super::*;
 /// additional response fields a query-suggestions call may carry (`L-31DA7514`), the
 /// EXTRACTED TEXT size (`L-962D0B14`, published in `Megabytes` as well and as a HARD limit),
 /// the USER GROUP list of a call's query attributes (`L-78CBE960`), the THESAURI one account
-/// may hold (`L-408FF1D0`) and the DEVELOPER EDITION indexes it may hold (`L-51C776DF`). The
-/// rest of this service's published catalog names no code this catalog can cite for the quota
-/// it publishes, so it is left to the default-quota-set gap rather than published under a code
-/// this catalog would be guessing at — the index plane this catalog once published under a
-/// descriptive stand-in among them, which that evidence reports as a surplus entry and binds
-/// to no code of its own.
+/// may hold (`L-408FF1D0`), the DEVELOPER EDITION indexes it may hold (`L-51C776DF`), the
+/// COLLAPSED result items a query expands (`L-25C6FEE8`), the FEATURED documents of one
+/// featured-results set (`L-2BF8365C`), the SORT configurations of a query (`L-543AB3EE`) and
+/// the DATA SOURCES of a developer-edition index (`L-7BC65C3F`). The rest of this service's
+/// published catalog names no code this catalog can cite for the quota it publishes, so it is
+/// left to the default-quota-set gap rather than published under a code this catalog would be
+/// guessing at — the index plane this catalog once published under a descriptive stand-in
+/// among them, which that evidence reports as a surplus entry and binds to no code of its own.
 pub(in crate::state) fn kendra_quotas() -> Vec<QuotaRow> {
     // The rows whose own published sentence the evidence behind this catalog leaves withheld
     // are described in the wording of their CLASS — the most of a thing one request or one
@@ -91,17 +93,41 @@ pub(in crate::state) fn kendra_quotas() -> Vec<QuotaRow> {
         // The THESAURI of an INDEX, which AWS publishes as a HARD limit, and the DEVELOPER
         // EDITION indexes an account may hold, which it publishes as adjustable. The
         // thesaurus plane's sentence is the one the recorded listing states for its code,
-        // counted on the index its thesauri belong to; the index plane's own sentence is not
-        // among the data available here (three candidate wordings were tried against the
-        // recorded listing and none is its text), so that row carries this catalog's class
-        // wording around the plane its own name states and is replaced the moment its own
-        // sentence can be sourced (see the module header).
+        // counted on the index its thesauri belong to; the index plane's sentence is the one
+        // the recorded listing states under its own code, which words the indexes by what the
+        // account may CREATE.
         described("L-408FF1D0", "Thesauri", "thesauri per index", 1.0).fixed(),
+        quota("Developer edition indexes", 10.0)
+            .code("L-51C776DF")
+            .describe(
+                "The maximum number of developer edition indexes that can be created per \
+                 account.",
+            ),
+        // The COLLAPSED result items a query expands: the recorded listing states its sentence
+        // under the code, and that sentence is this catalog's counted-plane phrase with NO
+        // closing stop, which is the form the row is built in.
+        quota("Collapsed results to expand", 20.0)
+            .code("L-25C6FEE8")
+            .describe(&maximum_number_phrase("collapsed result items to expand")),
+        // The FEATURED documents of one featured-results set, the SORT configurations of a
+        // query and the DATA SOURCES of a developer-edition index — the last a HARD limit of
+        // that edition. Each row's name and limit are the ones the recorded listing states for
+        // its code; none of their own sentences is among the data available here, so each
+        // carries this service's counted-plane wording around the plane its own name states
+        // and is replaced the moment its own sentence can be sourced (see the module header).
         described(
-            "L-51C776DF",
-            "Developer edition indexes",
-            "developer edition indexes",
-            10.0,
+            "L-2BF8365C",
+            "Featured documents per featured results set",
+            "featured documents per featured results set",
+            4.0,
         ),
+        described("L-543AB3EE", "Sort configurations", "sort configurations", 3.0),
+        described(
+            "L-7BC65C3F",
+            "Data sources (developer edition)",
+            "data sources of a developer edition index",
+            5.0,
+        )
+        .fixed(),
     ]
 }

@@ -342,23 +342,28 @@ async fn each_published_connector_answers_the_data_its_own_catalog_records() {
         );
         if case == "WORKDAYICEBERGRESTCATALOG" {
             // This one is reached through the catalog server's own token exchange alone, which
-            // is called with the credential and the realm in the headers it posts.
+            // is called with the credential and the realm in the headers it posts — each a
+            // value the SERVICE fills in for that exchange and the caller only reads, so each
+            // is published as read-only, carrying the stand-in the catalog records for it, and
+            // as a value no later update rewrites.
             let oauth2 = &read["AuthenticationConfiguration"]["OAuth2Properties"];
-            for (key, property_type) in [
-                ("Authorization", "SECRET"),
-                ("Polaris-Realm", "USER_INPUT"),
-            ] {
+            for key in ["Authorization", "Polaris-Realm"] {
                 let descriptor = &oauth2[key];
                 assert_eq!(
                     descriptor["PropertyType"].as_str(),
-                    Some(property_type),
-                    "case {case}: {key} is published as {property_type}, got {descriptor}"
+                    Some("READ_ONLY"),
+                    "case {case}: {key} is published as READ_ONLY, got {descriptor}"
                 );
                 assert_eq!(
                     descriptor["PropertyLocation"].as_str(),
                     Some("HEADER"),
                     "case {case}: {key} travels in a header of the token exchange, got \
                      {descriptor}"
+                );
+                assert_eq!(
+                    descriptor["Updatable"].as_bool(),
+                    Some(false),
+                    "case {case}: {key} is not rewritten by a later update, got {descriptor}"
                 );
             }
             continue;

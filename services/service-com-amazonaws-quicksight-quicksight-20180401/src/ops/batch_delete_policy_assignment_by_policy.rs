@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchDeletePolicyAssignmentByPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchDeletePolicyAssignmentByPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Removes one governance policy from several principals, each entry succeeding or
+//! failing independently, and persists every removal it made.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchDeletePolicyAssignmentByPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An entry is applied exactly as `DeletePolicyAssignment` applies its request — the same
+//! store, the same rule about which assignment may be removed — so a batch removal and a
+//! single removal cannot disagree about what a principal holds. A principal that does not
+//! have the policy is reported as a success, because it is already in the state the
+//! request asks for; a principal holding a DIFFERENT policy of the same type is reported
+//! in `Errors` with the `ConflictException` code, and keeps the policy it holds.
 //!
 //! ## Shape of an operation
 //!
@@ -164,18 +164,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchDeletePolicyAssignmentByPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchDeletePolicyAssignmentByPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchDeletePolicyAssignmentByPolicy"))
+        let request_id = crate::state::next_request_id();
+        let _ = ctx;
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                BatchDeletePolicyAssignmentByPolicyErrorModeled::InternalFailureException(
+                    InternalFailureException {
+                        message: Some("the QuickSight store is unavailable".to_string()),
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The policy is named once for the whole request, so a value naming no governance
+        // policy of this service refuses the request rather than every entry of it.
+        let Some(policy) = crate::state::parse_governance_policy(&input.policy_arn) else {
+            return Err(
+                BatchDeletePolicyAssignmentByPolicyErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::policy_arn_invalid_message(
+                            "PolicyArn",
+                            &input.policy_arn,
+                        ),
+                        request_id: Some(request_id),
+                        field_list: None,
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Each ARN is unique within the request, so a list that names one twice is refused
+        // rather than removing the same assignment twice.
+        // Source: smithy_query(query="doc", shape="BatchDeletePolicyAssignmentByPolicyRequest", member="PrincipalArns").
+        let mut seen: Vec<&str> = Vec::with_capacity(input.principal_arns.len());
+        for principal_arn in &input.principal_arns {
+            if seen.contains(&principal_arn.as_str()) {
+                return Err(
+                    BatchDeletePolicyAssignmentByPolicyErrorModeled::ValidationException(
+                        ValidationException {
+                            message: crate::state::duplicate_principal_message(
+                                "PrincipalArns",
+                                principal_arn,
+                            ),
+                            request_id: Some(request_id),
+                            field_list: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            seen.push(principal_arn);
+        }
+
+        let mut store = state.lock();
+
+        let mut success: Vec<BatchDeletePolicyAssignmentSuccess> = Vec::new();
+        let mut errors: Vec<BatchDeletePolicyAssignmentError> = Vec::new();
+        // The entry count is bounded by the model (`length 1..50`), and no entry stores a
+        // record, so the loop only removes what the request names.
+        for principal_arn in &input.principal_arns {
+            // A batch entry carries no `Revision`, so nothing conditions the removal
+            // beyond the policy the principal holds.
+            // Source: smithy_query(query="operation", operation="BatchDeletePolicyAssignmentByPolicy").
+            match store.unassign_policy(&input.account_id, principal_arn, &policy, None) {
+                Ok(()) => success.push(BatchDeletePolicyAssignmentSuccess {
+                    principal_arn: principal_arn.clone(),
+                }),
+                Err(conflict) => errors.push(BatchDeletePolicyAssignmentError {
+                    principal_arn: principal_arn.clone(),
+                    error_code: crate::state::BATCH_ENTRY_ERROR_CODE_CONFLICT.to_string(),
+                    error_message: conflict.message(),
+                }),
+            }
+        }
+
+        Ok(BatchDeletePolicyAssignmentByPolicyOutput {
+            policy_arn: input.policy_arn,
+            success,
+            errors,
+        })
     }
 }

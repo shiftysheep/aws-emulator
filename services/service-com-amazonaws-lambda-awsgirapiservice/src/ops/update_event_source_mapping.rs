@@ -83,10 +83,10 @@
 //! A setting whose own documentation gives an EMPTY value a meaning is read that way rather
 //! than stored as it arrived: "To delete the filter criteria, specify an empty FilterCriteria
 //! object" and "(Amazon SQS only) The scaling configuration for the event source. To remove
-//! the configuration, pass an empty value" (`ScalingConfig`) — so a `FilterCriteria` carrying
-//! no filter and a `ScalingConfig` limiting nothing each REMOVE what the mapping carried, and
-//! every reader of it then reports the member not at all (see
-//! [`crate::state::criteria_carry_no_filter`] and
+//! the configuration, pass an empty value" (`ScalingConfig`) — so a `FilterCriteria` stating no
+//! `Filters` at all and a `ScalingConfig` limiting nothing each REMOVE what the mapping carried,
+//! and every reader of it then reports the member not at all (see
+//! [`crate::state::criteria_state_no_filters`] and
 //! [`crate::state::scaling_config_sets_no_limit`]).
 //!
 //! The operation answers 202 Accepted, so a change to a mapping that has a POLLER is not in
@@ -933,13 +933,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.batch_size = batch_size;
         }
         // `FilterCriteria` the request states replace the stored criteria — and criteria
-        // that carry no filter at all are what DELETES them ("To delete the filter criteria,
-        // specify an empty FilterCriteria object"), so the mapping is left with no criteria
-        // rather than with an empty structure, and every reader of it reports the member not
-        // at all.
+        // stating no `Filters` at all, the EMPTY criteria object, are what DELETES them ("To
+        // delete the filter criteria, specify an empty FilterCriteria object"), so the mapping
+        // is left with no criteria rather than with an empty structure, and every reader of it
+        // reports the member not at all. Criteria that STATE a list of filters are stored as
+        // stated: a record is admitted by matching one of them, so a list holding none is
+        // criteria that admit no record rather than criteria that are gone.
         if let Some(criteria) = input.filter_criteria.clone() {
             record.filter_criteria =
-                Some(criteria).filter(|stated| !crate::state::criteria_carry_no_filter(stated));
+                Some(criteria).filter(|stated| !crate::state::criteria_state_no_filters(stated));
         }
         if let Some(kms_key_arn) = input.kms_key_arn.clone() {
             // The key a request states replaces the stored one — and the EMPTY value the

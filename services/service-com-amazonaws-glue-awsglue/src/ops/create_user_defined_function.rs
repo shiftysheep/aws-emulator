@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateUserDefinedFunction
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateUserDefinedFunction`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateUserDefinedFunction::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! "Creates a new function definition in the Data Catalog": the record is written into the
+//! database its `DatabaseName` names, on
+//! [`crate::state::DatabaseEntry::functions`], so `GetUserDefinedFunction` in a later request
+//! reads back exactly what was persisted, and a second create of the same name in the same
+//! database is refused with `AlreadyExistsException`.
+//!
+//! A function is a resource OF a database, so a database this catalog does not hold holds no
+//! function to create and the create is refused with `EntityNotFoundException`; a
+//! `FunctionInput` carrying no `FunctionName` names no function at all, which is
+//! `InvalidInputException`.
 //!
 //! ## Shape of an operation
 //!
@@ -88,9 +92,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // here — hence the `CreateUserDefinedFunctionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#CreateUserDefinedFunction")]
+// `AccessDeniedException` is carried as an EXTRA error, as it is on the catalog's other
+// write paths (`update_partition`): whether IAM lets the caller write this database's
+// functions is decided before anything is looked up, and a refusal of the CALLER is that
+// shape whatever the operation's own `errors` list spells — AWS Glue answers it for every
+// Data Catalog call an identity policy denies.
+#[smithy_macros::operation_error(
+    "com.amazonaws.glue#CreateUserDefinedFunction",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum CreateUserDefinedFunctionErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     AlreadyExistsException(AlreadyExistsException),
     EntityNotFoundException(EntityNotFoundException),
     GlueEncryptionException(GlueEncryptionException),
@@ -151,18 +164,147 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateUserDefinedFunction` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateUserDefinedFunctionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateUserDefinedFunction"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateUserDefinedFunctionErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue Data Catalog store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
+        // The CATALOG the request addresses is resolved and judged BEFORE the database inside it
+        // is looked up, so a request addressing no catalog this endpoint serves is never
+        // reported as a missing database (`crate::state::catalog_refusal`).
+        if let Some(refusal) =
+            crate::state::catalog_refusal(&state.lock(), &catalog_id, &region, Self::NAME)
+        {
+            return Err(catalog_refused(refusal));
+        }
+        // Whether IAM lets the CALLER write this database's functions is decided here, on the
+        // database they belong to — which is the resource a function call is taken on — before
+        // anything is looked up or stored (`crate::state::identity_authorization`).
+        if let Some(message) = crate::state::identity_refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::database_arn(&region, &catalog_id, &input.database_name),
+        ) {
+            return Err(CreateUserDefinedFunctionErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // "A `FunctionInput` object that defines the function to create": a definition carrying
+        // no `FunctionName` names no function, and the name is what every later call addresses
+        // one by, so nothing is stored for it.
+        let Some(function_name) = input
+            .function_input
+            .function_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+        else {
+            return Err(CreateUserDefinedFunctionErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::FUNCTION_NAME_REQUIRED.to_string()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+        let function_name = function_name.to_string();
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
+        else {
+            return Err(
+                CreateUserDefinedFunctionErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::database_not_found(
+                            &input.database_name,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        if database.functions.contains_key(&function_name) {
+            return Err(
+                CreateUserDefinedFunctionErrorModeled::AlreadyExistsException(
+                    AlreadyExistsException {
+                        message: Some(crate::state::messages::function_already_exists(
+                            &function_name,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The store is resident memory and this create is reachable by any caller, so the
+        // number of function records one process will hold is bounded.
+        if !database.can_store_function() {
+            return Err(
+                CreateUserDefinedFunctionErrorModeled::ResourceNumberLimitExceededException(
+                    ResourceNumberLimitExceededException {
+                        message: Some(format!(
+                            "Database {} already holds the maximum of {} user-defined functions",
+                            input.database_name,
+                            crate::state::MAX_FUNCTIONS_PER_DATABASE
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+        database.functions.insert(
+            function_name.clone(),
+            crate::state::UserDefinedFunctionEntry::from_input(
+                &function_name,
+                &input.function_input,
+                now,
+            ),
+        );
+
+        ::tracing::info!(
+            operation = "CreateUserDefinedFunction",
+            catalog_id = %catalog_id,
+            database = %input.database_name,
+            function = %function_name,
+            "created a Data Catalog user-defined function"
+        );
+        Ok(CreateUserDefinedFunctionOutput {})
     }
+}
+
+/// The catalog's own refusal, raised as the modelled exception its kind names — so a request
+/// addressing a catalog this endpoint does not serve is answered exactly as every other Data
+/// Catalog call answers it.
+fn catalog_refused(refusal: crate::state::CatalogRefusal) -> CreateUserDefinedFunctionError {
+    match refusal {
+        crate::state::CatalogRefusal::Invalid(message) => {
+            CreateUserDefinedFunctionErrorModeled::InvalidInputException(InvalidInputException {
+                message: Some(message),
+                from_federation_source: None,
+            })
+        }
+        crate::state::CatalogRefusal::NotFound(message) => {
+            CreateUserDefinedFunctionErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+        }
+        crate::state::CatalogRefusal::NotAuthorized(message) => {
+            CreateUserDefinedFunctionErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: Some(message),
+            })
+        }
+    }
+    .into()
 }

@@ -202,25 +202,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A create of a resource ON a bus REQUIRES the idempotency token on the wire: a request
-        // stating no `ClientToken` at all is refused for that member
-        // (`crate::state::absent_idempotency_token_fault`), and because the reading is made of the
-        // REQUEST alone it is made here — before the store is reached and before the bus the
-        // request names is resolved — so a create stating no token on a bus that does not exist
-        // is refused for the member it left out rather than for the bus it named.
+        // A create of a resource ON a bus takes the idempotency token for REPLAY and does not
+        // require it: the model marks the member `@required` on none of these creates, and a
+        // request stating none of it is served (RECORDED) — it is simply idempotent on nothing,
+        // so a repeat of it mints a second resource or collides on the name.
         //
         // The token a request DOES state decides replay
         // (`crate::state::idempotency_token_of`).
-        if let Some(reason) =
-            crate::state::absent_idempotency_token_fault(input.client_token.as_deref())
-        {
-            return Err(CreateEventSourceErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(reason),
-                },
-            )
-            .into());
-        }
 
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(CreateEventSourceErrorModeled::InternalException(InternalException {

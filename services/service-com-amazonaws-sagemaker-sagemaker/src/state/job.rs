@@ -158,20 +158,47 @@ pub fn job_already_exists(name: &str) -> String {
     format!("Job '{name}' already exists")
 }
 
-/// How this service states that the account holds no job under the pair a request named: the
-/// `JobName` AS THE CALLER SENT IT, single-quoted, then the job TYPE the category it was
-/// looked up under is spelled by ([`job_type_of_category`]).
+/// How the READER of a job states that the account holds none under the pair a request
+/// named: the `JobName` AS THE CALLER SENT IT, single-quoted, then the job TYPE the category
+/// it was looked up under is spelled by ([`job_type_of_category`]).
 ///
 /// A job is addressed by BOTH halves — its category and its name — so the sentence names
 /// both: a caller probing several categories for one name tells from the sentence alone which
 /// pair the account holds no job for. Both values come from the request, and the sentence
-/// carries nothing else. Stated once here so every job operation that resolves a reference —
-/// the reader, the stop and the delete — words the one fact the same way.
+/// carries nothing else.
+///
+/// This is the sentence recorded behaviour evidences for `DescribeJob`. The calls that STOP
+/// or DELETE a job word the same fact by the composite job KEY instead
+/// ([`job_key_not_found`]), which is the sentence recorded behaviour evidences for them, so
+/// each is stated once here and neither is reworded per call site.
 #[must_use]
 pub fn job_not_found(name: &str, category: &str) -> String {
     format!(
         "Job '{name}' not found for jobType {}",
         job_type_of_category(category)
+    )
+}
+
+/// How this service states that the account holds no job under the KEY a stop or a delete
+/// named: the fixed sentence those calls answer, then the composite job key as an ARN —
+/// `arn:aws:sagemaker:<region>:<account>:job/<JobCategory>/<JobName>`, the `JobArn` form a
+/// create mints for exactly that pair.
+///
+/// A job is addressed by BOTH halves of that key and the ARN is the only identifier that
+/// carries the pair as one value, so a caller that stopped or deleted a job under the wrong
+/// category reads back the key that was probed. The category is rendered in its MODELLED
+/// casing, the way the ARN pattern's own `job/<JobCategory>/<JobName>` carries it, and every
+/// variable part — the Region, the account, the category and the name — comes from the
+/// request and this emulator's identity.
+///
+/// Stated once here so the stop and the delete of a job cannot word the one fact
+/// differently. The READER of a job words it by the name and the job type instead
+/// ([`job_not_found`]), which is the sentence recorded behaviour evidences for it.
+#[must_use]
+pub fn job_key_not_found(region: &str, category: &str, name: &str) -> String {
+    format!(
+        "RFT job not found for key: {}",
+        super::resource_arn(region, JOB_ARN_KIND, &format!("{category}/{name}"))
     )
 }
 
@@ -636,8 +663,8 @@ mod tests {
         }
     }
 
-    /// RULE: the not-found sentence names the job as the caller sent it and the type its
-    /// category is spelled by, for every category the model declares.
+    /// RULE: the not-found sentence a READER of a job states names the job as the caller sent
+    /// it and the type its category is spelled by, for every category the model declares.
     #[test]
     fn the_not_found_sentence_names_the_name_and_the_job_type() {
         for (category, job_type) in CATEGORY_TYPES {
@@ -653,6 +680,39 @@ mod tests {
                     format!("Job '{name}' not found for jobType {job_type}"),
                     "case {category:?}/{name:?}: the not-found sentence"
                 );
+            }
+        }
+    }
+
+    /// RULE: the sentence a STOP or a DELETE states for a key nothing answers to is the fixed
+    /// text followed by the composite job key as its ARN — the Region signed for, this
+    /// account, the category in its MODELLED casing and the name as sent — for every category
+    /// the model declares.
+    #[test]
+    fn the_key_not_found_sentence_names_the_job_key_as_an_arn() {
+        for (category, job_type) in CATEGORY_TYPES {
+            // Rows differ along the Region signed for and the shape of the name, both of
+            // which the key carries verbatim.
+            for region in ["us-west-2", "eu-central-1"] {
+                for name in ["j", "quality-1", "QUALITY1"] {
+                    let sentence = job_key_not_found(region, category, name);
+                    assert_eq!(
+                        sentence,
+                        format!(
+                            "RFT job not found for key: arn:aws:sagemaker:{region}:{}:job/\
+                             {category}/{name}",
+                            ::engine::EMULATOR_ACCOUNT_ID
+                        ),
+                        "case {category:?}/{region}/{name:?}: the key sentence"
+                    );
+                    // The key names the category the way the enum spells it, never the job
+                    // type the reader's own sentence uses.
+                    assert!(
+                        !sentence.contains(job_type) || category == job_type,
+                        "case {category:?}: the key must not carry the {job_type} spelling, \
+                         got {sentence}"
+                    );
+                }
             }
         }
     }

@@ -15,6 +15,12 @@
 //! them against — so the same page comes back whichever Region the call is signed for and
 //! whichever filter it carries.
 //!
+//! A parameter's description is held to the same law as the rest of an entry: it is the
+//! CATALOG's own text for that one parameter — the explanation the provider documents, where
+//! it documents one, and the field's label alone where the provider documents nothing beyond
+//! the label — and never a string composed in this emulator by reading the parameter's name
+//! as words ([`the_text_of_each_parameter_is_the_catalogs_own`]).
+//!
 //! Every row is written out HERE rather than read back from the crate, so the listing is
 //! checked against an independent statement of the catalog rather than against itself, and
 //! every assertion goes through the router, so nothing here can pass by reading a handler's
@@ -24,20 +30,40 @@ use serde_json::{json, Value};
 
 use crate::pipeline_lifecycle::Emulator;
 
+/// Which kind of text the catalog publishes for one parameter, where a read of the published
+/// catalog establishes which.
+///
+/// `pub(crate)` with the table below: `rule_type_parameter_text` holds this suite to the
+/// description law over these same rows rather than writing a second catalog table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PublishedText {
+    /// The provider's own EXPLANATION of the field: what it accepts, or what the rule does
+    /// with the value — text that says more than the parameter's name does.
+    Explanation,
+    /// The field's LABEL, which is all the provider documents for that parameter.
+    Label,
+    /// Not established here: no read of the published catalog available to this suite states
+    /// the text for this parameter, so the row records what the service publishes today and
+    /// the description law passes over it rather than holding the catalog to a string this
+    /// repository composed.
+    Unestablished,
+}
+
 /// One configuration property a published rule type reports: its name, whether the rule
-/// requires it, and the text a console displays beside the field.
+/// requires it, the text a console displays beside the field and which kind of text that is.
 #[derive(Debug, Clone, Copy)]
-struct PublishedProperty {
-    name: &'static str,
+pub(crate) struct PublishedProperty {
+    pub(crate) name: &'static str,
     required: bool,
     description: &'static str,
+    pub(crate) text: PublishedText,
 }
 
 /// One entry of the published catalog, at the position the page reports it.
 #[derive(Debug, Clone, Copy)]
-struct PublishedRuleType {
+pub(crate) struct PublishedRuleType {
     /// `RuleTypeId$provider`.
-    provider: &'static str,
+    pub(crate) provider: &'static str,
     /// `(minimumCount, maximumCount)` of `RuleType$inputArtifactDetails`.
     input_artifacts: (i64, i64),
     /// `RuleTypeSettings$entityUrlTemplate`, or `None` when the entry publishes none.
@@ -45,23 +71,32 @@ struct PublishedRuleType {
     /// `RuleTypeSettings$executionUrlTemplate`, or `None` when the entry publishes none.
     execution_url_template: Option<&'static str>,
     /// `RuleType$ruleConfigurationProperties`, in the order the entry reports them.
-    properties: &'static [PublishedProperty],
+    pub(crate) properties: &'static [PublishedProperty],
 }
 
 /// Declare a configuration property the rule REQUIRES.
-const fn required(name: &'static str, description: &'static str) -> PublishedProperty {
+const fn required(
+    name: &'static str,
+    description: &'static str,
+    text: PublishedText,
+) -> PublishedProperty {
     PublishedProperty {
         name,
         required: true,
         description,
+        text,
     }
 }
 
 /// Declare one the rule leaves optional.
-const fn optional(name: &'static str, description: &'static str) -> PublishedProperty {
+const fn optional(
+    name: &'static str,
+    description: &'static str,
+    text: PublishedText,
+) -> PublishedProperty {
     PublishedProperty {
         required: false,
-        ..required(name, description)
+        ..required(name, description, text)
     }
 }
 
@@ -72,7 +107,7 @@ const fn optional(name: &'static str, description: &'static str) -> PublishedPro
 /// reads (none, up to five, at least one, up to ten), how many deep links it publishes (two
 /// or none) and how many parameters it documents (none, two, three, eight) — so no row's
 /// detail can be mistaken for the catalog's.
-const PUBLISHED_CATALOG: [PublishedRuleType; 6] = [
+pub(crate) const PUBLISHED_CATALOG: [PublishedRuleType; 6] = [
     PublishedRuleType {
         provider: "LambdaInvoke",
         input_artifacts: (0, 5),
@@ -83,8 +118,16 @@ const PUBLISHED_CATALOG: [PublishedRuleType; 6] = [
             "{Console}/cloudwatch/home?region={Region}#logStream:group=%252Faws%252Flambda%252F{Config:FunctionName}",
         ),
         properties: &[
-            required("FunctionName", "The AWS Lambda function to invoke"),
-            optional("UserParameters", "Extra parameters for the AWS Lambda function"),
+            required(
+                "FunctionName",
+                "The AWS Lambda function to invoke",
+                PublishedText::Explanation,
+            ),
+            optional(
+                "UserParameters",
+                "Extra parameters for the AWS Lambda function",
+                PublishedText::Explanation,
+            ),
         ],
     },
     PublishedRuleType {
@@ -97,14 +140,39 @@ const PUBLISHED_CATALOG: [PublishedRuleType; 6] = [
             "{Console}/codebuild/home?region={Region}#/builds/{ExternalExecutionId}/view/new",
         ),
         properties: &[
-            required("ProjectName", "Project Name"),
-            optional("EnvironmentVariables", "Environment Variables"),
-            optional("EnvironmentExportedVariables", "Environment Exported Variables"),
-            optional("BuildspecOverride", "Buildspec Override"),
-            optional("PrimarySource", "Primary Source"),
-            optional("BatchEnabled", "Batch Enabled"),
-            optional("CombineArtifacts", "Combine Artifacts"),
-            optional("ServiceRoleArnOverride", "Service Role Arn Override"),
+            required("ProjectName", "Project Name", PublishedText::Label),
+            optional(
+                "EnvironmentVariables",
+                "Environment Variables",
+                PublishedText::Label,
+            ),
+            optional(
+                "EnvironmentExportedVariables",
+                "Environment Exported Variables",
+                PublishedText::Label,
+            ),
+            optional(
+                "BuildspecOverride",
+                "it can be either an inline buildspec definition, the path to an alternate \
+                 buildspec file, or to an S3 bucket",
+                PublishedText::Explanation,
+            ),
+            optional("PrimarySource", "Primary Source", PublishedText::Label),
+            optional(
+                "BatchEnabled",
+                "Batch enabled boolean flag",
+                PublishedText::Explanation,
+            ),
+            optional(
+                "CombineArtifacts",
+                "Combine artifacts boolean flag for batch build",
+                PublishedText::Explanation,
+            ),
+            optional(
+                "ServiceRoleArnOverride",
+                "The ARN for the CodeBuild service role override",
+                PublishedText::Explanation,
+            ),
         ],
     },
     PublishedRuleType {
@@ -113,9 +181,13 @@ const PUBLISHED_CATALOG: [PublishedRuleType; 6] = [
         entity_url_template: None,
         execution_url_template: None,
         properties: &[
-            required("AlarmName", "Alarm Name"),
-            optional("WaitTime", "Wait Time"),
-            optional("TreatMissingData", "Treat Missing Data"),
+            required("AlarmName", "Alarm Name", PublishedText::Unestablished),
+            optional("WaitTime", "Wait Time", PublishedText::Unestablished),
+            optional(
+                "TreatMissingData",
+                "Treat Missing Data",
+                PublishedText::Unestablished,
+            ),
         ],
     },
     PublishedRuleType {
@@ -131,8 +203,8 @@ const PUBLISHED_CATALOG: [PublishedRuleType; 6] = [
         entity_url_template: None,
         execution_url_template: None,
         properties: &[
-            required("Cron", "Cron"),
-            optional("TimeZone", "Time Zone"),
+            required("Cron", "Cron", PublishedText::Label),
+            optional("TimeZone", "Time Zone", PublishedText::Label),
         ],
     },
     PublishedRuleType {
@@ -141,9 +213,9 @@ const PUBLISHED_CATALOG: [PublishedRuleType; 6] = [
         entity_url_template: None,
         execution_url_template: None,
         properties: &[
-            required("Variable", "Variable"),
-            required("Value", "Value"),
-            optional("Operator", "Operator"),
+            required("Variable", "Variable", PublishedText::Unestablished),
+            required("Value", "Value", PublishedText::Unestablished),
+            optional("Operator", "Operator", PublishedText::Unestablished),
         ],
     },
 ];
@@ -156,7 +228,7 @@ const PUBLISHED_CATALOG: [PublishedRuleType; 6] = [
 const UNRESOLVED_REFERENCES: [&str; 3] = ["{Console}", "{Region}", "{Config:"];
 
 /// `ListRuleTypes`'s page, called signed for `region` with `body`.
-async fn page(emulator: &Emulator, region: &str, body: &Value) -> Vec<Value> {
+pub(crate) async fn page(emulator: &Emulator, region: &str, body: &Value) -> Vec<Value> {
     let (status, response) = emulator.call_in(region, "ListRuleTypes", body).await;
     assert_eq!(
         status, 200,
@@ -170,7 +242,7 @@ async fn page(emulator: &Emulator, region: &str, body: &Value) -> Vec<Value> {
 
 /// The properties an entry reports, in the order it reports them — the member is reported
 /// even by an entry whose rule documents no parameter, which reports it empty.
-fn reported_properties(entry: &Value) -> Vec<Value> {
+pub(crate) fn reported_properties(entry: &Value) -> Vec<Value> {
     entry["ruleConfigurationProperties"]
         .as_array()
         .unwrap_or_else(|| panic!("ruleConfigurationProperties is a list, got {entry}"))

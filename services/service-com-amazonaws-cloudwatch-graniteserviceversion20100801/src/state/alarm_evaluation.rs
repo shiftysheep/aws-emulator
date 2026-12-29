@@ -488,14 +488,22 @@ const FORCED_STATE_SECS: f64 = 60.0;
 /// that series, and waits for the alarm to reach it. The force is not thereby cancelled: it still
 /// stands long enough to be READ, by the caller that made it and by every composite alarm whose
 /// rule references this one, which is what the span above exists for. It stands for THIS span
-/// instead of that one, the shortest period an alarm may be evaluated on at all ("Valid values are
-/// 10, 20, 30, and any multiple of 60", `PutMetricAlarmInput$Period`) — the soonest cadence on
-/// which any alarm's own evaluation comes round, and so the soonest one a forced state can be
-/// taken back on without being a state nothing could read.
+/// instead of that one: the span a transition this store's clock owes is materialised within,
+/// which is all `SetAlarmState` itself says about the latency — "Metric alarms returns to their
+/// actual state quickly, often within seconds" — rather than a cadence an alarm's own evaluation
+/// comes round on. A span as long as the shortest period an alarm may be evaluated on at all
+/// ("Valid values are 10, 20, 30, and any multiple of 60", `PutMetricAlarmInput$Period`) would
+/// hold the verdict the publish asked for back by a whole evaluation cadence, which is the one
+/// thing this shorter span exists to avoid — and the chain a client drives from here is longer
+/// than the force itself: the transition this evaluation makes is what invokes the actions the
+/// state it moves to names, and what those receivers then do has its own spans to run through
+/// ([`super::alarm_actions`]). This span still outlives the round trips of the caller that forced
+/// the state and of every composite alarm whose rule reads it, which is what it has to be read
+/// inside of.
 ///
 /// An alarm nothing publishes for keeps the full span above: there is no new measurement for an
 /// evaluation to find, so nothing was asked of it.
-const FORCED_STATE_WITH_NEW_DATA_SECS: f64 = 10.0;
+const FORCED_STATE_WITH_NEW_DATA_SECS: f64 = 5.0;
 
 /// How one evaluated window's datapoint stands against the alarm's threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

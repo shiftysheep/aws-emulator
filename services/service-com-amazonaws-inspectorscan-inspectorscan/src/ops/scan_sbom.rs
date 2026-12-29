@@ -773,7 +773,10 @@ struct ParsedPurl {
     namespace: Option<String>,
     /// The `name`, percent-decoded.
     name: String,
-    /// The `version`, percent-decoded, `None` when the coordinate carries none.
+    /// The `version`, percent-decoded, `None` when the coordinate states none —
+    /// an `@` with nothing after it among them, so this member is never an
+    /// empty string and the sites that resolve a coordinate
+    /// ([`resolve_component_tree`]) do not re-decide that reading.
     version: Option<String>,
 }
 
@@ -837,7 +840,8 @@ fn parse_purl(raw: &str) -> Option<ParsedPurl> {
     let rest = rest.split_once('?').map_or(rest, |(before, _)| before);
 
     // The version is what follows the LAST `@`: a namespace may contain none,
-    // but a version contains no `@` at all.
+    // but a version contains no `@` at all. An `@` with nothing after it states
+    // no version, exactly as a coordinate carrying no `@` does.
     let (path, version) = match rest.rsplit_once('@') {
         Some((path, version)) if !version.is_empty() => (path, Some(version)),
         Some((path, _)) => (path, None),
@@ -1247,6 +1251,28 @@ fn submitted_string<'o>(
     submitted_member(object, member, Value::as_str)
 }
 
+/// The value a submitted member STATES, read as the string that member may
+/// hold: [`submitted_string`]'s reading with the EMPTY half of "states no
+/// value" applied — a member present as the empty string states NO VALUE and is
+/// read exactly as an absent member is.
+///
+/// The ONE place that half of the decision is stated, beside the absent-or-
+/// `null` half [`submitted_member`] states, for every member the empty string
+/// states no value of: it identifies no element of the document
+/// ([`submitted_bom_ref`]), no component ([`required_component_name`]) and no
+/// BOM instance ([`stated_serial_number`]). A site that keeps what the caller
+/// sent VERBATIM instead of reading a value off it — the refs a carried-over
+/// subtree holds ([`collect_carried_refs`]), the serial the recorded scan
+/// copies ([`submitted_serial_number`]) — reads the member through
+/// [`submitted_string`], so which of the two readings a site takes is said by
+/// the accessor it calls rather than by a predicate of its own.
+fn stated_string<'o>(
+    object: &'o Map<String, Value>,
+    member: &'static str,
+) -> Result<Option<&'o str>, ScanSbomError> {
+    Ok(submitted_string(object, member)?.filter(|value| !value.is_empty()))
+}
+
 /// The submitted `serialNumber`, `None` when the document carries none, or a
 /// refusal when the member is present and is not a string.
 ///
@@ -1255,6 +1281,20 @@ fn submitted_string<'o>(
 /// another type left to fall through would be replaced by the scan's URN.
 fn submitted_serial_number(document: &Map<String, Value>) -> Result<Option<&str>, ScanSbomError> {
     submitted_string(document, "serialNumber")
+}
+
+/// The BOM instance the submitted `serialNumber` NAMES — the reading the report
+/// decides its own stamp by — `None` when the document names none, or a refusal
+/// when the member is present and is not a string.
+///
+/// The member of [`submitted_serial_number`] read through [`stated_string`]: a
+/// serial present as the empty string identifies no instance, so it names none
+/// exactly as an absent member does and the content-derived URN is stamped over
+/// it ([`cyclonedx_report`]). The recorded scan carries what the caller sent
+/// instead, so the two readings of this member are told apart by the accessor
+/// each site calls.
+fn stated_serial_number(document: &Map<String, Value>) -> Result<Option<&str>, ScanSbomError> {
+    stated_string(document, "serialNumber")
 }
 
 /// The submitted document-level `version` — the BOM's own revision number —
@@ -1362,7 +1402,7 @@ fn validate_report_members(document: &Map<String, Value>) -> Result<(), ScanSbom
 /// it, is what makes neither the component count nor the nesting depth the only
 /// limit on what one request can allocate.
 fn submitted_bom_ref(object: &Map<String, Value>) -> Result<Option<&str>, ScanSbomError> {
-    let Some(submitted) = submitted_string(object, "bom-ref")?.filter(|r| !r.is_empty()) else {
+    let Some(submitted) = stated_string(object, "bom-ref")? else {
         return Ok(None);
     };
     if submitted.chars().count() > MAX_BOM_REF_LEN {
@@ -1425,11 +1465,10 @@ fn submitted_component_type(object: &Map<String, Value>) -> Result<Option<&str>,
 /// fixes), so an object naming nothing is refused for that member rather than
 /// reported as a component of a document the response declares to be a
 /// CycloneDX 1.5 BOM: a consumer reading it would find a component it cannot
-/// identify. An EMPTY name states no name, exactly as an absent member does.
+/// identify. An EMPTY name states no name, exactly as an absent member does —
+/// the reading [`stated_string`] states for every such member.
 fn required_component_name(object: &Map<String, Value>) -> Result<&str, ScanSbomError> {
-    submitted_string(object, "name")?
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| invalid(SbomDefect::InvalidValue("name")))
+    stated_string(object, "name")?.ok_or_else(|| invalid(SbomDefect::InvalidValue("name")))
 }
 
 /// The members CycloneDX types a plain STRING on a component object: its name,
@@ -1915,10 +1954,13 @@ fn resolve_component_tree(
 
         let (package_type, package_name, version, purl_namespace) = match &purl {
             Some((_, parsed)) => {
+                // A coordinate stating no version — carrying none, or an `@`
+                // with nothing after it, which states none by the same rule
+                // ([`parse_purl`]) — leaves the component's own `version` the
+                // release the scan resolves it at.
                 let version = parsed
                     .version
                     .as_deref()
-                    .filter(|v| !v.is_empty())
                     .unwrap_or(declared_version)
                     .to_string();
                 (
@@ -2909,8 +2951,7 @@ fn cyclonedx_report(
     // which identifies nothing). Either way the value is a function of the
     // submitted document, so a repeat of this `@idempotent` scan answers the
     // identical report.
-    let submitted_serial =
-        submitted_serial_number(&report)?.is_some_and(|serial| !serial.is_empty());
+    let submitted_serial = stated_serial_number(&report)?.is_some();
     if !submitted_serial {
         report.insert(
             "serialNumber".to_string(),
@@ -3559,9 +3600,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| internal("the submitted document is not an object"))?;
         let digest = sbom_digest(&submitted)
             .ok_or_else(|| internal("the submitted document could not be canonicalized"))?;
-        // Read through the same accessor the report and the validation pass read
-        // this member with, so ONE rule decides what the recorded scan carries
-        // and what a report carries.
+        // What the caller SENT at this member, read through the accessor the
+        // validation pass reads it with ([`submitted_serial_number`]), so one
+        // rule decides what the member may hold and which member a refusal
+        // names. The record states the submitted value VERBATIM — an empty one
+        // included — where the report decides its own stamp by whether that
+        // value NAMES an instance ([`stated_serial_number`]), the two readings
+        // of the member this crate states once each.
         let serial_number = submitted_serial_number(document)?.map(str::to_string);
 
         // Match every component against the stored advisories, note WHY the

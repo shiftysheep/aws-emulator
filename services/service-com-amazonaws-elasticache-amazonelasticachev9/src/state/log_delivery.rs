@@ -74,13 +74,26 @@ pub const LOG_DELIVERY_STATUS_ERROR: &str = "error";
 pub const LOG_DELIVERY_STATUS_DISABLING: &str = "disabling";
 
 /// How long a log-delivery configuration stays in the status the call that asked for it
-/// answered before the clock owes it a settled one.
+/// answered before the clock owes it a settled one: that call's own instant, and nothing past
+/// it.
 ///
-/// The same reasoning as [`CLUSTER_TRANSITION`], whose span this is: ElastiCache takes its
-/// own time to set a delivery up, the emulator chooses a span, and it is deliberately NOT
-/// zero — so the call that asks for the delivery answers with the transient status a client
-/// polls out of, and no status is settled before the destination has been resolved.
-pub const LOG_DELIVERY_TRANSITION: Duration = CLUSTER_TRANSITION;
+/// A transient phase is held PAST the call that opened it where the refusals that phase carries
+/// have to stay reachable — which is what [`CLUSTER_TRANSITION`] is for, because a cache's own
+/// `CacheClusterStatus` is what every lifecycle state gate of this service reads. A
+/// `LogDeliveryConfiguration$Status` gates nothing: no operation here refuses a call because a
+/// configuration is being set up, changed or withdrawn, and the only work its settled status
+/// stands for is RESOLVING the destination it names, which is done by reading the service that
+/// owns that destination ([`settle_log_delivery`]) — work this service has nothing left to do
+/// about once the call that asked for the configuration has stored it.
+///
+/// So the settled outcome is owed from the call that answered it, exactly as a snapshot change
+/// that holds no other resource up is ([`SNAPSHOT_CHANGE_DONE_IN_CALL`], whose span this is):
+/// that call still answers with the transient status it put the configuration in — `enabling`,
+/// `modifying` or `disabling`, which is what a client reads off it — and the NEXT call, which is
+/// a client's first poll whatever its cadence, reports the configuration as it then stands
+/// rather than costing that client a whole polling interval for every arm of a delivery flow it
+/// drives.
+pub const LOG_DELIVERY_TRANSITION: Duration = SNAPSHOT_CHANGE_DONE_IN_CALL;
 
 /// How many log-delivery configurations ONE cache holds at most: one per log type the model
 /// declares, which is what the stored list is keyed by — a request for a log type already

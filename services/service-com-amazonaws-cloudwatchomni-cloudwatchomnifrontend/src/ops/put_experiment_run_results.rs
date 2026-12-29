@@ -218,8 +218,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         } else if input.run.is_none() {
             drop(store);
-            audit(ctx, &input, "refused_run_definition_required");
-            return Err(validation(crate::state::RUN_DEFINITION_REQUIRED));
+            audit(ctx, &input, "refused_run_info_required");
+            return Err(validation(crate::state::RUN_INFO_REQUIRED));
         }
 
         // The evaluators the cases are judged against: the ones the run was created with, or —
@@ -315,7 +315,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The call that creates the run defines it from the `run` block it carries, which
             // the refusal above is what guarantees is there.
             ::std::collections::hash_map::Entry::Vacant(slot) => match declared {
-                None => return Err(validation(crate::state::RUN_DEFINITION_REQUIRED)),
+                None => return Err(validation(crate::state::RUN_INFO_REQUIRED)),
                 Some(info) => slot.insert(crate::state::StoredExperimentRun {
                     seq,
                     // "For reported runs, the declared run.startedAt, or createdAt if none was

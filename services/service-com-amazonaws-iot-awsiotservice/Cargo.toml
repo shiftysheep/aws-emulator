@@ -156,6 +156,14 @@ ipnet = "2"
 # the session or the event.
 uuid = { version = "1", features = ["v4"] }
 
+# `unicode-properties`: the class a member declared `^[\p{Graph}\x20]*$` is held to is the
+# POSIX class of VISIBLE characters (`service::applied_patterns`), so which Unicode category a
+# character belongs to is read from these maintained tables rather than from a character range
+# written in this crate.
+unicode-properties = { version = "0.1", default-features = false, features = [
+    "general-category",
+] }
+
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 

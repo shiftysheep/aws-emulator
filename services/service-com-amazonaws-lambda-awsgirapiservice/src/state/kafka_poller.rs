@@ -189,8 +189,9 @@ struct ClusterTarget {
     batch_size: usize,
     /// The window one batch is gathered over ([`batching_window`]).
     batching_window: Duration,
-    /// The `Pattern` of each of the mapping's `FilterCriteria` filters, as stored.
-    filters: Vec<String>,
+    /// The `Pattern` of each of the filters the mapping's `FilterCriteria` STATE, and `None`
+    /// for a mapping carrying no criteria at all ([`super::event_source_filter::stated_filters`]).
+    filters: Option<Vec<String>>,
     /// Whether the mapping's `FunctionResponseTypes` asks for the function's report of which
     /// records of the batch failed to be read (see [`super::batch_item_failures`]).
     reports_batch_item_failures: bool,
@@ -749,7 +750,8 @@ fn prepare_partition(
     }
     session.opened.remove(&key);
     let polled = count_of(read.records.len());
-    let criteria = super::event_source_filter::Filters::of(&target.uuid, &target.filters);
+    let criteria =
+        super::event_source_filter::Filters::of(&target.uuid, target.filters.as_deref());
     let mut budget = super::event_source_filter::budget();
     let mut invoking: Vec<StoredRecord> = Vec::new();
     let mut rejected: BTreeSet<i64> = BTreeSet::new();
@@ -1402,7 +1404,7 @@ fn polling_target(
             .unwrap_or(1)
             .clamp(1, super::sqs_poller::MAX_MESSAGES_PER_BATCH),
         batching_window: batching_window(mapping.maximum_batching_window_in_seconds),
-        filters: super::event_source_filter::patterns_of(mapping.filter_criteria.as_ref()),
+        filters: super::event_source_filter::stated_filters(mapping.filter_criteria.as_ref()),
         reports_batch_item_failures: super::reports_batch_item_failures(
             &mapping.function_response_types,
         ),

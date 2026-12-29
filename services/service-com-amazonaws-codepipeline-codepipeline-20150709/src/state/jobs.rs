@@ -120,6 +120,10 @@ pub fn vend_artifact_credentials<Eng: Send + Sync + 'static>(
         engine,
         ctx.credential_store(),
         now,
+        // The Region the artifact store's key is resolved at: the one this call is signed
+        // for, which is the endpoint the execution's artifacts and their key belong to and
+        // the one the engine takes each artifact's data key from (`super::driver`).
+        &super::request_region(&ctx.parts().headers),
         execution_id,
         &scope,
     )?;

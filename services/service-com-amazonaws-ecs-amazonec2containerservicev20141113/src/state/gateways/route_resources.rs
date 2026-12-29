@@ -47,13 +47,22 @@
 //! A gateway of this type routes by HOST ("shared Application Load Balancers with host-based
 //! routing"). This emulator publishes ONE name per load balancer — the name Elastic Load
 //! Balancing's own form gives it, beside the address a client dials it at
-//! (`LoadBalancer$DNSName`) — and a URL this emulator hands out has to be an address of this
-//! emulator, so that one name is the host every route of a gateway is reached at: each route's
-//! rule matches it, the load balancer's certificate covers it, and `serviceUrl` is the `https://`
-//! URL of the address it is dialled at. So the routes of ONE gateway are NOT told apart by host
-//! here, and the rules on its listener are evaluated in priority order, the first match winning;
-//! what each route's own rule gives it is the target group its traffic is forwarded to and the
-//! ARN the route reports for it.
+//! (`LoadBalancer$DNSName`) — so that one name is the host every route of a gateway is reached
+//! at: each route's rule matches it and the load balancer's certificate covers it. So the routes
+//! of ONE gateway are NOT told apart by host here, and the rules on its listener are evaluated in
+//! priority order, the first match winning; what each route's own rule gives it is the target
+//! group its traffic is forwarded to and the ARN the route reports for it.
+//!
+//! `serviceUrl` is a different question from either, because it is the one value a CLIENT is
+//! handed and dialled: "the URL for accessing the service, including the `https://` scheme". A URL
+//! this emulator hands a caller to come back to has to lead back to this emulator, so the host it
+//! carries is an address this process ANSWERS ON — the `host:port` of the socket Elastic Load
+//! Balancing opened for the gateway's load balancer where it has one
+//! ([`::service_common::data_plane_addressing::authority_names_a_bound_socket`], the workspace's
+//! one reading of that question), and otherwise the address this emulator itself is reached at
+//! ([`route_service_url`]). A name minted over a zone of this emulator's own is never published
+//! here: nothing of this process answers at it, so a client that read it and opened a connection
+//! would reach nothing at all.
 //!
 //! # LOCK ORDER
 //!
@@ -99,7 +108,8 @@ pub struct GatewayRouteManagedResources {
     /// The load balancer of the gateway these resources sit on, so a route whose gateway has
     /// since allocated another is told from one that has not.
     pub load_balancer_arn: String,
-    /// `GatewayRoute$serviceUrl`: the URL the route's service is reached at.
+    /// `GatewayRoute$serviceUrl`: the URL the route's service is reached at, published at an
+    /// address this emulator answers on ([`route_service_url`]).
     pub service_url: String,
     /// `GatewayRouteAlbResources$listenerRuleArn`, and `None` where Elastic Load Balancing
     /// could hold no rule for the route.
@@ -308,10 +318,16 @@ fn route_target_group_name(route_arn: &str) -> String {
 /// Both halves are owed to the CLOCK rather than to the caller: the resources are owed from the
 /// instant the route reports itself created, and the release from the instant the route is
 /// gone — each of them true at this instant whether or not anybody called.
+///
+/// `reached` is the address this emulator is REACHED at, read by the caller that holds the
+/// request ([`super::settle_gateway_infrastructure`]): the address a route is published at for a
+/// gateway whose load balancer this emulator could open no socket of its own for (see the
+/// module's note on the host a route is reached at).
 pub async fn settle_gateway_route_resources<
     Eng: ::std::marker::Send + ::std::marker::Sync + 'static,
 >(
     engine: &Eng,
+    reached: &str,
     now: SystemTime,
 ) {
     let Some(state) = super::super::service_state(engine) else {
@@ -333,7 +349,7 @@ pub async fn settle_gateway_route_resources<
         release_route_resources(engine, resources);
     }
     for wanted in &owed {
-        let Some(created) = provision_route_resources(engine, wanted, now) else {
+        let Some(created) = provision_route_resources(engine, wanted, reached, now) else {
             continue;
         };
         let recorded = state
@@ -354,9 +370,14 @@ pub async fn settle_gateway_route_resources<
 /// The CERTIFICATE is not among them: it covers the host the load balancer publishes, so it is
 /// obtained and released with that load balancer ([`super::infrastructure`]) and merely presented
 /// on the listener here.
+///
+/// `reached` is the address this emulator is reached at, which is the address the route is
+/// published at for a load balancer this emulator could open no socket of its own for
+/// ([`route_service_url`]).
 fn provision_route_resources<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     wanted: &OwedRouteResources,
+    reached: &str,
     now: SystemTime,
 ) -> Option<GatewayRouteManagedResources> {
     let published = published_load_balancer_address(engine, &wanted.load_balancer_arn)?;
@@ -383,7 +404,7 @@ fn provision_route_resources<Eng: ::std::marker::Send + ::std::marker::Sync + 's
         manage_service_ingress(engine, wanted);
     Some(GatewayRouteManagedResources {
         load_balancer_arn: wanted.load_balancer_arn.clone(),
-        service_url: format!("{SERVICE_URL_SCHEME}{}", published.dialled),
+        service_url: route_service_url(&published.dialled, reached),
         listener_rule_arn: routing.as_ref().map(|routing| routing.rule_arn.clone()),
         target_group_arn: routing.map(|routing| routing.target_group_arn),
         service_security_group_arn,
@@ -452,6 +473,37 @@ pub(super) fn published_load_balancer_address<
         held.published_host.clone()
     };
     Some(PublishedLoadBalancer { name, dialled })
+}
+
+/// `GatewayRoute$serviceUrl` for a route carried over a load balancer published at
+/// `published_address`, on an emulator reached at `reached`.
+///
+/// The member is "the URL for accessing the service, including the `https://` scheme": the one
+/// value a client is handed for the service behind the gateway, which that client OPENS A
+/// CONNECTION to. So the host it carries is an address THIS PROCESS answers on:
+///
+/// * the address the gateway's load balancer is published at, where that address is the
+///   `host:port` of a socket of this emulator
+///   ([`::service_common::data_plane_addressing::authority_names_a_bound_socket`], the one reading
+///   of whether a published address is dialable, applied here exactly as it is wherever such a
+///   value is read back) — the socket Elastic Load Balancing opened for it, which is where that
+///   load balancer's listeners answer;
+/// * else the address this emulator itself is REACHED at, for a load balancer this emulator could
+///   open no socket for: its published `DNSName` is then the name Elastic Load Balancing's own
+///   form minted for it, and no listener of this process answers at that name, so publishing it
+///   would hand the client an address that resolves to nothing of this emulator's.
+///
+/// An emulator that is reached at no address of its own leaves the published address standing:
+/// there is then no address of this process to hand out at all.
+fn route_service_url(published_address: &str, reached: &str) -> String {
+    let dialable = ::service_common::data_plane_addressing::authority_names_a_bound_socket(
+        published_address,
+    );
+    let host = match dialable || reached.is_empty() {
+        true => published_address,
+        false => reached,
+    };
+    format!("{SERVICE_URL_SCHEME}{host}")
 }
 
 /// The VPC the subnets a route's service runs in belong to, as the Amazon EC2 inventory holds
@@ -547,5 +599,102 @@ fn gateway_ingress_permission(
             ..ec2_types::UserIdGroupPair::default()
         }]),
         ..ec2_types::IpPermission::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The address this emulator is reached at in the rows below — the front door a caller of
+    /// this process addressed, which is what a route is published at where the gateway's load
+    /// balancer has no socket of its own.
+    const REACHED: &str = "127.0.0.1:9297";
+
+    /// RULE: `GatewayRoute$serviceUrl` is the `https://` URL of an address THIS PROCESS answers
+    /// on — the `host:port` of the socket the gateway's load balancer is served at where its
+    /// published address names one, and otherwise the address this emulator itself is reached
+    /// at. A host nothing of this emulator listens at is never published, because a client that
+    /// reads the member opens a connection to it.
+    ///
+    /// The rows differ along what the rule generalises over: the FORM of the address Elastic
+    /// Load Balancing publishes for the load balancer — a socket of this emulator in each of the
+    /// spellings its bind takes (an IPv4 loopback literal, another address of that interface, the
+    /// loopback name, a bracketed IPv6 literal), a name this emulator minted over a zone of its
+    /// own for either scheme, a name in the zone Elastic Load Balancing publishes its own
+    /// addresses in, an address of this interface carrying NO port (which a client would dial on
+    /// the scheme's default rather than on the load balancer's own socket), and no published
+    /// address at all — plus the one deployment that has no address of its own to publish.
+    #[test]
+    fn a_route_is_published_at_an_address_this_emulator_answers_on() {
+        let rows: &[(&str, &str, &str, &str)] = &[
+            (
+                "a loopback socket",
+                "127.0.0.1:41234",
+                REACHED,
+                "https://127.0.0.1:41234",
+            ),
+            (
+                "another address of the loopback interface",
+                "127.0.0.9:38112",
+                REACHED,
+                "https://127.0.0.9:38112",
+            ),
+            (
+                "the loopback name with the socket's port",
+                "localhost:39355",
+                REACHED,
+                "https://localhost:39355",
+            ),
+            (
+                "a bracketed IPv6 loopback socket",
+                "[::1]:8443",
+                REACHED,
+                "https://[::1]:8443",
+            ),
+            (
+                "the name minted for an internal load balancer",
+                "internal-ecs-gw-00000001-7796352623.us-west-2.elb.localhost",
+                REACHED,
+                "https://127.0.0.1:9297",
+            ),
+            (
+                "the name minted for an internet-facing load balancer",
+                "ecs-gw-00000002-1831204657.eu-west-1.elb.localhost",
+                "198.51.100.7:8443",
+                "https://198.51.100.7:8443",
+            ),
+            (
+                "a name in the zone Elastic Load Balancing publishes its own addresses in",
+                "ecs-gw-00000003-99.us-west-2.elb.amazonaws.com",
+                REACHED,
+                "https://127.0.0.1:9297",
+            ),
+            (
+                "an address of this interface carrying no port",
+                "127.0.0.1",
+                REACHED,
+                "https://127.0.0.1:9297",
+            ),
+            ("no published address at all", "", REACHED, "https://127.0.0.1:9297"),
+            (
+                "an emulator with no address of its own to publish",
+                "internal-ecs-gw-00000004-5120.us-west-2.elb.localhost",
+                "",
+                "https://internal-ecs-gw-00000004-5120.us-west-2.elb.localhost",
+            ),
+        ];
+        for (case, published, reached, expected) in rows {
+            let answered = route_service_url(published, reached);
+            assert_eq!(
+                &answered, expected,
+                "case {case:?}: expected the route published at {published:?} on an emulator \
+                 reached at {reached:?} to report {expected:?}, got {answered:?}"
+            );
+            assert!(
+                answered.starts_with(SERVICE_URL_SCHEME),
+                "case {case:?}: expected the URL to carry the https:// scheme, got {answered:?}"
+            );
+        }
     }
 }

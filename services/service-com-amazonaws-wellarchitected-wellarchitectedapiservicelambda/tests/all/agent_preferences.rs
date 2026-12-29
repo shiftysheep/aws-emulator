@@ -13,11 +13,12 @@
 //!    organization BEFORE it resolves anything: the organization itself is AWS Organizations'
 //!    record, read from that service over the in-process callback, and while the caller's AWS
 //!    Organizations integration is not enabled a data read is refused
-//!    `403 AccessDeniedException` naming that organization — for an id that names no report,
-//!    for one that names a ready report and for one that names a report still materialising
-//!    alike, so the refusal discloses nothing about which report ids exist. Enabling the
-//!    integration is what makes the caller entitled, and disabling it again takes the
-//!    entitlement away.
+//!    `403 AccessDeniedException` naming the organization the call was judged against — the
+//!    one the account belongs to, or the one this surface infers from the caller's identity
+//!    where it belongs to none — for an id that names no report, for one that names a ready
+//!    report and for one that names a report still materialising alike, so the refusal
+//!    discloses nothing about which report ids exist. Enabling the integration is what makes
+//!    the caller entitled, and disabling it again takes the entitlement away.
 //!
 //! Requests go through the real `MultiServiceRouter` with both services mounted on one
 //! engine, so routing, restJson1 (de)serialization, boundary constraint validation, the
@@ -184,18 +185,25 @@ async fn the_organizational_surface_refuses_a_caller_outside_the_organization() 
     let absent = "0140c998-d495-4e63-8b16-6aedee07c22a";
 
     // An account that belongs to NO organization is entitled to none, and the refusal names
-    // none because AWS Organizations holds none to name.
+    // the organization this surface infers from the caller's identity, AWS Organizations
+    // holding no record of one to read. The expected id is spelled out here from the
+    // emulator's one account constant rather than read back out of the code under test, so a
+    // rendering that dropped the `o-` prefix or named another account would fail this row.
     let standalone = get_report_data(&client, &ready).await;
     assert_eq!(
         (standalone.status, standalone.error_code.as_str()),
         (403, "AccessDeniedException"),
         "case \"an account in no organization\": expected the access denial, got {standalone:?}"
     );
+    let inferred_denial = format!(
+        "Caller is not authorized for organization o-{}",
+        engine::emulator_account_id()
+    );
     assert_eq!(
         standalone.body.get("Message").and_then(Value::as_str),
-        Some(state::INSUFFICIENT_ACCESS_SENTENCE),
-        "case \"an account in no organization\": expected the shape's own sentence, got \
-         {standalone:?}"
+        Some(inferred_denial.as_str()),
+        "case \"an account in no organization\": the refusal must name the organization the \
+         caller was judged against, got {standalone:?}"
     );
 
     // An organization the caller IS in, with the integration still off: the refusal names

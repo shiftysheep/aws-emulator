@@ -43,13 +43,20 @@ pub const BULK_OPERATION_OBJECT_FOLDER: &str = "BulkOperation";
 /// got, named the way every DynamoDB task's manifest of files is.
 pub const BULK_OPERATION_MANIFEST_NAME: &str = "manifest-files.json";
 
-/// What the manifest reports for an input object the task read THROUGH: a bulk operation of
-/// this emulator applies its whole source under the call that started it, so every object it
-/// reads is one it got to the end of, and this is the only processing status it reports.
+/// What the manifest reports for an input object the task read THROUGH: every record the
+/// object carried was read.
 ///
 /// Recorded behavior: the manifest's entry per input object carries the object's own ARN, this
-/// token, and the record-index ranges the task covered inside it.
+/// token, the record-index ranges the task covered inside it and the object's entity tag.
 pub const FILE_PROCESSING_STATUS_FULLY_PROCESSED: &str = "FULLY_PROCESSED";
+
+/// What it reports for an object the task got only PART of the way through: the read ended at
+/// a record it could not go past, so the records staged after that one were never read
+/// ([`RecordReading::BulkPut`]).
+///
+/// Recorded behavior: an object whose read ended at an unrecognised top-level field is marked
+/// with this token while a clean object beside it is `FULLY_PROCESSED`.
+pub const FILE_PROCESSING_STATUS_PARTIALLY_PROCESSED: &str = "PARTIALLY_PROCESSED";
 
 /// The `OutputType` under which a bulk operation reports the input records its task could
 /// not apply: "reports input records or input objects that DynamoDB couldn't process. This
@@ -347,23 +354,37 @@ fn item_index(location: &ImportRecordLocation) -> Option<i64> {
 }
 
 /// The manifest's line for ONE input object the task read: the object's own ARN, how far the
-/// task got through it and which of its records it covered.
+/// task got through it, which of its records it covered and the entity tag of the object those
+/// records came from.
 ///
 /// `processedRanges` are the record-index ranges the task read, counting from 0 — one range
-/// `[0, <last index>]` for an object this emulator read whole, which is every object it reads
-/// ([`FILE_PROCESSING_STATUS_FULLY_PROCESSED`]), and no range at all for an object that
-/// carried no record to cover.
+/// `[0, <last index>]` for an object it read records out of, and no range at all for an object
+/// that carried no record to cover.
+///
+/// `fileProcessingStatus` says whether the task read the object THROUGH
+/// ([`FILE_PROCESSING_STATUS_FULLY_PROCESSED`]) or stopped inside it
+/// ([`FILE_PROCESSING_STATUS_PARTIALLY_PROCESSED`]), and `etag` is the tag the object store
+/// holds for the object ([`ImportObject::etag`]) — what a consumer reconciles a re-load
+/// against, since it names the VERSION of the input the entry describes. It is reported
+/// without the double quotes the object store holds a tag in, as the manifest of a table
+/// export reports the tag of its own data file ([`exported_objects`]).
 fn manifest_line(bucket: &str, source: &ImportedSource) -> String {
     let ranges: Vec<[i64; 2]> = match source.record_count {
         0 => Vec::new(),
         counted => vec![[0, counted.saturating_sub(1)]],
     };
+    let status = if source.read_through {
+        FILE_PROCESSING_STATUS_FULLY_PROCESSED
+    } else {
+        FILE_PROCESSING_STATUS_PARTIALLY_PROCESSED
+    };
     format!(
         "{}\n",
         ::serde_json::json!({
             "inputSourceArn": input_source_arn(bucket, &source.s3_key),
-            "fileProcessingStatus": FILE_PROCESSING_STATUS_FULLY_PROCESSED,
+            "fileProcessingStatus": status,
             "processedRanges": ranges,
+            "etag": ::service_com_amazonaws_s3_amazons3::state::unquoted_etag(&source.etag),
         })
     )
 }

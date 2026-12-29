@@ -63,7 +63,9 @@
 //! * `filters` (RecommendedActionFilterList) — The filters to apply to the list of
 //!   recommended actions.
 //! * `maxResults` (Integer) — The maximum number of recommended actions to return in a single
-//!   response. Valid range is 1-1000.
+//!   response. Valid range is 1-1000. (The shape itself carries
+//!   `range(min: 1, max: 100)`, which is the constraint the protocol boundary enforces; the
+//!   1-1000 here is clipped prose this member's own documentation no longer states.)
 //! * `nextToken` (NextToken, pattern ^[A-Za-z0-9+/=]+$) — A token used for pagination to
 //!   retrieve the next set of results when the response is truncated.
 //!
@@ -233,15 +235,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })?;
 
         // `maxResults` documents the default this service's listings share ("If
-        // you don't specify a value, the default is 100") and carries a member
-        // `@range` of min 1 / max 100
+        // you don't specify a value, the default is 100"), names no ceiling of
+        // its own, and carries a member `@range` of min 1 / max 100
         // (`smithy_query(query="shape",shape="ListRecommendedActionsRequest")`),
         // which the generated request walk enforces BEFORE this handler runs — a
-        // request for 1000 (the ceiling the member's prose names) is refused with
-        // "Member must have value less than or equal to 100" and never arrives
-        // here. So the page size is only defaulted, never validated. One rule
-        // for every paginated listing here, including the floor against a
-        // non-advancing zero page: `crate::state::page_size`.
+        // request for 101 is refused with "Member must have value less than or
+        // equal to 100" and never arrives here. The larger ceiling of 1,000 is
+        // carried by the members of the three listings modelled
+        // `range(min: 1, max: 1000)` — `ListAccounts` and the two
+        // organization-wide listings — and by no member of this one. So the
+        // page size is only defaulted, never validated. One rule for every
+        // paginated listing here, including the floor against a non-advancing
+        // zero page: `crate::state::page_size`.
         let page_size =
             crate::state::page_size(input.max_results, crate::state::DEFAULT_MAX_RESULTS);
 

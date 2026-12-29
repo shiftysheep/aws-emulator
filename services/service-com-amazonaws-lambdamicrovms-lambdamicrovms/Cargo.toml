@@ -35,6 +35,10 @@ hex = { workspace = true }
 # Digests a MicroVM endpoint authentication token, so the store holds no token secret,
 # and the opaque bytes a minted MicroVM image `id` is rendered from.
 sha2 = { workspace = true }
+# Reads a `microvmIdentifier` back as the UUID a minted `microvmId` carries, so the one
+# place that decides whether a label addresses a MicroVM of this API spells out neither the
+# 8-4-4-4-12 group boundaries nor the hexadecimal alphabet (`src/state.rs`).
+uuid = "1"
 # The AWS SDK for Amazon S3, driven over the in-process callback
 # (`OperationContext::callback`): a MicroVM image version's `codeArtifact` is an object of
 # the emulator's own object store, so `src/state/code_artifact.rs` asks Amazon S3 whether

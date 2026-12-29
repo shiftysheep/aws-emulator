@@ -2481,7 +2481,8 @@ pub(crate) fn return_values(
             (identity, attributes)
         }
         // Every other `AWS::Bedrock::*` row this table carries — the guardrail and its
-        // immutable version, the flow, the knowledge base and its data source, the session, the
+        // immutable version, the flow, the knowledge base and its data source, the retrieval
+        // instruction, the session, the
         // application inference profile, the three Amazon Bedrock Data Automation resources,
         // the account's enforced guardrail configuration, a resource policy, an automated
         // reasoning policy and a version of one, and an intelligent prompt router — lives
@@ -2491,6 +2492,7 @@ pub(crate) fn return_values(
         | BEDROCK_FLOW
         | BEDROCK_KNOWLEDGE_BASE
         | BEDROCK_DATA_SOURCE
+        | BEDROCK_RETRIEVAL_INSTRUCTION
         | BEDROCK_SESSION
         | BEDROCK_APPLICATION_INFERENCE_PROFILE
         | BEDROCK_BLUEPRINT
@@ -2915,6 +2917,19 @@ pub(crate) fn return_values(
                 resource_type,
                 properties,
                 region,
+                name,
+                scope,
+                budget,
+                attributes,
+            )
+        }
+        // AWS Global Accelerator's own control plane: the accelerator, one of its listeners,
+        // one of that listener's endpoint groups and a cross-account attachment, whose rows
+        // live beside each other ([`global_accelerator_rows`]) rather than inline here.
+        other if crate::state::provisioner::global_accelerator::resource_of(other).is_some() => {
+            global_accelerator_rows::global_accelerator_return_values(
+                resource_type,
+                properties,
                 name,
                 scope,
                 budget,

@@ -30,6 +30,16 @@ pub const MAX_QUEUED_DOWNLINK_MESSAGES: usize = 100;
 /// entire downlink queue for a given device").
 pub const DOWNLINK_QUEUE_CLEAR_ALL: &str = "*";
 
+/// The downlink PRIORITY every message this API queues is taken onto the queue at.
+///
+/// The queue schedules a device's waiting downlinks by priority, and the send models no
+/// member that names one (`smithy_query(query="operation",
+/// operation="SendDataToWirelessDevice")`: `Id`, `TransmitMode`, `PayloadData`,
+/// `WirelessMetadata`, and `smithy_query(query="shape", shape="LoRaWANSendDataToDevice")`:
+/// `FPort`, `ParticipatingGateways`) — so every message a caller queues through this API
+/// carries this one service-set priority, and the queue's reader reports it for every entry.
+pub const DOWNLINK_MESSAGE_PRIORITY: i32 = 5;
+
 /// The sentence this service's 404 carries when the wireless device a SEND addresses is not
 /// one the account holds: fixed text that names no resource, so the refusal discloses nothing
 /// about what does exist.

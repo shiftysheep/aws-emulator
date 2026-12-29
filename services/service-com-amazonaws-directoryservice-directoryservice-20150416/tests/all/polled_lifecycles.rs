@@ -637,9 +637,10 @@ struct ChainRow {
     network_type: Option<&'static str>,
     /// The subnets the create places the directory's servers in, in the order it names them.
     subnets: Vec<AccountSubnet>,
-    /// A well-formed `DirectoryId` (`^d-[0-9a-f]{10}$`) this account is never issued, so a
-    /// reporting call filtered by it reaches an id the account has never HELD rather than one
-    /// whose directory is gone. One per row, so no case can pass by matching a single value.
+    /// A well-formed `DirectoryId` (`^d-[0-9a-f]{10}$`) no directory of this account is ever
+    /// minted under, so a reporting call filtered by it reaches an id the account has never
+    /// HELD beside the one whose directory is gone — the two absences this read answers alike.
+    /// One per row, so no case can pass by matching a single value.
     never_issued: &'static str,
 }
 
@@ -1079,28 +1080,22 @@ async fn the_managed_microsoft_ad_chain_from_create_to_absence_is_one_walk() {
         await_teardown(router, directory_id, case).await;
 
         // Once that chain has run out the account holds no directory under the id, so the
-        // reporting call filtered by it answers 200 reporting nothing under it — the id stays
-        // one this account was ISSUED — while the same call filtered by an id this account was
-        // never issued is refused as the unresolved filter value it is.
-        let page = ok(
+        // reporting call filtered by it is REFUSED as the unresolved filter value it is —
+        // exactly as the same call filtered by an id no directory was ever minted under.
+        refused_with(
             router,
             "DescribeDirectories",
             json!({ "DirectoryIds": [directory_id] }),
+            &invalid_directory_ids(&[directory_id]),
             &format!("{case}, the id whose directory is gone"),
         )
         .await;
-        assert_eq!(
-            page["DirectoryDescriptions"],
-            json!([]),
-            "case {case:?}: expected the filtered read to report nothing for the gone id, got \
-             {page}"
-        );
         refused_with(
             router,
             "DescribeDirectories",
             json!({ "DirectoryIds": [row.never_issued] }),
             &invalid_directory_ids(&[row.never_issued]),
-            &format!("{case}, an id the account was never issued"),
+            &format!("{case}, an id no directory was ever minted under"),
         )
         .await;
 
@@ -1569,22 +1564,17 @@ async fn a_directory_teardown_falls_due_from_the_call_that_ordered_it() {
     );
 
     // And once each chain has run out the account holds no directory under the id at all: a
-    // reporting call filtered by it is served and reports nothing under it.
+    // reporting call filtered by it is refused as the unresolved filter value it is.
     await_teardown(&router, &later, case).await;
     for (which, directory_id) in [("the later", &later), ("the earlier", &earlier)] {
-        let page = ok(
+        refused_with(
             &router,
             "DescribeDirectories",
             json!({ "DirectoryIds": [directory_id] }),
+            &invalid_directory_ids(&[directory_id.as_str()]),
             &format!("{case}, {which} directory"),
         )
         .await;
-        assert_eq!(
-            page["DirectoryDescriptions"],
-            json!([]),
-            "case {case:?}: expected {which} directory's id to report nothing once its chain ran \
-             out, got {page}"
-        );
     }
 }
 

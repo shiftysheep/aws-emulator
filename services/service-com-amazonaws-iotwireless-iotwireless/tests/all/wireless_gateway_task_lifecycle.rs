@@ -20,8 +20,9 @@
 //!   gateway id alone), so a second create while the task it has is still active is a 400
 //!   `ValidationException` that leaves the held task untouched — the whole guard, over every
 //!   modelled task status, is the sibling suite `wireless_gateway_task_active_guard`;
-//! * a gateway that holds no task is REPORTED as holding none — every output member of
-//!   the reader is optional — while a gateway the account does not hold is refused;
+//! * a gateway that holds no task is REPORTED as holding none — the answer names the
+//!   gateway the request addressed and fills no task member — while a gateway the account
+//!   does not hold is refused;
 //! * each gateway's task is its own record, independent of every other gateway's;
 //! * reading a task does not change what the next caller sees;
 //! * a delete is observable by the next caller: the gateway reports no task afterwards
@@ -506,8 +507,8 @@ async fn a_create_naming_a_resource_nothing_holds_is_not_found() {
     }
 }
 
-/// Assert the gateway holds no task: the reader answers 200 and reports none of the
-/// members a held task would fill.
+/// Assert the gateway holds no task: the reader answers 200, names the gateway the request
+/// addressed, and reports none of the members a held task would fill.
 async fn assert_holds_no_task(case: &str, router: &MultiServiceRouter, gateway_id: &str) {
     let (status, fetched) = get_task(router, gateway_id).await;
     assert_eq!(
@@ -515,8 +516,12 @@ async fn assert_holds_no_task(case: &str, router: &MultiServiceRouter, gateway_i
         StatusCode::OK,
         "case {case:?}: expected 200 for a gateway with no task, got {status} {fetched}"
     );
+    assert_eq!(
+        fetched.get("WirelessGatewayId").and_then(Value::as_str),
+        Some(gateway_id),
+        "case {case:?}: expected the addressed gateway named back, got {fetched}"
+    );
     for member in [
-        "WirelessGatewayId",
         "WirelessGatewayTaskDefinitionId",
         "Status",
         "TaskCreatedAt",

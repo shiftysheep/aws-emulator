@@ -1145,18 +1145,21 @@ impl BehaviorMembers<'_> {
     /// attaches, or `None` when it attaches no policy or states none of them
     /// ([`behavior_member_refusal`] states the rule).
     ///
-    /// The members are read in the order the two behaviour shapes declare them —
-    /// `ForwardedValues`, then `MinTTL`, `DefaultTTL` and `MaxTTL`
-    /// (`smithy_query(query="shape",shape="DefaultCacheBehavior")`) — so a behaviour stating
-    /// several is always refused for the same one.
+    /// The members are read in the order the service DEMANDS them of a behaviour on the
+    /// deprecated path — the TTLs first and the minimum before the two it travels with
+    /// (`MinTTL`, `DefaultTTL`, `MaxTTL`), then the `ForwardedValues` cache key itself — so a
+    /// behaviour stating several is always refused for the minimum. That is the one order read
+    /// in both directions of this rule: a behaviour that states neither cache key is refused
+    /// for `MinTTL` too ([`BehaviorMembers::missing_legacy_cache_key_member`]), as the recorded
+    /// refusal of such a behaviour names.
     fn cache_policy_conflicting_member(&self) -> Option<&'static str> {
         self.cache_policy_id()?;
         let [min, default, max] = self.ttls;
         [
-            (self.forwarded_values.is_some(), "ForwardedValues"),
             (min.is_some(), "MinTTL"),
             (default.is_some(), "DefaultTTL"),
             (max.is_some(), "MaxTTL"),
+            (self.forwarded_values.is_some(), "ForwardedValues"),
         ]
         .into_iter()
         .find_map(|(stated, member)| stated.then_some(member))

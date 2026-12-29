@@ -461,13 +461,14 @@ const CATALOG_ROWS: &[CatalogRow] = &[
         has_form: false,
     },
     CatalogRow {
-        case: "the entity of the store a job reads, matched against the form such a name takes",
+        case: "the entity of the store a job reads or writes, matched against the form such a \
+               name takes",
         connection_type: "WOOCOMMERCE",
         member: "ConnectionOptions",
         key: "ENTITY_NAME",
         admits: &[],
         default_value: None,
-        scopes: &["READ"],
+        scopes: &["READ", "WRITE"],
         has_form: true,
     },
     CatalogRow {

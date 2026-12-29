@@ -23,10 +23,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::ops::types::{
-    WorkloadIdentityJwtOutboundSignerDetail, WorkloadIdentityJwtSignerConfiguration,
-    WorkloadIdentityOutboundSigners, WorkloadIdentityProviderListEntry,
-};
+use crate::ops::types::{WorkloadIdentityOutboundSigners, WorkloadIdentityProviderListEntry};
 
 /// The resource type a workload identity provider's ARN carries:
 /// "arn:aws:iam::111122223333:workload-identity-provider/PaymentsProd"
@@ -104,32 +101,6 @@ const ORGANIZATION_PROVIDER_ID_PREFIX: &str = "AWPO";
 /// service's bounds is.
 pub const MAX_WORKLOAD_IDENTITY_PROVIDERS: usize = 100;
 
-/// The JWT outbound signers IAM creates WITH a provider: "IAM creates one JSON Web Token
-/// (JWT) outbound signer for each supported signing algorithm along with the provider"
-/// (`CreateWorkloadIdentityProvider`).
-///
-/// Each row is the pair one signer reports — the JWS algorithm its key signs under, which
-/// "matches both the alg header of the credentials this key issues and the alg of its JWKS
-/// entry" (`WorkloadIdentityJwtOutboundSignerDetail$SigningAlgorithm`), and the algorithm of
-/// the key itself (`WorkloadIdentityJwtSignerConfiguration$KeyAlgorithm`, documented "for
-/// example ECC_NIST_P384"). `ES384` is the JWS algorithm of a NIST P-384 signing key (RFC
-/// 7518, "ECDSA using P-384 and SHA-384"), so the pair is the model's own example read
-/// through that register.
-pub const WORKLOAD_IDENTITY_JWT_SIGNERS: &[WorkloadIdentityJwtSigner] =
-    &[WorkloadIdentityJwtSigner {
-        signing_algorithm: "ES384",
-        key_algorithm: "ECC_NIST_P384",
-    }];
-
-/// One supported JWT signing algorithm, as [`WORKLOAD_IDENTITY_JWT_SIGNERS`] records it.
-#[derive(Debug, Clone, Copy)]
-pub struct WorkloadIdentityJwtSigner {
-    /// The JWS `alg` the key signs under.
-    pub signing_algorithm: &'static str,
-    /// The algorithm of the key itself.
-    pub key_algorithm: &'static str,
-}
-
 /// One persisted workload identity provider: what its create supplied, plus what IAM minted
 /// for it.
 ///
@@ -163,47 +134,37 @@ pub struct WorkloadIdentityProviderRecord {
     /// (`$CreateDate`), which is also when its JWT signers started signing.
     pub create_date: ::aws_smithy_types::DateTime,
     /// The tags the provider carries, sorted by key, or `None` for a provider carrying none —
-    /// "the tags attached to the provider. Present only when the provider carries tags"
-    /// (`$Tags`).
+    /// "the tags attached to the provider" (`$Tags`).
     pub tags: Option<Vec<Tag>>,
+    /// The JWT signing keys IAM minted WITH the provider, or `None` for a provider that has
+    /// no trust domain and so is minted none
+    /// ([`WorkloadIdentityOutboundSigningKeys`]) — which is what decides whether a create or
+    /// a read reports an `OutboundSigners` member at all.
+    pub outbound_signing_keys: Option<WorkloadIdentityOutboundSigningKeys>,
 }
 
 impl WorkloadIdentityProviderRecord {
-    /// The provider's outbound signing material, as a create or a read of it reports: "the
-    /// JWT signers only, one for each supported signing algorithm, plus the publishing
-    /// endpoints. The X509 list is empty, because you attach a certificate authority after
-    /// the provider exists" (`$OutboundSigners`).
+    /// The provider's outbound signing material, as a create or a read of it reports — and
+    /// `None` for a provider that holds none, which reports no `OutboundSigners` member.
     ///
-    /// The signers are the supported algorithms ([`WORKLOAD_IDENTITY_JWT_SIGNERS`]), each
-    /// signing since the provider was created, and the publishing endpoints are addresses of
-    /// THIS emulator under the provider ([`workload_identity_oidc_issuer_uri`],
-    /// [`workload_identity_bundle_endpoint_url`]), so a client reads back a location it can
-    /// reach rather than one of the real service's. `endpoint` is the address this request was
-    /// served at (`ctx.endpoint()`).
-    ///
-    /// The X.509 list is reported EMPTY rather than omitted, because "a format with no signer
-    /// reports an empty list" (`WorkloadIdentityOutboundSigners`), and nothing attaches a
-    /// certificate authority to a provider yet.
+    /// A provider holds signing material only where it has a TRUST DOMAIN: the two addresses
+    /// the material is published at are the provider's SPIFFE trust bundle endpoint "for the
+    /// provider's trust domain" and the issuer URI matching "the `iss` claim of the JWT SPIFFE
+    /// Verifiable Identity Document (SVID) credentials that the provider issues"
+    /// (`WorkloadIdentityOutboundSigners`), neither of which a provider that roots no
+    /// identifier at a domain has. What it reports once it holds some is
+    /// [`WorkloadIdentityOutboundSigningKeys::reported`], published under the provider's own
+    /// issuer root ([`workload_identity_oidc_issuer_uri`]), so a client reads back an address
+    /// it can reach rather than one of the real service's. `endpoint` is the address this
+    /// request was served at (`ctx.endpoint()`).
     #[must_use]
-    pub fn reported_outbound_signers(&self, endpoint: &str) -> WorkloadIdentityOutboundSigners {
+    pub fn reported_outbound_signers(
+        &self,
+        endpoint: &str,
+    ) -> Option<WorkloadIdentityOutboundSigners> {
+        let keys = self.outbound_signing_keys.as_ref()?;
         let issuer = workload_identity_oidc_issuer_uri(endpoint, &self.provider_id);
-        WorkloadIdentityOutboundSigners {
-            x509: Some(Vec::new()),
-            jwt: Some(
-                WORKLOAD_IDENTITY_JWT_SIGNERS
-                    .iter()
-                    .map(|signer| WorkloadIdentityJwtOutboundSignerDetail {
-                        signing_algorithm: Some(signer.signing_algorithm.to_string()),
-                        configuration: Some(WorkloadIdentityJwtSignerConfiguration {
-                            key_algorithm: signer.key_algorithm.to_string(),
-                        }),
-                        start_signing_time: Some(self.create_date),
-                    })
-                    .collect(),
-            ),
-            bundle_endpoint_url: Some(workload_identity_bundle_endpoint_url(&issuer)),
-            oidc_issuer_uri: Some(issuer),
-        }
+        Some(keys.reported(self.create_date, &issuer))
     }
 
     /// The entry a listing of the provider's collection reports it as, held under `arn`.
@@ -243,38 +204,6 @@ impl WorkloadIdentityProviderRecord {
 pub fn workload_identity_provider_arn(collection: &str, provider_name: &str) -> String {
     format!("arn:aws:iam::{collection}:{WORKLOAD_IDENTITY_PROVIDER_RESOURCE_TYPE}/{provider_name}")
 }
-
-/// The provider's issuer URI: "it matches the iss claim of the JWT SPIFFE Verifiable
-/// Identity Document (SVID) credentials that the provider issues, and it is the OpenID
-/// Connect (OIDC) discovery root for the provider's JSON Web Key Set (JWKS)"
-/// (`WorkloadIdentityOutboundSigners$OidcIssuerUri`).
-///
-/// An address of THIS emulator, rooted at the endpoint the request was served at, under the
-/// provider's own id — which is what a caller resolving the JWKS has to be able to reach. The
-/// id rather than the name, because the id "does not change for the life of the provider"
-/// (`$ProviderId`).
-#[must_use]
-pub fn workload_identity_oidc_issuer_uri(endpoint: &str, provider_id: &str) -> String {
-    format!(
-        "{}/{WORKLOAD_IDENTITY_PROVIDER_RESOURCE_TYPE}/{provider_id}",
-        endpoint.trim_end_matches('/')
-    )
-}
-
-/// The provider's "SPIFFE trust bundle endpoint for the provider's trust domain"
-/// (`WorkloadIdentityOutboundSigners$BundleEndpointUrl`): the bundle published under the
-/// provider's own issuer root ([`workload_identity_oidc_issuer_uri`]), so it too is an
-/// address of this emulator.
-#[must_use]
-pub fn workload_identity_bundle_endpoint_url(issuer_uri: &str) -> String {
-    format!("{issuer_uri}/{WORKLOAD_IDENTITY_BUNDLE_PATH_SEGMENT}")
-}
-
-/// The segment [`workload_identity_bundle_endpoint_url`] publishes the trust bundle under.
-/// SPIFFE names the document a trust bundle, and the endpoint serving it sits beside the
-/// issuer's discovery root rather than at it, so the two addresses the provider reports are
-/// distinct.
-const WORKLOAD_IDENTITY_BUNDLE_PATH_SEGMENT: &str = "trust-bundle";
 
 /// The message a create naming a provider name its collection already holds is refused with —
 /// the `EntityAlreadyExistsException` message: "the provider's name must be unique within the
@@ -670,6 +599,7 @@ mod tests {
                 workload_identity_domain: Some(claimed.to_string()),
                 create_date: now(),
                 tags: None,
+                outbound_signing_keys: None,
             },
         );
         // The rows span what the rule generalises over: the claimed domain, a domain nothing

@@ -213,8 +213,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // result set, so a token another reader issued — every one of them hands out a
         // boundary ARN — and one this reader issued for a different selection are both
         // refused rather than applied as an ordering boundary of a sequence they name no
-        // position in. The same rule this service's offset-paged readers bind into their own
-        // cursors ([`crate::state::fingerprint`]). Every member goes in as the SELECTION it
+        // position in. The same rule every paginated reader of this service binds into its own
+        // token ([`crate::state::fingerprint`]). Every member goes in as the SELECTION it
         // names rather than as it arrived — `filters` through
         // [`crate::state::selected_list`], the value [`volume_filters`] reads the member
         // through above — so two spellings of one selection mint interchangeable tokens. The

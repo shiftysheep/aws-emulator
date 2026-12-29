@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether the EC2 INSTANCES a request names exist, which is EC2's to say.
+//! Whether the EC2 INSTANCES a request names exist, and which VPC each is in — both EC2's
+//! to say.
 //!
 //! An instance is EC2's resource, not this service's: a registration holds an instance id,
 //! and whether the account has an instance under that id is a fact of the service that
@@ -36,6 +37,41 @@ pub async fn resolve_instances(
     instance_ids: &[String],
 ) -> InstanceInventory {
     elbv2::state::network::resolve_instances(ctx, region, instance_ids).await
+}
+
+/// What EC2 says about the VPC each instance id a request named is in: the ids it reported
+/// a VPC for, and which VPC that is.
+///
+/// A load balancer placed in a VPC serves only backends OF that VPC, and which VPC an
+/// instance is in is EC2's to say — read through the same seam every other EC2-owned fact
+/// this service needs is read through. An id EC2 reported no VPC for, and every id of a read
+/// EC2 would not answer at all, is ABSENT from the map: a value nothing reported cannot
+/// disagree with the load balancer's own, so nothing is refused on that silence.
+///
+/// The ids come from the request and are bounded by [`super::MAX_INSTANCES_PER_REQUEST`]
+/// before this is called, so the reads it makes are bounded too.
+pub async fn instance_vpcs(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    instance_ids: &[String],
+) -> ::std::collections::BTreeMap<String, String> {
+    match elbv2::state::network::resolve_instance_targets(ctx, region, instance_ids).await {
+        elbv2::state::network::InstanceTargets::Resolved(resolved) => resolved
+            .into_iter()
+            .filter_map(|(instance_id, vpc_id)| Some((instance_id, vpc_id?)))
+            .collect(),
+        _ => ::std::collections::BTreeMap::new(),
+    }
+}
+
+/// The MESSAGE a registration naming an instance of ANOTHER VPC than the load balancer's is
+/// refused with: one fixed sentence naming that instance.
+///
+/// A Classic load balancer reaches its backends over the network it is placed in, so an
+/// instance of another VPC is one it can never reach; the only variable part of the sentence
+/// is the instance id the request named, which is the value the caller has to correct.
+pub fn instance_outside_load_balancer_vpc_message(instance_id: &str) -> String {
+    format!("EC2 instance {instance_id} is not in the same VPC as ELB.")
 }
 
 /// The MESSAGE `DescribeInstanceHealth` states for an id EC2 holds no instance for: one

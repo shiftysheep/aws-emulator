@@ -160,10 +160,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut store = state.lock();
 
-        // The instance is the CONTAINER the file lives in, so one this account does not hold
-        // keeps this service's fixed not-found sentence, while the file the call ADDRESSES is
-        // named when the resource holds none under that identifier — the same split the prompt
-        // plane makes ([`crate::state::attached_file_not_found`]).
+        // Neither the instance the file lives in nor the file the call ADDRESSES is resolvable
+        // past this point, and both are a resource of this account this service could not
+        // resolve, so both keep its one fixed not-found sentence
+        // ([`crate::state::resource_not_found`]).
         let Some(instance) = store.instances.get_mut(&input.instance_id) else {
             return Err(
                 CompleteAttachedFileUploadErrorModeled::ResourceNotFoundException(
@@ -177,7 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(
                 CompleteAttachedFileUploadErrorModeled::ResourceNotFoundException(
-                    crate::state::attached_file_not_found(&input.file_id),
+                    crate::state::resource_not_found(),
                 )
                 .into(),
             );

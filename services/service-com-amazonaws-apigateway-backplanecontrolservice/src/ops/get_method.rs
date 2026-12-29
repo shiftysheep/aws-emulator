@@ -227,12 +227,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(message),
                 })
             })?;
+        // The method itself is what this call needs, so a verb the resource holds no method
+        // under is reported as the METHOD (`crate::state::integration_address`).
         let method = resource
-            .methods
-            .get(&super::put_method::method_key(&input.http_method))
-            .ok_or_else(|| {
+            .method(&input.http_method)
+            .map_err(|message| {
                 GetMethodErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::NO_SUCH_METHOD.to_string()),
+                    message: Some(message),
                 })
             })?;
         Ok(GetMethodOutput::from(method))

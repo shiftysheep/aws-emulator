@@ -13,7 +13,7 @@
 //! the fleet's one home for them ([`::service_common::validation_message`]), so a clause this
 //! service states cannot drift from another service's for the same constraint.
 //!
-//! Four things about such a report are this API's own, and each is one rule about every
+//! Six things about such a report are this API's own, and each is one rule about every
 //! member of every operation rather than a case about a named member:
 //!
 //! * the value a clause quotes is the value the REQUEST carried, whole. The framework's walk

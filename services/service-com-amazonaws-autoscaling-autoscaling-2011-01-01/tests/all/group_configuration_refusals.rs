@@ -42,10 +42,11 @@ use crate::support::{
 const TEMPLATE: &str = "lt-configuration";
 const OTHER_TEMPLATE: &str = "lt-configuration-next";
 
-/// A launch template name, and a launch template id of the published form, that no template
+/// A launch template name, and a launch template id of the published form whose identifier is
+/// above the whole run Amazon EC2's mint allots out of, that no template
 /// of the account carries: a specification naming either resolves to nothing.
 const ABSENT_TEMPLATE_NAME: &str = "lt-configuration-never-created";
-const ABSENT_TEMPLATE_ID: &str = "lt-00000000000000999";
+const ABSENT_TEMPLATE_ID: &str = "lt-00099999000000000";
 
 /// The instance types the override rows name. Any type is a valid `InstanceType` string
 /// (`XmlStringMaxLen255`); which types exist is not what the duplicate rule is about.

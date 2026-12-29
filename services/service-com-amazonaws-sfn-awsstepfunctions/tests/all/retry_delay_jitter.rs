@@ -17,6 +17,16 @@
 //! retrier declares, how many attempts it has already spent (below the cap, at it and
 //! past it), whether it declares a cap at all, and which `JitterStrategy` it asks for.
 //!
+//! The figure a retrier MAY NOT EXCEED is asserted on the wait the one reader of a
+//! retrier's arithmetic answers, not on a span measured between two recorded events: a
+//! recorded span can only be LENGTHENED by a loaded host — the execution is held by a task
+//! of the service's own, and the instant it is taken up again carries that host's wake-up
+//! latency — so bounding one from ABOVE to within a fraction of a second would be a bound
+//! on how fast the host runs. What the wire half reads the recorded waits for is what a
+//! slower host can only confirm: that the waits really happened, each after the failure it
+//! followed and each at least the figure a retrier asking for no jitter computed, and that
+//! the jittered run's waits total under the unjittered run's.
+//!
 //! The harness (`Chain`, `given_function_of`, `ran`, `sfn`) is the one
 //! `lambda_task_control_flow` builds for the same two services, and the history's
 //! event types are read through `lambda_function_timeout`'s own reading of them;
@@ -420,9 +430,10 @@ pub(crate) fn count(events: &[Value], kind: &str) -> usize {
         .count()
 }
 
-/// A retried `lambda:invoke` task really leaves the waits its retrier asks for: every
-/// one inside the `MaxDelaySeconds` cap — far below the uncapped series — and, under
-/// `FULL` jitter, drawn from under that cap instead of being the cap itself.
+/// A retried `lambda:invoke` task really leaves the waits its retrier asks for: one per
+/// attempt the retrier owes, each at least the capped figure where the retrier asks for no
+/// jitter, and — under `FULL` jitter — totalling under the capped waits beside them,
+/// because the strategy draws each of them from under that cap.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_retried_lambda_task_waits_inside_its_cap_and_jitters_under_it() {
     let chain = Chain::new();
@@ -435,6 +446,9 @@ async fn a_retried_lambda_task_waits_inside_its_cap_and_jitters_under_it() {
         ("no JitterStrategy, so the capped wait itself", None),
         ("JitterStrategy FULL, so a draw under it", Some("FULL")),
     ];
+
+    // (case, the JitterStrategy the run declared, the total of its waits, the waits)
+    let mut waited: Vec<(&str, Option<&str>, f64, Vec<f64>)> = Vec::new();
 
     for (index, (case, jitter)) in cases.into_iter().enumerate() {
         let described = chain
@@ -480,37 +494,53 @@ async fn a_retried_lambda_task_waits_inside_its_cap_and_jitters_under_it() {
 
         let measured = gaps(&events, case);
         for (attempt, gap) in measured.iter().enumerate() {
-            // What the retrier would have asked for with no cap, which every wait
-            // after the first is far below.
-            let uncapped = INTERVAL_SECONDS * BACKOFF_RATE.powi(attempt as i32);
+            // Each attempt was handed over AFTER the failure it replaced, so every wait is
+            // a span rather than a reordering of the two events. The instants are recorded
+            // in whole milliseconds, so the comparison allows for that rounding and
+            // nothing more ([`TOLERANCE`]).
             assert!(
-                (0.0..=MAX_DELAY_SECONDS + TOLERANCE).contains(gap),
-                "case {case:?}: expected wait {attempt} inside the {MAX_DELAY_SECONDS}s cap \
-                 (uncapped it would be {uncapped}s), got {gap}s"
+                *gap >= -TOLERANCE,
+                "case {case:?}: expected wait {attempt} to follow the failure it replaced, got \
+                 {gap}s from {measured:?}"
             );
         }
 
-        match jitter {
-            // No strategy is the documented default: every wait is the capped figure.
-            None => {
-                for (attempt, gap) in measured.iter().enumerate() {
-                    assert!(
-                        (gap - MAX_DELAY_SECONDS).abs() < TOLERANCE,
-                        "case {case:?}: expected wait {attempt} to be the capped \
-                         {MAX_DELAY_SECONDS}s, got {gap}s from {measured:?}"
-                    );
-                }
-            }
-            // Full jitter draws from under the cap, so over the waits of one run at
-            // least one lands well below it.
-            Some(_) => {
-                let lowest = measured.iter().copied().fold(f64::INFINITY, f64::min);
+        // No strategy is the documented default: the retrier really held the execution for
+        // the capped figure before every attempt, so each recorded wait is at least it.
+        // That the cap HELD is what the run reaching a terminal status at all shows: the
+        // uncapped series would have asked for 1, 3, 9, 27, 81, 243 and 729 seconds, which
+        // is far past the patience the harness waits a run out for — and the figure itself
+        // is pinned exactly by
+        // [`a_retrier_waits_its_capped_interval_and_draws_under_it_under_full_jitter`].
+        if jitter.is_none() {
+            for (attempt, gap) in measured.iter().enumerate() {
                 assert!(
-                    lowest < 0.95 * MAX_DELAY_SECONDS,
-                    "case {case:?}: expected at least one wait drawn below the \
-                     {MAX_DELAY_SECONDS}s cap, got {measured:?}"
+                    gap + TOLERANCE >= MAX_DELAY_SECONDS,
+                    "case {case:?}: expected wait {attempt} to be at least the capped \
+                     {MAX_DELAY_SECONDS}s, got {gap}s from {measured:?}"
                 );
             }
         }
+        waited.push((case, jitter, measured.iter().sum::<f64>(), measured));
     }
+
+    // Full jitter really SHORTENS the waits over the wire: the run that asked for it waited
+    // less in total than the run that did not, whose waits are the capped figure itself.
+    // Both totals are measured the same way on the same host, so what is compared is the
+    // draws and not the host: the jittered run's waits are drawn uniformly from under the
+    // cap, so they total about half of the seven capped waits beside them.
+    let total = |wanted: Option<&str>| -> (f64, Vec<f64>) {
+        waited
+            .iter()
+            .find(|(_, jitter, _, _)| *jitter == wanted)
+            .map(|(_, _, total, measured)| (*total, measured.clone()))
+            .unwrap_or_else(|| panic!("expected a run for {wanted:?}, got {waited:?}"))
+    };
+    let (unjittered, capped) = total(None);
+    let (jittered, drawn) = total(Some("FULL"));
+    assert!(
+        jittered < unjittered,
+        "case \"full jitter shortens the waits\": expected the drawn waits {drawn:?} to total \
+         under the capped waits {capped:?}, got {jittered}s against {unjittered}s"
+    );
 }

@@ -237,9 +237,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ID or ARN of the source" and "the ID or ARN of the destination" (`Source` /
         // `Destination`): a path is analyzed BETWEEN resources, and only the kinds of resource
         // an end of a path can BE may be named — so a value naming any other kind, or naming
-        // no resource at all, is refused with the catalog that member accepts rather than
-        // stored as an end nothing could be analyzed from. Whether each end's resource EXISTS
-        // is resolved below, once the store is in hand.
+        // no resource at all, is refused with the value as sent and the catalog that member
+        // accepts rather than stored as an end nothing could be analyzed from. Whether each
+        // end's resource EXISTS is resolved below, once the store is in hand.
         for (member, named) in [
             ("Source", Some(input.source.as_str())),
             ("Destination", input.destination.as_deref()),
@@ -354,35 +354,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// Refuse an end of the path whose value names no resource a path can be analyzed between:
-/// HTTP 400 `InvalidParameterValue`, worded as the service words it — the RESOURCE TYPE the
-/// value named, the end of the path that named it, and the catalog of types that end accepts.
+/// HTTP 400 `InvalidParameterValue`, worded as the service words it — the VALUE that end
+/// named, the member that named it, and the catalog of types that member accepts.
 ///
-/// Recorded behaviour: the sentence is fixed text whose variable parts are the offending
-/// resource type and which END of the path carried it (`source` or `destination`, the member's
-/// own name read as the end of the path it names) — never the value itself, which the service
-/// names only by the type it resolves to. A value that names no resource type at all has no type
-/// to state, so that value is the subject instead.
+/// Recorded behaviour: the sentence is `<value> is not a supported <Member> type. Supported
+/// <Member> types include: [<catalog>]`, whose fixed text is ` is not a supported `,
+/// ` type. Supported `, ` types include: [` and `]`. Its variable parts are the value the
+/// request carried for that end, echoed as sent, and the member that carried it, named as the
+/// model spells it (`Source` or `Destination`) — so a client reading the sentence is told back
+/// the value it submitted and which end of the path it submitted it for.
 ///
-/// The type is read the way the rest of this crate reads one: the resource part of an ARN
-/// ([`crate::state::arn_resource_type`]), else the kind the id's own prefix names
-/// ([`crate::service::addressed_resources::resource_type_of`]) — so a load balancer's ARN is
-/// named a `loadbalancer` and a VPC id a `vpc`, as each is spelled in its own ARN. The catalog is
-/// [`crate::state::NETWORK_INSIGHTS_ENDPOINT_TYPES`] itself — the one this crate both screens an
-/// end against and derives that end's ARN from — so the sentence cannot list a type this
-/// operation would refuse. The echo of a value that names no type is bounded by the one reader
-/// every refusal of this crate quotes a caller-chosen id through.
+/// The catalog is [`crate::state::NETWORK_INSIGHTS_ENDPOINT_TYPES`] itself — the one this crate
+/// both screens an end against and derives that end's ARN from, in the order the service lists
+/// them — so the sentence cannot list a type this operation would refuse. The echo of the
+/// value is bounded by the one reader every refusal of this crate quotes a caller-chosen id
+/// through ([`crate::state::echoed_resource_id`]).
 fn unsupported_endpoint_type(member: &str, value: &str) -> CreateNetworkInsightsPathError {
     let supported: Vec<&str> = crate::state::NETWORK_INSIGHTS_ENDPOINT_TYPES
         .iter()
         .map(|(resource_type, _)| *resource_type)
         .collect();
-    let end = member.to_ascii_lowercase();
-    let named = crate::state::named_resource_type(value)
-        .map(str::to_string)
-        .unwrap_or_else(|| crate::state::echoed_resource_id(value));
     crate::state::invalid_parameter_value(format!(
-        "{named} is not a valid resource type for a path {end}. Retry the request using one of \
-         the following {end} types: [{supported}]",
+        "{named} is not a supported {member} type. Supported {member} types include: \
+         [{supported}]",
+        named = crate::state::echoed_resource_id(value),
         supported = supported.join(", "),
     ))
 }

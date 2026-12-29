@@ -260,9 +260,11 @@ async fn a_pod_reference_on_a_published_address_is_pulled_from_the_registry_that
             .map(|(authority, _path)| authority.to_string())
             .unwrap_or_default();
         assert!(
-            service_common::data_plane_addressing::authority_names_a_bound_socket(&authority),
-            "case {case:?}: expected Amazon ECR to publish an address of this emulator, got \
-             {uri:?}"
+            service_common::data_plane_addressing::names_the_loopback_interface(
+                service_common::data_plane_addressing::host_only(&authority)
+            ) && service_common::data_plane_addressing::addressed_port(Some(&authority)).is_some(),
+            "case {case:?}: expected Amazon ECR to publish its registry over an address of this \
+             emulator, got {uri:?}"
         );
         if pushed {
             ecr_in(

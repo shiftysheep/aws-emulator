@@ -33,7 +33,6 @@ use aws_smithy_types::DateTime;
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_securityagent_securityagent::state::{
     AGENT_SPACE_NOT_FOUND, MAX_PAGE_SIZE, THREAT_ACTOR_CUSTOMER, THREAT_JOB_NOT_FOUND,
-    THREAT_STATUS_OPEN,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -386,10 +385,10 @@ async fn a_listing_reports_the_threats_of_the_named_job_from_the_stored_records(
                  {actual:?}"
             );
             assert_eq!(
-                actual.get("status").and_then(Value::as_str),
-                Some(THREAT_STATUS_OPEN),
-                "case {case:?}: expected a threat nobody resolved to be listed as open, got \
-                 {actual:?}"
+                actual.get("status"),
+                None,
+                "case {case:?}: expected no status in the summary of a threat no caller has \
+                 set one on, got {actual:?}"
             );
             for actor in ["createdBy", "updatedBy"] {
                 assert_eq!(

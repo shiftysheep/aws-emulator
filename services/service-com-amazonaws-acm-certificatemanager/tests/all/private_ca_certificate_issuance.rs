@@ -47,7 +47,11 @@ const PASSPHRASE: &[u8] = b"Sim2RealExportPass9";
 
 /// The `TemplateArn` of the certificate definition a ROOT CA's own certificate is issued
 /// under, as Private CA publishes it.
-const ROOT_CA_TEMPLATE: &str = "arn:aws:acm-pca:::template/RootCACertificate/V1";
+///
+/// Visible to the suites beside this one: a CA's OWN certificate is the use of its key that
+/// this template names, so a suite telling that row apart from the end-entity ones reads the
+/// same name rather than spelling a second copy of it.
+pub(crate) const ROOT_CA_TEMPLATE: &str = "arn:aws:acm-pca:::template/RootCACertificate/V1";
 
 /// How long a poll loop waits for a condition the emulator owes the clock before it gives
 /// up. Generous: the spans themselves are sub-second, and a loaded host may take far

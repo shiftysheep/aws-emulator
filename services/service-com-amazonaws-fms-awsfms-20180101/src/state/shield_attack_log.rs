@@ -304,17 +304,6 @@ pub fn decode_shield_attack_page_token(
     is_shield_attack_key(policy_id, &decoded).then_some(decoded)
 }
 
-/// Every resource type a stored policy protects: its `Policy$ResourceType`
-/// together with every entry of `Policy$ResourceTypeList`, which is "an array of
-/// `ResourceType` objects. Use this only to specify multiple resource types. To
-/// specify a single resource type, use `ResourceType`" — so a policy that names
-/// its types either way is read the one way.
-pub fn policy_resource_types(policy: &Policy) -> Vec<String> {
-    let mut resource_types = vec![policy.resource_type.clone()];
-    resource_types.extend(policy.resource_type_list.iter().flatten().cloned());
-    resource_types
-}
-
 /// The attacks Shield Advanced recorded against the resources the policy
 /// `policy_id` names PROTECTS — those of one of `resource_types` in `region` —
 /// keyed by [`shield_attack_key`], the total order that makes one policy's
@@ -326,6 +315,11 @@ pub fn policy_resource_types(policy: &Policy) -> Vec<String> {
 /// account whose resources no attack hit, a policy whose protected resources
 /// none hit, and an emulator the owning service is not mounted in all answer an
 /// EMPTY inventory — never an invented attack.
+///
+/// `resource_types` are the types the policy's own document puts in its scope,
+/// read the one way this service reads those two members
+/// ([`super::policy_resource_types`]) — so the types an attack is classified
+/// against are exactly the ones the writer of the document validated.
 ///
 /// A resource is one this policy protects when its ARN names one of the policy's
 /// own resource types under the namespace of the service that owns that type

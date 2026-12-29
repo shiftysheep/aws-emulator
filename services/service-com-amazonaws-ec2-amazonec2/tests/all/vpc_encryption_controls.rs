@@ -2,7 +2,8 @@
 
 //! End-to-end cover for the per-VPC VPC Encryption Control slice —
 //! `CreateVpcEncryptionControl`, `DescribeVpcEncryptionControls`,
-//! `ModifyVpcEncryptionControl` and `DeleteVpcEncryptionControl` — driven over the wire the
+//! `ModifyVpcEncryptionControl`, `DeleteVpcEncryptionControl` and the configuration a
+//! `CreateVpc` carries — driven over the wire the
 //! service actually speaks: `ec2Query`, through the crate's shared [`super::ec2_query`]
 //! harness.
 //!
@@ -23,7 +24,12 @@
 //!    retired, a tag specification for another resource type and a `DryRun` are each refused
 //!    with EC2's own code and record nothing;
 //! 5. `VpcEncryptionControlIds`, `VpcIds`, `Filters` and `MaxResults` narrow and page the
-//!    report, in `VpcEncryptionControlId` order.
+//!    report, in `VpcEncryptionControlId` order;
+//! 6. a `CreateVpc` carrying a `VpcEncryptionControl` configuration records THAT
+//!    configuration of the VPC it creates — in force, the configuration being provisioned with
+//!    the VPC itself — reports it on the VPC, refuses the values EC2 refuses without creating
+//!    anything at all, answers a `DryRun` the verdict before the rule about what the
+//!    configuration would DO, and retires the configuration with the VPC it belongs to.
 //!
 //! Each table row is a distinct input along what its rule generalises over — which VPC, how
 //! many tags, which mode (every member of the modelled catalog), which and how many resource
@@ -35,8 +41,9 @@ use std::time::Duration;
 
 use ec2::ops::create_vpc_encryption_control::vpc_encryption_controls::{
     EXCLUSIONS_NOT_ENABLED_IN_MONITOR_MODE, MODE_MONITOR, STATE_AVAILABLE, STATE_CREATING,
-    STATE_DELETING, STATE_ENFORCE_IN_PROGRESS, STATE_MONITOR_IN_PROGRESS,
-    VPC_ENCRYPTION_CONTROL_TAGGABLE_RESOURCE,
+    STATE_DELETING, STATE_ENFORCE_IN_PROGRESS, STATE_MESSAGE_SUCCEEDED,
+    STATE_MONITOR_IN_PROGRESS, VPC_ENCRYPTION_CONTROL_TAGGABLE_RESOURCE,
+    vpc_encryption_control_mode_refusal_message,
 };
 use ec2::ops::types::{VPC_ENCRYPTION_CONTROL_MODE_VALUES, VPC_ENCRYPTION_CONTROL_STATE_VALUES};
 use ec2::state::TRANSITION_DELAY;
@@ -270,7 +277,7 @@ async fn describe_one(case: &str, router: &MultiServiceRouter, id: &str) -> Repo
 
 /// Everything a reported configuration must satisfy whatever the request asked for: the
 /// modelled members are all present, each enumerated one is a member of its catalog, the id
-/// is an EC2 long id of this resource, and no state carries a message.
+/// is an EC2 long id of this resource, and the state message states how the last move went.
 fn assert_modelled(case: &str, control: &Reported) {
     assert!(
         is_long_id(ID_PREFIX, &control.id),
@@ -284,10 +291,19 @@ fn assert_modelled(case: &str, control: &Reported) {
         VPC_ENCRYPTION_CONTROL_STATE_VALUES.contains(&control.state.as_str()),
         "case {case:?}: expected a state of the modelled catalog, got {control:?}"
     );
+    // The message states the OUTCOME of the configuration's last move: `succeeded` once it has
+    // been made, and the move being made while it is still owed.
+    let expected = if control.state == STATE_AVAILABLE {
+        STATE_MESSAGE_SUCCEEDED
+    } else {
+        control.state.as_str()
+    };
     assert_eq!(
-        control.state_message, None,
-        "case {case:?}: expected no stateMessage on a configuration whose moves all \
-         succeeded, got {control:?}"
+        control.state_message.as_deref(),
+        Some(expected),
+        "case {case:?}: expected the stateMessage {expected:?} beside state {:?}, got \
+         {control:?}",
+        control.state
     );
     for (_, member) in EXCLUDABLE {
         let state = control.exclusion(member);
@@ -410,6 +426,14 @@ async fn the_clock_moves_a_new_configuration_to_available_and_a_read_changes_not
         created.state, STATE_CREATING,
         "case {case:?}: expected {STATE_CREATING} before the span is up, got {created:?}"
     );
+    // The message AWS states beside that state, written out rather than derived from the state:
+    // a create reports the move it is making, and only a configuration whose move has been MADE
+    // says `succeeded`.
+    assert_eq!(
+        created.state_message.as_deref(),
+        Some("creating"),
+        "case {case:?}: expected the create to report the move it is making, got {created:?}"
+    );
 
     // Reading it twice before the span is up reports the same words both times, so the read
     // moved nothing.
@@ -426,6 +450,13 @@ async fn the_clock_moves_a_new_configuration_to_available_and_a_read_changes_not
     assert_eq!(
         settled.state, STATE_AVAILABLE,
         "case {case:?}: expected {STATE_AVAILABLE} once the span is up, got {settled:?}"
+    );
+    // And the message AWS states for a move that has been made, written out here too.
+    assert_eq!(
+        settled.state_message.as_deref(),
+        Some("succeeded"),
+        "case {case:?}: expected a settled configuration to report its move as succeeded, \
+         got {settled:?}"
     );
     let again = describe_one(case, &router, &created.id).await;
     assert_eq!(
@@ -801,9 +832,9 @@ async fn an_exclusion_cannot_be_enabled_while_the_mode_only_monitors() {
 }
 
 /// RULE 3, continued: an exclusion state outside the catalog its member publishes is EC2's own
-/// parameter-value refusal, naming the parameter, the value the request sent and the words the
-/// catalog offers — the ONE answer for that class whichever side of dispatch finds it, so the
-/// boundary's walk and the handler's own reading cannot word it two ways.
+/// parameter-value refusal, stating the rule for the exclusion parameters as a class — the ONE
+/// answer for that class whichever side of dispatch finds it, so the boundary's walk and the
+/// handler's own reading cannot word it two ways.
 ///
 /// The rows span every excludable member of the modelled catalog, crossed with values that are
 /// wrong in different ways: another case of a published word, the state an exclusion is
@@ -839,10 +870,7 @@ async fn an_exclusion_state_outside_the_catalog_is_refused_in_ec2s_own_words() {
                 code, "InvalidParameterValue",
                 "case {case:?}: expected InvalidParameterValue, got {code:?} in {body}"
             );
-            let expected = ec2::state::exclusion_state_refusal_message(
-                &ec2::state::parameter_path(asked_as),
-                value,
-            );
+            let expected = ec2::state::exclusions_refusal_message();
             let message = error_message(&body);
             assert_eq!(
                 message, expected,
@@ -1420,4 +1448,399 @@ async fn a_paged_walk_reports_every_configuration_exactly_once() {
         walked, ids,
         "case {case:?}: expected every configuration exactly once in id order, got {walked:?}"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// Rule 6: the configuration a `CreateVpc` carries
+// ---------------------------------------------------------------------------------------
+
+/// The exclusion state a request asks a resource type to be put in, as
+/// `VpcEncryptionControlExclusionStateInput` spells it
+/// (`smithy_query(query="shape",shape="VpcEncryptionControlExclusionStateInput")`).
+const EXCLUSION_ENABLE: &str = "enable";
+
+/// The same catalog's other member.
+const EXCLUSION_DISABLE: &str = "disable";
+
+/// The `VpcEncryptionControlConfiguration` form fields a `CreateVpc` carries: the mode the
+/// configuration opens in, and one member per resource type the request speaks about.
+///
+/// Every member of the configuration is spelled as
+/// `smithy_query(query="shape",shape="VpcEncryptionControlConfiguration")` spells it — which is
+/// how [`EXCLUDABLE`] spells the modify's own members — under the `VpcEncryptionControl.`
+/// prefix the ec2Query wire nests a structure member under.
+fn configuration(mode: &str, enabled: &[&str], disabled: &[&str]) -> Vec<Param> {
+    let mut params = vec![param("VpcEncryptionControl.Mode", mode)];
+    let asked: Vec<(&str, &str)> = enabled
+        .iter()
+        .map(|member| (*member, EXCLUSION_ENABLE))
+        .chain(disabled.iter().map(|member| (*member, EXCLUSION_DISABLE)))
+        .collect();
+    for (member, state) in asked {
+        params.push(param(&format!("VpcEncryptionControl.{member}"), state));
+    }
+    params
+}
+
+/// Every VPC `DescribeVpcs` reports for `params`, as their ids.
+async fn described_vpc_ids(case: &str, router: &MultiServiceRouter, params: &[Param]) -> Vec<String> {
+    let body = ok(case, router, "DescribeVpcs", params).await;
+    let doc = document(case, &body);
+    doc.descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "item")
+        .filter_map(|node| child_text(node, "vpcId"))
+        .collect()
+}
+
+/// One row of the create table below: the case, the CIDR block of the VPC, the mode the
+/// configuration opens in, the members asked to be excluded and the members asked NOT to be.
+type ConfiguredVpcCase = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+/// RULE 6: a `CreateVpc` carrying a configuration creates the VPC, records the configuration
+/// it describes of that VPC, and answers it ON the VPC — in force, with every move it asked
+/// for already made, because the configuration is provisioned as part of the VPC itself.
+/// `DescribeVpcEncryptionControls` and `DescribeVpcs` then report that one store back.
+///
+/// The rows differ along what the rule generalises over: which VPC (and so which CIDR), which
+/// mode of the modelled catalog, and which and how many resource types the configuration
+/// excludes — none, one, several and every one of them — including a request that asks for
+/// exclusions to be OFF, which is legal in either mode.
+#[tokio::test]
+async fn a_vpc_created_with_a_configuration_records_it_in_force_and_round_trips() {
+    let cases: [ConfiguredVpcCase; 6] = [
+        ("monitor, nothing excluded", "10.60.0.0/16", MODE_MONITOR, &[], &[]),
+        ("enforce, nothing excluded", "10.61.0.0/16", "enforce", &[], &[]),
+        (
+            "enforce, one resource type excluded",
+            "10.62.0.0/16",
+            "enforce",
+            &["LambdaExclusion"],
+            &[],
+        ),
+        (
+            "enforce, three resource types excluded",
+            "172.21.0.0/20",
+            "enforce",
+            &[
+                "EgressOnlyInternetGatewayExclusion",
+                "VpcPeeringExclusion",
+                "GlobalAcceleratorExclusion",
+            ],
+            &["NatGatewayExclusion"],
+        ),
+        (
+            "monitor, exclusions explicitly off",
+            "192.168.4.0/24",
+            MODE_MONITOR,
+            &[],
+            &["VpcLatticeExclusion", "ApiGatewayV2Exclusion"],
+        ),
+        (
+            "enforce, every resource type excluded",
+            "10.63.0.0/16",
+            "enforce",
+            &[
+                "InternetGatewayExclusion",
+                "EgressOnlyInternetGatewayExclusion",
+                "NatGatewayExclusion",
+                "VirtualPrivateGatewayExclusion",
+                "VpcPeeringExclusion",
+                "LambdaExclusion",
+                "VpcLatticeExclusion",
+                "ElasticFileSystemExclusion",
+                "GlobalAcceleratorExclusion",
+                "ApiGatewayV2Exclusion",
+            ],
+            &[],
+        ),
+    ];
+
+    for (case, cidr_block, mode, enabled, disabled) in cases {
+        let router = emulator();
+        let mut params = vec![param("CidrBlock", cidr_block)];
+        params.extend(configuration(mode, enabled, disabled));
+        let body = ok(case, &router, "CreateVpc", &params).await;
+        let vpc_id = element(&body, "vpcId")
+            .unwrap_or_else(|| panic!("case {case:?}: no <vpcId> in {body}"));
+        let created = only(case, &body);
+        assert_modelled(case, &created);
+        assert_eq!(
+            (
+                created.vpc_id.as_str(),
+                created.mode.as_str(),
+                created.state.as_str(),
+                created.state_message.as_deref(),
+            ),
+            (
+                vpc_id.as_str(),
+                mode,
+                STATE_AVAILABLE,
+                Some(STATE_MESSAGE_SUCCEEDED),
+            ),
+            "case {case:?}: expected the configuration of {vpc_id} in {mode} and in force, \
+             got {created:?}"
+        );
+        for (asked_as, member) in EXCLUDABLE {
+            let expected = if enabled.contains(&asked_as) {
+                "enabled"
+            } else {
+                "disabled"
+            };
+            assert_eq!(
+                created.exclusion(member),
+                Some(expected),
+                "case {case:?}: expected {member} to be {expected}, got {created:?}"
+            );
+        }
+
+        // The same configuration, read back through the operation that reports one.
+        let described = describe_one(case, &router, &created.id).await;
+        assert_eq!(
+            described, created,
+            "case {case:?}: expected the describe to report the configuration the create \
+             recorded, got {described:?}"
+        );
+        // And on the VPC itself: "information about the VPC" carries the configuration in
+        // force for it.
+        let vpcs = ok(case, &router, "DescribeVpcs", &[param("VpcId.1", &vpc_id)]).await;
+        assert_eq!(
+            only(case, &vpcs),
+            created,
+            "case {case:?}: expected DescribeVpcs to report the same configuration, got {vpcs}"
+        );
+    }
+}
+
+/// RULE 6, continued: a `CreateVpc` that carries NO configuration records none, so the VPC it
+/// creates reports no encryption control at all and the store stays empty.
+#[tokio::test]
+async fn a_vpc_created_without_a_configuration_reports_none() {
+    let case = "no configuration";
+    let router = emulator();
+    let vpc_id = create_vpc(case, &router, "10.64.0.0/16").await;
+    let body = ok(case, &router, "DescribeVpcs", &[param("VpcId.1", &vpc_id)]).await;
+    assert!(
+        reported(case, &body).is_empty(),
+        "case {case:?}: expected no encryptionControl on a VPC nothing configured, got {body}"
+    );
+    let stored = describe(case, &router, &[]).await;
+    assert!(
+        stored.is_empty(),
+        "case {case:?}: expected no configuration to be stored, got {stored:?}"
+    );
+}
+
+/// RULE 6, continued: every value EC2 refuses in a configuration, and the one PAIRING it
+/// refuses, is refused with EC2's own code and sentence — and leaves no VPC and no
+/// configuration behind, the whole configuration being read before anything is written.
+///
+/// The rows span the three refusals the configuration carries, each over several inputs: an
+/// exclusion asked for in monitor mode (every excludable member), an exclusion state outside
+/// its catalog (every member, and several ways of being outside it) and a mode outside its
+/// catalog.
+#[tokio::test]
+async fn a_configuration_a_vpc_create_carries_is_refused_in_ec2s_own_words() {
+    let router = emulator();
+    let before = described_vpc_ids("before the refusals", &router, &[]).await;
+
+    // (case, the configuration members beside CidrBlock, the sentence EC2 refuses it in)
+    let mut cases: Vec<(String, Vec<Param>, String)> = Vec::new();
+    for (asked_as, _) in EXCLUDABLE {
+        // An exclusion takes a resource type OUT of what encryption is ENFORCED for, so a
+        // configuration that only monitors has nothing to take out of it.
+        cases.push((
+            format!("{asked_as} enabled in monitor mode"),
+            configuration(MODE_MONITOR, &[asked_as], &[]),
+            EXCLUSIONS_NOT_ENABLED_IN_MONITOR_MODE.to_string(),
+        ));
+        // A state no exclusion member publishes, whatever mode it is asked for in.
+        cases.push((
+            format!("{asked_as} outside its catalog"),
+            vec![
+                param("VpcEncryptionControl.Mode", "enforce"),
+                param(&format!("VpcEncryptionControl.{asked_as}"), "maybe"),
+            ],
+            ec2::state::exclusions_refusal_message(),
+        ));
+    }
+    // The same refusal over the other ways a state can be outside the catalog: another case of
+    // a published word, the state an exclusion is REPORTED in (which no request may ask for)
+    // and the empty string.
+    for value in ["Enable", "enabled", ""] {
+        cases.push((
+            format!("an exclusion state {value:?}"),
+            vec![
+                param("VpcEncryptionControl.Mode", "enforce"),
+                param(
+                    &format!("VpcEncryptionControl.{}", EXCLUDABLE[0].0),
+                    value,
+                ),
+            ],
+            ec2::state::exclusions_refusal_message(),
+        ));
+    }
+    // And a mode outside the `VpcEncryptionControlMode` catalog.
+    for value in ["Monitor", "enforced", "unmanaged"] {
+        cases.push((
+            format!("the mode {value:?}"),
+            vec![param("VpcEncryptionControl.Mode", value)],
+            vpc_encryption_control_mode_refusal_message(),
+        ));
+    }
+
+    for (case, members, expected) in cases {
+        let case = case.as_str();
+        let mut params = vec![param("CidrBlock", "10.65.0.0/16")];
+        params.extend(members);
+        let (status, body) = api(&router, REGION, "CreateVpc", &params).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, "InvalidParameterValue",
+            "case {case:?}: expected InvalidParameterValue, got {code:?} in {body}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the message {expected:?}, got {message:?}"
+        );
+    }
+
+    // Nothing was created: no VPC and no configuration.
+    let after = described_vpc_ids("after the refusals", &router, &[]).await;
+    assert_eq!(
+        after, before,
+        "expected a refused create to store no VPC, got {after:?} where {before:?} was there"
+    );
+    let stored = describe("after the refusals", &router, &[]).await;
+    assert!(
+        stored.is_empty(),
+        "expected a refused create to store no configuration, got {stored:?}"
+    );
+}
+
+/// RULE 6, continued: a `DryRun` of a create that WOULD have succeeded is answered 412
+/// `DryRunOperation` and stores neither the VPC nor its configuration — including a request
+/// whose configuration asks for an exclusion the mode it names cannot hold, which is a rule
+/// about what the configuration would DO: the probe is told the request would have succeeded,
+/// where the same request without the flag is refused for the pairing.
+#[tokio::test]
+async fn a_dry_run_of_a_configured_vpc_create_changes_nothing() {
+    let router = emulator();
+    let before = described_vpc_ids("before the dry runs", &router, &[]).await;
+
+    // (case, the mode, the members asked to be excluded)
+    let cases: [(&str, &str, &[&str]); 3] = [
+        ("monitor with nothing excluded", MODE_MONITOR, &[]),
+        (
+            "enforce with one resource type excluded",
+            "enforce",
+            &["VirtualPrivateGatewayExclusion"],
+        ),
+        (
+            "an exclusion enabled in monitor mode",
+            MODE_MONITOR,
+            &["VirtualPrivateGatewayExclusion"],
+        ),
+    ];
+    for (case, mode, enabled) in cases {
+        let mut params = vec![param("CidrBlock", "10.66.0.0/16"), param("DryRun", "true")];
+        params.extend(configuration(mode, enabled, &[]));
+        let (status, body) = api(&router, REGION, "CreateVpc", &params).await;
+        assert_eq!(
+            status, 412,
+            "case {case:?}: expected HTTP 412, got {status} with body {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, "DryRunOperation",
+            "case {case:?}: expected DryRunOperation, got {code:?} in {body}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, "Request would have succeeded, but DryRun flag is set.",
+            "case {case:?}: expected EC2's own dry-run sentence, got {message:?}"
+        );
+    }
+
+    let after = described_vpc_ids("after the dry runs", &router, &[]).await;
+    assert_eq!(
+        after, before,
+        "expected a dry run to store no VPC, got {after:?} where {before:?} was there"
+    );
+    let stored = describe("after the dry runs", &router, &[]).await;
+    assert!(
+        stored.is_empty(),
+        "expected a dry run to store no configuration, got {stored:?}"
+    );
+}
+
+/// RULE 6, continued: a configuration is of ONE VPC, so deleting that VPC retires it — no
+/// reader reports a configuration of a VPC the account no longer holds, and the VPC may be
+/// created again and configured again.
+///
+/// The rows differ along how the configuration was created: with the VPC itself, and by
+/// `CreateVpcEncryptionControl` afterwards.
+#[tokio::test]
+async fn deleting_a_vpc_retires_its_configuration() {
+    // (case, whether the configuration is created with the VPC)
+    let cases: [(&str, bool); 2] = [
+        ("created with the VPC", true),
+        ("created on its own", false),
+    ];
+    for (case, with_the_vpc) in cases {
+        let router = emulator();
+        let (vpc_id, created) = if with_the_vpc {
+            let mut params = vec![param("CidrBlock", "10.67.0.0/16")];
+            params.extend(configuration("enforce", &["LambdaExclusion"], &[]));
+            let body = ok(case, &router, "CreateVpc", &params).await;
+            let vpc_id = element(&body, "vpcId")
+                .unwrap_or_else(|| panic!("case {case:?}: no <vpcId> in {body}"));
+            let created = only(case, &body);
+            (vpc_id, created)
+        } else {
+            let vpc_id = create_vpc(case, &router, "10.67.0.0/16").await;
+            let created = create_control(case, &router, &vpc_id, &[]).await;
+            (vpc_id, created)
+        };
+        assert_eq!(
+            describe_one(case, &router, &created.id).await.id,
+            created.id,
+            "case {case:?}: expected the configuration to be reported before the delete"
+        );
+
+        ok(case, &router, "DeleteVpc", &[param("VpcId", &vpc_id)]).await;
+
+        let stored = describe(case, &router, &[]).await;
+        assert!(
+            stored.is_empty(),
+            "case {case:?}: expected the delete to retire the configuration, got {stored:?}"
+        );
+        let (status, body) = api(
+            &router,
+            REGION,
+            "DescribeVpcEncryptionControls",
+            &[param("VpcEncryptionControlId.1", &created.id)],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the retired id to name no configuration, got {status} \
+             with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidVpcEncryptionControlId.NotFound",
+            "case {case:?}: expected EC2's own code for an id that names none, got {body}"
+        );
+    }
 }

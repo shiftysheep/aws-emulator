@@ -206,8 +206,9 @@ async fn group_settling_for(
     }
 }
 
-/// The stage `directory_id` reports, or `None` once the account holds no record for it — which
-/// a read of an id the account once held states by reporting nothing under it.
+/// The stage `directory_id` reports, or `None` once the account holds no directory under it —
+/// which the read states with the modelled not-found refusal, the one answer it gives for an id
+/// whose directory is gone and for one no directory was ever minted under.
 async fn reported_stage(
     router: &MultiServiceRouter,
     directory_id: &str,
@@ -219,6 +220,15 @@ async fn reported_stage(
         json!({ "DirectoryIds": [directory_id] }),
     )
     .await;
+    if status == 400 {
+        assert_eq!(
+            parsed["__type"],
+            json!("EntityDoesNotExistException"),
+            "case {case:?}: expected the modelled not-found refusal for {directory_id}, got \
+             {parsed}"
+        );
+        return None;
+    }
     assert_eq!(
         status, 200,
         "case {case:?}: expected DescribeDirectories to answer 200 for {directory_id}, got \

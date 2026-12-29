@@ -1842,6 +1842,12 @@ pub fn parameter_mismatch<'a>(
                 }
             }
         }
+        // The BOUNDS its declaration states are read next, each on its own, because the bound
+        // that was broken and what was supplied against it are what a refusal of a bounded
+        // parameter states ([`bound_mismatch`]).
+        if let Some(outside) = bound_mismatch(constraints, values) {
+            return Some(outside);
+        }
         if !values_a_parameter_admits(constraints, values) {
             return Some(ParameterMismatch::Value(constraints.name.as_str()));
         }
@@ -1853,12 +1859,14 @@ pub fn parameter_mismatch<'a>(
 ///
 /// A document's parameter values arrive as TEXT, so the type a parameter declares is what
 /// says how that text is read: an `Integer` is a whole number, a `Boolean` is one of the two
-/// truth values, a `StringMap` is one mapping and a `MapList` a list of mappings. The type
-/// NAMES are the ones a runbook's own outputs are declared with
-/// ([`super::automation::runbook::OUTPUT_TYPE_INTEGER`] and its siblings), read here against
-/// a supplied value as [`super::automation::actions::selectors`] reads them against a
-/// produced one. `String` and `StringList` are text as it stands, and a type this service
-/// does not know restricts nothing — a document is never unusable because of one.
+/// truth values, a `StringMap` is one mapping and a `MapList` a list of mappings. That reading
+/// is the ONE this crate has ([`super::automation::runbook::typed_value`], which reads the same
+/// types over a value a step PRODUCED and hands the next step's input the value in that type),
+/// so a supplied value and a produced one cannot be read two ways: a value this reading answers
+/// nothing for is one that is not of its declared type. `String` and `StringList` are text as it
+/// stands, and a type this service does not know restricts nothing — a document is never
+/// unusable because of one ([`super::automation::runbook::reads_as_its_own_type`] tells the two
+/// apart).
 ///
 /// A parameter of a LIST type is supplied as a `ParameterValueList` whose entries are the
 /// list's own ELEMENTS ([`super::documents::LIST_PARAMETER_TYPES`], the reading a declared
@@ -1867,32 +1875,23 @@ pub fn parameter_mismatch<'a>(
 /// that list too. Either way every element has to be a mapping, which is what makes the type a
 /// list OF MAPS rather than a list of anything.
 fn value_is_of_type(declared_type: &str, value: &str) -> bool {
-    use super::automation::runbook::{
-        OUTPUT_TYPE_BOOLEAN, OUTPUT_TYPE_INTEGER, OUTPUT_TYPE_MAP_LIST, OUTPUT_TYPE_STRING_MAP,
-    };
+    use super::automation::runbook::{reads_as_its_own_type, typed_value};
 
-    let json = || ::serde_json::from_str::<::serde_json::Value>(value);
-    match declared_type {
-        OUTPUT_TYPE_INTEGER => value.trim().parse::<i64>().is_ok(),
-        OUTPUT_TYPE_BOOLEAN => matches!(value.trim(), "true" | "false" | "True" | "False"),
-        OUTPUT_TYPE_STRING_MAP => json().is_ok_and(|held| held.is_object()),
-        OUTPUT_TYPE_MAP_LIST => json().is_ok_and(|held| match held.as_array() {
-            Some(items) => items.iter().all(::serde_json::Value::is_object),
-            None => held.is_object(),
-        }),
-        _ => true,
-    }
+    !reads_as_its_own_type(declared_type)
+        || typed_value(Some(declared_type), &[value.to_string()]).is_some()
 }
 
 /// Whether `values` are values the parameter `constraints` describes admits.
 ///
 /// Each reading is the declaration's own: a parameter of a type that is ONE value takes one
-/// ([`super::DeclaredParameterConstraints::takes_several_values`]), `minItems`/`maxItems`
-/// bound how many there may be, `allowedValues` enumerate the values themselves,
-/// `minChars`/`maxChars` bound each one's length, and `allowedPattern` is the expression
-/// each has to match. A parameter that declares a pattern this service cannot read as a
-/// regular expression restricts nothing by it, so a document is never unusable because of
-/// one.
+/// ([`super::DeclaredParameterConstraints::takes_several_values`]), `allowedValues` enumerate
+/// the values themselves, and `allowedPattern` is the expression each has to match. A
+/// parameter that declares a pattern this service cannot read as a regular expression
+/// restricts nothing by it, so a document is never unusable because of one.
+///
+/// The BANDS a declaration states — how many values there may be and how long each may be —
+/// are read by [`bound_mismatch`] instead, which also says WHICH bound was broken and what was
+/// supplied against it, so a bounded parameter is judged in one place.
 fn values_a_parameter_admits(
     constraints: &super::DeclaredParameterConstraints,
     values: &[String],
@@ -1905,11 +1904,6 @@ fn values_a_parameter_admits(
         return true;
     }
     if !constraints.takes_several_values() && values.len() > 1 {
-        return false;
-    }
-    if constraints.min_items.is_some_and(|min| values.len() < min)
-        || constraints.max_items.is_some_and(|max| values.len() > max)
-    {
         return false;
     }
     let pattern = constraints
@@ -1925,16 +1919,97 @@ fn values_a_parameter_admits(
         {
             return false;
         }
-        let length = value.chars().count();
-        if constraints.min_chars.is_some_and(|min| length < min)
-            || constraints.max_chars.is_some_and(|max| length > max)
-        {
-            return false;
-        }
         pattern
             .as_ref()
             .is_none_or(|pattern| pattern.is_match(value))
     })
+}
+
+/// How the `values` supplied for the parameter `constraints` describes are outside the BANDS
+/// its own declaration states, or `None` when they are inside them.
+///
+/// A parameter's declaration may bound how many values there may be and how long each of them
+/// may be — "minItems … the minimum number of items allowed", "maxItems", "minChars … the
+/// minimum number of characters allowed" and "maxChars" (the `parameters` top-level element,
+/// AWS Systems Manager User Guide, "Creating SSM document content") — and each of the four is
+/// its own requirement: the COUNT is read first, because a list that carries the wrong number
+/// of values is refused on that count whatever those values are, and then each value's own
+/// LENGTH, the first one outside the band deciding the refusal.
+///
+/// What is answered carries the bound that was broken and the count or length supplied against
+/// it, so the operation wording the refusal can state them
+/// ([`super::automation::parameter_character_bound_message`] and its sibling): the bound comes
+/// from the document and the supplied number from the request.
+///
+/// A parameter NAMED with no values at all states nothing for this reading to judge, exactly as
+/// [`values_a_parameter_admits`] reads one.
+fn bound_mismatch<'a>(
+    constraints: &'a super::DeclaredParameterConstraints,
+    values: &[String],
+) -> Option<ParameterMismatch<'a>> {
+    if values.is_empty() {
+        return None;
+    }
+    let name = constraints.name.as_str();
+    let supplied = values.len();
+    if let Some(limit) = constraints.min_items.filter(|min| supplied < *min) {
+        return Some(ParameterMismatch::ItemBound {
+            name,
+            bound: ParameterBound::AtLeast,
+            limit,
+            supplied,
+        });
+    }
+    if let Some(limit) = constraints.max_items.filter(|max| supplied > *max) {
+        return Some(ParameterMismatch::ItemBound {
+            name,
+            bound: ParameterBound::AtMost,
+            limit,
+            supplied,
+        });
+    }
+    for value in values {
+        let length = value.chars().count();
+        if let Some(limit) = constraints.min_chars.filter(|min| length < *min) {
+            return Some(ParameterMismatch::CharacterBound {
+                name,
+                bound: ParameterBound::AtLeast,
+                limit,
+                supplied: length,
+            });
+        }
+        if let Some(limit) = constraints.max_chars.filter(|max| length > *max) {
+            return Some(ParameterMismatch::CharacterBound {
+                name,
+                bound: ParameterBound::AtMost,
+                limit,
+                supplied: length,
+            });
+        }
+    }
+    None
+}
+
+/// WHICH side of a band a declaration states a value broke: the floor it is under, or the
+/// ceiling it is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParameterBound {
+    /// The declaration's floor — `minChars` or `minItems`.
+    AtLeast,
+    /// Its ceiling — `maxChars` or `maxItems`.
+    AtMost,
+}
+
+impl ParameterBound {
+    /// How a refusal names this side of the band, which is the one variable part of such a
+    /// sentence that is neither a name nor a number.
+    #[must_use]
+    pub fn requirement(self) -> &'static str {
+        match self {
+            Self::AtLeast => "at least",
+            Self::AtMost => "at most",
+        }
+    }
 }
 
 /// One way the parameter values a call supplied are not the ones the document declares.
@@ -1968,8 +2043,26 @@ pub enum ParameterMismatch<'a> {
         value: &'a str,
         pattern: &'a str,
     },
+    /// A declared parameter was supplied a value LONGER or SHORTER than its own declaration
+    /// admits: the parameter, which of `minChars`/`maxChars` was broken, that bound, and the
+    /// length of the first value outside it.
+    CharacterBound {
+        name: &'a str,
+        bound: ParameterBound,
+        limit: usize,
+        supplied: usize,
+    },
+    /// A declared parameter was supplied MORE or FEWER values than its own declaration admits:
+    /// the parameter, which of `minItems`/`maxItems` was broken, that bound, and how many
+    /// values were supplied.
+    ItemBound {
+        name: &'a str,
+        bound: ParameterBound,
+        limit: usize,
+        supplied: usize,
+    },
     /// A declared parameter was supplied values its own declaration does not admit for
-    /// another reason: its pattern, the lengths it bounds, or how many values it takes.
+    /// another reason: its pattern, or how many values its type takes.
     Value(&'a str),
 }
 
@@ -2009,6 +2102,8 @@ pub fn parameter_mismatch_message(document_name: &str, mismatch: &ParameterMisma
         ParameterMismatch::NotAllowed { name, .. }
         | ParameterMismatch::NotOfType { name, .. }
         | ParameterMismatch::NotMatchingPattern { name, .. }
+        | ParameterMismatch::CharacterBound { name, .. }
+        | ParameterMismatch::ItemBound { name, .. }
         | ParameterMismatch::Value(name) => format!(
             "Document {document_name} doesn't support the values supplied for parameter {name}"
         ),

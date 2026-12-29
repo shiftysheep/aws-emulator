@@ -8,27 +8,26 @@
 //! RULE: `KmsKeyArn` names "the customer managed KMS key that EventBridge Scheduler will use
 //! to encrypt and decrypt your data", which the service does by having a data key generated
 //! under that key, so a write is taken only where KMS reports the key it resolves to as a
-//! symmetric encryption key that is usable right now. Three facts refuse it, each with its own
-//! sentence and persisting nothing: a key whose material is a key PAIR is an asymmetric key
-//! and is refused 400 `ValidationException` with the service's asymmetric sentence
-//! ([`state::asymmetric_kms_key_refusal`](service_com_amazonaws_scheduler_awschronosservice::state::asymmetric_kms_key_refusal));
-//! a key in a `KeyState` that admits no cryptographic use is refused 400 `ValidationException`
-//! naming the key and the state KMS reported it in
+//! symmetric encryption key that is usable right now. Two facts refuse it, each with its own
+//! sentence and persisting nothing: a key of ANY kind no data key is generated under — a key
+//! PAIR of any spec, and a MAC key, which authenticates rather than encrypts — is refused 400
+//! `ValidationException` with the one sentence stating the requirement the key fails
+//! ([`state::asymmetric_kms_key_refusal`](service_com_amazonaws_scheduler_awschronosservice::state::asymmetric_kms_key_refusal)),
+//! and a key in a `KeyState` that admits no cryptographic use is refused 400
+//! `ValidationException` naming the key and the state KMS reported it in
 //! ([`state::unusable_kms_key_refusal`](service_com_amazonaws_scheduler_awschronosservice::state::unusable_kms_key_refusal))
 //! — for as long as it stays in that state, so the identical write is taken once the key's
-//! owner enables it again; and a key of any other kind no data key is generated under is
-//! refused with the sentence this service words for a key it cannot reach
-//! ([`state::kms_key_refusal`](service_com_amazonaws_scheduler_awschronosservice::state::kms_key_refusal)).
+//! owner enables it again.
 //!
 //! The rows span the class rather than the one recorded case: they differ along the KIND of
 //! key the identifier resolves to (one row per key family the KMS `KeySpec` enum carries,
-//! under a usage that family admits), along the FORM of the identifier (a key ARN, an alias
-//! ARN pointing at the same key), along the `KeyState` the key is in, and along the WRITE that
-//! names it (create, update).
+//! under a usage that family admits, and every spec of the MAC family), along the FORM of the
+//! identifier (a key ARN, an alias ARN pointing at the same key), along the `KeyState` the key
+//! is in, and along the WRITE that names it (create, update).
 
 use serde_json::{json, Value};
 use service_com_amazonaws_scheduler_awschronosservice::state::{
-    asymmetric_kms_key_refusal, kms_key_refusal, unusable_kms_key_refusal,
+    asymmetric_kms_key_refusal, unusable_kms_key_refusal,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -67,11 +66,9 @@ struct Kind {
 enum Expected {
     /// The write is taken and the schedule reports that key back.
     Served,
-    /// The write is refused with the service's ASYMMETRIC sentence around the key the request
-    /// named.
-    RefusedAsAsymmetric,
-    /// The write is refused with the sentence this service words for a key it cannot reach.
-    RefusedAsUnusable,
+    /// The write is refused with the sentence stating the requirement the key fails: this
+    /// service encrypts under symmetric keys, and the key the request named is not one.
+    RefusedAsNotSymmetric,
 }
 
 /// One row: the kind of key the write names, and what the write is answered with.
@@ -82,8 +79,8 @@ struct Row {
 }
 
 /// One row per key family the KMS `KeySpec` enum carries, under a usage that family admits —
-/// the symmetric encryption key, a MAC key, an RSA pair, a NIST elliptic-curve pair, an SM2
-/// pair and an ML-KEM pair.
+/// the symmetric encryption key, every MAC key spec, an RSA pair, a NIST elliptic-curve pair,
+/// an SM2 pair and an ML-KEM pair.
 ///
 /// Source for the spec and usage names: `smithy_query(query="shape",shape="KeySpec")` and
 /// `smithy_query(query="shape",shape="KeyUsageType")` of the key service's model.
@@ -104,7 +101,7 @@ const ROWS: &[Row] = &[
             key_spec: "RSA_2048",
             key_usage: "ENCRYPT_DECRYPT",
         },
-        expected: Expected::RefusedAsAsymmetric,
+        expected: Expected::RefusedAsNotSymmetric,
     },
     Row {
         case: "an RSA signing key pair",
@@ -112,7 +109,7 @@ const ROWS: &[Row] = &[
             key_spec: "RSA_2048",
             key_usage: "SIGN_VERIFY",
         },
-        expected: Expected::RefusedAsAsymmetric,
+        expected: Expected::RefusedAsNotSymmetric,
     },
     Row {
         case: "an elliptic-curve signing key pair",
@@ -120,7 +117,7 @@ const ROWS: &[Row] = &[
             key_spec: "ECC_NIST_P384",
             key_usage: "SIGN_VERIFY",
         },
-        expected: Expected::RefusedAsAsymmetric,
+        expected: Expected::RefusedAsNotSymmetric,
     },
     Row {
         case: "a key-agreement key pair",
@@ -128,7 +125,7 @@ const ROWS: &[Row] = &[
             key_spec: "ECC_NIST_P256",
             key_usage: "KEY_AGREEMENT",
         },
-        expected: Expected::RefusedAsAsymmetric,
+        expected: Expected::RefusedAsNotSymmetric,
     },
     Row {
         case: "an SM2 encryption key pair",
@@ -136,7 +133,7 @@ const ROWS: &[Row] = &[
             key_spec: "SM2",
             key_usage: "ENCRYPT_DECRYPT",
         },
-        expected: Expected::RefusedAsAsymmetric,
+        expected: Expected::RefusedAsNotSymmetric,
     },
     Row {
         case: "a key-encapsulation key pair",
@@ -144,17 +141,43 @@ const ROWS: &[Row] = &[
             key_spec: "ML_KEM_512",
             key_usage: "ENCAPSULATE_DECAPSULATE",
         },
-        expected: Expected::RefusedAsAsymmetric,
+        expected: Expected::RefusedAsNotSymmetric,
     },
-    // A MAC key is a SYMMETRIC key, so it is not refused as an asymmetric one — but it
-    // authenticates rather than encrypts, so it is still a key no data key is generated under.
+    // A MAC key's material is symmetric, but it AUTHENTICATES rather than encrypts, so no data
+    // key is generated under it either: it fails the same requirement a key pair fails and is
+    // refused in the same sentence. Every spec of the family, because the requirement is about
+    // the kind of key and not about how wide its material is.
     Row {
-        case: "a MAC key",
+        case: "a 224-bit MAC key",
+        kind: Kind {
+            key_spec: "HMAC_224",
+            key_usage: "GENERATE_VERIFY_MAC",
+        },
+        expected: Expected::RefusedAsNotSymmetric,
+    },
+    Row {
+        case: "a 256-bit MAC key",
         kind: Kind {
             key_spec: "HMAC_256",
             key_usage: "GENERATE_VERIFY_MAC",
         },
-        expected: Expected::RefusedAsUnusable,
+        expected: Expected::RefusedAsNotSymmetric,
+    },
+    Row {
+        case: "a 384-bit MAC key",
+        kind: Kind {
+            key_spec: "HMAC_384",
+            key_usage: "GENERATE_VERIFY_MAC",
+        },
+        expected: Expected::RefusedAsNotSymmetric,
+    },
+    Row {
+        case: "a 512-bit MAC key",
+        kind: Kind {
+            key_spec: "HMAC_512",
+            key_usage: "GENERATE_VERIFY_MAC",
+        },
+        expected: Expected::RefusedAsNotSymmetric,
     },
 ];
 
@@ -249,12 +272,12 @@ fn schedule_body(target_arn: &str, role_arn: &str, kms_key_arn: &str) -> Value {
     })
 }
 
-/// The sentence the asymmetric refusal states, pinned as AWS words it rather than re-asserted
-/// from the handler's own helper: fixed text with the key the request named as its one
-/// variable part. The rows differ along the FORM of that key, so nothing about the sentence
+/// The sentence the symmetric-key requirement is stated in, pinned as AWS words it rather than
+/// re-asserted from the handler's own helper: fixed text with the key the request named as its
+/// one variable part. The rows differ along the FORM of that key, so nothing about the sentence
 /// depends on it.
 #[test]
-fn the_asymmetric_refusal_states_aws_wording_around_the_key_the_request_named() {
+fn the_symmetric_requirement_states_aws_wording_around_the_key_the_request_named() {
     let rows = [
         format!(
             "arn:aws:kms:{REGION}:{}:key/55555555-5555-4555-8555-555555555555",
@@ -346,12 +369,8 @@ async fn a_create_takes_only_a_key_a_data_key_can_be_generated_under() {
                     "case {case:?}: expected the stored key {key_arn:?}, got {read_status} {read}"
                 );
             }
-            Expected::RefusedAsAsymmetric | Expected::RefusedAsUnusable => {
-                let expected = if row.expected == Expected::RefusedAsAsymmetric {
-                    asymmetric_kms_key_refusal(&key_arn)
-                } else {
-                    kms_key_refusal(&key_arn)
-                };
+            Expected::RefusedAsNotSymmetric => {
+                let expected = asymmetric_kms_key_refusal(&key_arn);
                 assert_eq!(
                     (status, error_code(&answered).as_str()),
                     (400, VALIDATION_EXCEPTION),
@@ -372,9 +391,10 @@ async fn a_create_takes_only_a_key_a_data_key_can_be_generated_under() {
     }
 }
 
-/// An ALIAS is judged by the key it points at: an alias ARN naming an asymmetric key is
-/// refused with the alias the request stated, while an alias naming a symmetric encryption key
-/// takes the identical write and the schedule reports the alias it was written with.
+/// An ALIAS is judged by the key it points at: an alias ARN naming a key no data key can be
+/// generated under is refused with the alias the request stated, while an alias naming a
+/// symmetric encryption key takes the identical write and the schedule reports the alias it was
+/// written with.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_alias_is_judged_by_the_key_it_points_at() {
     let emulator = emulator_with_kms(true);
@@ -382,12 +402,20 @@ async fn an_alias_is_judged_by_the_key_it_points_at() {
     let role =
         given_execution_role_for(&emulator, "the suite", "kms-alias-role", &[&target_arn]).await;
     // (case, the kind of key the alias points at, whether a write naming the alias is served)
-    let rows: [(&str, Kind, bool); 2] = [
+    let rows: [(&str, Kind, bool); 3] = [
         (
             "an alias naming an asymmetric key",
             Kind {
                 key_spec: "RSA_2048",
                 key_usage: "ENCRYPT_DECRYPT",
+            },
+            false,
+        ),
+        (
+            "an alias naming a MAC key",
+            Kind {
+                key_spec: "HMAC_256",
+                key_usage: "GENERATE_VERIFY_MAC",
             },
             false,
         ),
@@ -632,6 +660,16 @@ async fn an_update_is_held_to_the_same_rule_as_the_create() {
         },
     )
     .await;
+    let mac = given_key_of_kind(
+        &emulator,
+        "a MAC key",
+        REGION,
+        Kind {
+            key_spec: "HMAC_256",
+            key_usage: "GENERATE_VERIFY_MAC",
+        },
+    )
+    .await;
     let disabled = given_key_of_kind(
         &emulator,
         "a disabled key",
@@ -657,6 +695,7 @@ async fn an_update_is_held_to_the_same_rule_as_the_create() {
             asymmetric.clone(),
             asymmetric_kms_key_refusal(&asymmetric),
         ),
+        ("a MAC key", mac.clone(), asymmetric_kms_key_refusal(&mac)),
         (
             "a disabled key",
             disabled.clone(),

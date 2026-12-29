@@ -756,6 +756,10 @@ const PARAMETERS_OF_ONE_ENGINE: &[(&str, &str)] = &[
         crate::state::AURORA_POSTGRESQL_ENGINE,
     ),
     (
+        "apg_write_forward.consistency_mode",
+        crate::state::AURORA_POSTGRESQL_ENGINE,
+    ),
+    (
         "ansi_force_foreign_key_checks",
         crate::state::AURORA_POSTGRESQL_ENGINE,
     ),
@@ -928,6 +932,34 @@ pub(crate) const fn parameter(
         description,
     }
 }
+
+/// The SQL modes a MySQL-compatible engine admits, as the `AllowedValues` of `sql_mode`
+/// publishes them: the engine's own mode table, comma-separated, in the order that table
+/// carries (alphabetical).
+///
+/// Source: the SQL mode table these engines publish (the "Server SQL Modes" section of the
+/// MySQL and MariaDB manuals), which is what the managed engine publishes as the modes its
+/// `sql_mode` parameter accepts. It is the table these engines carry in COMMON, the way
+/// [`MYSQL_CHARACTER_SETS`] is: a mode only one of them still carries is not claimed for the
+/// others, which share this catalog.
+const MYSQL_SQL_MODES: &str = "ALLOW_INVALID_DATES,ANSI,ANSI_QUOTES,\
+     ERROR_FOR_DIVISION_BY_ZERO,HIGH_NOT_PRECEDENCE,IGNORE_SPACE,NO_AUTO_VALUE_ON_ZERO,\
+     NO_BACKSLASH_ESCAPES,NO_DIR_IN_CREATE,NO_ENGINE_SUBSTITUTION,NO_UNSIGNED_SUBTRACTION,\
+     NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,PAD_CHAR_TO_FULL_LENGTH,\
+     PIPES_AS_CONCAT,REAL_AS_FLOAT,STRICT_ALL_TABLES,STRICT_TRANS_TABLES,\
+     TIME_TRUNCATE_FRACTIONAL,TRADITIONAL";
+
+/// The SQL mode a MySQL-compatible server runs in until a parameter group sets another, as
+/// the `sql_mode` entry publishes it: the mode set the engine's own build settles on.
+///
+/// Source: the server default these engines publish ("Server SQL Modes" in the MySQL manual),
+/// which includes `STRICT_TRANS_TABLES` — the mode that holds a statement to the declared type
+/// of the column it writes, which is what a session of this emulator's own MySQL endpoint is
+/// held to while it sets no mode of its own
+/// (`crate::state::data_plane::mysql_strict_mode`). Every mode named here is one
+/// [`MYSQL_SQL_MODES`] publishes, so the published default is inside the published domain.
+const MYSQL_DEFAULT_SQL_MODE: &str = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,\
+     NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION";
 
 /// The character sets a MySQL-compatible engine admits as its server character set, as the
 /// `AllowedValues` of the character-set parameters below publish them: the engine's own
@@ -2165,6 +2197,28 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         true,
         "",
         "The size in bytes of the buffer a session that must do a sort allocates.",
+    ),
+    parameter(
+        // The server SQL mode: which of the engine's optional SQL behaviours are in force.
+        // `DataType` is `list` because the value is a COMBINATION of the modes below rather
+        // than one of them, and `AllowedValues` publishes the modes a value may combine, so
+        // a value is held to the domain one mode at a time
+        // (`service_common::rds_cluster_parameters::validate_known_setting`).
+        //
+        // The published value is the mode set the engine's own build settles on, which is
+        // why the entry is sourced `engine-default`: it carries `STRICT_TRANS_TABLES`, so a
+        // session that has set no mode of its own is held to a column's declared type
+        // (`crate::state::data_plane::mysql_strict_mode`) — the server this catalog describes
+        // and the server a session reads cannot disagree about the mode it runs in.
+        "sql_mode",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "list",
+        MYSQL_SQL_MODES,
+        MYSQL_DEFAULT_SQL_MODE,
+        true,
+        "",
+        "The SQL mode the server runs in, which is the set of optional SQL behaviours it \
+         holds a statement to.",
     ),
     parameter(
         "thread_cache_size",

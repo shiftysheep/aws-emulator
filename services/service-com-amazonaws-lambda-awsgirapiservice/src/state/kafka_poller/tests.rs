@@ -41,7 +41,7 @@ fn target() -> ClusterTarget {
         function_arn: FUNCTION.to_string(),
         batch_size: 10,
         batching_window: Duration::ZERO,
-        filters: Vec::new(),
+        filters: None,
         reports_batch_item_failures: false,
         meters_event_counts: false,
         access: ConsumedAccess::Iam,

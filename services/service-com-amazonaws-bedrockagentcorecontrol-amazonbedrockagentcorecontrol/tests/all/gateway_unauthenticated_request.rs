@@ -8,26 +8,33 @@
 //!
 //! > A gateway created with an IAM flavour of `authorizerType` admits the AUTHENTICATED
 //! > caller, so a request to an address that gateway's data plane publishes carrying no SigV4
-//! > presentation at all is UNAUTHENTICATED: it is refused HTTP 401 with the gateway
-//! > authorizer's own `UnauthorizedException`, not the 403 an authorization layer answers a
-//! > caller it did know. A request presenting a credential the emulator verifies is admitted
-//! > and reaches the surface behind it.
+//! > presentation at all is UNAUTHENTICATED: it is refused HTTP 401 — not the 403 an
+//! > authorization layer answers a caller it did know — and the refusal is worded in the
+//! > envelope the ADDRESS speaks. On the transport path of the gateway's MCP protocol that is a
+//! > JSON-RPC 2.0 error object under the id the request itself carried, carrying the
+//! > authentication error code and sentence; on an address of the endpoint that speaks no
+//! > JSON-RPC it stays the service's modelled error envelope. A request presenting a credential
+//! > the emulator verifies is admitted and reaches the surface behind it.
 //!
 //! WHY THAT IS A RULE ABOUT THIS SEAM AND NOT ABOUT THE SURFACE: the emulator verifies every
 //! signature centrally and a service checks none itself, so on a verifying emulator a request
 //! presenting nothing never reaches the gateway's own authorizer — the authentication layer
 //! answers first, in the modelled envelope of the service's control plane. 401 is what a client
 //! acts on by acquiring or re-signing a credential; 403 is what it acts on by asking for
-//! permission, so the two cannot be swapped.
+//! permission, so the two cannot be swapped. And an MCP client parses nothing but JSON-RPC off
+//! the transport path it posted to: without the id it cannot correlate the refusal with its
+//! call, and without the error code it cannot tell an authentication failure from a tool one.
 //!
 //! The rows differ along what the rule generalises over: the IAM flavour of the gateway's
-//! authorizer (`AWS_IAM` and `AUTHENTICATE_ONLY`, the two that authenticate the caller), and
+//! authorizer (`AWS_IAM` and `AUTHENTICATE_ONLY`, the two that authenticate the caller),
 //! WHICH of the two addresses this emulator publishes a gateway at the request was made to —
 //! the gateway's own endpoint host, and this emulator's own endpoint with the gateway named in
 //! its path — each read out of the `gatewayUrl` the service itself published rather than built
-//! here. Beside them stands the negative control: the modelled CONTROL plane of the same
-//! service, whose unauthenticated refusal is the authentication layer's own and stays as it
-//! was.
+//! here, and the form of the JSON-RPC id the refused call carried (a number, a string, and a
+//! body carrying none), which is the one variable part of the answer. Beside them stand the
+//! negative controls: the modelled CONTROL plane of the same service, whose unauthenticated
+//! refusal is the authentication layer's own and stays as it was, and an address of the same
+//! gateway endpoint that serves no JSON-RPC, which keeps the modelled envelope.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -63,14 +70,22 @@ const READY_DEADLINE: Duration = Duration::from_secs(60);
 /// See [`READY_DEADLINE`].
 const READY_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-/// The status, the class and the sentence a gateway's own authorizer refuses an
-/// unauthenticated caller with: the class travels both in the header a `restJson1` client
-/// resolves an error from and in the body's own `__type`, and the sentence names nothing of the
-/// request — nothing about which half of a credential was wrong reaches such a caller.
+/// The status a gateway's own authorizer refuses an unauthenticated caller with, whichever
+/// address it was reached at.
 const UNAUTHENTICATED_STATUS: u16 = 401;
-/// See [`UNAUTHENTICATED_STATUS`].
+
+/// The JSON-RPC error code and sentence that refusal carries on the gateway's MCP transport
+/// path: the sentence names nothing of the request — nothing about which half of a credential
+/// was missing or wrong reaches such a caller.
+const UNAUTHENTICATED_JSONRPC_CODE: i64 = -32001;
+/// See [`UNAUTHENTICATED_JSONRPC_CODE`].
+const UNAUTHENTICATED_JSONRPC_MESSAGE: &str = "Authentication error - Invalid credentials";
+
+/// The class the same refusal carries on an address of the endpoint that speaks no JSON-RPC: it
+/// travels both in the header a `restJson1` client resolves an error from and in the body's own
+/// `__type`.
 const UNAUTHENTICATED_CODE: &str = "UnauthorizedException";
-/// See [`UNAUTHENTICATED_STATUS`].
+/// See [`UNAUTHENTICATED_CODE`].
 const UNAUTHENTICATED_MESSAGE: &str = "Unauthorized";
 
 /// One answer off the wire.
@@ -260,38 +275,77 @@ fn error_code(body: &Value) -> String {
         .to_string()
 }
 
+/// One row of the table below: one unsigned call to one gateway endpoint.
+struct Row {
+    case: &'static str,
+    /// The IAM flavour the gateway's `authorizerType` names.
+    authorizer_type: &'static str,
+    /// The address this emulator publishes its URLs at, for the rows driving the address it
+    /// answers a gateway at itself; `None` leaves it publishing the gateway's own endpoint host.
+    served_at: Option<&'static str>,
+    /// The JSON-RPC id the refused call carries, or `None` for a body carrying none.
+    sent_id: Option<Value>,
+    /// The id the refusal must be answered under.
+    answered_id: Value,
+}
+
 /// RULE: on an emulator that verifies signatures, a request carrying no SigV4 presentation to
-/// an address a gateway's data plane publishes is refused 401 `UnauthorizedException` — the
-/// gateway's own authorizer's refusal of an unauthenticated caller — whichever IAM flavour the
-/// gateway's `authorizerType` names and whichever of the published addresses it was made to,
-/// while a signed request on the same address is admitted and served.
+/// the MCP transport path a gateway's data plane publishes is refused 401 with the JSON-RPC
+/// authentication error under the id the request carried — whichever IAM flavour the gateway's
+/// `authorizerType` names, whichever of the published addresses it was made to and whatever
+/// form that id took — while a signed request on the same address is admitted and served.
 #[tokio::test]
 async fn an_unsigned_call_to_a_gateway_endpoint_is_unauthenticated() {
-    // (case, authorizerType, the address this emulator publishes its URLs at)
-    let rows: [(&str, &str, Option<&str>); 4] = [
-        (
-            "an AWS_IAM gateway at its own published endpoint host",
-            "AWS_IAM",
-            None,
-        ),
-        (
-            "an AUTHENTICATE_ONLY gateway at its own published endpoint host",
-            "AUTHENTICATE_ONLY",
-            None,
-        ),
-        (
-            "an AWS_IAM gateway at this emulator's own published address",
-            "AWS_IAM",
-            Some(SERVED_AT),
-        ),
-        (
-            "an AUTHENTICATE_ONLY gateway at this emulator's own published address",
-            "AUTHENTICATE_ONLY",
-            Some(SERVED_AT),
-        ),
+    let rows: [Row; 5] = [
+        Row {
+            case: "an AWS_IAM gateway at its own published endpoint host",
+            authorizer_type: "AWS_IAM",
+            served_at: None,
+            sent_id: Some(json!(1)),
+            answered_id: json!(1),
+        },
+        Row {
+            case: "an AUTHENTICATE_ONLY gateway at its own published endpoint host",
+            authorizer_type: "AUTHENTICATE_ONLY",
+            served_at: None,
+            sent_id: Some(json!(3)),
+            answered_id: json!(3),
+        },
+        Row {
+            case: "an AWS_IAM gateway at this emulator's own published address",
+            authorizer_type: "AWS_IAM",
+            served_at: Some(SERVED_AT),
+            // A JSON-RPC id may be a string just as well as a number, and the answer echoes
+            // whichever the caller sent.
+            sent_id: Some(json!("call-7")),
+            answered_id: json!("call-7"),
+        },
+        Row {
+            case: "an AUTHENTICATE_ONLY gateway at this emulator's own published address",
+            authorizer_type: "AUTHENTICATE_ONLY",
+            served_at: Some(SERVED_AT),
+            sent_id: Some(json!(42)),
+            answered_id: json!(42),
+        },
+        Row {
+            case: "a refused call whose body carries no id at all",
+            authorizer_type: "AWS_IAM",
+            served_at: None,
+            sent_id: None,
+            // "If there was an error in detecting the id in the Request object […] it MUST be
+            // Null" (JSON-RPC 2.0 §5).
+            answered_id: Value::Null,
+        },
     ];
 
-    for (index, (case, authorizer_type, served_at)) in rows.into_iter().enumerate() {
+    for (index, row) in rows.into_iter().enumerate() {
+        let Row {
+            case,
+            authorizer_type,
+            served_at,
+            sent_id,
+            answered_id,
+        } = row;
         let mut emulator = Emulator::new(served_at);
         let (_, url) = emulator
             .ready_gateway(case, &format!("unauthgw{index}"), authorizer_type)
@@ -300,7 +354,10 @@ async fn an_unsigned_call_to_a_gateway_endpoint_is_unauthenticated() {
         // the only state in which the authentication layer answers before the gateway does.
         emulator.verifying_signatures();
         let (host, path) = split_url(case, &url);
-        let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}});
+        let mut message = json!({"jsonrpc": "2.0", "method": "tools/call", "params": {}});
+        if let Some(sent_id) = &sent_id {
+            message["id"] = sent_id.clone();
+        }
 
         let refused = emulator
             .dispatch("POST", &host, &path, Some(&message), false)
@@ -308,27 +365,42 @@ async fn an_unsigned_call_to_a_gateway_endpoint_is_unauthenticated() {
         assert_eq!(
             (
                 refused.status,
-                refused.code.as_str(),
-                error_code(&refused.body),
-                refused.body["message"].as_str().unwrap_or_default()
+                refused.body["jsonrpc"].clone(),
+                refused.body["id"].clone(),
+                refused.body["error"]["code"].clone(),
+                refused.body["error"]["message"].clone(),
             ),
             (
                 UNAUTHENTICATED_STATUS,
-                UNAUTHENTICATED_CODE,
-                UNAUTHENTICATED_CODE.to_string(),
-                UNAUTHENTICATED_MESSAGE
+                json!("2.0"),
+                answered_id.clone(),
+                json!(UNAUTHENTICATED_JSONRPC_CODE),
+                json!(UNAUTHENTICATED_JSONRPC_MESSAGE),
             ),
-            "case {case:?}: an unsigned call must be refused \
-             ({UNAUTHENTICATED_STATUS}, {UNAUTHENTICATED_CODE}, {UNAUTHENTICATED_MESSAGE:?}), \
-             got {} with {}",
+            "case {case:?}: an unsigned call must be refused {UNAUTHENTICATED_STATUS} with the \
+             JSON-RPC authentication error under id {answered_id}, got {} with {}",
             refused.status,
+            refused.text
+        );
+        // The refusal an MCP client reads carries nothing of the control plane's envelope: a
+        // client that branched on `__type` would find no error class to act on.
+        assert_eq!(
+            (error_code(&refused.body), refused.body.get("message")),
+            (String::new(), None),
+            "case {case:?}: the MCP endpoint's refusal carries no AWS error envelope, got {}",
             refused.text
         );
 
         // The positive control on the same address: a request presenting a credential this
         // emulator verifies is admitted and reaches the surface behind the address.
         let served = emulator
-            .dispatch("POST", &host, &path, Some(&message), true)
+            .dispatch(
+                "POST",
+                &host,
+                &path,
+                Some(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})),
+                true,
+            )
             .await;
         assert_eq!(
             (served.status, served.body["id"].as_u64()),
@@ -338,6 +410,43 @@ async fn an_unsigned_call_to_a_gateway_endpoint_is_unauthenticated() {
             served.text
         );
     }
+}
+
+/// RULE (the other side of the same seam, by address): an address of the SAME gateway endpoint
+/// that serves no JSON-RPC exchange — a path on its host that publishes nothing — words the
+/// refusal in the service's own modelled envelope, because that is the only envelope a caller
+/// there can read.
+#[tokio::test]
+async fn an_unsigned_call_to_an_address_that_speaks_no_json_rpc_keeps_the_modelled_envelope() {
+    let mut emulator = Emulator::new(None);
+    let (_, url) = emulator
+        .ready_gateway("a non-JSON-RPC address", "envelopegw", "AWS_IAM")
+        .await;
+    emulator.verifying_signatures();
+    let (host, path) = split_url("a non-JSON-RPC address", &url);
+    // The gateway's own host, on a path its MCP transport does not publish.
+    let other = format!("{}/not-the-transport-path", path.trim_end_matches("/mcp"));
+
+    let refused = emulator.dispatch("GET", &host, &other, None, false).await;
+    assert_eq!(
+        (
+            refused.status,
+            refused.code.as_str(),
+            error_code(&refused.body),
+            refused.body["message"].as_str().unwrap_or_default(),
+        ),
+        (
+            UNAUTHENTICATED_STATUS,
+            UNAUTHENTICATED_CODE,
+            UNAUTHENTICATED_CODE.to_string(),
+            UNAUTHENTICATED_MESSAGE,
+        ),
+        "case \"a gateway address that speaks no JSON-RPC\": expected the modelled envelope \
+         ({UNAUTHENTICATED_STATUS}, {UNAUTHENTICATED_CODE}, {UNAUTHENTICATED_MESSAGE:?}), got {} \
+         with {}",
+        refused.status,
+        refused.text
+    );
 }
 
 /// RULE (the other side of the same seam): the modelled CONTROL plane is not a surface that

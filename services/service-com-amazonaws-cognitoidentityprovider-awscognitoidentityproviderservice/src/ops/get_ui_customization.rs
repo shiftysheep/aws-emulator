@@ -214,27 +214,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applied at either level "returns an empty object" (this operation).
         // This read changes nothing.
         //
-        // The LOGO locator it publishes is a URL a browser then fetches from the
-        // process holding the uploaded bytes, so it names the endpoint of this
-        // emulator this request reached
+        // The locators it publishes are URLs a browser then fetches from the
+        // process holding the uploaded logo and the stored style sheet, so both
+        // name the endpoint of this emulator this request reached
         // (`crate::state::reached_endpoint_authority`), which is where this
-        // service serves them; the style-sheet locator beside it is rooted at the
-        // pool's hosted UI asset distribution instead
+        // service serves them
         // ([`crate::state::UserPool::to_ui_customization_type`]).
         let reached_endpoint =
             crate::state::reached_endpoint_authority(ctx.parts(), ctx.endpoint().as_str());
         let ui_customization = pool
             .ui_customization(input.client_id.as_deref())
             .map(|stored| {
-                // A READ answers one revision of the stylesheet — the one it
-                // just rendered, under the `CSSVersion` it reports — so its
-                // `CSSUrl` names that revision rather than the template a write
-                // publishes.
-                pool.to_ui_customization_type(
-                    stored,
-                    reached_endpoint.as_deref(),
-                    crate::state::CssLocator::AtStoredVersion,
-                )
+                // The answer locates the revision it rendered, under the
+                // `CSSVersion` it reports beside it.
+                pool.to_ui_customization_type(stored, reached_endpoint.as_deref())
             })
             .unwrap_or_default();
         Ok(GetUICustomizationOutput { ui_customization })

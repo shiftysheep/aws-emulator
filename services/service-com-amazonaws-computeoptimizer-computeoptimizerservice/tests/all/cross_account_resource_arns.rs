@@ -3,13 +3,14 @@
 //! What the ACCOUNT FIELD of a resource ARN may name, over the wire, for every reader of
 //! this service that takes one.
 //!
-//! An ARN names the account that owns the resource it identifies. This emulator presents
-//! exactly ONE standalone account (`engine::emulator_account_id`) and records no
-//! organization, so an ARN whose account field is any other account asks about a resource
-//! this service cannot answer about: it is refused with `InvalidParameterValueException`
-//! (HTTP 400) carrying the service's cross-account message — the same refusal `accountIds`
-//! naming that account answers with (`tests/all/cross_account_requests.rs`) — rather than
-//! answered with preferences or a selection resolved under that other account.
+//! An ARN names the account that owns the resource it identifies, and the account a REQUEST is
+//! about is the one its `accountIds` names — the caller's own (`engine::emulator_account_id`)
+//! while it names none, and the caller's own throughout for a reader whose input carries no such
+//! member at all. So an ARN whose account field is any other account asks about a resource the
+//! request never asked about: it is refused with `InvalidParameterValueException` (HTTP 400)
+//! carrying the service's cross-account message — the same refusal `accountIds` naming an
+//! account outside the organization answers with (`tests/all/cross_account_requests.rs`) —
+//! rather than answered with preferences or a selection resolved under that other account.
 //!
 //! An ARN whose account field is EMPTY, on the other hand, names NO account — that is the
 //! form an ARN takes for the resources of a service that does not scope them to an account —

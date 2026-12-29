@@ -210,6 +210,20 @@ impl ChannelMessageRecord {
             .is_some_and(|processing| now < processing.settles_millis)
     }
 
+    /// Put this message into the channel-flow `processing` the write that just stored its
+    /// content enters.
+    ///
+    /// A channel flow processes "New and updated messages"
+    /// (`smithy_query(query="doc", shape="CreateChannelFlow")`), so the content an EDIT stores
+    /// is offered to the flow's processors exactly as the content a send stored was: the
+    /// message is `PENDING` again from here until a processor answers for it with a
+    /// `ChannelFlowCallback` or the flow's own declaration settles it ([`Self::status_at`]).
+    /// Whatever the message's previous processing settled as says nothing about the content
+    /// written now, so the new processing REPLACES it.
+    pub fn enter_flow_processing(&mut self, processing: FlowProcessing) {
+        self.flow_processing = Some(processing);
+    }
+
     /// Record that a channel flow's processor answered for this message and the message is
     /// delivered: it is `SENT` from now on and no processing is outstanding for it.
     pub fn deliver_from_flow(&mut self, now: i64) {

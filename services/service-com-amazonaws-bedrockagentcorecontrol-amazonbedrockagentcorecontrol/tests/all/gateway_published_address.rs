@@ -405,7 +405,9 @@ async fn the_published_address_is_served_and_the_transport_path_join_is_idempote
         }
 
         // The gateway's AWS_IAM authorizer applies to every address its endpoint answers
-        // on, so an unsigned request is refused at the joined path as at the published one.
+        // on, so an unsigned request is refused at the joined path as at the published one —
+        // and both of them serve JSON-RPC, so both refusals are JSON-RPC error objects under
+        // the id the refused call carried.
         for row in [published.clone(), format!("{published}{TRANSPORT_PATH}")] {
             let case = format!("{} / unsigned {row}", caller.case());
             let (status, answer) = mcp(&router, &host, &row, false).await;
@@ -415,9 +417,14 @@ async fn the_published_address_is_served_and_the_transport_path_join_is_idempote
                  unauthenticated, got {status} ({answer})"
             );
             assert_eq!(
-                text(&answer, "__type"),
-                "UnauthorizedException",
-                "case {case:?}: expected the unauthenticated envelope, got {answer}"
+                (
+                    answer["jsonrpc"].clone(),
+                    answer["id"].clone(),
+                    answer["error"]["code"].clone()
+                ),
+                (json!("2.0"), json!(1), json!(-32001)),
+                "case {case:?}: expected the JSON-RPC authentication error under the call's own \
+                 id, got {answer}"
             );
         }
     }

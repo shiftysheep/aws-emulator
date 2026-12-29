@@ -625,22 +625,25 @@ pub enum SubnetGroupNotFoundWording {
 /// raises the fault, so two operations that word it the same way cannot drift
 /// apart.
 ///
-/// The one variable part is the identifier, named exactly as the request spelled
-/// it. A group keeps the spelling its create carried and every read reports that
-/// spelling ([`normalized_subnet_group_name`] is the folded form the RESOLUTION
-/// is made in, not the form anything is reported in), so a caller that addresses
-/// a group by a name it holds is told about the string it sent: the name in the
-/// refusal, the name a read reports and the name a create echoed are one string.
+/// The one variable part is the identifier, named in the FOLDED form the lookup
+/// that failed was made in ([`normalized_subnet_group_name`]): Amazon Redshift
+/// resolves a group's name without regard to case, and the recorded
+/// `ClusterSubnetGroupNotFoundFault` names the identifier it resolved with, in
+/// the documented lower-case form, rather than the spelling the request carried.
+/// A group that EXISTS still keeps the spelling its create carried and every read
+/// reports that spelling; only this refusal, which reports a lookup rather than a
+/// resource, names the folded form.
 pub fn subnet_group_not_found_message(
     wording: SubnetGroupNotFoundWording,
     requested: &str,
 ) -> String {
+    let named = super::normalized_subnet_group_name(requested);
     match wording {
         SubnetGroupNotFoundWording::NotFound => {
-            format!("Cluster Subnet group '{requested}' not found.")
+            format!("Cluster Subnet group '{named}' not found.")
         }
         SubnetGroupNotFoundWording::DoesNotExist => {
-            format!("Cluster subnet group '{requested}' does not exist.")
+            format!("Cluster subnet group '{named}' does not exist.")
         }
     }
 }

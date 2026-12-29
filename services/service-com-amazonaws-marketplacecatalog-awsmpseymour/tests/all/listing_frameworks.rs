@@ -870,3 +870,354 @@ async fn a_start_against_an_entity_the_framework_does_not_assess_is_refused() {
         served.body
     );
 }
+
+/// The fewest of the eight listing fields that have to meet every criterion for a listing
+/// to reach each tier, highest tier first.
+///
+/// The tier values are the ones `ListingQualityTier` publishes ("valid values are
+/// `NEEDS_IMPROVEMENT`, `BASIC`, `STRONG`, and `EXCELLENT`",
+/// `smithy_query(query="doc", shape="ListingQualitySummary", member="Tier")`); how many
+/// fields reach each one is not published, so the cuts here are the shares the catalog
+/// reports — every field, three quarters, half, and below that.
+const TIER_CUTS: &[(usize, &str)] = &[
+    (8, "EXCELLENT"),
+    (6, "STRONG"),
+    (4, "BASIC"),
+    (0, "NEEDS_IMPROVEMENT"),
+];
+
+/// The tier a listing `met` of whose eight fields meet every criterion reaches.
+fn tier_for(met: usize) -> &'static str {
+    TIER_CUTS
+        .iter()
+        .find(|(fewest, _)| met >= *fewest)
+        .map(|(_, tier)| *tier)
+        .expect("every count reaches a tier")
+}
+
+/// The first `count` listing fields, by the member each one is carried in.
+fn first_fields(count: usize) -> Vec<&'static str> {
+    LISTING_FIELDS
+        .iter()
+        .take(count)
+        .map(|(member, _)| *member)
+        .collect()
+}
+
+/// Start an assessment of `entity_id` against `framework_id`, supplying input for each
+/// control `attested` names, and answer the id of the assessment it started.
+async fn start_with_input(
+    router: &MultiServiceRouter,
+    case: &str,
+    entity_id: &str,
+    framework_id: &str,
+    attested: &[(&str, Value)],
+) -> String {
+    let mut body = json!({
+        "Catalog": CATALOG,
+        "EntityId": entity_id,
+        "FrameworkId": framework_id,
+    });
+    if !attested.is_empty() {
+        body["Controls"] = Value::Array(
+            attested
+                .iter()
+                .map(|(control, input)| json!({"ControlId": control, "Input": input}))
+                .collect(),
+        );
+    }
+    let answer = call(router, "/StartAssessment", body).await;
+    assert_eq!(
+        (answer.status, answer.error_code()),
+        (200, ""),
+        "case {case:?}: the start must be served, got {} {:?} with {:?}",
+        answer.status,
+        answer.error_code(),
+        answer.body
+    );
+    answer.text("/AssessmentId")
+}
+
+/// The `(ControlId, ControlAssessmentResult, VerificationSource)` triples a report
+/// carried, in order.
+fn control_sources(answer: &Answer) -> Vec<(String, String, String)> {
+    answer
+        .list("/ControlAssessments")
+        .iter()
+        .map(|control| {
+            (
+                control["ControlId"].as_str().unwrap_or_default().to_string(),
+                control["ControlAssessmentResult"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                control["VerificationSource"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// One row of the tier table: the case, the listing framework started, the listing the
+/// catalog holds, the controls the request supplies input for with that input, the fields
+/// of the listing the run assessed that meet every criterion, and the tier that follows.
+type TierRow = (
+    &'static str,
+    &'static str,
+    Value,
+    Vec<(&'static str, Value)>,
+    Vec<&'static str>,
+    &'static str,
+);
+
+/// The tier a listing framework reports is read off the SAME listing its controls were run
+/// over: a field whose control the request supplied input for counts by that input, and
+/// every other field counts by the member the entity holds — so the tier and the control
+/// results of one assessment can never disagree.
+///
+/// The rows differ along which listing framework is started, which control is given input
+/// and how many of them are, whether that input raises, lowers or leaves the field's
+/// verdict, whether it carries nothing for the field at all, and how much of the listing
+/// the catalog itself holds.
+#[tokio::test]
+async fn the_tier_is_read_off_the_listing_the_controls_were_run_over() {
+    let router = emulator();
+
+    let rows: Vec<TierRow> = vec![
+        (
+            // The reported shape of the defect: a field the stored listing leaves absent,
+            // attested with a value that meets its criteria.
+            "a keyword list attested for a field the stored listing leaves absent",
+            "ListingQuality",
+            listing(5, &[]),
+            vec![(
+                "ListingSearchKeywordsContent",
+                json!({"SearchKeywords": ["alpha", "beta", "gamma"]}),
+            )],
+            {
+                let mut fields = first_fields(5);
+                fields.push("SearchKeywords");
+                fields
+            },
+            "STRONG",
+        ),
+        (
+            // The same rule the other way round: the attested value says less than the
+            // stored one, so the field stops counting.
+            "a title attested with a value that says too little",
+            "ListingQuality",
+            listing(8, &[]),
+            vec![("ListingProductTitleContent", json!({"ProductTitle": "Tiny"}))],
+            first_fields(8)
+                .into_iter()
+                .filter(|member| *member != "ProductTitle")
+                .collect(),
+            "STRONG",
+        ),
+        (
+            // "a control that you don't specify gets no input" — a control that IS
+            // specified is assessed over what its input carries, which here is nothing for
+            // the field, so the field is undeclared however the stored listing reads.
+            "an input that carries nothing for the field it is given for",
+            "ListingQuality",
+            listing(8, &[]),
+            vec![("ListingCategoriesContent", json!({}))],
+            first_fields(8)
+                .into_iter()
+                .filter(|member| *member != "Categories")
+                .collect(),
+            "STRONG",
+        ),
+        (
+            "two fields attested at once",
+            "ListingQuality",
+            listing(4, &[]),
+            vec![
+                (
+                    "ListingHighlightsContent",
+                    json!({"Highlights": satisfying_value("Highlights")}),
+                ),
+                (
+                    "ListingSearchKeywordsContent",
+                    json!({"SearchKeywords": satisfying_value("SearchKeywords")}),
+                ),
+            ],
+            {
+                let mut fields = first_fields(4);
+                fields.push("Highlights");
+                fields.push("SearchKeywords");
+                fields
+            },
+            "STRONG",
+        ),
+        (
+            "the one field the stored listing is missing, attested",
+            "ListingQuality",
+            listing(7, &[]),
+            vec![(
+                "ListingAdditionalResourcesContent",
+                json!({"AdditionalResources": satisfying_value("AdditionalResources")}),
+            )],
+            first_fields(8),
+            "EXCELLENT",
+        ),
+        (
+            // No control is given input, so every field counts by the stored listing —
+            // the catalog's own finding, unchanged by this rule.
+            "no control given input at all",
+            "ListingQuality",
+            listing(6, &[]),
+            Vec::new(),
+            first_fields(6),
+            "STRONG",
+        ),
+        (
+            // The recommendations framework reads every field inside its content control,
+            // so input for that one control is the whole listing it was run over.
+            "a whole listing attested to the content control",
+            "ListingRecommendations",
+            listing(2, &[]),
+            vec![("ListingContentRecommendations", listing(8, &[]))],
+            first_fields(8),
+            "EXCELLENT",
+        ),
+        (
+            "a content control attested with less than the stored listing declares",
+            "ListingRecommendations",
+            listing(8, &[]),
+            vec![("ListingContentRecommendations", listing(4, &[]))],
+            first_fields(4),
+            "BASIC",
+        ),
+    ];
+
+    // One change set creates every listing, and every assessment is started before any is
+    // waited for, so the fixture costs one run rather than one per row.
+    let specs: Vec<(&str, &str, Value)> = rows
+        .iter()
+        .map(|(_, _, held, _, _, _)| ("SaaSProduct", "CreateProduct", held.clone()))
+        .collect();
+    let entities = created_entities(&router, &specs).await;
+    let mut started: Vec<String> = Vec::new();
+    for ((case, framework, _, attested, _, _), entity_id) in rows.iter().zip(entities.iter()) {
+        started.push(start_with_input(&router, case, entity_id, framework, attested).await);
+    }
+
+    for (((case, framework, _, attested, satisfied, tier), _), assessment_id) in
+        rows.iter().zip(entities.iter()).zip(started.iter())
+    {
+        let met = satisfied.len();
+        assert_eq!(
+            tier_for(met),
+            *tier,
+            "case {case:?}: {met} satisfied fields reach {:?}, so the row expects the \
+             wrong tier {tier:?}",
+            tier_for(met)
+        );
+        let report = finished_assessment(&router, case, assessment_id).await;
+
+        let member = format!("{framework}Summary");
+        let reported = report.text(&format!("/FrameworkSummary/{member}/Tier"));
+        assert_eq!(
+            reported, *tier,
+            "case {case:?}: {met} of {} fields of the listing this run assessed meet \
+             every criterion, so the summary must report {tier:?}, got {reported:?} in \
+             {:?}",
+            LISTING_FIELDS.len(),
+            report.body
+        );
+        assert_eq!(
+            report.text(&format!("/FrameworkSummary/{member}/EntityRevision")),
+            "1",
+            "case {case:?}: the summary must name the revision the entity was read at, \
+             got {:?}",
+            report.body
+        );
+
+        // The control results the tier has to agree with, each with where its result came
+        // from: a control the request supplied input for reports the caller's own
+        // attestation, every other one the catalog's finding.
+        let results = control_sources(&report);
+        let attested_ids: Vec<&str> = attested.iter().map(|(control, _)| *control).collect();
+        if *framework == "ListingQuality" {
+            let expected: Vec<(String, String, String)> = LISTING_QUALITY_CONTROLS
+                .iter()
+                .zip(LISTING_FIELDS.iter())
+                .map(|(control, (field, _))| {
+                    (
+                        (*control).to_string(),
+                        if satisfied.contains(field) { "PASS" } else { "FAIL" }.to_string(),
+                        if attested_ids.contains(control) {
+                            "SELF_ATTESTED"
+                        } else {
+                            "AWS_VERIFIED"
+                        }
+                        .to_string(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                results, expected,
+                "case {case:?}: every control must report its field of the listing this \
+                 run assessed, and where that result came from, got {results:?}"
+            );
+        } else {
+            // The content control reads every field, so what it produced is the same
+            // listing the tier was read off: a recommendation for each field that misses
+            // a criterion and none for a field that meets them all.
+            let content = &results[0];
+            assert_eq!(
+                (content.0.as_str(), content.1.as_str(), content.2.as_str()),
+                (
+                    "ListingContentRecommendations",
+                    if met == LISTING_FIELDS.len() { "PASS" } else { "FAIL" },
+                    if attested_ids.contains(&"ListingContentRecommendations") {
+                        "SELF_ATTESTED"
+                    } else {
+                        "AWS_VERIFIED"
+                    },
+                ),
+                "case {case:?}: the content control must report the listing this run \
+                 assessed, got {results:?}"
+            );
+            let produced = report
+                .list("/ControlAssessments")
+                .first()
+                .and_then(|control| {
+                    control
+                        .pointer("/ControlSummary/ListingRecommendations/ProductContentRecommendations")
+                        .cloned()
+                })
+                .unwrap_or_default();
+            let recommended: Vec<&str> = LISTING_FIELDS
+                .iter()
+                .map(|(field, _)| *field)
+                .filter(|field| produced.get(field).is_some())
+                .collect();
+            let expected: Vec<&str> = LISTING_FIELDS
+                .iter()
+                .map(|(field, _)| *field)
+                .filter(|field| !satisfied.contains(field))
+                .collect();
+            assert_eq!(
+                recommended, expected,
+                "case {case:?}: the content control must recommend a value for exactly \
+                 the fields of the assessed listing that miss a criterion, got \
+                 {produced:?}"
+            );
+        }
+        assert_eq!(
+            report.text("/AssessmentResult"),
+            if results.iter().any(|(_, result, _)| result == "FAIL") {
+                "FAIL"
+            } else {
+                "PASS"
+            },
+            "case {case:?}: the overall result must be FAIL exactly when a control \
+             failed, got {results:?} in {:?}",
+            report.body
+        );
+    }
+}

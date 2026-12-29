@@ -33,10 +33,13 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
 /// The refusal AWS states for a starting key that is not a key of the schema being
-/// paged, as this crate records it: the invalid-token sentence, which is the whole message
-/// where the read states nothing more.
+/// paged, as this crate records it: the invalid-token lead-in over the reason clause the key
+/// schema states for a key that is not the one it declares.
 fn start_key_invalid() -> String {
-    service_com_amazonaws_dynamodb_dynamodb_20120810::state::START_KEY_INVALID_MESSAGE.to_string()
+    format!(
+        "{}: {KEY_SCHEMA_MISMATCH}",
+        service_com_amazonaws_dynamodb_dynamodb_20120810::state::START_KEY_INVALID_MESSAGE
+    )
 }
 
 /// The clause AWS states for a `Key` MEMBER that is not the table's primary key, which a paged
@@ -178,12 +181,14 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
     // schema does not declare, an extra attribute beside the key, a declared key attribute
     // left out, a key attribute carrying another TYPE than the schema declares, and a map
     // carrying no attribute at all each leave the token no key of that schema, so each earns
-    // the invalid-token refusal — the sentence alone, whichever read carries it. Each is
+    // the invalid-token refusal — the lead-in over the key schema's own mismatch clause,
+    // whichever read carries it. Each is
     // refused the same way whichever key schema the table declares.
     let invalid = start_key_invalid();
     let start_key_invalid = invalid.as_str();
-    // The key schema's own mismatch clause belongs to a `Key` MEMBER rather than behind this
-    // sentence, which the `GetItem` at the end of this test reads back.
+    // One defect class, one message: the key schema's own mismatch clause is the REASON half of
+    // it, and the `GetItem` at the end of this test reads back the same clause stated ALONE for
+    // a `Key` MEMBER, the envelope around it belonging to the member that carried the key.
     let start_key_mismatch = start_key_invalid;
     let simple_tokens: Vec<(&str, Value, &str)> = vec![
         (

@@ -1646,15 +1646,16 @@ pub(super) struct SeededWorkload {
     pub(super) display_name: &'static str,
     /// `WorkloadData$description`: what the workload deploys.
     pub(super) description: &'static str,
-    /// What `documentationUrl` points at: the document published for THIS entry, which
-    /// sits in the documentation set of the team that PUBLISHES the entry — a page of the
-    /// Launch Wizard user guide for an application Launch Wizard deploys itself, and the
-    /// solution's own implementation guide for a solution entry, which is
-    /// documented by the team that publishes the solution. Stated per entry as the
-    /// absolute URL published WITH that entry, never built out of the entry's name or out
-    /// of the slug of another row: the page names follow no one template inside a set (one
-    /// application entry is documented at `launch-wizard-active-directory-landing.html` of
-    /// the user guide, another at `launch-wizard-sap.html`, a solution at its own guide's
+    /// What `documentationUrl` points at: the document published for THIS entry — a page
+    /// of the Launch Wizard user guide for one application entry, the guide Launch Wizard
+    /// dedicates to the application for another, and the solution's own implementation
+    /// guide for a solution entry, which is documented by the team that publishes the
+    /// solution. BOTH the documentation set and the page inside it are stated per entry,
+    /// as the absolute URL published WITH that entry, never built out of the entry's name
+    /// or out of the slug of another row: neither follows one template across the
+    /// catalogue (one application entry is documented at
+    /// `launch-wizard-active-directory-landing.html` of the general user guide, another at
+    /// `lw-sap-what-is.html` of the guide published for it, a solution at its own guide's
     /// `solution-overview.html` and another at that guide's root), so a document derived
     /// from an entry's name addresses a page the publisher does not serve.
     ///
@@ -1729,150 +1730,21 @@ pub(super) struct SeededWorkload {
 /// property of the catalogue, so it is the table's own order rather than a second list.
 pub(super) static CATALOGUE: &[SeededWorkload] = &[
     SeededWorkload {
-        // AWS publishes the Microsoft Active Directory entry of its catalogue under
-        // this name; "Microsoft Active Directory" is the display name beside it.
-        name: "MicrosoftActiveDirectory",
-        display_name: "Microsoft Active Directory",
-        description: "AWS Launch Wizard for Active Directory guides you through sizing, \
-                      configuration, and deployment of Microsoft Active Directory (AD) \
-                      workloads on EC2.",
-        documentation_url: Some(
-            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
-             launch-wizard-active-directory-landing.html",
-        ),
-        owner_display_name: Some(LAUNCH_WIZARD_OWNER),
-        // The first entry is the version the catalogue publishes this entry at (recorded,
-        // like the pattern names and text below); the entries behind it are this entry's
-        // own history in the emulator, so its version listing has versions to tell apart.
-        versions: &["1.0.2", "1.0.1", "1.0.0"],
-        // The patterns of this entry are the DIRECTORY TYPE each one deploys — an AWS
-        // Directory Service managed directory, domain controllers the caller administers,
-        // or an extension of a directory the caller runs on premises — crossed with the
-        // NETWORK it deploys into: one the deployment creates, or one the caller already
-        // has. Both dimensions are in each published pattern name, because the pattern is
-        // how a client selects the topology it needs.
-        //
-        // Each row's display name and description below are the text the Active Directory
-        // entry of AWS's catalogue is published with, as the recorded listing of this
-        // entry carries it — verbatim, including AWS's own whitespace. The text says what
-        // the pattern deploys and whether it builds the network it deploys into; it is
-        // never composed out of the pattern's display name or its workload's.
-        patterns: &[
-            SeededPattern {
-                name: "adAwsManagedExistingVpc",
-                display_name: "AWS Managed Microsoft AD - existing VPC",
-                description: "Deploys AD DS with AWS Directory Service into existing AWS \
-                              infrastructure.",
-                network: PatternNetwork::ExistingVpc,
-                own_fields: aws_managed_ad_fields,
-                own_required: AWS_MANAGED_AD_REQUIRED,
-            },
-            SeededPattern {
-                name: "adAwsManagedNewVpc",
-                display_name: "AWS Managed Microsoft AD - new VPC",
-                description: "Builds a new AWS environment (VPC and other components), \
-                              deploys  AD DS with AWS Directory Service into this new \
-                              VPC.",
-                network: PatternNetwork::NewVpc,
-                own_fields: aws_managed_ad_new_network_fields,
-                own_required: AWS_MANAGED_AD_NEW_NETWORK_REQUIRED,
-            },
-            SeededPattern {
-                name: "adOnPremiseExistingVpc",
-                display_name: "Extend on-premises AD - existing VPC",
-                description: "Deploys two Windows EC2 instances into existing AWS \
-                              infrastructure.",
-                network: PatternNetwork::ExistingVpc,
-                own_fields: ad_extension_fields,
-                own_required: AD_EXTENSION_REQUIRED,
-            },
-            SeededPattern {
-                name: "adOnPremiseNewVpc",
-                display_name: "Extend on-premises AD - new VPC",
-                description: "Builds a new AWS environment (VPC and other components), \
-                              deploys two Windows EC2 instances into this new VPC.",
-                network: PatternNetwork::NewVpc,
-                own_fields: ad_extension_new_network_fields,
-                own_required: AD_EXTENSION_NEW_NETWORK_REQUIRED,
-            },
-            SeededPattern {
-                name: "adSelfManagedExistingVpc",
-                display_name: "Self-managed AD - existing VPC",
-                description: "Deploys AD DS into existing AWS infrastructure.",
-                network: PatternNetwork::ExistingVpc,
-                own_fields: self_managed_ad_fields,
-                own_required: SELF_MANAGED_AD_REQUIRED,
-            },
-            SeededPattern {
-                name: "adSelfManagedNewVpc",
-                display_name: "Self-managed AD - new VPC",
-                description: "Builds a new AWS environment (VPC and other components), \
-                              and deploys AD DS into this new VPC.",
-                network: PatternNetwork::NewVpc,
-                own_fields: self_managed_ad_new_network_fields,
-                own_required: SELF_MANAGED_AD_NEW_NETWORK_REQUIRED,
-            },
-        ],
-    },
-    SeededWorkload {
-        name: SOLUTION_WORKLOAD,
-        display_name: "Dynamic Image Transformation for Amazon CloudFront",
-        description: "Dynamic Image Transformation for Amazon CloudFront is a solution to \
-                      provide dynamic image handling to help you maintain high-quality \
-                      images on your websites.",
-        documentation_url: Some(
-            "https://docs.aws.amazon.com/solutions/latest/\
-             dynamic-image-transformation-for-amazon-cloudfront/solution-overview.html",
-        ),
-        owner_display_name: Some(SOLUTION_OWNER),
-        // A solution entry is published at the SOLUTION's version, not at the Launch
-        // Wizard catalogue's, which is why its line looks nothing like an application
-        // entry's; the newest is the version this entry publishes (recorded) and the two
-        // behind it are the emulator's line for it.
-        versions: &["8.1.2", "8.1.1", "8.0.0"],
-        patterns: &[
-            SeededPattern {
-                // The two architectures this solution publishes are an Amazon ECS one and
-                // an AWS Lambda one, each under the pattern name, the display name and the
-                // description the solution publishes it as: the published sentence names
-                // the architecture the pattern deploys and the solution it deploys it for,
-                // and is carried as published rather than restated here.
-                name: "ecs-deployment",
-                display_name: "ECS architecture deployment",
-                description: "ECS Architecture deployment for Dynamic Image \
-                              Transformation for Amazon CloudFront.",
-                // A task runs on compute the cluster manages, so this pattern launches
-                // no EC2 instance of the caller's own.
-                network: PatternNetwork::NoInstances,
-                own_fields: solution_ecs_fields,
-                own_required: SOLUTION_ECS_REQUIRED,
-            },
-            SeededPattern {
-                name: "lambda-deployment",
-                display_name: "Lambda architecture deployment",
-                description: "Lambda Architecture deployment for Dynamic Image \
-                              Transformation for Amazon CloudFront.",
-                network: PatternNetwork::NoInstances,
-                own_fields: solution_lambda_fields,
-                own_required: SOLUTION_LAMBDA_REQUIRED,
-            },
-        ],
-    },
-    SeededWorkload {
         name: "SAP",
         display_name: "SAP",
         description: "AWS Launch Wizard for SAP is a service that guides you through the \
                       sizing, configuration, and deployment of SAP applications on AWS.",
         // The page this entry is published with (recorded, like the version line and the
-        // pattern names below): a page of the Launch Wizard USER GUIDE, the documentation
-        // set Launch Wizard publishes the applications it deploys itself in, like its
-        // sibling application entries. Only the PAGE NAME differs per entry, and those
-        // names follow no one convention across the guide — the Active Directory entry's
-        // is `launch-wizard-active-directory-landing` — so a row's document is the address
-        // published WITH that entry and never a slug built from another row's.
+        // pattern names below): the guide Launch Wizard publishes for THIS application,
+        // its own documentation set, rather than a page of the general user guide its
+        // sibling application entries are documented in. Both the SET and the PAGE NAME
+        // are stated per entry and follow no one convention across the catalogue — the
+        // Active Directory entry's is `launch-wizard-active-directory-landing` of the
+        // general guide — so a row's document is the address published WITH that entry and
+        // never a slug built from another row's.
         documentation_url: Some(
-            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
-             launch-wizard-sap.html",
+            "https://docs.aws.amazon.com/launchwizard-sap/latest/userguide/\
+             lw-sap-what-is.html",
         ),
         // This entry publishes NO owner: the owner is per-entry catalogue metadata and
         // the catalogue names one for some entries only, so this row states none and the
@@ -1881,8 +1753,10 @@ pub(super) static CATALOGUE: &[SeededWorkload] = &[
         owner_display_name: None,
         // The first entry is the version Launch Wizard's own catalogue publishes for its
         // SAP deployment patterns (recorded, like the pattern names and text below); the
-        // entries behind it are this entry's own history in the emulator.
-        versions: &["1.0.27", "1.0.1", "1.0.0"],
+        // entries behind it are this entry's own earlier releases, the newest of them the
+        // release it was published at before, so a version a client already holds goes on
+        // resolving once the published release moves on.
+        versions: &["1.0.39", "1.0.27", "1.0.1", "1.0.0"],
         // The patterns of this entry are the SAP application each one deploys — an SAP
         // HANA database, an SAP NetWeaver stack on SAP HANA, an SAP NetWeaver stack on SAP
         // ASE — crossed with the deployment model it deploys it under: a scale-up single
@@ -1990,6 +1864,136 @@ pub(super) static CATALOGUE: &[SeededWorkload] = &[
                 network: PatternNetwork::ExistingVpc,
                 own_fields: sap_nw_on_hana_single_fields,
                 own_required: SAP_NW_SINGLE_REQUIRED,
+            },
+        ],
+    },
+    SeededWorkload {
+        name: SOLUTION_WORKLOAD,
+        display_name: "Dynamic Image Transformation for Amazon CloudFront",
+        description: "Dynamic Image Transformation for Amazon CloudFront is a solution to \
+                      provide dynamic image handling to help you maintain high-quality \
+                      images on your websites.",
+        documentation_url: Some(
+            "https://docs.aws.amazon.com/solutions/latest/\
+             dynamic-image-transformation-for-amazon-cloudfront/solution-overview.html",
+        ),
+        owner_display_name: Some(SOLUTION_OWNER),
+        // A solution entry is published at the SOLUTION's version, not at the Launch
+        // Wizard catalogue's, which is why its line looks nothing like an application
+        // entry's; the newest is the version this entry publishes (recorded) and the two
+        // behind it are the emulator's line for it.
+        versions: &["8.1.2", "8.1.1", "8.0.0"],
+        patterns: &[
+            SeededPattern {
+                // The two architectures this solution publishes are an Amazon ECS one and
+                // an AWS Lambda one, each under the pattern name, the display name and the
+                // description the solution publishes it as: the published sentence names
+                // the architecture the pattern deploys and the solution it deploys it for,
+                // and is carried as published rather than restated here.
+                name: "ecs-deployment",
+                display_name: "ECS architecture deployment",
+                description: "ECS Architecture deployment for Dynamic Image \
+                              Transformation for Amazon CloudFront.",
+                // A task runs on compute the cluster manages, so this pattern launches
+                // no EC2 instance of the caller's own.
+                network: PatternNetwork::NoInstances,
+                own_fields: solution_ecs_fields,
+                own_required: SOLUTION_ECS_REQUIRED,
+            },
+            SeededPattern {
+                name: "lambda-deployment",
+                display_name: "Lambda architecture deployment",
+                description: "Lambda Architecture deployment for Dynamic Image \
+                              Transformation for Amazon CloudFront.",
+                network: PatternNetwork::NoInstances,
+                own_fields: solution_lambda_fields,
+                own_required: SOLUTION_LAMBDA_REQUIRED,
+            },
+        ],
+    },
+    SeededWorkload {
+        // AWS publishes the Microsoft Active Directory entry of its catalogue under
+        // this name; "Microsoft Active Directory" is the display name beside it.
+        name: "MicrosoftActiveDirectory",
+        display_name: "Microsoft Active Directory",
+        description: "AWS Launch Wizard for Active Directory guides you through sizing, \
+                      configuration, and deployment of Microsoft Active Directory (AD) \
+                      workloads on EC2.",
+        documentation_url: Some(
+            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
+             launch-wizard-active-directory-landing.html",
+        ),
+        owner_display_name: Some(LAUNCH_WIZARD_OWNER),
+        // The first entry is the version the catalogue publishes this entry at (recorded,
+        // like the pattern names and text below); the entries behind it are this entry's
+        // own history in the emulator, so its version listing has versions to tell apart.
+        versions: &["1.0.2", "1.0.1", "1.0.0"],
+        // The patterns of this entry are the DIRECTORY TYPE each one deploys — an AWS
+        // Directory Service managed directory, domain controllers the caller administers,
+        // or an extension of a directory the caller runs on premises — crossed with the
+        // NETWORK it deploys into: one the deployment creates, or one the caller already
+        // has. Both dimensions are in each published pattern name, because the pattern is
+        // how a client selects the topology it needs.
+        //
+        // Each row's display name and description below are the text the Active Directory
+        // entry of AWS's catalogue is published with, as the recorded listing of this
+        // entry carries it — verbatim, including AWS's own whitespace. The text says what
+        // the pattern deploys and whether it builds the network it deploys into; it is
+        // never composed out of the pattern's display name or its workload's.
+        patterns: &[
+            SeededPattern {
+                name: "adAwsManagedExistingVpc",
+                display_name: "AWS Managed Microsoft AD - existing VPC",
+                description: "Deploys AD DS with AWS Directory Service into existing AWS \
+                              infrastructure.",
+                network: PatternNetwork::ExistingVpc,
+                own_fields: aws_managed_ad_fields,
+                own_required: AWS_MANAGED_AD_REQUIRED,
+            },
+            SeededPattern {
+                name: "adAwsManagedNewVpc",
+                display_name: "AWS Managed Microsoft AD - new VPC",
+                description: "Builds a new AWS environment (VPC and other components), \
+                              deploys  AD DS with AWS Directory Service into this new \
+                              VPC.",
+                network: PatternNetwork::NewVpc,
+                own_fields: aws_managed_ad_new_network_fields,
+                own_required: AWS_MANAGED_AD_NEW_NETWORK_REQUIRED,
+            },
+            SeededPattern {
+                name: "adOnPremiseExistingVpc",
+                display_name: "Extend on-premises AD - existing VPC",
+                description: "Deploys two Windows EC2 instances into existing AWS \
+                              infrastructure.",
+                network: PatternNetwork::ExistingVpc,
+                own_fields: ad_extension_fields,
+                own_required: AD_EXTENSION_REQUIRED,
+            },
+            SeededPattern {
+                name: "adOnPremiseNewVpc",
+                display_name: "Extend on-premises AD - new VPC",
+                description: "Builds a new AWS environment (VPC and other components), \
+                              deploys two Windows EC2 instances into this new VPC.",
+                network: PatternNetwork::NewVpc,
+                own_fields: ad_extension_new_network_fields,
+                own_required: AD_EXTENSION_NEW_NETWORK_REQUIRED,
+            },
+            SeededPattern {
+                name: "adSelfManagedExistingVpc",
+                display_name: "Self-managed AD - existing VPC",
+                description: "Deploys AD DS into existing AWS infrastructure.",
+                network: PatternNetwork::ExistingVpc,
+                own_fields: self_managed_ad_fields,
+                own_required: SELF_MANAGED_AD_REQUIRED,
+            },
+            SeededPattern {
+                name: "adSelfManagedNewVpc",
+                display_name: "Self-managed AD - new VPC",
+                description: "Builds a new AWS environment (VPC and other components), \
+                              and deploys AD DS into this new VPC.",
+                network: PatternNetwork::NewVpc,
+                own_fields: self_managed_ad_new_network_fields,
+                own_required: SELF_MANAGED_AD_NEW_NETWORK_REQUIRED,
             },
         ],
     },

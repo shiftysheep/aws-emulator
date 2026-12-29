@@ -248,19 +248,15 @@ const MOVED_ONTO: &[(&str, &str, &str)] = &[
     ("sns", "L-9A72FF33", "GetSMSAttributes Transactions per Second"),
     (
         "sns",
-        "L-21C7FFA6",
-        "GetDataProtectionPolicy Transactions per Second",
+        "L-6635B4C9",
+        "PutDataProtectionPolicy Transactions per Second",
     ),
     (
         "sns",
         "L-9D5EC8F7",
         "PublishBatch Transactions per Second",
     ),
-    (
-        "workspaces",
-        "L-34278094",
-        "Rate of RebuildWorkspaces requests",
-    ),
+    ("sns", "L-BCD4AAF3", "FIFO Topics per Account"),
 ];
 
 /// The quota NAMES these catalogs publish under NO code: the planes the bindings above
@@ -275,6 +271,8 @@ const UNPUBLISHED: &[(&str, &str)] = &[
     ("wafv2", "Labels per rule"),
     ("wafv2", "Text transformations per rule"),
     ("workspaces", "Images"),
+    ("workspaces", "Rate of RebuildWorkspaces requests"),
+    ("workspaces", "Rate of ModifyWorkspaceProperties requests"),
     ("workspaces", "Tags per resource"),
 ];
 

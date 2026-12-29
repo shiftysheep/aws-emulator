@@ -2429,24 +2429,25 @@ impl Bucket {
         }
     }
 
-    /// The version id a PART COPY names the SOURCE version it read by, for a version the
+    /// The version id a COPY names the SOURCE version it read by, for a version the
     /// store minted the id `minted` for.
     ///
-    /// `UploadPartCopy` always names the source version it read: "the version of the source
-    /// object that was copied" (`UploadPartCopyOutput$CopySourceVersionId`) — the id the
-    /// source bucket minted for that version, and the literal `null` where it minted none,
+    /// A copy always names the source version it read: "the version of the source
+    /// object that was copied" (`UploadPartCopyOutput$CopySourceVersionId`, and
+    /// `CopyObjectOutput$CopySourceVersionId` says the same of a whole-object copy) — the id
+    /// the source bucket minted for that version, and the literal `null` where it minted none,
     /// which is every version of a bucket whose versioning status is not `Enabled` AND every
     /// object of a bucket that carries no versioning configuration at all (recorded
-    /// behaviour: the 200 of a part copy out of such a bucket carries
+    /// behaviour: the 200 of a copy out of such a bucket carries
     /// `x-amz-copy-source-version-id: null`). That is where this differs from
     /// [`Self::reported_version_id`], which is what a READ of a version reports and which
     /// names no version at all for a bucket that has no version ids — "if you enable
     /// versioning for a bucket, Amazon S3 automatically generates a unique version ID for the
     /// object being stored. Amazon S3 returns this ID in the response"
     /// (`PutObjectOutput$VersionId`), so an unversioned bucket's own read reports nothing.
-    /// The WHOLE-OBJECT copy names its source version by that read's addressing instead
-    /// ([`crate::ops::copy_object`]), which is recorded behaviour of that operation's own
-    /// answer.
+    ///
+    /// ONE place, so the whole-object copy and the part copy cannot disagree about the id they
+    /// name one source version by.
     pub fn copied_source_version_id(&self, minted: Option<&str>) -> String {
         self.reported_version_id(minted)
             .unwrap_or_else(|| NULL_VERSION_ID.to_string())

@@ -39,8 +39,11 @@
 //!   minted and read through the workspace's own `page_tokens`, and the page SIZE
 //!   rule they share with it.
 //! - [`refusals`] — the wording the handlers state a shared failure in.
+//! - [`emulator_clock`] — the instant a date-dependent answer is decided against, so
+//!   a due date that passes while the emulator runs is reported as passed.
 
 pub mod balances;
+pub mod emulator_clock;
 pub mod pagination;
 pub mod projections;
 pub mod records;
@@ -49,6 +52,7 @@ pub mod seed;
 pub mod wire_enums;
 
 pub use balances::{account_balance_amounts, DerivedAmount};
+pub use emulator_clock::clock_now;
 pub use pagination::{page, query_scope, InvalidPaginationToken, PageSize};
 pub use records::{
     BillingPeriodRange, BusinessUnitRecord, CreditMemoInfo, FinancialRecordRecord,
@@ -82,8 +86,11 @@ impl Default for ComAmazonawsPaymentsAwspaymentsState {
     /// INITIAL value, installed on the emulator's boot path by
     /// [`install_service_state`] rather than by whichever request reaches the store
     /// first, so every operation here stays a pure read: two callers see the same
-    /// records whichever of them called first, and neither one's clock decides what
-    /// they report.
+    /// records whichever of them called first, and no call changes what a later one
+    /// is told. The one answer that moves on its own is the one a calendar date owes
+    /// — an invoice reported as within its term before its due date passes and as
+    /// past it afterwards ([`emulator_clock`]) — which is a comparison made on each
+    /// read and not a record anything wrote.
     ///
     /// Both stores are built from ONE anchor instant, so the instants across them —
     /// when an instrument was registered, when a record was issued — belong to the

@@ -345,6 +345,21 @@ pub fn page_of<'a, T: 'a, V>(
     (page.into_iter().map(|(_, value)| value).collect(), next_token)
 }
 
+/// The `NextToken` a read reports for the page it has just served: `next_token` when a
+/// further page follows it, and the EMPTY string when none does.
+///
+/// A token member reported as empty is the recorded wire of the reads that pass through
+/// here: the member is on every answer that served a page, and its empty value is what says
+/// there is nothing after it, rather than the member being dropped. A read that served NO
+/// entry at all reports no token, because no page was served to continue from.
+///
+/// `served` is how many entries the page carries and `next_token` is [`page_of`]'s resume
+/// token, so the pair is read straight off what the page read answered.
+#[must_use]
+pub fn served_page_token(served: usize, next_token: Option<String>) -> Option<String> {
+    (served > 0).then(|| next_token.unwrap_or_default())
+}
+
 /// A destination: the rule or MQTT topic a device's uplinks are routed to.
 #[derive(Debug, Clone)]
 pub struct Destination {
@@ -936,43 +951,42 @@ pub enum EventConfigurationResource {
 }
 
 impl EventConfigurationResource {
-    /// This resource's event configuration before any update has touched it: every event
-    /// topic it publishes at [`EVENT_TOPIC_DISABLED`], and no section at all for a topic
-    /// it does not publish.
+    /// This resource's event configuration before any update has touched it: the
+    /// resource-id event topic of every section it publishes at [`EVENT_TOPIC_DISABLED`],
+    /// no section at all for one it does not publish, and NO technology sub-structure.
+    ///
+    /// A technology sub-structure (`LoRaWAN`, `Sidewalk`) is a sub-structure of the
+    /// section rather than a topic of the resource, and the service materialises one only
+    /// where a write has set a status inside it — so a caller that reads a configuration,
+    /// edits it and writes it back does not re-submit a technology block it never asked
+    /// for, and one asserting that no technology topic is configured sees none. The
+    /// statuses a write DID set are reported as stored, because [`Self::overlay`] takes
+    /// the stored record onto this default.
     pub fn disabled_event_configuration(self) -> ResourceEventConfiguration {
         let disabled = || Some(EVENT_TOPIC_DISABLED.to_string());
-        let sidewalk = || {
-            Some(SidewalkEventNotificationConfigurations {
-                amazon_id_event_topic: disabled(),
-            })
-        };
         match self {
             Self::WirelessDevice => ResourceEventConfiguration {
                 device_registration_state: Some(DeviceRegistrationStateEventConfiguration {
-                    sidewalk: sidewalk(),
+                    sidewalk: None,
                     wireless_device_id_event_topic: disabled(),
                 }),
                 proximity: Some(ProximityEventConfiguration {
-                    sidewalk: sidewalk(),
+                    sidewalk: None,
                     wireless_device_id_event_topic: disabled(),
                 }),
                 join: Some(JoinEventConfiguration {
-                    lo_ra_wan: Some(LoRaWANJoinEventNotificationConfigurations {
-                        dev_eui_event_topic: disabled(),
-                    }),
+                    lo_ra_wan: None,
                     wireless_device_id_event_topic: disabled(),
                 }),
                 message_delivery_status: Some(MessageDeliveryStatusEventConfiguration {
-                    sidewalk: sidewalk(),
+                    sidewalk: None,
                     wireless_device_id_event_topic: disabled(),
                 }),
                 connection_status: None,
             },
             Self::WirelessGateway => ResourceEventConfiguration {
                 connection_status: Some(ConnectionStatusEventConfiguration {
-                    lo_ra_wan: Some(LoRaWANConnectionStatusEventNotificationConfigurations {
-                        gateway_eui_event_topic: disabled(),
-                    }),
+                    lo_ra_wan: None,
                     wireless_gateway_id_event_topic: disabled(),
                 }),
                 ..ResourceEventConfiguration::default()
@@ -1812,6 +1826,26 @@ pub fn stored_fragment_interval_ms(requested: i32) -> i32 {
 /// One of the modelled values [`crate::ops::types::FUOTA_DEVICE_STATUS_VALUES`] lists;
 /// the device leaves it only once a session reports progress for it.
 pub const FUOTA_DEVICE_STATUS_INITIAL: &str = "Initial";
+
+/// The `MulticastDeviceStatus` a wireless device carries the moment it joins a multicast
+/// group: it is a member, and no multicast SETUP session has reported anything for it.
+///
+/// `MulticastDeviceStatus` is an unconstrained string in this model
+/// (`smithy_query(query="shape", shape="MulticastDeviceStatus")`: a string of length
+/// 0..256, no value catalog), so the status is named the way the FUOTA membership's own
+/// initial status is ([`FUOTA_DEVICE_STATUS_INITIAL`]) — the device is in the group and
+/// nothing has progressed it.
+pub const MULTICAST_DEVICE_STATUS_INITIAL: &str = "Initial";
+
+/// The `McGroupId` a wireless device carries while it belongs to a multicast group and no
+/// multicast session has assigned it a LoRaWAN group address.
+///
+/// The member is the numeric multicast group address a setup session assigns a member
+/// device (`smithy_query(query="shape", shape="McGroupId")`: "Id of the multicast group"),
+/// and a membership nothing has set up yet carries none of the addresses the LoRaWAN
+/// multicast specification numbers from one — so a member device reports the unassigned
+/// address until a session assigns one.
+pub const MULTICAST_GROUP_ADDRESS_UNASSIGNED: i32 = 0;
 
 /// The sentence this service's 404 carries when a wireless device a request addresses is
 /// not one the account holds: fixed text, with no part of it taken from the request, so a

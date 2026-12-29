@@ -22,42 +22,30 @@
 //!    stored, and are still named by their own listings.
 //! 2. What the delete leaves on the id it named is a RETAINED, readable record
 //!    reporting the delete member of the family's own status enum — the terminal one
-//!    for an uploaded list, whose removal is synchronous, and the pending one for an
-//!    entity set, whose removal the clock settles — still reporting what the create
-//!    stored, while a second delete of that id is the family's own absence refusal.
-//! 3. The two absence CLASSES coexist on one detector: an id an entity-set family
-//!    holds no record for is refused as a resource that is not there — HTTP 404
-//!    `ResourceNotFoundException` with the entity sets' one fixed sentence — while the
-//!    uploaded lists keep answering their own client rejection under HTTP 400, on the
-//!    same detector, in the same Region and for ids of the same form. A client reading
-//!    the status or the class therefore learns which resource family it addressed.
+//!    for an uploaded list, whose removal is synchronous, and the pending one settling
+//!    to the terminal one for an entity set, whose removal the clock settles — still
+//!    reporting what the create stored, while a second delete of that id is the
+//!    family's own absence refusal.
+//! 3. Each family answers an id it holds no record for with ITS OWN fixed sentence, on
+//!    the same detector, in the same Region and for ids of the same form, in the one
+//!    client-error envelope every one of these operations declares (HTTP 400
+//!    `BadRequestException`). A client reading the sentence therefore learns which
+//!    resource family it addressed, and an SDK can unmarshal every one of them.
 
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::{
-    assert_absence_refusal, assert_entity_set_absent, ABSENT_SET_ID,
-};
+use crate::set_delete_terminality::{assert_absence_refusal, ABSENT_SET_ID};
+use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    IP_SET_DELETED, NO_SUCH_RESOURCE_MESSAGE, THREAT_INTEL_SET_DELETED,
+    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, IP_SET_DELETED, NO_SUCH_RESOURCE_MESSAGE,
+    THREAT_INTEL_SET_DELETED,
 };
 
 /// A second well-formed set id (32 lowercase hex characters, the form every id this
 /// service mints takes) that no create here ever minted, so rule 3 is asserted on more
 /// than one unminted value.
 const UNMINTED_SET_ID: &str = "f0e1d2c3b4a5968778695a4b3c2d1e0f";
-
-/// How a family refuses an identifier it holds no record for.
-#[derive(Clone, Copy)]
-enum Absence {
-    /// The class this service answers an identifier that resolves to no resource
-    /// under: HTTP 404 `ResourceNotFoundException`, carrying the entity sets' own
-    /// fixed sentence.
-    NotFound,
-    /// The client rejection this service answers under HTTP 400, carrying this
-    /// sentence.
-    Classified(&'static str),
-}
 
 /// What a family's own read answers on the id its delete has just taken: a RETAINED,
 /// readable record reporting one of these members of the family's own status enum, and
@@ -78,7 +66,9 @@ struct Family {
     ids_member: &'static str,
     format: &'static str,
     after_delete: AfterDelete,
-    absence: Absence,
+    /// The one fixed sentence this family refuses an identifier it holds no record for
+    /// with.
+    absence_message: &'static str,
 }
 
 /// Every detector-scoped set family, so none of them can drift from the two rules
@@ -93,7 +83,7 @@ const FAMILIES: [Family; 4] = [
         ids_member: "ipSetIds",
         format: "TXT",
         after_delete: AfterDelete(Some(&[IP_SET_DELETED])),
-        absence: Absence::Classified(NO_SUCH_RESOURCE_MESSAGE),
+        absence_message: NO_SUCH_RESOURCE_MESSAGE,
     },
     Family {
         case: "threatintelset",
@@ -102,7 +92,7 @@ const FAMILIES: [Family; 4] = [
         ids_member: "threatIntelSetIds",
         format: "STIX",
         after_delete: AfterDelete(Some(&[THREAT_INTEL_SET_DELETED])),
-        absence: Absence::Classified(NO_SUCH_RESOURCE_MESSAGE),
+        absence_message: NO_SUCH_RESOURCE_MESSAGE,
     },
     Family {
         case: "threatentityset",
@@ -110,8 +100,8 @@ const FAMILIES: [Family; 4] = [
         id_member: "threatEntitySetId",
         ids_member: "threatEntitySetIds",
         format: "PROOF_POINT",
-        after_delete: AfterDelete(None),
-        absence: Absence::NotFound,
+        after_delete: AfterDelete(Some(&[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED])),
+        absence_message: ENTITY_SET_NOT_FOUND_MESSAGE,
     },
     Family {
         case: "trustedentityset",
@@ -119,8 +109,8 @@ const FAMILIES: [Family; 4] = [
         id_member: "trustedEntitySetId",
         ids_member: "trustedEntitySetIds",
         format: "FIRE_EYE",
-        after_delete: AfterDelete(None),
-        absence: Absence::NotFound,
+        after_delete: AfterDelete(Some(&[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED])),
+        absence_message: ENTITY_SET_NOT_FOUND_MESSAGE,
     },
 ];
 
@@ -207,12 +197,7 @@ impl Family {
     /// Assert `status`/`body` is this family's own refusal of an id it holds no record
     /// for (rule 3).
     fn assert_absent(&self, case: &str, status: u16, body: &Value, id: &str) {
-        match self.absence {
-            Absence::NotFound => assert_entity_set_absent(case, status, body, id),
-            Absence::Classified(message) => {
-                assert_absence_refusal(case, status, body, id, message)
-            }
-        }
+        assert_absence_refusal(case, status, body, id, self.absence_message);
     }
 
     /// Assert this family's set is still the one its create stored (rule 1).
@@ -327,11 +312,11 @@ async fn a_delete_takes_away_only_the_record_its_identifier_names() {
 }
 
 // ---------------------------------------------------------------------------
-// Rule 3: the two absence classes coexist on one detector.
+// Rule 3: every family answers its own absence sentence on one detector.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn each_family_answers_its_own_absence_class_on_one_detector() {
+async fn each_family_answers_its_own_absence_sentence_on_one_detector() {
     let router = new_router();
     let (detector_id, ids) = detector_holding_every_family(&router).await;
 

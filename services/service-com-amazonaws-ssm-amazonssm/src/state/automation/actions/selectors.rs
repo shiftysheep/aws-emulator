@@ -15,11 +15,14 @@
 //! `aws:executeScript` step.
 //!
 //! The selector is caller-supplied text, so it is evaluated by the ONE bounded reference-path
-//! evaluation this workspace has (`service_common::json_reference_path`): a path that names a
-//! single place, of bounded length and depth, rather than a query language in which a
-//! selector could ask for the whole document many times over. A selector that names nothing
-//! in the answer, and a value that is not of the type the step declared, FAIL the step —
-//! nothing is reported for a value the action did not produce.
+//! evaluation this workspace has (`service_common::json_reference_path`): a path of bounded
+//! length and depth, naming one place or — through a wildcard, a slice or a descendant
+//! (`$.Parameters..Value`, the form an AWS-published runbook's outputs carry) — a bounded list
+//! of them, rather than a query language in which a selector could ask for the whole document
+//! many times over. A selector that names several places produces the LIST of what they hold,
+//! which is what a list-typed output declares; one that names a single place produces that one
+//! value. A selector that names nothing in the answer, and a value that is not of the type the
+//! step declared, FAIL the step — nothing is reported for a value the action did not produce.
 
 use ::std::collections::BTreeMap;
 
@@ -36,22 +39,61 @@ use super::super::runbook::{
 /// `AutomationParameterMap` carries a LIST of values per output, so a list-typed output is
 /// reported as its own elements and a single value as a list of one — which is how a
 /// document-level output of a list comes back as a list and one of a scalar as `[value]`.
+///
+/// A selector naming MANY places answers the list of what they hold, so an output declared one
+/// of the list types takes that list; an output whose selector spans exactly one place takes
+/// the value at it — a single-place span is the place it named, not a list around it.
 pub fn selected(
     answer: &Value,
     declared: &[StepOutput],
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
     let mut selected: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for output in declared {
-        let Some(value) =
-            ::service_common::json_reference_path::select(&output.selector, answer)
-        else {
-            return Err(format!(
+        let holds_nothing = || {
+            Err(format!(
                 "The output {} of this step selects {}, which the action's answer holds no value \
                  at",
                 output.name, output.selector
+            ))
+        };
+        let Some(segments) =
+            ::service_common::json_reference_path::descending_selection_segments(&output.selector)
+        else {
+            return Err(format!(
+                "The output {} of this step selects {}, which is not a path this service reads",
+                output.name, output.selector
             ));
         };
-        selected.insert(output.name.clone(), read_as(output, value)?);
+        let spans_many = segments
+            .iter()
+            .any(::service_common::json_reference_path::names_many);
+        let value = match ::service_common::json_reference_path::select_many(&segments, answer) {
+            ::service_common::json_reference_path::Selected::Value(value) => value,
+            ::service_common::json_reference_path::Selected::NoMatch => return holds_nothing(),
+            // The path was not evaluated at all — it spans more places than one selection may
+            // carry — so nothing is known about what the answer holds there, and the step says
+            // exactly that rather than reporting an empty output.
+            ::service_common::json_reference_path::Selected::NotSelected => {
+                return Err(format!(
+                    "The output {} of this step selects {}, which names more places than one \
+                     selection may carry",
+                    output.name, output.selector
+                ))
+            }
+        };
+        // A selector that SPANS places answers the list of them. Where it reached ONE place,
+        // that place is what it named: an output declared a single value takes the value there,
+        // and so does a list-typed output whose one place already holds the list it declares —
+        // the span is not a second list around it. A span of none has already been answered as
+        // a selection the answer holds nothing at.
+        let value = match (spans_many, &value) {
+            (true, Value::Array(items)) => match items.as_slice() {
+                [held] if read_as(output, held).is_ok() => held.clone(),
+                _ => value.clone(),
+            },
+            _ => value,
+        };
+        selected.insert(output.name.clone(), read_as(output, &value)?);
     }
     Ok(selected)
 }
@@ -194,6 +236,73 @@ mod tests {
                 "a text value the answer carries as null",
                 output("nothing", "$.Payload.nothing", OUTPUT_TYPE_STRING),
                 vec![String::new()],
+            ),
+        ];
+
+        for (case, declared, expected) in rows {
+            let name = declared.name.clone();
+            let selected = selected(&answer, &[declared])
+                .unwrap_or_else(|why| panic!("case {case:?}: expected a selection, got {why:?}"));
+            assert_eq!(
+                selected.get(&name),
+                Some(&expected),
+                "case {case:?}: expected {expected:?}, got {selected:?}"
+            );
+        }
+    }
+
+    /// RULE: a step's selector may name MANY places — a wildcard, a slice or a descendant —
+    /// and what it selects is the LIST of what those places hold, which a list-typed output
+    /// takes as its values; a selector of that form reaching ONE place names that place, so an
+    /// output declared a single value takes the value there.
+    ///
+    /// The rows differ along the form that spans the places (descendant, wildcard, the two
+    /// together), how many places it spans, and the type the output declares over them.
+    #[test]
+    fn a_selector_that_spans_places_selects_what_they_hold() {
+        let answer = ::serde_json::json!({
+            "Parameters": [
+                {"Name": "/a", "Value": "one", "Version": 3},
+                {"Name": "/b", "Value": "two", "Version": 4},
+            ],
+            "InvalidParameters": ["/absent"],
+            "Reservations": [{"Instances": [{"InstanceId": "i-1"}, {"InstanceId": "i-2"}]}],
+            "Single": {"Deep": {"Held": "only"}},
+        });
+
+        // (case, the declared output, the values it must select)
+        let rows = vec![
+            (
+                "a descendant naming a member of every element",
+                output("values", "$.Parameters..Value", OUTPUT_TYPE_STRING_LIST),
+                vec!["one".to_string(), "two".to_string()],
+            ),
+            (
+                "a wildcard over the same elements",
+                output("names", "$.Parameters[*].Name", OUTPUT_TYPE_STRING_LIST),
+                vec!["/a".to_string(), "/b".to_string()],
+            ),
+            (
+                "two descendants, one per level the answer nests",
+                output("ids", "$..Instances..InstanceId", OUTPUT_TYPE_STRING_LIST),
+                vec!["i-1".to_string(), "i-2".to_string()],
+            ),
+            (
+                "a descendant spanning ONE place, under a single-value type",
+                output("held", "$.Single..Held", OUTPUT_TYPE_STRING),
+                vec!["only".to_string()],
+            ),
+            (
+                // The one place it reached already holds the list the output declares, so the
+                // span is not a second list around it.
+                "a descendant spanning ONE place that holds a list, under a list type",
+                output("missing", "$..InvalidParameters", OUTPUT_TYPE_STRING_LIST),
+                vec!["/absent".to_string()],
+            ),
+            (
+                "a single place naming a list, under a list type",
+                output("missing", "$.InvalidParameters", OUTPUT_TYPE_STRING_LIST),
+                vec!["/absent".to_string()],
             ),
         ];
 

@@ -131,6 +131,80 @@ pub const OUTPUT_TYPE_STRING_MAP: &str = "StringMap";
 /// The declared output type of a list of mappings (same source).
 pub const OUTPUT_TYPE_MAP_LIST: &str = "MapList";
 
+/// Whether `declared_type` is one of the types a value is READ as rather than taken as the
+/// text it already is ([`typed_value`]): `Integer`, `Boolean`, `StringList`, `StringMap` and
+/// `MapList`.
+///
+/// What tells a declaration that says something about the value from one that says nothing: a
+/// `String`, and a type this service does not know, restrict nothing — so a document is never
+/// unusable because of one.
+#[must_use]
+pub fn reads_as_its_own_type(declared_type: &str) -> bool {
+    matches!(
+        declared_type,
+        OUTPUT_TYPE_INTEGER
+            | OUTPUT_TYPE_BOOLEAN
+            | OUTPUT_TYPE_STRING_LIST
+            | OUTPUT_TYPE_STRING_MAP
+            | OUTPUT_TYPE_MAP_LIST
+    )
+}
+
+/// The `values` held for a parameter or an output declared as `declared_type`, read AS that
+/// type — or `None` where the declaration states no type this changes anything for
+/// ([`reads_as_its_own_type`]), and where the values are not of the type it states.
+///
+/// The types a runbook declares are what the values ARE, which is what an input of a step that
+/// NAMES one of them is handed ([`resolve_inputs`]): a `Integer` is the whole number its text
+/// spells, a `Boolean` one of the two truth values, a `StringList` the list of the values held,
+/// a `StringMap` the one mapping its text is and a `MapList` the list of mappings its values
+/// are. A `String`, and a type this service does not know, is the text it already is, so
+/// nothing is answered for either.
+///
+/// A value that is NOT of the type its own declaration states is answered for as nothing: what
+/// a step produced is what the action answered, so a value that does not read as its declared
+/// type reaches the next step as the text it is rather than as a number this reading invented.
+/// This is the ONE reading of a declared type over a value this crate has, so a value SUPPLIED
+/// for a parameter is held to it too (`super::super::commands::value_is_of_type` answers on
+/// this).
+#[must_use]
+pub fn typed_value(declared_type: Option<&str>, values: &[String]) -> Option<Value> {
+    let declared_type = declared_type.filter(|declared| reads_as_its_own_type(declared))?;
+    let one = || values.first().map(String::as_str).unwrap_or_default();
+    let json = |text: &str| ::serde_json::from_str::<Value>(text).ok();
+    match declared_type {
+        OUTPUT_TYPE_INTEGER => one().trim().parse::<i64>().ok().map(Value::from),
+        OUTPUT_TYPE_BOOLEAN => match one().trim() {
+            "true" | "True" => Some(Value::Bool(true)),
+            "false" | "False" => Some(Value::Bool(false)),
+            _ => None,
+        },
+        OUTPUT_TYPE_STRING_LIST => Some(Value::Array(
+            values.iter().map(|value| Value::String(value.clone())).collect(),
+        )),
+        OUTPUT_TYPE_STRING_MAP => json(one()).filter(Value::is_object),
+        // A parameter or an output of a LIST type holds one value per ELEMENT
+        // (`super::documents::LIST_PARAMETER_TYPES`), so the list is the elements held; a single
+        // value that is itself the whole list is that list.
+        OUTPUT_TYPE_MAP_LIST => {
+            if values.len() == 1 {
+                match json(one()) {
+                    Some(Value::Array(items)) if items.iter().all(Value::is_object) => {
+                        return Some(Value::Array(items));
+                    }
+                    _ => {}
+                }
+            }
+            let elements: Option<Vec<Value>> = values
+                .iter()
+                .map(|value| json(value).filter(Value::is_object))
+                .collect();
+            elements.map(Value::Array)
+        }
+        _ => None,
+    }
+}
+
 impl RunbookStep {
     /// Whether a failure of this step fails the whole execution: `isCritical` as the step
     /// declares it, and the default a step that declares none carries.
@@ -340,7 +414,7 @@ fn text_of(declaration: &Map<String, Value>, member: &str) -> Option<String> {
 /// amount of space inside the braces — the one scan every document of this service reads
 /// its references through ([`crate::state::document_references`]), so a runbook's step
 /// inputs and a command document's script cannot disagree about what a reference is.
-use crate::state::document_references::{resolved_from_map, ReferenceProblem};
+use crate::state::document_references::{resolved_from_map, whole_reference, ReferenceProblem};
 
 /// How many bytes of RESOLVED step inputs one execution may produce.
 ///
@@ -410,15 +484,33 @@ fn resolve_text(
 ) -> Result<String, String> {
     resolved_from_map(text, variables, budget).map_err(|problem| match problem {
         ReferenceProblem::Unresolved(name) => format!("Failed to resolve input parameter {name}"),
-        ReferenceProblem::OverBudget => format!(
-            "Resolving the inputs of this automation's steps produced more than \
-             {MAX_RESOLVED_INPUT_BYTES} bytes"
-        ),
+        ReferenceProblem::OverBudget => over_budget_message(),
     })
+}
+
+/// How the walk states that resolving a step's inputs ran over what one execution may
+/// produce — one wording, whichever of the two substitutions ran over it.
+fn over_budget_message() -> String {
+    format!(
+        "Resolving the inputs of this automation's steps produced more than \
+         {MAX_RESOLVED_INPUT_BYTES} bytes"
+    )
 }
 
 /// A step's whole `inputs` mapping with every reference in it resolved ([`resolve`]), or
 /// the name the execution has no value for.
+///
+/// `typed` holds the values a reference may resolve to in a TYPE of their own — the runbook's
+/// own declarations: the step outputs and the document parameters whose declaration states a
+/// `Type` ([`super::AutomationExecutionRecord::typed_values`]). An input member whose WHOLE
+/// value is one reference to one of them is that value in that type — an `Integer` reaches the
+/// API the step calls as a number and a `StringList` as a list — which is what declaring a type
+/// on a parameter and on a step's output is for.
+///
+/// It is read at the member's own value and nowhere below it: a reference INSIDE a list or a
+/// mapping the content wrote is a place the content itself already gave a shape, so what is
+/// substituted there is the text of the value ([`resolve_within`]) rather than a list nested
+/// inside the list the runbook wrote.
 ///
 /// `budget` is what is LEFT of the execution's [`MAX_RESOLVED_INPUT_BYTES`]: one budget
 /// spans every step an execution walks, so the resolved inputs it produces and stores are
@@ -426,11 +518,27 @@ fn resolve_text(
 pub fn resolve_inputs(
     inputs: &Map<String, Value>,
     variables: &BTreeMap<String, String>,
+    typed: &BTreeMap<String, Value>,
     budget: &mut usize,
 ) -> Result<Map<String, Value>, String> {
     let mut resolved = Map::new();
     for (member, declared) in inputs {
-        resolved.insert(member.clone(), resolve_within(declared, variables, budget)?);
+        let held = match declared {
+            Value::String(text) => match whole_reference(text).and_then(|name| typed.get(name)) {
+                Some(held) => {
+                    let rendered = held.to_string();
+                    if rendered.len() > *budget {
+                        *budget = 0;
+                        return Err(over_budget_message());
+                    }
+                    *budget -= rendered.len();
+                    held.clone()
+                }
+                None => Value::String(resolve_text(text, variables, budget)?),
+            },
+            other => resolve_within(other, variables, budget)?,
+        };
+        resolved.insert(member.clone(), held);
     }
     Ok(resolved)
 }

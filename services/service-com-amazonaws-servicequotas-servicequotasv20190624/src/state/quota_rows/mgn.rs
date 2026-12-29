@@ -4,42 +4,64 @@
 
 use super::*;
 
+/// One plane of AWS Application Migration Service, described as this service describes every
+/// one of its quotas.
+///
+/// SOURCE: the recorded default-quota listing of `mgn`, which publishes the SAME text as a
+/// row's `QuotaName` and as its `Description` on every row it states — this service names a
+/// plane with the sentence it describes it by — so one constructor fills both members and no
+/// row of this catalog can word the two differently.
+fn mgn_plane(code: &str, plane: &'static str, limit: f64) -> QuotaRow {
+    quota(plane, limit).code(code).describe(plane)
+}
+
 /// AWS Application Migration Service's published default-quota catalog.
 ///
 /// SOURCE: AWS's published Service Quotas data for the `mgn` service code (what
 /// `aws service-quotas list-aws-default-service-quotas --service-code mgn` reports), and the
 /// recorded default-quota listing of that code for which `QuotaCode` each quota is published
 /// under, the name AWS words it with — this service abbreviates "maximum" to `Max` on every
-/// one of them — its limit and, where the listing states it, its adjustability.
+/// one of them, and publishes that same text as the quota's `Description` — its limit and,
+/// where the listing states it, its adjustability.
 ///
 /// Every row is published under the `L-` code AWS mints for it, in the order the recorded
 /// listing publishes them. This service's catalog runs far past these rows, and the rest of
 /// it names no code this catalog can cite for the quota it names, so those rows are left to
-/// the default-quota-set gap rather than published under a code guessed at here. The sentence
-/// AWS publishes under each of the codes below is not among the data available here, and this
-/// service has no sourced row whose class could word one, so these rows publish none rather
-/// than a sentence worded in this file.
+/// the default-quota-set gap rather than published under a code guessed at here.
 pub(in crate::state) fn mgn_quotas() -> Vec<QuotaRow> {
     vec![
         // The application plane of the account, which this service publishes as NOT
         // adjustable: no increase can be requested for the applications a migration may
         // have active at once.
-        quota("Max active applications", 200.0).code("L-D5507441").fixed(),
+        mgn_plane("L-D5507441", "Max active applications", 200.0).fixed(),
         // The network-migration plane, counted per account per Region, and the rule plane
         // of ONE network migration definition.
-        quota(
+        mgn_plane(
+            "L-D617A7E7",
             "Max network migration definitions per account per Region",
             5.0,
-        )
-        .code("L-D617A7E7"),
-        quota(
+        ),
+        mgn_plane(
+            "L-866BF8B4",
             "Max NSX security policy rules per network migration definition",
             2500.0,
-        )
-        .code("L-866BF8B4"),
-        // The archived-wave plane, and the source-server plane of the whole account — the
-        // largest limit this service publishes.
-        quota("Max archived waves", 10_000.0).code("L-BB9C7114"),
-        quota("Max Total Source Servers Per AWS Account", 50_000.0).code("L-967C958D"),
+        ),
+        // The archived-wave plane and the source-server plane of the whole account — the
+        // largest limit this service publishes — both of which this service publishes as NOT
+        // adjustable.
+        mgn_plane("L-BB9C7114", "Max archived waves", 10_000.0).fixed(),
+        mgn_plane("L-967C958D", "Max Total Source Servers Per AWS Account", 50_000.0).fixed(),
+        // The action planes, of ONE source server and of ONE launch template, published at
+        // the same limit as each other and NOT adjustable.
+        mgn_plane("L-0E532B45", "Max actions per source server", 100.0).fixed(),
+        // The template plane's adjustability is not among the data available here, so the row
+        // carries the adjustability this service publishes its action class at — the flag its
+        // per-source-server sibling states — rather than one chosen here, and it is replaced
+        // the moment its own flag can be sourced.
+        mgn_plane("L-322CA331", "Max actions per template", 100.0).fixed(),
+        // The ACTIVE wave plane, the sibling of the archived one above. Its adjustability is
+        // likewise not stated here, so it carries the flag this service publishes its wave
+        // and active-resource classes at.
+        mgn_plane("L-9FD6E875", "Max active waves", 200.0).fixed(),
     ]
 }

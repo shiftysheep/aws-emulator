@@ -212,25 +212,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // analysis the clock had already moved on addresses it
         // ([`crate::state::JobEntry::settle_due_upgrade_analysis`]).
         store.settle_due_job_upgrade_analyses(&region, now);
-        let Some(job) = store.job_upgrade_analyses_mut(&region, &input.job_name) else {
+        // An analysis is addressed by the PAIRING of its id and the job it belongs to, so the
+        // two misses are one: whether this endpoint holds no such job or that job holds no
+        // analysis under the id — including an id another job's analysis carries — the pairing
+        // resolves to nothing and the service answers its one fixed sentence for that
+        // ([`crate::state::messages::JOB_UPGRADE_ANALYSIS_NOT_FOUND`]).
+        let held = store
+            .job_upgrade_analyses_mut(&region, &input.job_name)
+            .and_then(|job| {
+                let job_name = job.name.clone();
+                job.upgrade_analysis_mut(requested_analysis)
+                    .map(|analysis| (job_name, analysis))
+            });
+        let Some((job_name, analysis)) = held else {
             return Err(StartJobUpgradeAnalysisErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
-                    message: Some(crate::state::messages::JOB_NOT_FOUND.to_string()),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
-
-        // An id names an analysis OF THIS JOB, so one another job's analysis carries names no
-        // analysis of this one.
-        let Some(analysis) = job.upgrade_analysis_mut(requested_analysis) else {
-            return Err(StartJobUpgradeAnalysisErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::job_upgrade_analysis_not_found(
-                        &input.job_name,
-                        requested_analysis,
-                    )),
+                    message: Some(
+                        crate::state::messages::JOB_UPGRADE_ANALYSIS_NOT_FOUND.to_string(),
+                    ),
                     from_federation_source: None,
                 },
             )
@@ -244,12 +243,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // once it has observed the job for its window
         // ([`crate::state::JOB_UPGRADE_ANALYSIS_OBSERVES_FOR`]).
         if analysis.status != crate::state::AUTO_UPGRADE_STATUS_WAITING_FOR_CONSENT {
+            // The refusal names the analysis the request asked for and the status that analysis
+            // is really in, so a caller reading it can tell WHICH analysis was refused and what
+            // blocked it ([`crate::state::messages::upgrade_consent_not_awaited`]).
             return Err(StartJobUpgradeAnalysisErrorModeled::ValidationException(
                 ValidationException {
-                    message: Some(
-                        crate::state::messages::UPGRADE_ANALYSIS_NOT_WAITING_FOR_CONSENT
-                            .to_string(),
-                    ),
+                    message: Some(crate::state::messages::upgrade_consent_not_awaited(
+                        &analysis.analysis_id,
+                        &analysis.status,
+                    )),
                 },
             )
             .into());
@@ -278,7 +280,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         let analysis_id = analysis.analysis_id.clone();
-        let job_name = job.name.clone();
         ::tracing::info!(
             operation = "StartJobUpgradeAnalysis",
             job = %job_name,

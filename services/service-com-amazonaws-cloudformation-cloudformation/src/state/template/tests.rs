@@ -60,6 +60,9 @@ fn computed_attributes(resource_type: &str) -> BTreeMap<String, String> {
             "StreamARN": format!(
                 "arn:{PARTITION}:kinesis:us-east-1:000000000000:stream/a-stream"
             ),
+            // The address family an `AWS::GlobalAccelerator::Accelerator` asks for, which is
+            // what makes that type publish the second DNS name a dual-stack accelerator has.
+            "IpAddressType": "DUAL_STACK",
         }),
     )
     .1

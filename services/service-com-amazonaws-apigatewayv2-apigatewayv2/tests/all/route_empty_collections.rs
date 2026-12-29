@@ -22,14 +22,21 @@
 //! such a route reports `authorizationScopes` and `requestParameters` as `[]` and `{}`.
 //!
 //! The rows vary what the rule generalises over: WHICH member is empty (a map of
-//! parameter constraints, a map of model names, a list of scopes, and all three at once),
-//! HOW it came to be empty (the create named it not at all, the create named it
-//! explicitly empty, a patch replaced it with an empty collection, and every entry was
-//! deleted through the request parameter's own sub-resource), how MANY entries were
+//! parameter constraints, a map of model names, a list of scopes, and every member one
+//! route may carry at once), HOW it came to be empty (the create named it not at all, the
+//! create named it explicitly empty, a patch replaced it with an empty collection, and every
+//! entry was deleted through the request parameter's own sub-resource), how MANY entries were
 //! removed to get there (one, two, three), and the api's protocol type (`HTTP` and
 //! `WEBSOCKET`, which differ in which of these members a route may carry). The recorded
 //! case that filed the issue — the last request parameter of a route deleted, and the
 //! route read back — is one row.
+//!
+//! Which members ONE route can hold entries under is itself narrowed by the api it belongs
+//! to: `RequestModels` is accepted on a WebSocket api's routes alone, and
+//! `AuthorizationScopes` only on a route whose authorization is decided from a token's scopes
+//! — a JWT-authorized route, which only an HTTP api has (`crate::route_authorization_scopes`).
+//! So a row that holds scopes is a JWT route and a row that holds request models is a
+//! WebSocket route.
 //!
 //! Each row also names the members that must STILL be reported, so the rule is about a
 //! collection being empty and not about dropping these members from the representation.
@@ -68,6 +75,10 @@ struct Row {
     case: &'static str,
     /// One of `ProtocolType`; the api is created with it.
     protocol: &'static str,
+    /// Whether this row's route is authorized by a JWT authorizer of its api, which is what
+    /// a route carrying `AuthorizationScopes` has to be: the authorizer is created with the
+    /// api and the route is created naming it.
+    jwt_authorized: bool,
     /// The `CreateRoute` request body.
     create: Value,
     emptied_by: EmptiedBy,
@@ -81,6 +92,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "an HTTP route whose create named no collection member at all",
             protocol: "HTTP",
+            jwt_authorized: false,
             create: json!({ "routeKey": "GET /pets" }),
             emptied_by: EmptiedBy::TheCreateItself,
             still_reported: Vec::new,
@@ -88,6 +100,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a WebSocket route whose create named every collection explicitly empty",
             protocol: "WEBSOCKET",
+            jwt_authorized: false,
             create: json!({
                 "routeKey": "sendmessage",
                 "requestModels": {},
@@ -102,6 +115,7 @@ fn rows() -> Vec<Row> {
             // sub-resource that addresses it, and the route read back.
             case: "the only request parameter of a WebSocket connection route deleted",
             protocol: "WEBSOCKET",
+            jwt_authorized: false,
             create: json!({
                 "routeKey": "$connect",
                 "requestParameters": {
@@ -110,20 +124,15 @@ fn rows() -> Vec<Row> {
                 "requestModels": { "$default": "Empty" },
                 // A route naming request models carries the expression that selects one of
                 // them (`crate::route_request_model_selection` owns that rule).
-                "modelSelectionExpression": "$request.body.action",
-                "authorizationScopes": ["scope/kept"]
+                "modelSelectionExpression": "$request.body.action"
             }),
             emptied_by: EmptiedBy::DeletingEveryRequestParameter,
-            still_reported: || {
-                vec![
-                    ("requestModels", json!({ "$default": "Empty" })),
-                    ("authorizationScopes", json!(["scope/kept"])),
-                ]
-            },
+            still_reported: || vec![("requestModels", json!({ "$default": "Empty" }))],
         },
         Row {
             case: "all three request parameters of a WebSocket connection route deleted",
             protocol: "WEBSOCKET",
+            jwt_authorized: false,
             create: json!({
                 "routeKey": "$connect",
                 "requestParameters": {
@@ -138,6 +147,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "both request parameters of an HTTP route deleted",
             protocol: "HTTP",
+            jwt_authorized: false,
             create: json!({
                 "routeKey": "POST /pets",
                 "requestParameters": {
@@ -149,29 +159,39 @@ fn rows() -> Vec<Row> {
             still_reported: Vec::new,
         },
         Row {
+            case: "the last request parameter of a scoped JWT route deleted",
+            protocol: "HTTP",
+            jwt_authorized: true,
+            create: json!({
+                "routeKey": "GET /scoped",
+                "requestParameters": { "route.request.header.x-trace": { "required": true } },
+                "authorizationScopes": ["scope/kept"]
+            }),
+            emptied_by: EmptiedBy::DeletingEveryRequestParameter,
+            still_reported: || vec![("authorizationScopes", json!(["scope/kept"]))],
+        },
+        Row {
             case: "an empty map patched over a stored map of model names",
             protocol: "WEBSOCKET",
+            jwt_authorized: false,
             create: json!({
                 "routeKey": "$connect",
                 "requestModels": { "$default": "Empty", "application/json": "Reply" },
                 "modelSelectionExpression": "$request.body.action",
-                "requestParameters": { "route.request.querystring.token": { "required": true } },
-                "authorizationScopes": ["scope/one"]
+                "requestParameters": { "route.request.querystring.token": { "required": true } }
             }),
             emptied_by: EmptiedBy::APatch(json!({ "requestModels": {} })),
             still_reported: || {
-                vec![
-                    (
-                        "requestParameters",
-                        json!({ "route.request.querystring.token": { "required": true } }),
-                    ),
-                    ("authorizationScopes", json!(["scope/one"])),
-                ]
+                vec![(
+                    "requestParameters",
+                    json!({ "route.request.querystring.token": { "required": true } }),
+                )]
             },
         },
         Row {
             case: "an empty list patched over a stored list of scopes",
             protocol: "HTTP",
+            jwt_authorized: true,
             create: json!({
                 "routeKey": "GET /orders",
                 "authorizationScopes": ["scope/one", "scope/two"],
@@ -186,23 +206,61 @@ fn rows() -> Vec<Row> {
             },
         },
         Row {
-            case: "every collection emptied by one patch",
-            protocol: "WEBSOCKET",
+            case: "every collection of a scoped JWT route emptied by one patch",
+            protocol: "HTTP",
+            jwt_authorized: true,
             create: json!({
-                "routeKey": "$connect",
-                "requestModels": { "$default": "Empty" },
-                "modelSelectionExpression": "$request.body.action",
+                "routeKey": "GET /everything",
                 "requestParameters": { "route.request.header.x-trace": { "required": true } },
                 "authorizationScopes": ["scope/one"]
             }),
             emptied_by: EmptiedBy::APatch(json!({
-                "requestModels": {},
                 "requestParameters": {},
                 "authorizationScopes": []
             })),
             still_reported: Vec::new,
         },
+        Row {
+            case: "every collection of a WebSocket route emptied by one patch",
+            protocol: "WEBSOCKET",
+            jwt_authorized: false,
+            create: json!({
+                "routeKey": "$connect",
+                "requestModels": { "$default": "Empty" },
+                "modelSelectionExpression": "$request.body.action",
+                "requestParameters": { "route.request.header.x-trace": { "required": true } }
+            }),
+            emptied_by: EmptiedBy::APatch(json!({
+                "requestModels": {},
+                "requestParameters": {}
+            })),
+            still_reported: Vec::new,
+        },
     ]
+}
+
+/// Create one JWT authorizer under `api_id` and answer its `AuthorizerId` — what a route
+/// carrying `AuthorizationScopes` has to be associated with. The issuer is an https URL no
+/// service of this emulator answers for, which is accepted: nothing outside the process is
+/// reached, so nothing about the provider is invented (`crate::state::jwt_issuer`).
+async fn create_jwt_authorizer(emulator: &MultiServiceRouter, case: &str, api_id: &str) -> String {
+    let (status, created) = call(
+        emulator,
+        "POST",
+        &format!("/v2/apis/{api_id}/authorizers"),
+        Some(json!({
+            "name": "scoped-routes",
+            "authorizerType": "JWT",
+            "identitySource": ["$request.header.Authorization"],
+            "jwtConfiguration": { "issuer": "https://example-issuer.test/oauth2" }
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected 201 from CreateAuthorizer, got {status} {created}"
+    );
+    as_str(&created, "authorizerId")
 }
 
 /// An api of `protocol`, created through `CreateApi`; its `ApiId`.
@@ -261,11 +319,20 @@ async fn a_route_holding_no_entries_under_a_collection_reports_no_such_member() 
         )
         .await;
 
+        // A route carrying scopes is associated with the JWT authorizer its api holds, which
+        // is the only authorization a scope can be evaluated under.
+        let mut create = row.create.clone();
+        if row.jwt_authorized {
+            let authorizer_id = create_jwt_authorizer(&emulator, case, &api_id).await;
+            create["authorizationType"] = json!("JWT");
+            create["authorizerId"] = json!(authorizer_id);
+        }
+
         let (status, created) = call(
             &emulator,
             "POST",
             &format!("/v2/apis/{api_id}/routes"),
-            Some(row.create.clone()),
+            Some(create.clone()),
         )
         .await;
         assert_eq!(
@@ -353,60 +420,89 @@ async fn a_route_holding_no_entries_under_a_collection_reports_no_such_member() 
     }
 }
 
-/// The contrast: a route that DOES hold entries reports every collection member, so the
-/// rule above drops a member for being empty and not for being a collection.
+/// The contrast: a route that DOES hold entries reports every collection member it may
+/// carry, so the rule above drops a member for being empty and not for being a collection.
+///
+/// Two routes, because no ONE route may hold entries under all three: `RequestModels` is
+/// accepted on a WebSocket api's routes and `AuthorizationScopes` only on a JWT-authorized
+/// route, which an HTTP api alone has.
 #[tokio::test]
 async fn a_route_holding_entries_reports_every_collection_member() {
     let emulator = emulator();
-    let api_id = create_api(&emulator, "a populated route", "populated", "WEBSOCKET").await;
 
-    let create = json!({
-        "routeKey": "$connect",
-        "requestModels": { "$default": "Empty" },
-        // A route naming request models carries the expression that selects one of them.
-        "modelSelectionExpression": "$request.body.action",
-        "requestParameters": { "route.request.header.x-trace": { "required": true } },
-        "authorizationScopes": ["scope/one", "scope/two"]
-    });
-    let (status, created) = call(
-        &emulator,
-        "POST",
-        &format!("/v2/apis/{api_id}/routes"),
-        Some(create.clone()),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "case \"a populated route\": expected 201 from CreateRoute, got {status} {created}"
-    );
-    let route_id = as_str(&created, "routeId");
+    let websocket_api = create_api(&emulator, "a populated route", "populated", "WEBSOCKET").await;
+    let http_api = create_api(&emulator, "a populated route", "populated-http", "HTTP").await;
+    let authorizer_id = create_jwt_authorizer(&emulator, "a populated route", &http_api).await;
 
-    let expected: Vec<(&str, Value)> = COLLECTION_MEMBERS
-        .iter()
-        .map(|member| {
-            (
-                *member,
+    let creates: Vec<(&str, &str, Value)> = vec![
+        (
+            "a populated WebSocket route",
+            websocket_api.as_str(),
+            json!({
+                "routeKey": "$connect",
+                "requestModels": { "$default": "Empty" },
+                // A route naming request models carries the expression that selects one of
+                // them.
+                "modelSelectionExpression": "$request.body.action",
+                "requestParameters": { "route.request.header.x-trace": { "required": true } }
+            }),
+        ),
+        (
+            "a populated scoped JWT route",
+            http_api.as_str(),
+            json!({
+                "routeKey": "GET /pets",
+                "authorizationType": "JWT",
+                "authorizerId": authorizer_id,
+                "requestParameters": { "route.request.header.x-trace": { "required": true } },
+                "authorizationScopes": ["scope/one", "scope/two"]
+            }),
+        ),
+    ];
+
+    for (case, api_id, create) in creates {
+        let (status, created) = call(
+            &emulator,
+            "POST",
+            &format!("/v2/apis/{api_id}/routes"),
+            Some(create.clone()),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected 201 from CreateRoute, got {status} {created}"
+        );
+        let route_id = as_str(&created, "routeId");
+
+        // Every collection member this route named, and no other: a member it holds no
+        // entries under is reported by no reader.
+        let expected: Vec<(&str, Value)> = COLLECTION_MEMBERS
+            .iter()
+            .filter_map(|member| {
                 create
                     .get(member)
-                    .expect("the create names every collection member")
-                    .clone(),
-            )
-        })
-        .collect();
-    assert_collections("a populated route", "CreateRoute", &created, &expected);
+                    .map(|entries| (*member, entries.clone()))
+            })
+            .collect();
+        assert!(
+            expected.len() >= 2,
+            "case {case:?}: the create must name more than one collection member, got {create}"
+        );
+        assert_collections(case, "CreateRoute", &created, &expected);
 
-    let (status, fetched) = call(
-        &emulator,
-        "GET",
-        &format!("/v2/apis/{api_id}/routes/{route_id}"),
-        None,
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case \"a populated route\": expected 200 from GetRoute, got {status} {fetched}"
-    );
-    assert_collections("a populated route", "GetRoute", &fetched, &expected);
+        let (status, fetched) = call(
+            &emulator,
+            "GET",
+            &format!("/v2/apis/{api_id}/routes/{route_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from GetRoute, got {status} {fetched}"
+        );
+        assert_collections(case, "GetRoute", &fetched, &expected);
+    }
 }
 
 /// What a route written from an OpenAPI definition must report for the two members that
@@ -637,11 +733,17 @@ async fn configuring_and_emptying_an_imported_route_moves_its_members() {
 
     let scopes = json!(["scope/read", "scope/write"]);
     let parameters = json!({ "route.request.header.x-trace": { "required": true } });
+    // The patch that configures the scopes moves the route onto the authorization they are
+    // evaluated under: a scope is a claim of a token, so the merged route is JWT-authorized
+    // by an authorizer of its own api (`crate::route_authorization_scopes`).
+    let authorizer_id = create_jwt_authorizer(&emulator, case, &api_id).await;
     let (status, patched) = call(
         &emulator,
         "PATCH",
         &format!("/v2/apis/{api_id}/routes/{route_id}"),
         Some(json!({
+            "authorizationType": "JWT",
+            "authorizerId": authorizer_id,
             "authorizationScopes": scopes.clone(),
             "requestParameters": parameters.clone()
         })),

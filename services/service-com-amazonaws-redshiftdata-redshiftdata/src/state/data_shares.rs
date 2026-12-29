@@ -110,14 +110,32 @@ pub struct GrantedConsumer {
     pub granted_at: SystemTime,
 }
 
-impl ProducerDataShare {
-    /// The consumer `identifier` this share is granted to, if any. A consumer is
-    /// matched without regard to case, as every other name of this dialect is.
+impl GrantedConsumer {
+    /// Whether this is the consumer `consumer` names: the same identifier,
+    /// matched without regard to case as every other name of this dialect is,
+    /// named in the same FORM.
+    ///
+    /// The form is part of WHICH consumer a grant named: an account that reaches
+    /// the share through its Glue Data Catalog (`VIA DATA CATALOG`) is a
+    /// different data consumer from the same account reaching it through a
+    /// namespace of its own, and so is a namespace from the account it belongs
+    /// to — so each is granted, revoked and reported on its own.
     #[must_use]
-    fn consumer(&self, identifier: &str) -> Option<usize> {
+    fn is(&self, consumer: &DataShareConsumer) -> bool {
+        self.identifier.eq_ignore_ascii_case(consumer.identifier())
+            && self.namespace == consumer.is_namespace()
+            && self.via_data_catalog == consumer.via_data_catalog()
+    }
+}
+
+impl ProducerDataShare {
+    /// Where the consumer `consumer` names is granted this share's usage, if it
+    /// is ([`GrantedConsumer::is`]).
+    #[must_use]
+    fn consumer(&self, consumer: &DataShareConsumer) -> Option<usize> {
         self.consumers
             .iter()
-            .position(|granted| granted.identifier.eq_ignore_ascii_case(identifier))
+            .position(|granted| granted.is(consumer))
     }
 }
 
@@ -230,7 +248,7 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
             DataShareStatement::Grant { consumer, .. } => {
                 let position = position.ok_or_else(|| does_not_exist(&name))?;
                 let share = &mut held[position];
-                if share.consumer(consumer.identifier()).is_some() {
+                if share.consumer(consumer).is_some() {
                     return Ok(());
                 }
                 if share.consumers.len() >= MAX_DATA_SHARE_CONSUMERS {
@@ -241,14 +259,8 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
                 }
                 share.consumers.push(GrantedConsumer {
                     identifier: consumer.identifier().to_string(),
-                    namespace: matches!(consumer, DataShareConsumer::Namespace { .. }),
-                    via_data_catalog: matches!(
-                        consumer,
-                        DataShareConsumer::Account {
-                            via_data_catalog: true,
-                            ..
-                        }
-                    ),
+                    namespace: consumer.is_namespace(),
+                    via_data_catalog: consumer.via_data_catalog(),
                     granted_at: now,
                 });
                 Ok(())
@@ -256,7 +268,7 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
             DataShareStatement::Revoke { consumer, .. } => {
                 let position = position.ok_or_else(|| does_not_exist(&name))?;
                 let share = &mut held[position];
-                if let Some(granted) = share.consumer(consumer.identifier()) {
+                if let Some(granted) = share.consumer(consumer) {
                     share.consumers.remove(granted);
                 }
                 Ok(())

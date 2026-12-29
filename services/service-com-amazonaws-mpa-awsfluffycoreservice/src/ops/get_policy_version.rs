@@ -6,9 +6,9 @@
 //!
 //! A policy and its versions are AWS's, not the caller's: nothing in this model creates,
 //! updates or deletes either, so the catalog is seeded when the store is first touched and
-//! this handler only reads it — `@readonly`, and like `ListPolicies` /
-//! `ListPolicyVersions` it has no clock-owed change to materialise, because no catalog
-//! entry changes with time.
+//! this handler only reads it — `@readonly`, and one of the catalog reads
+//! [`crate::state`] names as the exception to the clock rule it states once ("The clock,
+//! and who materialises it"), so it materialises nothing.
 //!
 //! `PolicyVersionArn` is a QUALIFIED policy ARN: the policy's own unqualified ARN followed
 //! by a version qualifier, which is either the version's id or `$DEFAULT`

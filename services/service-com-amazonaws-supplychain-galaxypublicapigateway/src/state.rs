@@ -624,7 +624,7 @@ pub const PREDEFINED_NAMESPACES: [&str; 2] = [SERVICE_DATASET_NAMESPACE, "defaul
 /// Chain dataset under asc namespace, it has a connection_id internal field that is not
 /// allowed to be provided by client directly", and the entity `eventType` values each
 /// "Send data to" one of those datasets. Every other namespace holds datasets a customer
-/// defined, which is what [`flow_dataset_end_identity`] reports a dataset end's type from.
+/// defined, which is what [`flow_dataset_end_type`] reports a dataset end's type from.
 pub const SERVICE_DATASET_NAMESPACE: &str = "asc";
 
 /// Whether `namespace` is one an instance comes with ([`PREDEFINED_NAMESPACES`]).
@@ -715,7 +715,7 @@ pub struct DataLakeDatasetRecord {
     ///
     /// RECORDED behaviour, not modelled: no member of the `DataLakeDataset` shape carries
     /// it, so no dataset read reports it — but a flow that reads or writes this dataset
-    /// names it by this id ([`flow_dataset_end_identity`] and
+    /// names it by this id ([`flow_dataset_end_type`] and
     /// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::dataset_id`]), which is why the
     /// dataset owns one for its whole life rather than having one made up per projection.
     pub dataset_id: String,

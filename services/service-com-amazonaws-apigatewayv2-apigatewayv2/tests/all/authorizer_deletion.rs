@@ -82,12 +82,18 @@ fn jwt_authorizer(name: &str) -> Value {
 
 /// A `REQUEST` authorizer request for an api of `protocol`.
 /// `AuthorizerPayloadFormatVersion` is "Required for HTTP API Lambda authorizers", so a
-/// WebSocket api's authorizer carries none.
+/// WebSocket api's authorizer carries none — and each protocol spells its identity sources
+/// its own way (`crate::websocket_identity_source_grammar`).
 fn request_authorizer(name: &str, protocol: &str) -> Value {
+    let identity_source = if protocol == "WEBSOCKET" {
+        "route.request.header.Authorization"
+    } else {
+        "$request.header.Authorization"
+    };
     let mut request = json!({
         "name": name,
         "authorizerType": "REQUEST",
-        "identitySource": ["$request.header.Authorization"],
+        "identitySource": [identity_source],
         "authorizerUri": lambda_uri(name)
     });
     if protocol != "WEBSOCKET" {

@@ -403,11 +403,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             Vec::new()
         };
+        // WHAT THE BACKUP INCLUDES BESIDE THE DATA: the TAGS the protected resource
+        // carries, read from the service that owns it at the same instant and for the
+        // same reason — they are part of what the backup captured, so they are what a
+        // restore asked to copy the backup's tags puts on the resource it creates
+        // (`crate::state::captured_resource_tags`). Asked only for a backup that will
+        // write a point at all, and with no store guard held.
+        let captured_resource_tags = if withheld.is_none() {
+            crate::state::captured_resource_tags(ctx.callback(), &region, &input.resource_arn).await
+        } else {
+            ::std::collections::BTreeMap::new()
+        };
         let captured = Captured {
             restore_metadata: captured_restore_metadata,
             contents: captured_contents,
             reported_size,
             composite_members,
+            resource_tags: captured_resource_tags,
         };
         // WHETHER THIS START IS STORED AT ALL, settled BEFORE the backup's artefact is created
         // in the service that owns the protected resource: a start this service refuses — an
@@ -494,6 +506,11 @@ struct Captured {
     /// composite PARENT. Empty for a resource that composes nothing, and then exactly one
     /// point is written.
     composite_members: Vec<crate::state::CompositeMember>,
+    /// The tags the protected resource carried when the backup was taken, as the service that
+    /// owns it reported them (`crate::state::captured_resource_tags`): a backup includes the
+    /// resource's tags, so they are stored on the recovery point beside the tags the start
+    /// itself put on it.
+    resource_tags: ::std::collections::BTreeMap<String, String>,
 }
 
 /// What this store answered about a start it was asked to admit ([`StartBackupJob::admitted_job`]).
@@ -828,6 +845,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
             contents: captured_contents,
             reported_size,
             composite_members,
+            resource_tags,
         } = captured;
         let Admitted {
             now,
@@ -872,6 +890,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
             .unwrap_or_default()
             .into_iter()
             .collect();
+        // The tags the recovery point carries are the ones the backup INCLUDES: the tags
+        // the protected resource carried when it was captured, and the ones this start put
+        // on the point itself — which win where both name one key, since they are what this
+        // request asked the point to carry.
+        let tags: ::std::collections::BTreeMap<String, String> =
+            resource_tags.into_iter().chain(tags).collect();
         // `StartWindowMinutes` is the caller's own deadline for the job to begin,
         // so it keeps the value the caller gave; a call that named none gets the
         // service's own window, since the member "is optional, and the default is
@@ -925,6 +949,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
             parent_recovery_point_arn: None,
             composite_member_identifier: None,
             tags,
+            // A backup writes its point into the vault the start named, so the point
+            // names no vault it was copied from: that member belongs to a point a COPY
+            // wrote (`crate::ops::start_copy_job`).
+            source_backup_vault_arn: None,
             // `Index: ENABLED` asks for a searchable index; it is built by the
             // same job, so it starts PENDING and settles with it.
             index_status: match input.index.as_deref() {

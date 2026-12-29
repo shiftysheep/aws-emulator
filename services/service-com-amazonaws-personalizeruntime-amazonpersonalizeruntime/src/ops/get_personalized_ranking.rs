@@ -366,8 +366,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    nowhere takes the position after the last one it did, and is left out of the
         //    reported ranking in step 5.
         //
-        //    The seed's personalization part is the `userId` step 1 read.
-        let seed = scoring::Seed::with_context(&campaign.arn, user_id, input.context.as_ref());
+        //    The seed's personalization part is the ONE input the resolved resource
+        //    uses ([`crate::state::RequiredInput::personalization`]) — the same required
+        //    input the `missing_input` and `personalizing_user` questions above were
+        //    asked of, so this handler states nowhere of its own which input the recipe
+        //    type it serves personalizes by. This operation models no item input at all,
+        //    so the item side of the question is never supplied.
+        let seed = scoring::Seed::with_context(
+            &campaign.arn,
+            RecipeType::PersonalizedRanking
+                .required_input()
+                .personalization(user_id, ""),
+            input.context.as_ref(),
+        );
         let listed = listed_positions(&input.input_list);
         let unlisted_position = input.input_list.len();
         let ranked = scoring::ranked_by(

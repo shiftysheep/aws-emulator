@@ -278,8 +278,9 @@ async fn the_two_addressing_forms_report_an_absent_pipe_differently() {
 
 /// RULE: a tag key named for REMOVAL that is outside `TagKey`'s published bound is
 /// refused with 400 `BadRequestException` stating the member `UntagResource`'s request
-/// validation names, the key list it was sent in, and both published bounds — as the bare
-/// sentence the message member carries (`tests/all/tagging_refusal_wording.rs`) — and
+/// validation names, the key list it was sent in, and both published bounds — handed on
+/// inside the document that layer passes a report on in
+/// (`tests/all/tagging_refusal_wording.rs`) — and
 /// the pipe's tags are left exactly as they were.
 ///
 /// The rows sit at the bound and past it, from both ends, with the offending key alone

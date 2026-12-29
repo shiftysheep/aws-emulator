@@ -3,11 +3,13 @@
 //! The declaration of this service's HAND-AUTHORED type module.
 //!
 //! WHY THIS MODULE EXISTS. `types/boundary_judged_shapes.rs` is written by hand rather
-//! than rendered from the model snapshot: it declares the two shapes whose members this
-//! service judges in a HANDLER — `Entity` and `Sort` — so that a value outside the rule
-//! the service publishes for one of them carries the modelled `ValidationException` and
-//! its 422 instead of a pre-dispatch refusal's 400. That module states which members and
-//! why.
+//! than rendered from the model snapshot: it declares the two shapes reached by more than
+//! one operation whose members this service judges in a HANDLER — `Entity` and `Sort` —
+//! so that a value outside the rule the service publishes for one of them carries the
+//! modelled `ValidationException` and its 422 instead of a pre-dispatch refusal's 400.
+//! That module states which members and why, and carries the crate's whole census of
+//! handler-judged members: the other shapes carrying one are the per-operation input
+//! shapes, declared beside their own operation in `types/<operation>_types.rs`.
 //!
 //! What cannot live in `types/mod.rs` is its DECLARATION. That file carries
 //! `@generated`: a model update rewrites it from the model and lists exactly the modules

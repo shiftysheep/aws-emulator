@@ -84,9 +84,22 @@ const FAMILIES: &[(&str, &str, bool)] = &[
 /// bound that is not a number — is unreadable here, and so is a default published as the
 /// FORMULA the managed engine computes it from (`{DBInstanceClassMemory/12582880}`), which is
 /// no number at all; those answer `None` rather than a verdict this test cannot justify.
+///
+/// A value of an enumerated domain may SELECT several of the published values at once — that
+/// is what a parameter published as a `list` carries — so such a value is admitted when every
+/// value it selects is published, which is the element-by-element reading the service holds a
+/// value of such a parameter to
+/// (`service_common::rds_cluster_parameters::validate_known_setting`). For a value that
+/// selects one, this is the same question as before.
 fn admits(allowed: &str, value: &str) -> Option<bool> {
     if allowed.contains(',') {
-        return Some(allowed.split(',').any(|admitted| admitted == value));
+        let published: Vec<&str> = allowed.split(',').map(str::trim).collect();
+        return Some(
+            value
+                .split(',')
+                .map(str::trim)
+                .all(|selected| published.contains(&selected)),
+        );
     }
     let (low, high) = allowed.split_once('-')?;
     let low: f64 = low.trim().parse().ok()?;

@@ -5,7 +5,7 @@
 //!
 //! Every case drives real HTTP through the router the production entrypoint serves, so
 //! each assertion exercises the restJson1 wire protocol, the modelled constraints and
-//! the handlers together. Three rules, each held over a table of members and
+//! the handlers together. Four rules, each held over a table of members and
 //! operations rather than over the one request that showed it:
 //!
 //! * a `@pattern` is stated as the expression BODY — the `^`/`$` the model anchors it

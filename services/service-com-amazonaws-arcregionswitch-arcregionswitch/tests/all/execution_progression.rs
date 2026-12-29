@@ -938,8 +938,8 @@ async fn create_plan_refuses_a_region_pair_that_names_one_region_twice() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {body}"
+            "IllegalArgumentException",
+            "case {case:?}: expected IllegalArgumentException, got {body}"
         );
         assert_eq!(
             error_message(&body),

@@ -62,6 +62,21 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// How AWS IoT refuses an operation of the DYNAMIC thing group plane that was pointed at a
+/// STATIC thing group.
+///
+/// The fixed text states the rule — this plane does not serve static groups — and the single
+/// variable part is the offending group's ARN, read from the record this service holds for it
+/// rather than from the request, which carries only the name: a client that parses the ARN out
+/// of the sentence locates the group with it. Shared from here by every operation of the plane
+/// that has to state it, so the refusal reads the same wherever it is answered.
+pub(crate) fn static_thing_group_message(thing_group_arn: &str) -> String {
+    format!(
+        "This operation does not support static thing groups. Thing group arn: \
+         {thing_group_arn}"
+    )
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -152,15 +167,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(group) = store.thing_groups.get(&input.thing_group_name) {
             // This operation deletes DYNAMIC groups: a static group is deleted through
             // `DeleteThingGroup`, so naming one here is the modelled
-            // `InvalidRequestException` (HTTP 400) and nothing is removed.
+            // `InvalidRequestException` (HTTP 400) and nothing is removed. The sentence names
+            // the group by the ARN this service minted for it ([`static_thing_group_message`]).
             if group.dynamic_query.is_none() {
                 return Err(
                     DeleteDynamicThingGroupErrorModeled::InvalidRequestException(
                         InvalidRequestException {
-                            message: Some(format!(
-                                "Thing group {} is not a dynamic thing group",
-                                group.thing_group_name
-                            )),
+                            message: Some(static_thing_group_message(&group.thing_group_arn)),
                         },
                     )
                     .into(),

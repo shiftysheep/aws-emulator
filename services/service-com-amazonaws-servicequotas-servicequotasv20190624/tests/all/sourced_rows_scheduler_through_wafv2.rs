@@ -277,12 +277,12 @@ const BOUND: &[Bound] = &[
         metric: Metric::None,
         resource_plane: None,
     },
-    // The sign-on catalog: the USER plane of one instance, two hundred thousand of them.
+    // The sign-on catalog: the USER plane of one instance, a million of them.
     Bound {
         service_code: "sso",
         quota_code: "L-3C8D41A0",
         quota_name: "Number of users supported in IAM Identity Center",
-        value: 200_000.0,
+        value: 1_000_000.0,
         unit: "None",
         adjustable: true,
         description: "The default number of users supported in IAM Identity Center.",

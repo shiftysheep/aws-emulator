@@ -11,11 +11,18 @@
 //! connection caps and their lifetime), and this module holds the handle its lifetime
 //! hangs off.
 //!
-//! ONE listener serves every channel of the store, as one AWS regional signaling endpoint
-//! serves every channel of a region: the handshake names its channel in the
-//! `X-Amz-ChannelARN` query parameter the SDKs put there, so nothing about the address has
-//! to. It is opened on the first `WSS` endpoint resolution and kept for the life of the
-//! store, so the announced address never moves under a client.
+//! ONE listener per ROLE serves every channel of the store, as one AWS regional signaling
+//! endpoint serves every channel of a region while answering a different address for each
+//! side of a channel: the handshake names its channel in the `X-Amz-ChannelARN` query
+//! parameter the SDKs put there, so nothing about the address has to, but which SIDE of a
+//! channel an address is for is what the control plane resolves it for — "if `MASTER` is
+//! specified, this API returns an endpoint that a client can use to receive offers from
+//! and send answers to any of the viewers on this signaling channel. If `VIEWER` is
+//! specified, this API returns an endpoint that a client can use only to send offers to
+//! another `MASTER` client" (`SingleMasterChannelEndpointConfiguration$Role`). So this
+//! module holds one socket per [`AnnouncedRole`], each opened on the first `WSS` endpoint
+//! resolution for that role and kept for the life of the store, so an announced address
+//! never moves under a client.
 //!
 //! The announced value is `wss://host:port`, and that scheme is served: the connection is
 //! handed over plaintext and its FIRST byte says what the client opened with — a TLS
@@ -28,6 +35,21 @@
 /// The URI scheme the announced endpoint carries: "if you specify WSS as the protocol,
 /// this API produces a secure websocket endpoint" (`GetSignalingChannelEndpoint`).
 pub const WSS_SCHEME: &str = "wss";
+
+/// Which SIDE of a signaling channel an endpoint is announced for: the role the control
+/// plane's `GetSignalingChannelEndpoint` resolves an address FOR, and so the side a peer
+/// that dialled that address holds.
+///
+/// One value per `ChannelRole` the Kinesis Video model declares; the control plane owns
+/// the wire spelling of that enum and hands the resolved role here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AnnouncedRole {
+    /// The channel's single master: the side that "can receive offers from and send
+    /// answers to any of the viewers on this signaling channel".
+    Master,
+    /// A viewer: the side that "can use only to send offers to another `MASTER` client".
+    Viewer,
+}
 
 /// The socket every channel's WebSocket data plane is served on, and the address it landed
 /// on.
@@ -68,22 +90,27 @@ impl SignalingEndpoint {
     }
 }
 
-/// The `wss://host:port` every channel of this store's signaling data plane is reached at,
-/// opening the socket on first use.
+/// The `wss://host:port` every channel of this store's signaling data plane is reached at
+/// BY `role`, opening that role's socket on first use.
 ///
-/// Idempotent: the first listener opened is kept, so the value is the same for every
-/// channel and for as long as the store lives — a client can key a session on it. `None`
-/// when this service was mounted on an engine with no listener surface or no store, or
-/// when the core could not bind: the caller then answers with a modelled error rather than
-/// announcing an address nothing serves.
-pub async fn ensure_wss_endpoint<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<String> {
+/// Idempotent per role: the first listener opened for a role is kept, so the value is the
+/// same for every channel and for as long as the store lives — a client can key a session
+/// on it — while the two roles are served on sockets of their own, so the address a master
+/// is handed is not the address a viewer is handed. `None` when this service was mounted
+/// on an engine with no listener surface or no store, or when the core could not bind: the
+/// caller then answers with a modelled error rather than announcing an address nothing
+/// serves.
+pub async fn ensure_wss_endpoint<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    role: AnnouncedRole,
+) -> Option<String> {
     let state = super::service_state(engine)?;
     // The guard is taken and dropped before the await below: a lock held across an await
     // would make this future non-`Send`.
     if let Some(announced) = state
         .lock()
-        .wss_endpoint
-        .as_ref()
+        .wss_endpoints
+        .get(&role)
         .map(SignalingEndpoint::announced_url)
     {
         return Some(announced);
@@ -99,15 +126,19 @@ pub async fn ensure_wss_endpoint<Eng: Send + Sync + 'static>(engine: &Eng) -> Op
             // cannot prepare one leaves this `None`, and such a client is then dropped at
             // its first byte rather than answered in the clear.
             listeners.tls_upgrader().ok(),
+            // The side of a channel this socket is the address of: a peer that dialled it
+            // holds the role the endpoint was announced for.
+            role,
         ))
         .await
         .ok()?;
     let authority = ::service_common::data_plane_addressing::listener_authority(&listener);
 
     let mut store = state.lock();
-    // Another call may have opened one while this was binding; keep the first, so an
-    // announced endpoint never changes under a client. Dropping the loser closes its port.
-    if let Some(held) = store.wss_endpoint.as_ref() {
+    // Another call may have opened one for this role while this was binding; keep the
+    // first, so an announced endpoint never changes under a client. Dropping the loser
+    // closes its port.
+    if let Some(held) = store.wss_endpoints.get(&role) {
         return Some(held.announced_url());
     }
     let endpoint = SignalingEndpoint {
@@ -115,7 +146,11 @@ pub async fn ensure_wss_endpoint<Eng: Send + Sync + 'static>(engine: &Eng) -> Op
         _listener: listener,
     };
     let announced = endpoint.announced_url();
-    store.wss_endpoint = Some(endpoint);
-    ::tracing::info!(%announced, "opened the signaling channels' WebSocket data plane");
+    store.wss_endpoints.insert(role, endpoint);
+    ::tracing::info!(
+        %announced,
+        ?role,
+        "opened the signaling channels' WebSocket data plane for a role"
+    );
     Some(announced)
 }

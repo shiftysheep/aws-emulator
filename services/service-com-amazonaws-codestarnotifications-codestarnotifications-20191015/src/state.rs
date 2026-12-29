@@ -7,6 +7,41 @@
 //! the account, the account-wide target registry, the idempotency-token
 //! ledger, and the small set of helpers (ARNs, ids, page tokens, request fingerprints)
 //! the handlers share so no two operations keep their own copy of a resource.
+//!
+//! # The input rules the MODEL cannot express
+//!
+//! The framework's constraint walk applies every modelled trait before any handler runs —
+//! [`crate::service::validation`] is the one wording this service refuses such a value
+//! with — so what a handler of this crate tests about a request is only what no trait can
+//! say. This is the ONE census of those rules, the list a handler is read against, so
+//! neither a handler nor the wording module re-derives which rules exist:
+//!
+//! * `Resource` must name a resource of a type this service supports
+//!   ([`resource_type_is_supported`], [`UNSUPPORTED_RESOURCE_TYPE`]) —
+//!   `CreateNotificationRule`.
+//! * every `EventTypeIds` entry must be an event type the service publishes
+//!   ([`event_type_ids_violation`]) — `CreateNotificationRule`, `UpdateNotificationRule`.
+//! * every submitted target must carry a `TargetType` the service publishes
+//!   ([`target_types_violation`]) — `CreateNotificationRule`, `UpdateNotificationRule`,
+//!   `Subscribe`.
+//! * every submitted target must carry BOTH of its members, neither of which the model
+//!   marks `@required` ([`rule_target_from`], [`incomplete_target`]) —
+//!   `CreateNotificationRule`, `UpdateNotificationRule`, `Subscribe`.
+//! * a caller-supplied set of tag keys is held to the per-rule count bound and may name no
+//!   key the service keeps for itself ([`tag_keys_refusal`], [`MAX_TAGS_PER_RULE`],
+//!   [`RESERVED_TAG_KEY_PREFIX`]) — `CreateNotificationRule`, `TagResource`,
+//!   `UntagResource`.
+//! * a listing request carries at most [`MAX_FILTERS`] `Filters` entries
+//!   ([`grouped_filters`]) — `ListNotificationRules`, `ListEventTypes`, `ListTargets`.
+//! * a rule carries at most [`MAX_TARGETS_PER_RULE`] targets, which the model states for
+//!   the `Targets` LIST and so not for the single target an incremental path adds
+//!   ([`over_target_limit`]) — `Subscribe`.
+//!
+//! What a request would take the STORE past is a bound of its own rather than a rule about
+//! the request's values: [`MAX_RULES_PER_REGION`] and [`MAX_RULES_TOTAL`], the rule-name
+//! uniqueness the account keeps ([`RULE_NAME_ALREADY_IN_USE`]) and the idempotency ledger's
+//! own ceiling ([`MAX_IDEMPOTENCY_TOKENS`]) are all decided against stored state, so a
+//! handler applies them where it reads that state and not with the rules above.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::SystemTime;
@@ -17,6 +52,13 @@ use std::time::SystemTime;
 /// shared judgement.
 mod rule_arn;
 pub use rule_arn::*;
+
+/// How a submitted `Target` becomes a stored target, driven through this service's own
+/// dispatch: the suite that holds every path which stores a target — the single-target path
+/// and the two list paths — to the ONE normalization below ([`rule_target_from`]) and so to
+/// the one text the incomplete-target class is declared with ([`incomplete_target`]).
+#[cfg(test)]
+mod target_normalization;
 
 /// Per-service state for com-amazonaws-codestarnotifications-codestarnotifications-20191015. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
@@ -196,8 +238,12 @@ pub const MAX_RULES_TOTAL: usize = 4 * MAX_RULES_PER_REGION;
 /// How this service states that the account already holds as many notification rules as
 /// one region keeps ([`MAX_RULES_PER_REGION`]): ONE text for the class, beside the bound
 /// it states, so every path refusing that bound words it the same way. It interpolates
-/// the bound and the region the request was signed for, and nothing else of the request.
+/// the bound and the region the request was signed for — held to the ceiling this service
+/// quotes a request's value under
+/// ([`crate::service::validation::quoted_submitted_value`]), because the region is read
+/// off the caller's own credential scope — and nothing else of the request.
 pub fn over_region_rule_limit(region: &str) -> String {
+    let region = crate::service::validation::quoted_submitted_value(region);
     format!(
         "This account already holds the maximum of {MAX_RULES_PER_REGION} notification \
          rules in {region}"
@@ -662,8 +708,11 @@ pub fn rule_id_of_arn(arn: &str) -> &str {
 }
 
 /// How the TAGGING paths state that no resource matches the ARN a request named: the
-/// whole submitted ARN, which is how those operations address the resource.
+/// submitted ARN, which is how those operations address the resource, held to the ceiling
+/// this service quotes a request's value under
+/// ([`crate::service::validation::quoted_submitted_value`]).
 pub fn no_resource_with_arn(arn: &str) -> String {
+    let arn = crate::service::validation::quoted_submitted_value(arn);
     format!(
         "The following resource ARN was not found: {arn}. Make sure that the resource ARN \
          is correct and then try again."
@@ -739,8 +788,10 @@ pub fn target_type_is_supported(target_type: &str) -> bool {
 }
 
 /// The text this service refuses a `TargetType` outside the documented set with: fixed
-/// either side of ONE slot, the submitted type that is not published, and then the types
-/// that are.
+/// either side of ONE slot, the submitted type that is not published — held to the ceiling
+/// this service quotes a request's value under
+/// ([`crate::service::validation::quoted_submitted_value`]), since `TargetType` declares a
+/// `@pattern` and no `@length` — and then the types that are.
 ///
 /// Stated once for the class, so every path that takes a target type words the refusal the
 /// same way — the wording spans the create, update and subscribe paths ("created or
@@ -748,6 +799,7 @@ pub fn target_type_is_supported(target_type: &str) -> bool {
 /// caller acts on; a target's `TargetAddress` is `@sensitive`, so no address enters the
 /// text (see [`incomplete_target`]).
 pub fn unsupported_target_type(target_type: &str) -> String {
+    let target_type = crate::service::validation::quoted_submitted_value(target_type);
     format!(
         "The notification rule cannot be created or modified because the following target \
          type is not valid: {target_type}. Valid target types are {}. For more \
@@ -765,7 +817,7 @@ pub fn unsupported_target_type(target_type: &str) -> String {
 /// as the event-type rule names the first unresolvable id.
 ///
 /// A target carrying no type at all is not this rule's business: that target is
-/// incomplete, which [`rule_targets_from`] refuses with [`incomplete_target`].
+/// incomplete, which [`rule_target_from`] refuses with [`incomplete_target`].
 pub fn target_types_violation(targets: &[crate::ops::types::Target]) -> Option<String> {
     let unpublished = targets
         .iter()
@@ -799,7 +851,9 @@ pub const RULE_NAME_ALREADY_IN_USE: &str =
      rules.";
 
 /// How the REPORTING paths state that no rule matches the ARN a request named: the rule
-/// ID that ARN carries, and the sentence telling the caller to check it.
+/// ID that ARN carries, held to the ceiling this service quotes a request's value under
+/// ([`crate::service::validation::quoted_submitted_value`]), and the sentence telling the
+/// caller to check it.
 ///
 /// Built from the REQUEST, which is what makes it actionable — a caller reading the
 /// message learns which rule id missed — and from nothing else: no other resource and no
@@ -808,7 +862,7 @@ pub fn no_rule_with_id(arn: &str) -> String {
     format!(
         "A notification rule with the following ID cannot be found: {}. Verify that the \
          notification rule ID is correct, and then try again.",
-        rule_id_of_arn(arn)
+        crate::service::validation::quoted_submitted_value(rule_id_of_arn(arn))
     )
 }
 
@@ -818,8 +872,11 @@ pub fn no_rule_with_id(arn: &str) -> String {
 /// `identifier` is what the calling operation names the rule by, which is the one thing
 /// that differs between them — `UpdateNotificationRule` names it by the id its ARN
 /// carries ([`rule_id_of_arn`]), `Subscribe` by the whole ARN it was given — so the slot
-/// is the caller's, not this function's.
+/// is the caller's, not this function's, and it is held to the ceiling this service quotes
+/// a request's value under
+/// ([`crate::service::validation::quoted_submitted_value`]).
 pub fn no_rule_with_identifier(identifier: &str) -> String {
+    let identifier = crate::service::validation::quoted_submitted_value(identifier);
     format!("A notification rule with the Id {identifier} was not found.")
 }
 
@@ -997,7 +1054,11 @@ pub fn decode_page_token(scope: &PageScope, token: &str) -> Option<u64> {
 }
 
 /// What a listing states when a `NextToken` does not decode: the input member that was
-/// rejected, followed by the token the request submitted, verbatim.
+/// rejected, followed by the token the request submitted, held to the ceiling this service
+/// quotes a request's value under
+/// ([`crate::service::validation::quoted_submitted_value`]) — `NextToken` declares a
+/// `@pattern` and no `@length` (`smithy_query(query="shape",shape="NextToken")`), so
+/// nothing ahead of this bounds it.
 ///
 /// The shape's own documentation sentence ("The value for the enumeration token used in
 /// the request to return the next batch of the results is not valid") documents the
@@ -1009,6 +1070,7 @@ pub fn decode_page_token(scope: &PageScope, token: &str) -> Option<u64> {
 /// ONE text for the class, so every paginated operation of this service refuses a token
 /// it did not mint the same way.
 pub fn invalid_next_token(token: &str) -> String {
+    let token = crate::service::validation::quoted_submitted_value(token);
     format!("Invalid nextToken parameter {token}.")
 }
 
@@ -1210,13 +1272,40 @@ pub fn incomplete_target(member: &str) -> String {
     format!("Target.{member} is required for every target")
 }
 
-/// Turn the wire `Target` list into the rule's stored targets: every target must carry
-/// both of its members, and an address appears once (a repeated address is one
-/// subscription, with the type last given for it).
+/// Turn ONE wire `Target` into the rule's stored target: the single-target normalization
+/// every path that stores a target goes through, whether the request carried one target
+/// ([`crate::ops::subscribe`]) or a list of them ([`rule_targets_from`]).
 ///
-/// The VALUE of each type is the business of [`target_types_violation`], which every
-/// caller of this function applies first, so no target reaches the store carrying a type
-/// the service does not publish.
+/// A target that did not carry both of its members is refused here and nowhere else, with
+/// the ONE text the class is declared with ([`incomplete_target`]): a handler that takes a
+/// single target asks this function rather than wording an absent target for itself, so
+/// there is no second sentence for the class to drift from.
+///
+/// The VALUE of the type is the business of [`target_types_violation`], which every caller
+/// applies first, so no target reaches the store carrying a type the service does not
+/// publish.
+///
+/// `Err` carries the reason, which each handler words in its own modelled error.
+pub fn rule_target_from(target: &crate::ops::types::Target) -> Result<RuleTarget, String> {
+    let address = target
+        .target_address
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| incomplete_target("TargetAddress"))?;
+    let target_type = target
+        .target_type
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| incomplete_target("TargetType"))?;
+    Ok(RuleTarget {
+        target_address: address.to_string(),
+        target_type: target_type.to_string(),
+    })
+}
+
+/// Turn the wire `Target` list into the rule's stored targets: every target is normalized
+/// by [`rule_target_from`], so each must carry both of its members, and an address appears
+/// once (a repeated address is one subscription, with the type last given for it).
 ///
 /// `Err` carries the reason ([`incomplete_target`]), which each handler words in its own
 /// modelled error.
@@ -1225,25 +1314,13 @@ pub fn rule_targets_from(
 ) -> Result<Vec<RuleTarget>, String> {
     let mut normalized: Vec<RuleTarget> = Vec::with_capacity(targets.len());
     for target in targets {
-        let address = target
-            .target_address
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| incomplete_target("TargetAddress"))?;
-        let target_type = target
-            .target_type
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| incomplete_target("TargetType"))?;
+        let target = rule_target_from(target)?;
         match normalized
             .iter_mut()
-            .find(|existing| existing.target_address == address)
+            .find(|existing| existing.target_address == target.target_address)
         {
-            Some(existing) => existing.target_type = target_type.to_string(),
-            None => normalized.push(RuleTarget {
-                target_address: address.to_string(),
-                target_type: target_type.to_string(),
-            }),
+            Some(existing) => existing.target_type = target.target_type,
+            None => normalized.push(target),
         }
     }
     Ok(normalized)
@@ -2163,6 +2240,104 @@ mod tests {
                      ARN-addressed operation serves, got {arn:?} refused with {refusal:?}"
                 );
             }
+        }
+    }
+
+    /// RULE: every message this service words itself holds what it quotes of a value the
+    /// REQUEST carried to the one ceiling this tree quotes a submitted value under
+    /// ([`crate::service::validation::quoted_submitted_value`]), so no request draws a
+    /// longer body out of a handler than out of the framework's own boundary walk.
+    ///
+    /// The rows differ along what the rule generalises over: WHICH message states the value
+    /// — the authorization refusal, the two absent-rule forms, the absent-resource form, a
+    /// refused page token, an unpublished target type and the per-region bound — crossed
+    /// with the SIZE and encoding of the value (short, exactly at the ceiling, one byte past
+    /// it, far past it, and multi-byte characters past it, which an elision may not split).
+    /// The ceiling is read off the shared helper that states it, never restated here.
+    #[test]
+    fn every_message_holds_what_it_quotes_of_a_request_value_to_the_shared_ceiling() {
+        let ceiling = ::service_common::validation::MAX_RESTORED_ECHO;
+        // Two bytes per character, so an elision at the ceiling has to fall between
+        // characters rather than inside one.
+        let wide = "é".repeat(ceiling);
+        let wide_prefix = "é".repeat(ceiling / 2);
+
+        // (case, the value a request carried, what a message may quote of it)
+        let values: Vec<(&str, String, String)> = vec![
+            ("a short value", "r1".to_string(), "r1".to_string()),
+            (
+                "a value exactly at the ceiling",
+                "v".repeat(ceiling),
+                "v".repeat(ceiling),
+            ),
+            (
+                "a value one byte past the ceiling",
+                "v".repeat(ceiling + 1),
+                format!("{}... [{} bytes]", "v".repeat(ceiling), ceiling + 1),
+            ),
+            (
+                "a value far past the ceiling",
+                "v".repeat(8 * ceiling),
+                format!("{}... [{} bytes]", "v".repeat(ceiling), 8 * ceiling),
+            ),
+            (
+                "multi-byte characters past the ceiling",
+                wide.clone(),
+                format!("{wide_prefix}... [{} bytes]", wide.len()),
+            ),
+        ];
+
+        // (the message, as the one function that words it) — each takes the value the
+        // request carried and states it in that message's own prose.
+        type StatedMessage = (&'static str, fn(&str) -> String);
+        let messages: [StatedMessage; 6] = [
+            ("the authorization refusal", insufficient_permissions),
+            ("the absent-resource text", no_resource_with_arn),
+            ("the mutating absent-rule text", no_rule_with_identifier),
+            ("the refused page token", invalid_next_token),
+            ("the unpublished target type", unsupported_target_type),
+            ("the per-region rule bound", over_region_rule_limit),
+        ];
+
+        for (case, value, quoted) in &values {
+            for (stated_by, state_message) in messages {
+                // Every one of these texts is fixed prose around ONE slot, so the same
+                // message over an empty value is exactly the prose it carries.
+                let prose = state_message("").len();
+                let stated = state_message(value);
+                assert!(
+                    stated.contains(quoted.as_str()),
+                    "case {case:?} in {stated_by}: expected the message to quote {quoted:?}, \
+                     got {stated:?}"
+                );
+                assert_eq!(
+                    stated.len(),
+                    prose + quoted.len(),
+                    "case {case:?} in {stated_by}: expected the prose plus the quote, got a \
+                     message of {} bytes over a value of {} bytes",
+                    stated.len(),
+                    value.len()
+                );
+            }
+
+            // The reporting absent-rule text quotes the ID the submitted ARN carries, so the
+            // value under test travels inside a well-formed rule ARN.
+            let arn = notification_rule_arn("us-east-1", value);
+            let stated = no_rule_with_id(&arn);
+            let prose = no_rule_with_id(&notification_rule_arn("us-east-1", "")).len();
+            assert!(
+                stated.contains(quoted.as_str()),
+                "case {case:?} in the reporting absent-rule text: expected the message to \
+                 quote {quoted:?}, got {stated:?}"
+            );
+            assert_eq!(
+                stated.len(),
+                prose + quoted.len(),
+                "case {case:?} in the reporting absent-rule text: expected the prose plus the \
+                 quote, got a message of {} bytes over an id of {} bytes",
+                stated.len(),
+                value.len()
+            );
         }
     }
 }

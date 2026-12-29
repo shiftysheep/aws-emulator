@@ -131,6 +131,7 @@ use std::collections::HashMap;
 use std::time::SystemTime;
 
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
+use ::service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations_store;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 use ::service_common::iam_authorization::{self as iam, Decision};
 
@@ -140,6 +141,22 @@ use ::service_common::iam_authorization::{self as iam, Decision};
 /// global condition keys).
 const PRINCIPAL_ARN_KEY: &str = "aws:PrincipalArn";
 const PRINCIPAL_ACCOUNT_KEY: &str = "aws:PrincipalAccount";
+
+/// The global condition key naming the organization the CALLING principal's account belongs
+/// to: "aws:PrincipalOrgID — the identifier of the organization in AWS Organizations to which
+/// the requesting principal belongs" (IAM's global condition keys), which is what a key policy
+/// confining a key to one organization is written over.
+const PRINCIPAL_ORG_ID_KEY: &str = "aws:PrincipalOrgID";
+
+/// The global condition key naming the organization the account that OWNS the addressed
+/// resource belongs to: "aws:ResourceOrgID — the identifier of the organization in AWS
+/// Organizations to which the accessed resource belongs", the other operand of that same
+/// perimeter comparison.
+///
+/// Every key, alias and grant this service holds belongs to the one account this emulator
+/// serves, so the owner of the resource a decision is taken about IS that account and both
+/// keys carry one organization — the same reading [`CALLER_ACCOUNT_KEY`] is answered under.
+const RESOURCE_ORG_ID_KEY: &str = "aws:ResourceOrgID";
 
 /// The condition-key FAMILY naming one entry of the request's encryption context:
 /// "kms:EncryptionContext:<context-key> … compares the encryption context pair in the
@@ -254,6 +271,20 @@ pub struct Caller {
     /// credential, sets it. What it cannot say is WHICH service called, so the value is read
     /// off the key's own predefined alias rather than off the request.
     pub in_process: bool,
+    /// The id of the organization the calling account belongs to, as AWS Organizations holds
+    /// it, `None` while it belongs to none — and `None` too for a decision taken without
+    /// reaching that store, which then answers for neither organization key (see
+    /// [`request_conditions`]).
+    pub organization: Option<String>,
+    /// Whether the two organization condition keys are ANSWERED for this caller — whether the
+    /// decision knows which organization applies, even when the answer is "none".
+    ///
+    /// Set for every caller whose membership this gate read, and for the callers no
+    /// organization applies to at all (a service principal, which "aws:PrincipalOrgID … does
+    /// not apply to"); clear only for a decision taken through an already-locked IAM store,
+    /// which never reached AWS Organizations' own store, so a clause over either key stays
+    /// undecided there rather than being decided as absent.
+    pub organization_is_known: bool,
 }
 
 /// The resource a service-to-service request was made ON BEHALF OF, as the condition keys
@@ -303,6 +334,11 @@ impl Caller {
             // behalf, which is what the via-service key is about.
             via_service: None,
             in_process: false,
+            // "aws:PrincipalOrgID … does not apply to service principals" (IAM's global
+            // condition keys): a service principal belongs to no organization, so both keys
+            // are answered for such a call and both carry no value.
+            organization: None,
+            organization_is_known: true,
         }
     }
 
@@ -1016,6 +1052,21 @@ fn request_conditions(
         carried.push((VIA_SERVICE_KEY.to_string(), via_service.to_string()));
         published.push(VIA_SERVICE_KEY);
     }
+    // The ORGANIZATION the calling account belongs to, under the key naming the principal's
+    // organization and the one naming the organization of the account that owns the resource:
+    // one value, because every resource this service holds belongs to that same account
+    // ([`RESOURCE_ORG_ID_KEY`]). Both keys are published for a decision that READ that
+    // membership, so an account belonging to no organization carries no value for them and a
+    // clause over one is decided from that absence; a decision that never reached the store
+    // publishes neither and leaves such a clause undecided.
+    if let Some(organization) = &caller.organization {
+        carried.push((PRINCIPAL_ORG_ID_KEY.to_string(), organization.clone()));
+        carried.push((RESOURCE_ORG_ID_KEY.to_string(), organization.clone()));
+    }
+    if caller.organization_is_known {
+        published.push(PRINCIPAL_ORG_ID_KEY);
+        published.push(RESOURCE_ORG_ID_KEY);
+    }
     RequestConditions { carried, published }
 }
 
@@ -1150,6 +1201,10 @@ pub fn caller<Eng: Send + Sync + 'static>(
                 on_behalf_of: None,
                 via_service,
                 in_process,
+                // It speaks for no principal at all, so there is no account whose
+                // organization either key could name, which this decision knows.
+                organization: None,
+                organization_is_known: true,
             }
         }
     };
@@ -1196,6 +1251,10 @@ pub fn caller<Eng: Send + Sync + 'static>(
         on_behalf_of: None,
         via_service,
         in_process,
+        // Which organization this account belongs to is AWS Organizations' answer, read from
+        // that service's own store.
+        organization: account_organization(engine),
+        organization_is_known: true,
     };
     let Some(iam_state) = iam_store::service_state(engine) else {
         return caller;
@@ -1252,11 +1311,19 @@ pub fn caller<Eng: Send + Sync + 'static>(
 /// Call it BEFORE this service's store is locked: it takes IAM's own.
 #[must_use]
 pub fn role_caller<Eng: Send + Sync + 'static>(engine: &Eng, role_arn: &str) -> Caller {
-    let Some(iam_state) = iam_store::service_state(engine) else {
-        return undocumented_role_caller(role_arn);
+    let mut caller = match iam_store::service_state(engine) {
+        None => undocumented_role_caller(role_arn),
+        Some(iam_state) => {
+            let store = iam_state.lock();
+            role_caller_in(&store, role_arn)
+        }
     };
-    let store = iam_state.lock();
-    role_caller_in(&store, role_arn)
+    // The role belongs to the account this emulator serves, so the organization keys are
+    // answered from AWS Organizations' own store — read once the IAM guard above is gone, so
+    // this takes that store's lock and no other.
+    caller.organization = account_organization(engine);
+    caller.organization_is_known = true;
+    caller
 }
 
 /// [`role_caller`] over an IAM store the asking service has ALREADY locked, for a service
@@ -1295,7 +1362,29 @@ fn undocumented_role_caller(role_arn: &str) -> Caller {
         // Nothing is known about the path such a request arrived on: the asking service
         // names the role it uses the key as, not a call of its own.
         in_process: false,
+        // A decision reached through an already-locked IAM store has not read AWS
+        // Organizations' own store, so it answers for neither organization key; the entry
+        // point that holds the engine fills this in ([`role_caller`]).
+        organization: None,
+        organization_is_known: false,
     }
+}
+
+/// The id of the organization the account this emulator serves belongs to, or `None` while it
+/// belongs to none: the ONE read behind both organization condition keys this gate answers, so
+/// the principal's and the resource's sides of a perimeter comparison cannot disagree.
+///
+/// Which organization that is belongs to AWS Organizations, so it is read from that service's
+/// own store — the same answer `organizations:DescribeOrganization` gives, and the same
+/// reading of "is this account in an organization, and which one"
+/// ([`organizations_store::ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_organization`]).
+///
+/// LOCKING: this takes that store's lock and no other.
+fn account_organization<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<String> {
+    let store = organizations_store::service_state(engine)?;
+    let held = store.lock();
+    held.caller_organization()
+        .map(|organization| organization.id.clone())
 }
 
 /// Whether this account really holds the identity `principal` names.

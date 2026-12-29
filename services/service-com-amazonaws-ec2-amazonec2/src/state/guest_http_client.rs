@@ -307,7 +307,11 @@ impl Target {
 ///
 /// Nothing else is this module's: an address of another machine is a packet that leaves this
 /// one, which no program of this guest makes.
-fn is_own_machine(host: &str) -> bool {
+///
+/// Read by the seam a program that opens a CONNECTION of its own reaches the same machine's
+/// servers through ([`super::guest_own_listeners`]), so both ways into a machine's own listeners
+/// agree on which addresses are that machine's.
+pub(super) fn is_own_machine(host: &str) -> bool {
     let host = host.trim().trim_end_matches('.');
     if LOOPBACK_NAMES
         .iter()

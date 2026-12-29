@@ -11,12 +11,11 @@
 //! publishes it, so every answer that renders that customization reports a
 //! `CSSUrl` locating the STORED document of that level at the endpoint that
 //! serves it — the pool's hosted UI asset domain for the caller that reaches no
-//! endpoint of this emulator, as every request of this suite does. A WRITE
-//! publishes the locator as a TEMPLATE, leaving the literal `{{css_version}}`
-//! token where the version goes for a caller to substitute the `CSSVersion` in
-//! force into, while a READ locates the revision it just rendered under its own
-//! `CSSVersion`; either way the substituted URL serves the stored document, and a
-//! level that holds no style sheet publishes none.
+//! endpoint of this emulator, as every request of this suite does. The write's
+//! answer and every later read publish the SAME locator, naming the revision
+//! stored for that level under the `CSSVersion` beside it, with no segment left
+//! for a client to substitute; either way the published URL serves the stored
+//! document, and a level that holds no style sheet publishes none.
 //!
 //! Each table row names the case it asserts and every assertion reports the
 //! value it actually saw.
@@ -39,19 +38,21 @@ const ENDPOINT: &str = "cognito-idp.us-east-1.amazonaws.com";
 /// (`smithy_query(query="doc",shape="SetUICustomization")`).
 const ALL_CLIENTS: &str = "ALL";
 
-/// The literal token a TEMPLATED `CSSUrl` carries where the version of the
-/// document to fetch goes, which a client substitutes the `CSSVersion` it holds
-/// into.
-const VERSION_PLACEHOLDER: &str = "{{css_version}}";
+/// A template token no published locator may carry: every segment of the locator
+/// this service hands out is a value resolved from state, so a client fetches the
+/// URL as it stands. The one statement of it lives in the shared harness.
+use crate::hosted_ui_asset_domain::VERSION_PLACEHOLDER;
 
-/// `template` with its version placeholder substituted by `version`, which is
-/// what a client does with the locator a write published.
-fn substitute(case: &str, template: &str, version: &str) -> String {
+/// Assert that the locator an answer PUBLISHED is ready to fetch: no template
+/// token anywhere in it.
+fn assert_resolved(case: &str, url: Option<&str>) {
+    let url = url.unwrap_or_else(|| {
+        panic!("case {case:?}: an answer that stores a style sheet publishes a locator for it")
+    });
     assert!(
-        template.contains(VERSION_PLACEHOLDER),
-        "case {case:?}: a published template carries {VERSION_PLACEHOLDER}, got {template}"
+        !url.contains(VERSION_PLACEHOLDER),
+        "case {case:?}: a published locator carries no {VERSION_PLACEHOLDER} token, got {url}"
     );
-    template.replace(VERSION_PLACEHOLDER, version)
 }
 
 /// The modelled length maximum of `CSSType`, the type of
@@ -274,20 +275,21 @@ async fn every_stored_style_sheet_is_published_at_the_url_the_answers_report() {
             continue;
         };
 
-        // The WRITE publishes the locator as a template: where this level's
-        // stylesheet is published, with the version left for the caller to
-        // substitute.
+        // Both answers publish the locator of the revision stored for this
+        // level: where the document is published, at the version they report
+        // beside it.
         let version = css_version(case, written);
-        let template =
-            format!("https://{assets}/{user_pool_id}/{level}/{VERSION_PLACEHOLDER}/assets/CSS/custom-css.css");
+        let expected = format!(
+            "https://{assets}/{user_pool_id}/{level}/{version}/assets/CSS/custom-css.css"
+        );
         assert_eq!(
             css_url(written),
-            Some(template.as_str()),
-            "case {case:?}: the write must publish the locator as a template, got {written}"
+            Some(expected.as_str()),
+            "case {case:?}: the write must publish the locator of the document it stored, got \
+             {written}"
         );
-        // The READ locates the revision it rendered, which is the template with
-        // the `CSSVersion` the read reports substituted into it.
-        let expected = substitute(case, &template, &version);
+        assert_resolved(case, css_url(written));
+        // The READ locates the same revision, which is the document it rendered.
         assert_eq!(
             (css_url(read), css_version(case, read).as_str()),
             (Some(expected.as_str()), version.as_str()),
@@ -358,12 +360,12 @@ async fn a_rewritten_style_sheet_is_published_as_the_document_in_force() {
         ),
     ];
 
-    // The locator a client KEEPS is the template the first write published; the
-    // version it substitutes is the `CSSVersion` the write in force reports, so
-    // one stored template keeps naming the document in force.
-    let template = format!(
-        "https://{assets}/{user_pool_id}/{client_id}/{VERSION_PLACEHOLDER}/assets/CSS/custom-css.css"
-    );
+    // Each write publishes the locator of the revision it stored, so the
+    // locator a client keeps names that write's document and the next write
+    // publishes the next one.
+    let locator = |version: &str| {
+        format!("https://{assets}/{user_pool_id}/{client_id}/{version}/assets/CSS/custom-css.css")
+    };
 
     for (case, written_css, expected_css) in rows {
         let written = ok(
@@ -382,17 +384,19 @@ async fn a_rewritten_style_sheet_is_published_as_the_document_in_force() {
             );
             continue;
         };
+        let expected = locator(&version);
         assert_eq!(
             css_url(written),
-            Some(template.as_str()),
-            "case {case:?}: every write publishes the one template, got {written}"
+            Some(expected.as_str()),
+            "case {case:?}: every write publishes the locator of the document in force, got \
+             {written}"
         );
-        let expected = substitute(case, &template, &version);
+        assert_resolved(case, css_url(written));
         let (status, body, _) = fetch(&router, &expected).await;
         assert_eq!(
             (status, body.as_str()),
             (200, expected_css),
-            "case {case:?}: the substituted URL serves the document in force, got {status} with \
+            "case {case:?}: the published URL serves the document in force, got {status} with \
              {body:?}"
         );
     }

@@ -7,15 +7,13 @@
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey")`)
 //! — model one 404 error, `NoSuchPublicKey`, over an `Id` that is a plain `string` the model
 //! constrains no further, so that one code and one status carry TWO sentences and the submitted
-//! value chooses between them: a value written in a FORM a public key is issued none of — a
-//! namespace of this
-//! service's letter mint a public key does not own (another kind's namespace letter, or the
-//! key's own letter over a body of a width no identifier is issued at), or the UUID the kinds
-//! keyed OUTSIDE that letter mint carry their identifier in, whether or not this account holds
-//! such a record under it — was issued for another
-//! kind and earns the identifier the route cannot
+//! value chooses between them: a value that CLAIMS a namespace of this
+//! service's letter mint a public key does not own — another kind's namespace letter, or the
+//! key's own letter over a body of a width no identifier is issued at — was issued for another
+//! kind of that mint and earns the identifier the route cannot
 //! READ; every other value is resolved against the STORE — a value under a letter no kind of this
-//! service issues an identifier under at any width, and a
+//! service issues an identifier under at any width, the UUID the kinds keyed OUTSIDE that letter
+//! mint carry their identifier in, whether or not this account holds such a record under it, and a
 //! value outside the identifier alphabet altogether — and the key it holds
 //! none under is the key that is ABSENT. Both sentences echo nothing the request submitted.
 //!
@@ -108,15 +106,15 @@ async fn a_public_key_id_of_the_issued_form_is_resolved_against_the_store() {
     // (case, the `Id` the read is addressed with, the sentence the one code carries) — a live id
     // of another kind drawn as a UUID, each other
     // namespace this service mints ids in, a value in the public key namespace of no minted
-    // id's width, and ids that could have been public keys CloudFront issued. A value written as
-    // another kind of EITHER mint has its identifiers issued — a live key group's UUID among them
-    // — is the identifier the route cannot read; everything else is the KEY STORE's to decide and
-    // earns the absent-key sentence.
+    // id's width, and ids that could have been public keys CloudFront issued. A value written under
+    // a namespace letter of the LETTER mint a public key does not own is the identifier the route
+    // cannot read; everything else is the KEY STORE's to decide and earns the absent-key sentence,
+    // a live key group's UUID among them.
     let rows: Vec<(&str, String, &str)> = vec![
         (
             "a key group id that really names a key group",
             group_id,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the public key prefix with a body of no minted id's width",

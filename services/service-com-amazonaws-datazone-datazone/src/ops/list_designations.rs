@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDesignations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDesignations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDesignations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the designations one domain holds, straight out of the store `CreateDesignation`
+//! writes to. What this handler settles, in the order it settles it:
+//!
+//! * the caller holds a permission on the domain at all;
+//! * the `nextToken`, when the request carries one, is a token this service issued;
+//! * the domain is one that still holds its contents.
+//!
+//! The page is then the domain's designations in the documented order — the system-managed
+//! ones first, the user-created ones after them alphabetically by name
+//! ([`crate::state::designation_list_key`]) — cut at `maxResults`, with a `nextToken` only
+//! when a designation is left over. A pure read: nothing but the domain lifecycle the clock
+//! already owed is written.
 //!
 //! ## Shape of an operation
 //!
@@ -143,6 +147,12 @@ impl<Eng> ListDesignations<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 10, max 50 on
+/// `ListDesignationsMaxResults`, `@default(20)`). A value is clamped into it rather than
+/// trusted: a 0 would otherwise answer an empty page while the domain holds designations.
+const MIN_MAX_RESULTS: usize = 10;
+const MAX_MAX_RESULTS: usize = 50;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListDesignations<Eng>
 {
@@ -160,18 +170,113 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDesignations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDesignationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDesignations"))
+        let _ = ctx;
+        use crate::state::{
+            decode_page_token, designation_list_key, encode_page_token, now_ms, Designation,
+            ResourceKind,
+        };
+        use std::collections::BTreeMap;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListDesignationsErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise the domain lifecycle steps
+        // the clock already owed at this instant.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the request
+        // carries: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the listing is denied before any
+        // pagination token is decoded or any resource looked up, rather than reported as a
+        // miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(ListDesignationsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled length, so
+        // it is refused HERE — by the handler, after authorization — and not by the
+        // validation stage.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+                ListDesignationsErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string(),
+                })
+            })?),
+            None => None,
+        };
+        // The request walk has already applied the model's `@default(20)` and refused a value
+        // outside the declared range, so what arrives here is what the caller asked for; the
+        // clamp is what keeps an out-of-range value from answering an empty page while the
+        // domain holds designations.
+        let page_size = usize::try_from(input.max_results)
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+
+        // What is left for the lookup is a domain on its way out, which no longer holds its
+        // contents. The liveness notion is `GetDesignation`'s, so the listing and the reader
+        // agree on which domains still hold designations, and the miss names the kind only.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            ListDesignationsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: ResourceKind::Domain.not_found_message(),
+            })
+        })?;
+
+        // One total order over the domain's designations, the documented one. Collecting into
+        // a `BTreeMap` is what sorts it, and the key is what a page's token carries, so the
+        // next page resumes exactly after the designation this one ended on however the
+        // stored map has changed.
+        let ordered: BTreeMap<String, &Designation> = domain
+            .designations
+            .values()
+            .map(|designation| (designation_list_key(designation), designation))
+            .collect();
+        let ordered: Vec<(String, &Designation)> = ordered.into_iter().collect();
+        // Resume AFTER the key the previous page ended on — located by comparison, so a
+        // designation created or deleted between two pages cannot make the next page skip or
+        // repeat a different one.
+        let start = match resume_after.as_deref() {
+            Some(after) => ordered.partition_point(|(key, _)| key.as_str() <= after),
+            None => 0,
+        };
+        let remaining = &ordered[start..];
+
+        // `DesignationSummary` is the stored designation projected onto the members the
+        // summary declares — the `policy` text belongs to the reader, not here — and it names
+        // the last update `updatedAt` where the reader names it `lastUpdatedAt`.
+        let items: Vec<DesignationSummary> = remaining
+            .iter()
+            .take(page_size)
+            .map(|(_, designation)| DesignationSummary {
+                domain_id: designation.domain_id.clone(),
+                id: designation.id.clone(),
+                name: designation.name.clone(),
+                description: designation.description.clone(),
+                designation_type: Some(designation.designation_type.clone()),
+                deletion_protection: designation.deletion_protection,
+                created_by: designation.created_by.clone(),
+                created_at: Some(designation.created_at()),
+                updated_at: Some(designation.last_updated_at()),
+            })
+            .collect();
+        // A token only when a designation is left over, and it names the key this page ended
+        // on.
+        let next_token = remaining
+            .get(page_size)
+            .and(remaining.get(page_size - 1))
+            .map(|(key, _)| encode_page_token(key));
+
+        Ok(ListDesignationsOutput {
+            items: Some(items),
+            next_token,
+        })
     }
 }
+

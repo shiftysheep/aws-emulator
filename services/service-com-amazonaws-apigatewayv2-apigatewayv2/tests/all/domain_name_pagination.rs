@@ -202,7 +202,7 @@ async fn get_domain_names_reports_the_record_get_domain_name_reports() {
                 "domainNameConfigurations": [{
                     "certificateArn": certificate_arn("listed-explicit"),
                     "certificateName": "listed-explicit-cert",
-                    "endpointType": "EDGE",
+                    "endpointType": "REGIONAL",
                     "securityPolicy": "TLS_1_2",
                     "ipAddressType": "dualstack"
                 }],
@@ -216,7 +216,7 @@ async fn get_domain_names_reports_the_record_get_domain_name_reports() {
                 "domainNameConfigurations": [
                     {"certificateArn": certificate_arn("listed-first"), "ipAddressType": "dualstack"},
                     {"certificateArn": certificate_arn("listed-second"), "securityPolicy": "TLS_1_2"},
-                    {"certificateArn": certificate_arn("listed-third"), "endpointType": "EDGE"}
+                    {"certificateArn": certificate_arn("listed-third"), "endpointType": "REGIONAL"}
                 ],
                 "mutualTlsAuthentication": {
                     "truststoreUri": "s3://truststores/listed.pem",

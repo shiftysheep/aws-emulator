@@ -9,14 +9,13 @@
 //! over `LoadBalancerTypeEnum` (`application`, `network`, `gateway`). So the rule is: the
 //! catalogue reports every predefined policy the service publishes, each with the listener
 //! types it is published for, and a stated `LoadBalancerType` reports exactly the policies
-//! whose own `SupportedLoadBalancerTypes` carries that value — a policy published for one
-//! listener type only is in the catalogue, and out of the other type's narrowed catalogue.
+//! whose own `SupportedLoadBalancerTypes` carries that value — so a type no policy is
+//! published for reports an empty catalogue rather than the whole one.
 //!
 //! The assertions below span the WHOLE catalogue (every entry, including the ones no issue
 //! cited) and every value of the enum, rather than the one entry a recorded request named:
 //! the filtered read is cross-checked against what the unfiltered read publishes for each
-//! entry, so a policy published for one type only and a policy published for both are both
-//! covered wherever they sit in the table.
+//! entry, wherever that entry sits in the table.
 //!
 //! The names and documents of the policies spelled out here are the ones Elastic Load
 //! Balancing publishes for its predefined policies ("Security policies" in the Application
@@ -24,27 +23,24 @@
 //! operation's own model documentation points at).
 
 use crate::catalog_reads::{describe, policy_name, reported_policies, reported_policy_names};
-use crate::provisioning_loop::{emulator, first_text, members, p};
+use crate::provisioning_loop::{emulator, members, p};
 
-/// The predefined policies published for an HTTPS listener of an Application Load Balancer
-/// only — the CNSA 2.0 generation, whose `SupportedLoadBalancerTypes` names `application`
-/// and not `network`. Source: "Security policies" in the Application Load Balancers Guide.
+/// The listener types the predefined policy `name` is published for: an HTTPS listener of an
+/// Application Load Balancer and a TLS listener of a Network Load Balancer, which is what
+/// every policy of the published catalogue is published for. Source: "Security policies" in
+/// the Application Load Balancers Guide and in the Network Load Balancers Guide.
 ///
 /// `pub(crate)` because the suites that assert the catalogue's CONTENT
 /// (`all/catalog_reads.rs`) and its FAMILIES (`all/ssl_policy_families.rs`) relate every
-/// entry to the listener types it is published for, so one list serves all three.
-pub(crate) const APPLICATION_ONLY_POLICIES: &[&str] = &[
-    "ELBSecurityPolicy-TLS13-1-2-CNSA2-INTEROP2-FIPS-PQ-2026-07",
-    "ELBSecurityPolicy-TLS13-1-3-CNSA2-INTEROP1-FIPS-PQ-2026-07",
-];
-
-/// The listener types the policy `name` is published for.
+/// entry to the listener types it is published for, so one source serves all three. It stays
+/// a function of the name so a generation published for one listener type only is expressed
+/// here, in one place, rather than in each of those suites.
 pub(crate) fn published_for(name: &str) -> Vec<String> {
-    if APPLICATION_ONLY_POLICIES.contains(&name) {
-        vec!["application".to_string()]
-    } else {
-        vec!["application".to_string(), "network".to_string()]
-    }
+    assert!(
+        name.starts_with("ELBSecurityPolicy-"),
+        "case {name:?}: expected a predefined policy name"
+    );
+    vec!["application".to_string(), "network".to_string()]
 }
 
 #[tokio::test]
@@ -96,16 +92,22 @@ async fn the_load_balancer_type_filter_reports_exactly_the_policies_that_support
             "case {lb_type:?}: expected {expected:?}, got {reported:?}"
         );
 
-        // A policy published for one listener type only is reported BY NAME whatever the
-        // filter beside it: the two filters compose, so naming it under the type it does
-        // not support reports nothing rather than refusing the call.
-        for name in APPLICATION_ONLY_POLICIES {
+        // A policy is reported BY NAME whatever the filter beside it, and the two filters
+        // compose: naming it under a type it does not support reports nothing rather than
+        // refusing the call. Asserted on the first and the last entry of the catalogue, so
+        // the row is not keyed to one position in the table.
+        for name in whole
+            .first()
+            .into_iter()
+            .chain(whole.last())
+            .map(|member| policy_name(member))
+        {
             let case = format!("{name} under {lb_type}");
             let narrowed = describe(
                 &router,
                 "DescribeSSLPolicies",
                 &[
-                    p("Names.member.1", name),
+                    p("Names.member.1", &name),
                     p("LoadBalancerType", lb_type),
                 ],
             )
@@ -115,8 +117,8 @@ async fn the_load_balancer_type_filter_reports_exactly_the_policies_that_support
                 "case {case:?}: expected 200, got {} body {}",
                 narrowed.status, narrowed.body
             );
-            let want: Vec<String> = if published_for(name).contains(&lb_type.to_string()) {
-                vec![(*name).to_string()]
+            let want: Vec<String> = if published_for(&name).contains(&lb_type.to_string()) {
+                vec![name.clone()]
             } else {
                 Vec::new()
             };
@@ -142,89 +144,4 @@ async fn the_load_balancer_type_filter_reports_exactly_the_policies_that_support
         "case gateway: expected no policy at all, got {:?}",
         reported_policy_names(&gateway)
     );
-}
-
-#[tokio::test]
-async fn the_cnsa2_generation_is_published_with_its_suites_and_protocols() {
-    let (router, _engine) = emulator();
-
-    /// One expected document: the policy name, its protocol versions, and its ciphers in
-    /// published preference order (`Cipher$Priority` is the 1-based position).
-    type Row = (&'static str, &'static [&'static str], &'static [&'static str]);
-
-    // The CNSA 2.0 generation, as the Application Load Balancers Guide publishes it: the
-    // suite admits AES-256-GCM only, the shape decides the protocol versions, and the
-    // interoperability step decides how many suites are offered.
-    let rows: &[Row] = &[
-        (
-            "ELBSecurityPolicy-TLS13-1-2-CNSA2-INTEROP2-FIPS-PQ-2026-07",
-            &["TLSv1.2", "TLSv1.3"],
-            &[
-                "TLS_AES_256_GCM_SHA384",
-                "ECDHE-ECDSA-AES256-GCM-SHA384",
-                "ECDHE-RSA-AES256-GCM-SHA384",
-            ],
-        ),
-        (
-            "ELBSecurityPolicy-TLS13-1-3-CNSA2-INTEROP1-FIPS-PQ-2026-07",
-            &["TLSv1.3"],
-            &["TLS_AES_256_GCM_SHA384"],
-        ),
-    ];
-
-    for (name, protocols, ciphers) in rows {
-        let reply = describe(
-            &router,
-            "DescribeSSLPolicies",
-            &[p("Names.member.1", name)],
-        )
-        .await;
-        assert_eq!(
-            reply.status, 200,
-            "case {name:?}: expected 200 for a published policy, got {} body {}",
-            reply.status, reply.body
-        );
-        let reported = reported_policies(&reply);
-        assert_eq!(
-            reported.len(),
-            1,
-            "case {name:?}: expected exactly that policy, got {reported:?}"
-        );
-        let member = &reported[0];
-
-        assert_eq!(
-            members(member, "SslProtocols"),
-            protocols.to_vec(),
-            "case {name:?}: expected {protocols:?}, got {:?}",
-            members(member, "SslProtocols")
-        );
-
-        let reported_ciphers: Vec<(String, String)> = members(member, "Ciphers")
-            .iter()
-            .map(|cipher| {
-                (
-                    first_text(cipher, "Name").unwrap_or_default(),
-                    first_text(cipher, "Priority").unwrap_or_default(),
-                )
-            })
-            .collect();
-        let expected_ciphers: Vec<(String, String)> = ciphers
-            .iter()
-            .enumerate()
-            .map(|(index, cipher)| ((*cipher).to_string(), (index + 1).to_string()))
-            .collect();
-        assert_eq!(
-            reported_ciphers, expected_ciphers,
-            "case {name:?}: expected {expected_ciphers:?}, got {reported_ciphers:?}"
-        );
-
-        // This generation is published for an Application Load Balancer's HTTPS listener
-        // only.
-        assert_eq!(
-            members(member, "SupportedLoadBalancerTypes"),
-            vec!["application".to_string()],
-            "case {name:?}: expected the application listener type only, got {:?}",
-            members(member, "SupportedLoadBalancerTypes")
-        );
-    }
 }

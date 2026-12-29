@@ -1,38 +1,41 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHOSE HOST a published `Repository$repositoryUri` carries: one of the hosts THIS PROCESS is
-//! reached at, by the workspace's own reading of that question.
+//! WHOSE HOST a published `Repository$repositoryUri` carries: the registry holding the repository,
+//! over one of the hosts THIS PROCESS is reached at, by the workspace's own reading of that
+//! question.
 //!
-//! The rule under test: **the authority a repository is published at is a `host:port` this
-//! emulator ANSWERS ON — a host of the interface the core binds its listeners on (a loopback
-//! literal, the name RFC 6761 reserves for that interface itself, or the address an operator
-//! bound this process on) with the port of the socket serving that registry — and the path after
-//! the first `/` is exactly the repository's own name. A registry DNS name of AWS's layout
-//! (`<registryId>.dkr.ecr.<region>.<zone>`) is never published, whatever zone it is written
-//! over.**
+//! The rule under test: **the authority a repository is published at carries the registry host
+//! layout AWS publishes (`<registryId>.dkr.ecr.<region>.<zone>`) for the registry HOLDING it, over
+//! a zone this emulator ANSWERS ON — the zone RFC 6761 reserves for the interface the core binds
+//! its listeners on, under which a resolver answers every name with that interface — with the port
+//! of the socket serving that registry, and the path after
+//! the first `/` is exactly the repository's own name. The zone AWS serves its own registries in
+//! is never published.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
 //! ```
 //!
 //! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
-//! image `push` and `pull` operations": the value is an address a container client OPENS A
-//! CONNECTION to. A host under the loopback ZONE — `<registryId>.dkr.ecr.<region>.localhost` —
-//! looks like an address of this machine and is not one: a client's resolver answers the name
-//! `localhost` and an address of `127.0.0.0/8`, and answers a name BELOW that zone with nothing,
-//! so a push or a pull aimed at such a value fails before a byte is sent. A host in the zone AWS
-//! serves its own registries in is worse: it resolves at genuine Amazon ECR, which would send the
+//! image `push` and `pull` operations": the value is both read and dialled. Its LABELS say which
+//! account's and which Region's registry holds the repository — what a client authenticating with
+//! an ECR authorization token, or naming the reference in a task definition another service
+//! resolves as ECR, reads — and the ZONE under them is what a client's resolver answers: RFC 6761
+//! reserves `localhost` AND every name below it for the loopback interface, which is the interface
+//! the core binds on, so `<registryId>.dkr.ecr.<region>.localhost` both names the registry and
+//! resolves to this process. A host in the zone AWS
+//! serves its own registries in does not: it resolves at genuine Amazon ECR, which would send the
 //! next push out of the emulated environment carrying the credential its `docker login` was
-//! issued with. What is published is therefore the socket's own `host:port`, and WHICH registry
-//! holds the repository is reported beside it, by `Repository$registryId` and the Region of
-//! `Repository$repositoryArn`.
+//! issued with. WHICH registry
+//! holds the repository is reported beside the value too, by `Repository$registryId` and the
+//! Region of `Repository$repositoryArn`.
 //!
 //! What this suite adds to its siblings — which assert the value is reported from the registry's
 //! own record (`crate::repository_uri_is_reported_from_the_registrys_published_record`) and that
 //! a client dials it (`crate::published_repository_address_is_dialable`) — is the HOST test
 //! itself, made through the one reading of it this workspace states
-//! (`service_common::data_plane_addressing::authority_names_a_bound_socket`, which the ECR state
-//! re-exports), so a published host this process does not answer on fails here however plausible
+//! (`service_common::data_plane_addressing::names_the_loopback_interface`), so a published host
+//! this process does not answer on fails here however plausible
 //! its spelling.
 //!
 //! The rows differ along what the rule generalises over: the address this emulator's own API is
@@ -44,7 +47,6 @@
 //! ```
 
 use serde_json::{json, Value};
-use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921 as ecr;
 
 use crate::wire::{
     at, dialled_repository_uri, emulator_served_at_with_engine, ok_in_region,
@@ -110,31 +112,36 @@ async fn every_published_repository_uri_carries_a_host_this_process_answers_on()
                      got {path:?}"
                 );
 
-                // The host test itself: an address of the interface this process binds its
-                // listeners on, carrying the port it answers on.
+                // The host test itself: the registry's own labels over the zone of the interface
+                // this process binds its listeners on, carrying the port it answers on.
+                let host = service_common::data_plane_addressing::host_only(&authority);
                 assert!(
-                    ecr::state::authority_names_a_bound_socket(&authority),
-                    "case {case:?}: expected a `host:port` of the interface this emulator binds \
-                     its listeners on in {uri:?}, got {authority:?}"
+                    service_common::data_plane_addressing::names_the_loopback_interface(host)
+                        && service_common::data_plane_addressing::addressed_port(Some(&authority))
+                            .is_some_and(|port| (1..=i32::from(u16::MAX)).contains(&port)),
+                    "case {case:?}: expected a zone resolving to the interface this emulator binds \
+                     its listeners on, and the port it answers on, in {uri:?}, got {authority:?}"
                 );
                 assert_eq!(
-                    authority,
-                    registry_socket_address(&engine, region),
-                    "case {case:?}: expected the address of the socket serving this registry in \
+                    service_common::data_plane_addressing::addressed_port(Some(&authority)),
+                    service_common::data_plane_addressing::addressed_port(Some(
+                        &registry_socket_address(&engine, region)
+                    )),
+                    "case {case:?}: expected the port of the socket serving this registry in \
                      {uri:?}, got {authority:?}"
                 );
 
-                // ...and never a registry DNS name of AWS's layout, in any zone: a client's
-                // resolver answers no such name with an address of this machine. Spelled out
-                // here rather than read through this service's own reader, so a value carrying
-                // those labels fails this row even where that reader were taught to accept it.
-                let host = service_common::data_plane_addressing::host_only(&authority);
+                // ...and it carries the registry host layout AWS publishes for the registry
+                // holding it, so a client reads the owning account and the Region off the value it
+                // dials. Spelled out
+                // here rather than read through this service's own reader, so a value spelling
+                // those labels differently fails this row even where that reader were taught to
+                // accept it.
                 let aws_layout = format!("{REGISTRY_ID}.dkr.ecr.{region}.");
                 assert!(
-                    !host.starts_with(&aws_layout),
-                    "case {case:?}: expected an address this emulator answers on rather than the \
-                     registry DNS layout {aws_layout:?} nothing on this machine resolves, got \
-                     {uri:?}"
+                    host.starts_with(&aws_layout),
+                    "case {case:?}: expected the registry host layout {aws_layout:?} of the \
+                     registry holding the repository, got {uri:?}"
                 );
 
                 // WHICH registry holds the repository is reported beside the address.

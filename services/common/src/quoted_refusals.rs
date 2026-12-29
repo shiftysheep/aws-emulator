@@ -117,6 +117,16 @@ enum Collect {
         /// The largest single value one clause quotes, the ceiling the SERVICE states.
         max_echo: usize,
     },
+    /// The mode that answers ONLY the refusal whose clause this wrapper really RESTORED, and
+    /// hands every other refused request to the operation behind it
+    /// ([`QuotedRefusals::over_restoring_only_elided_values`]).
+    ///
+    /// Held as the two values the walk needs, for the reason [`Self::RestoringElidedValues`]
+    /// states.
+    RestoredElidedValuesOnly {
+        read: crate::validation::ReadInput,
+        schema: &'static aws_smithy_schema::Schema,
+    },
     /// The mode that states the WHOLE refusal itself, because its clauses need the
     /// COLLECTIONS the request carried
     /// ([`QuotedRefusals::over_grouping_elements_quoting_up_to`]).
@@ -180,6 +190,32 @@ impl Collect {
                 crate::validation_message::quoting_the_whole_submitted_value(violation, &echo)
             })
             .collect(),
+            // Nothing restored is nothing for this wrapper to answer: an empty set is what
+            // [`QuotedRefusals::refusal`] reads as "leave this request to the operation", so a
+            // refusal whose clauses the framework already wrote from the submitted value is
+            // answered by the framework's own sequence, exactly as it was before the wrapper.
+            Self::RestoredElidedValuesOnly { read, schema } => {
+                let refusing = crate::validation::refusing_violations_with_echoes_read(
+                    *read, schema, protocol, req,
+                );
+                let mut restored_any = false;
+                let quoted: Vec<Violation> = refusing
+                    .into_iter()
+                    .map(|(violation, echo)| {
+                        let restored =
+                            crate::validation_message::quoting_the_whole_submitted_value(
+                                violation.clone(),
+                                &echo,
+                            );
+                        restored_any |= restored != violation;
+                        restored
+                    })
+                    .collect();
+                match restored_any {
+                    true => quoted,
+                    false => Vec::new(),
+                }
+            }
             // The mode that STATES its own refusal is read through
             // [`Self::stated_violations`], which hands back the collections its clauses need
             // beside these violations; asked for the violations alone it answers the same
@@ -439,6 +475,29 @@ impl QuotedRefusals {
                     MAX_RENDER,
                 >,
             ),
+        }
+    }
+
+    /// [`Self::over_restoring_elided_values`], answering ONLY the refusal whose clause it really
+    /// restored — every other refused request is handed to the operation behind the wrapper, so
+    /// the framework's own sequence refuses it exactly as it would without the wrapper.
+    ///
+    /// For a service whose OTHER refusals are recorded as the framework ALREADY answers them,
+    /// code and all: an absent required member reaches the framework's deserializer rather than
+    /// its constraint walk, and a service may answer that under a different code from a value
+    /// outside a declared bound. Restoring a clause must not move such a refusal from one code to
+    /// the other, so a request in which nothing was restored is left where it was. Everything else
+    /// is [`Self::over_restoring_elided_values`]'s: the same collecting walk, the same violations,
+    /// the same bounds, and the same wording through the service's own refusal channel.
+    pub fn over_restoring_only_elided_values<S: Operation>(
+        operation: Box<dyn ErasedOperation>,
+    ) -> Self {
+        Self {
+            operation,
+            collect: Collect::RestoredElidedValuesOnly {
+                read: crate::validation::read_of::<S>(),
+                schema: <S as Operation>::INPUT_SCHEMA,
+            },
         }
     }
 

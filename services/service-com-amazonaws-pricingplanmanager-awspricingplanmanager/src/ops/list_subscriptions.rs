@@ -183,7 +183,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.apply_due_changes(crate::state::now());
         // The store is a BTreeMap keyed by ARN, so one page resumes strictly after the
         // last ARN the previous page returned: no record is repeated and none is skipped.
-        let lower = match resume_after.as_deref() {
+        // The cursor is placed by the store's own reading of a subscription ARN, so it
+        // names the same resume point whichever separator it is written with.
+        let resume_key = resume_after
+            .as_deref()
+            .map(|arn| crate::state::subscription_key(arn).into_owned());
+        let lower = match resume_key.as_deref() {
             Some(arn) => ::std::ops::Bound::Excluded(arn),
             None => ::std::ops::Bound::Unbounded,
         };

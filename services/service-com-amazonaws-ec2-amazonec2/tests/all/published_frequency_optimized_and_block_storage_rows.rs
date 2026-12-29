@@ -136,7 +136,7 @@ fn frequency_optimized_rows() -> Vec<PublishedRow> {
         row(
             "m8azn.metal-24xl",
             (60_000.0, 240_000.0, 60_000.0, 240_000.0),
-            (79.0, "shared"),
+            (79.0, "dedicated"),
             "150 Gigabit",
             (150.0, 150.0, 32.0),
             (16.0, 64.0),

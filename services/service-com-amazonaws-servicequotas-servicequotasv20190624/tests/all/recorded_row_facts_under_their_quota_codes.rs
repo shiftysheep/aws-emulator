@@ -97,14 +97,15 @@ const ROWS: &[Row] = &[
         period: None,
     },
     // firehose — the three data-plane rates of ONE delivery stream, each published over
-    // the one-second window of its class and with the sentence the recording states.
+    // the one-second window of its class, with the sentence the recording states and as a
+    // capacity raisable for an individual stream.
     Row {
         service_code: "firehose",
         quota_code: "L-17D4EADE",
         quota_name: "Rate of records",
         value: 500_000.0,
         unit: "None",
-        adjustable: false,
+        adjustable: true,
         description: Some(
             "The maximum capacity in records per second for a delivery stream in the \
              current Region.",
@@ -117,7 +118,7 @@ const ROWS: &[Row] = &[
         quota_name: "Rate of Put requests",
         value: 2000.0,
         unit: "None",
-        adjustable: false,
+        adjustable: true,
         description: Some(
             "The maximum number of combined PutRecord and PutRecordBatch requests per \
              second for a delivery stream in the current Region.",
@@ -130,7 +131,7 @@ const ROWS: &[Row] = &[
         quota_name: "Rate of data",
         value: 5.0,
         unit: "None",
-        adjustable: false,
+        adjustable: true,
         description: Some(
             "The maximum capacity in mebibyte per second for a delivery stream in the \
              current Region.",

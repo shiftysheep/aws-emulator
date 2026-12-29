@@ -42,7 +42,7 @@ use crate::detector_lifecycle::{
     call, call_in, enabled_detector, error_code, new_router, Router, ABSENT_DETECTOR_ID,
 };
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
-use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_deleted};
+use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DELETED,
     ENTITY_SET_INACTIVE, THREAT_ENTITY_SETS_PER_DETECTOR, THREAT_ENTITY_SET_ID_MEMBER,
@@ -68,12 +68,9 @@ const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 /// below ever ends on it.
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
-/// How many times a read of a deleted id is repeated to show the refusal is not a
-/// phase: the answer is the same on every one of them.
+/// How many times a read of a deleted id is repeated to show the answer is not a
+/// phase: it is the same on every one of them.
 const REPEATED_READS: usize = 3;
-
-/// The URI segment this family's collection hangs off a detector.
-const COLLECTION: &str = "threatentityset";
 
 // ---------------------------------------------------------------------------
 // The four routes this suite drives, under `/detector/{DetectorId}/threatentityset`.
@@ -179,7 +176,7 @@ async fn read_until_status(
 /// it is; once the retained record has been evicted the read is refused instead, which
 /// ends the wait too.
 async fn assert_no_longer_held(router: &Router, detector_id: &str, id: &str, case: &str) {
-    read_entity_set_until_deleted(router, detector_id, COLLECTION, id, case).await;
+    read_until_status(router, detector_id, id, ENTITY_SET_DELETED, case).await;
     for attempt in 1..=REPEATED_READS {
         let (status, body) = get_set(router, detector_id, id).await;
         let row = format!("{case}: read {attempt}");

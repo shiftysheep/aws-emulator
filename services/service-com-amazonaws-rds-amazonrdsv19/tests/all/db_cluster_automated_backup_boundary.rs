@@ -31,10 +31,10 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_automated_backup_not_found_sentence::{
-    backup_arn, removed_sentence, unknown_sentence, NOT_FOUND,
+    removed_sentence, unknown_sentence, NOT_FOUND,
 };
 use crate::db_instances::{
-    call, emulator, expect_error, expect_ok, optional_text, subtrees, text, texts, REGION,
+    call, emulator, expect_error, expect_ok, optional_text, subtrees, text, texts,
 };
 use crate::lifecycle_poll_loops::poll_until;
 
@@ -223,7 +223,10 @@ async fn a_deleted_clusters_retained_automated_backup_appears_and_is_then_reclai
         // WHICH spelling this row names the backup by: the operation takes either the source
         // cluster's resource id or the backup's own ARN.
         let named = match row.by_arn {
-            true => backup_arn(REGION, &resource_id),
+            // The ARN the report PUBLISHED for this backup, which is the value a caller sends
+            // back: the backup is named by an id of its own, so the spelling comes from the
+            // envelope rather than from the source cluster's resource id.
+            true => live_arn.clone(),
             false => resource_id.clone(),
         };
         if !retains {

@@ -4,9 +4,10 @@
 //! A decision on a subscription request: this operation moves a request that is still
 //! awaiting one to `ACCEPTED`, recording the reviewer, the comment and the asset scopes
 //! and permissions the decision narrows the access to, and materialises the `APPROVED`
-//! subscription that access is held under. A decision is taken ONCE, so a request that
-//! awaits none — one already resolved `ACCEPTED`, by an earlier accept or by the ask
-//! itself, and one already resolved `REJECTED` — is refused and nothing is written.
+//! subscription that access is held under. A decision is TAKEN once: an accept of a request
+//! that no longer awaits one — one an earlier decision resolved, and one the ask itself
+//! resolved because the asker owns what it asked for — has no decision left to take, so it
+//! is refused with the service's fixed sentence and nothing is written.
 //!
 //! ## Shape of an operation
 //!
@@ -277,18 +278,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The prerequisites, read under the same lock the write takes: a domain already
         // on its way out holds no request to decide, a request this domain does not hold
         // is as absent as one nothing created, and a request that is no longer awaiting a
-        // decision has none left to take — the state-machine guard this operation and
-        // `RejectSubscriptionRequest` both apply, each in its own wording.
+        // decision takes no further decision — the state-machine guard this operation and
+        // `RejectSubscriptionRequest` both apply, each answering it its own way.
         //
-        // A decision is taken ONCE, so EVERY request that awaits none is refused here and
-        // nothing is written — the one already resolved REJECTED, and the one already
-        // resolved ACCEPTED too, whether an earlier accept took that decision or the ask
-        // itself resolved it (`crate::state::created_subscription_request_status`). Asking
-        // again for the decision a request already carries is redundant rather than
-        // idempotent: `@idempotent` says a retry of this call reaches no further state, not
-        // that the service takes a decision twice, and the recorded service refuses such an
-        // accept as bad input. Nothing is resolved against the request's listings on that
-        // path either: a refused call narrows nothing.
+        // A decision is TAKEN once: an accept of a request that no longer awaits one has no
+        // decision left to take, whether an earlier decision resolved it or the ask itself
+        // did because the asker owns what it asked for
+        // (`crate::state::created_subscription_request_status`), and whether the access such
+        // a resolution materialised still stands or has since been given up. Every one of
+        // those is refused with the one fixed sentence the service words this refusal in,
+        // and nothing is written — so nothing the refused call carries is applied and
+        // nothing is resolved against the request's listings on that path: a call that
+        // narrows nothing validates nothing.
         {
             let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
                 AcceptSubscriptionRequestErrorModeled::ResourceNotFoundException(

@@ -42,7 +42,7 @@ const ENUMERATION: &str = "[10, 30]";
 /// after it spelled out so the element sits in the middle of the body.
 fn config_with(interval: i32) -> String {
     format!(
-        "<Type>HTTP</Type><IPAddress>192.0.2.70</IPAddress><Port>80</Port>\
+        "<Type>HTTP</Type><IPAddress>8.8.8.70</IPAddress><Port>80</Port>\
          <ResourcePath>/health</ResourcePath><RequestInterval>{interval}</RequestInterval>\
          <FailureThreshold>3</FailureThreshold>"
     )
@@ -198,7 +198,7 @@ async fn a_request_naming_no_interval_is_served_the_default() {
     let created = create_health_check(
         &router,
         "interval-absent",
-        "<Type>HTTP</Type><IPAddress>192.0.2.71</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.71</IPAddress><Port>80</Port>",
     )
     .await;
     assert_eq!(

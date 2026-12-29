@@ -11,15 +11,18 @@
 //! service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/\
 //! com-amazonaws-cloudfront-cloudfront2020-05-31.json")`), so ONE code and ONE status cover two
 //! conditions and the MESSAGE is what tells them apart. Which sentence the code carries is settled
-//! by the FORM the submitted VALUE is written in, and by nothing else: a
+//! by the NAMESPACE the submitted VALUE claims within the mint a public key's own identifier is
+//! issued from, and by nothing else: a
 //! public key is
 //! issued its identifier under a namespace letter of the entity mint over a body of the issued
 //! width, so a value claiming a namespace of THAT mint a public key does not own is the identifier
-//! the route reports it cannot READ — and so is a value of the UUID mint, whose form is fully
-//! specified and therefore says which mint wrote it: it was written as an identifier issued for a
-//! key group, a policy kind or a key value store, so no public key could ever have answered to it.
+//! the route reports it cannot READ — while a value of the UUID mint claims no namespace of it at
+//! all, so the route reads nothing in it against a key and carries it through to the key store: an
+//! identifier issued for a key group, a policy kind or a key value store NAMES that record and no
+//! public key, which is a lookup that MISSES, so the key the account holds none under is the key
+//! reported ABSENT.
 //! Whether a record of that mint really stands under the value is no part of the answer: these
-//! routes read the form and resolve a value in the public key namespace alone.
+//! routes read the namespace claim and resolve a value in the public key namespace alone.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -35,7 +38,8 @@
 //! * the CONTROLS either side of the boundary: a value written exactly as the entity mint issues
 //!   an identifier for another kind, which stays the identifier the route cannot read, and a value
 //!   written as a public key's own identifier that was never minted, which is the key that is
-//!   absent.
+//!   absent — the same sentence every UUID row earns, and for the same reason: the store answers
+//!   for it.
 //!
 //! Every row is driven through all four operations addressed by a public key `Id`. Both sentences
 //! are fixed text, so no row may see its value echoed back, and the key the account really holds
@@ -134,16 +138,17 @@ fn assert_refusal(answer: &Answer, case: &str, expected: &str, id: &str) {
     );
 }
 
-/// RULE: an identifier of the UUID mint submitted where a public key `Id` belongs is written in a
-/// form this service issues ANOTHER kind's identifier in, so no public key could ever have
-/// answered to it and the route reports the identifier it cannot READ — a key group or a policy
-/// this account really holds under it changes nothing, because these routes read the form and
-/// resolve a value in the public key namespace alone — while a value written as the ENTITY mint
+/// RULE: an identifier of the UUID mint submitted where a public key `Id` belongs claims no
+/// namespace of the mint a public key's own identifier is issued from, so the route reads nothing
+/// in it against a key and resolves it against the key store: it names a record of the kind it was
+/// issued for and no public key, so the key is reported ABSENT — a key group or a policy
+/// this account really holds under it changes nothing, because these routes resolve a value in the
+/// public key namespace alone — while a value written as the ENTITY mint
 /// issues an identifier for
-/// another kind stays the identifier the route cannot read; a value written as a public key's OWN
+/// another kind is the identifier the route cannot read; a value written as a public key's OWN
 /// identifier is the key store's to answer for.
 #[tokio::test]
-async fn an_identifier_of_the_uuid_mint_is_read_as_another_mints_identifier() {
+async fn an_identifier_of_the_uuid_mint_is_resolved_against_the_key_store() {
     let router = emulator();
 
     // The one key the account holds: the positive control, and the record every refusal below must
@@ -273,26 +278,26 @@ async fn an_identifier_of_the_uuid_mint_is_read_as_another_mints_identifier() {
         (
             "a key group id this account really holds".to_string(),
             group_id.clone(),
-            UNREADABLE_IDENTIFIER,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a response headers policy id this account really holds".to_string(),
             headers_policy_id.clone(),
-            UNREADABLE_IDENTIFIER,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "an origin request policy id this account really holds".to_string(),
             origin_request_policy_id.clone(),
-            UNREADABLE_IDENTIFIER,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a UUID of that same mint's form nobody was ever issued".to_string(),
             "2b7f4a16-91c8-4d0e-9a35-61f0c2d4e8b7".to_string(),
-            UNREADABLE_IDENTIFIER,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a value written as the entity mint issues another kind's identifier".to_string(),

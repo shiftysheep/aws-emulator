@@ -168,6 +168,14 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # its instances where a client reads them. (Amazon EC2 itself is a dependency of this
 # crate already, so the launch template and the instances need no second entry here.)
 service-com-amazonaws-autoscaling-autoscaling-2011-01-01 = { workspace = true }
+# CloudFormation is mounted beside Elastic Beanstalk on one engine in the
+# declared-estate suite, because a client that DECLARES an Elastic Beanstalk estate
+# reaches this service through that one: it creates the application, the version built
+# from the source bundle and the environment by calling this service in process, and
+# holds its stack's status open until this service reports the environment ready. The
+# suite drives that whole loop here, in this crate's own test binary, rather than in the
+# router's one target, which links every service crate of the workspace.
+service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
 
 [lints]
 workspace = true

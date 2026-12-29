@@ -51,15 +51,15 @@ const SCHEMA_VERSION: &str = "1.0.0";
 /// is `one of: AgentRFT | AgentRFTEvaluation`.
 const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
 
-/// The job TYPE one of those categories is spelled by in the sentence a job the account does
-/// not hold is reported with: the category's own name in the constant form, written out here
+/// The job KEY a stop names, as the ARN the refusal of an unresolved pair reports it by:
+/// `arn:aws:sagemaker:<region>:<account>:job/<JobCategory>/<JobName>`, written out here
 /// rather than derived, so the expectation does not come from the code under test.
-fn job_type_of(category: &str) -> &'static str {
-    match category {
-        "AgentRFT" => "AGENT_RFT",
-        "AgentRFTEvaluation" => "AGENT_RFT_EVALUATION",
-        other => panic!("the suite drives no other category: {other}"),
-    }
+///
+/// Form source: `JobArn`'s own pattern
+/// (`^arn:(aws[a-z\-]*):sagemaker:[a-z0-9\-]+:[0-9]{12}:job/[a-zA-Z0-9]+/[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`),
+/// which puts the category between the resource type and the name.
+fn job_key_arn(region: &str, category: &str, name: &str) -> String {
+    format!("arn:aws:sagemaker:{region}:{ACCOUNT}:job/{category}/{name}")
 }
 
 /// A `JobConfigDocument` conforming to the schema this service publishes for both
@@ -368,10 +368,7 @@ async fn stopping_a_running_job_moves_it_to_stopping_then_stopped() {
                 str_field(&stopped, "RoleArn"),
             ),
             (
-                format!(
-                    "arn:aws:sagemaker:{}:{ACCOUNT}:job/{}/{}",
-                    row.region, row.category, row.name
-                ),
+                job_key_arn(row.region, row.category, row.name),
                 config_document(),
                 ROLE_ARN.to_string(),
             ),
@@ -549,8 +546,8 @@ async fn a_pair_that_names_no_job_is_refused_with_resource_not_found() {
         assert_eq!(
             message(&refused),
             format!(
-                "Job '{name}' not found for jobType {}",
-                job_type_of(category)
+                "RFT job not found for key: {}",
+                job_key_arn(region, category, name)
             ),
             "case {case:?}: refusal sentence, got {refused}"
         );

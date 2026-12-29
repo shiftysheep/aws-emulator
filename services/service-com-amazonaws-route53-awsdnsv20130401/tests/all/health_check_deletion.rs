@@ -54,7 +54,7 @@ struct DeleteRow {
 const DELETABLE: &[DeleteRow] = &[
     DeleteRow {
         case: "an HTTP check on an address",
-        config: "<Type>HTTP</Type><IPAddress>192.0.2.20</IPAddress><Port>80</Port>",
+        config: "<Type>HTTP</Type><IPAddress>8.8.8.20</IPAddress><Port>80</Port>",
     },
     DeleteRow {
         case: "an HTTPS check on a domain name",
@@ -63,11 +63,11 @@ const DELETABLE: &[DeleteRow] = &[
     },
     DeleteRow {
         case: "a TCP check",
-        config: "<Type>TCP</Type><IPAddress>192.0.2.21</IPAddress><Port>8080</Port>",
+        config: "<Type>TCP</Type><IPAddress>8.8.8.21</IPAddress><Port>8080</Port>",
     },
     DeleteRow {
         case: "a string-match check",
-        config: "<Type>HTTP_STR_MATCH</Type><IPAddress>192.0.2.22</IPAddress><Port>80</Port>\
+        config: "<Type>HTTP_STR_MATCH</Type><IPAddress>8.8.8.22</IPAddress><Port>80</Port>\
                  <SearchString>healthy</SearchString>",
     },
     DeleteRow {
@@ -91,7 +91,7 @@ async fn a_deleted_health_check_is_gone_from_every_read() {
     let kept = create_health_check(
         &router,
         "delete-kept",
-        "<Type>TCP</Type><IPAddress>192.0.2.60</IPAddress><Port>443</Port>",
+        "<Type>TCP</Type><IPAddress>8.8.8.60</IPAddress><Port>443</Port>",
     )
     .await;
     let kept_id = health_check_id(&kept, "the kept health check");
@@ -175,7 +175,7 @@ async fn an_id_that_names_no_health_check_is_refused_without_deleting_anything()
     let created = create_health_check(
         &router,
         "delete-missing",
-        "<Type>HTTP</Type><IPAddress>192.0.2.30</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.30</IPAddress><Port>80</Port>",
     )
     .await;
     let id = health_check_id(&created, "the health check that stays");
@@ -227,12 +227,12 @@ async fn the_caller_reference_of_a_deleted_health_check_stays_held() {
     // follows the delete sends: the deleted check's own configuration, a
     // configuration differing in one setting, and one of another type
     // altogether — "regardless of the settings" covers all three.
-    let original = "<Type>HTTP</Type><IPAddress>192.0.2.40</IPAddress><Port>80</Port>";
+    let original = "<Type>HTTP</Type><IPAddress>8.8.8.40</IPAddress><Port>80</Port>";
     for (case, retried) in [
         ("the configuration the deleted health check carried", original),
         (
             "a configuration differing in one setting",
-            "<Type>HTTP</Type><IPAddress>192.0.2.40</IPAddress><Port>8080</Port>",
+            "<Type>HTTP</Type><IPAddress>8.8.8.40</IPAddress><Port>8080</Port>",
         ),
         (
             "a configuration of another type altogether",

@@ -24,10 +24,11 @@
 //!
 //! The rows differ along what each rule generalises over: rule 1's rows are the lenses whose
 //! published metadata AWS's catalog discloses, which differ in version, in description form
-//! (the catalog's short form, a paragraph, and a short wording of AWS's own) and in whether
-//! the lens has been revised since it was created; rule 2 runs over page sizes from one lens
-//! per page to the whole library in one; rule 3 over every consecutive pair of catalog rows
-//! plus the two lenses that sit outside the carried rows.
+//! (the catalog's short form, a paragraph, a short wording of AWS's own, a sentence about the
+//! lens's context and one about the workloads it covers) and in whether the lens has been
+//! revised since it was created; rule 2 runs over page sizes from one lens per page to the
+//! whole library in one; rule 3 over every consecutive pair of catalog rows plus the two
+//! lenses that sit outside the carried rows.
 //!
 //! The published library itself — which lens AWS publishes at which offset, and the identity
 //! each row carries there — is [`PUBLISHED_CATALOG_ORDER`], which
@@ -171,6 +172,32 @@ const PUBLISHED_LENSES: &[PublishedLens] = &[
         created_at: 1_744_825_668.0,
         updated_at: 1_744_825_668.0,
         description: "Best practices for developing generative AI workloads on AWS",
+        short_form: false,
+    },
+    // A lens AWS describes with a sentence about the CONTEXT the lens is about, published
+    // at an instant inside a day earlier than the one its version names.
+    PublishedLens {
+        alias: "government",
+        name: "Government Lens",
+        version: "2024-03-26",
+        created_at: 1_711_045_854.0,
+        updated_at: 1_711_045_854.0,
+        description: "The Government Lens helps people understand the special context and \
+                      requirements of government and how to best deliver meaningful service \
+                      and policy outcomes on AWS.",
+        short_form: false,
+    },
+    // A lens AWS describes with a sentence about the WORKLOADS rather than about the lens —
+    // it names neither the lens nor the whole subject its `LensName` names, which is why the
+    // text is the row's own datum and not a form over that name.
+    PublishedLens {
+        alias: "healthcare",
+        name: "Healthcare Industry Lens",
+        version: "2024-06-27",
+        created_at: 1_719_504_669.0,
+        updated_at: 1_719_504_669.0,
+        description: "Best practices and guidance for how to design, deploy, and manage your \
+                      healthcare workloads in the AWS Cloud.",
         short_form: false,
     },
 ];

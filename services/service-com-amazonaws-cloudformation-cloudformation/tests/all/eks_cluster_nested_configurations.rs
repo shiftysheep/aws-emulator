@@ -78,7 +78,7 @@ const NODE_ROLE_NAME: &str = "eksNodeRole";
 /// One Amazon EKS call over the `restJson1` wire its model declares, on the method and URI
 /// that operation's own `@http` binding names, signed for `eks` — that model's own
 /// `sigv4Name` — in the Region the stacks deploy in.
-async fn eks(router: &MultiServiceRouter, method: &str, uri: &str) -> (u16, Value) {
+pub(crate) async fn eks(router: &MultiServiceRouter, method: &str, uri: &str) -> (u16, Value) {
     let request = http::Request::builder()
         .method(method)
         .uri(format!("https://eks.{REGION}.amazonaws.com{uri}"))

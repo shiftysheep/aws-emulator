@@ -119,10 +119,46 @@ pub const REGISTRATION_ALLOWS_PUBLIC_CONSUMERS: bool = false;
 /// `^arn:aws[a-z\-]*:redshift(-serverless)?:[a-z0-9\-]+:[0-9]{12}:(namespace\/|namespace:)[a-z0-9\-]+$`.
 const NAMESPACE_PREFIXES: [&str; 2] = ["namespace/", "namespace:"];
 
-/// The Region field of `arn`, which the datashare a registration mints is minted
-/// in: a datashare of a namespace lives in the Region that namespace does.
+/// The Region field of `arn`, read on its own where the whole SCOPE cannot be
+/// ([`arn_scope`]): a datashare of a namespace lives in the Region that namespace
+/// does, as far as a value that is no ARN names one.
 fn arn_region(arn: &str) -> &str {
     arn.split(':').nth(3).unwrap_or_default()
+}
+
+/// The ARN resource-type segment a datashare is named under.
+///
+/// Source: the Amazon Redshift Cluster Management Guide's ARN construction
+/// reference (the page [`super::cluster_arn`] cites), under which every resource
+/// of this API is written `arn:<partition>:redshift:<region>:<account>:<type>:<id>`
+/// — and this is the type of the ARN the five datashare writes read back in
+/// (`smithy_query(query="doc", shape="AuthorizeDataShareMessage",
+/// member="DataShareArn")` — "the Amazon Resource Name (ARN) of the datashare that
+/// producers are to authorize sharing for").
+const ARN_SEGMENT_DATA_SHARE: &str = "datashare";
+
+/// The service field a datashare's ARN carries. See [`ARN_SEGMENT_DATA_SHARE`].
+const DATA_SHARE_ARN_SERVICE: &str = "redshift";
+
+/// The SCOPE of the ARN `arn`: the partition, Region and account its resource
+/// belongs to.
+///
+/// `None` when `arn` is not written as an ARN at all — fewer than the six
+/// colon-separated fields of one, or not introduced by `arn` — in which case
+/// there is no scope to take.
+fn arn_scope(arn: &str) -> Option<(&str, &str, &str)> {
+    let mut fields = arn.splitn(6, ':');
+    if fields.next()? != "arn" {
+        return None;
+    }
+    let partition = fields.next()?;
+    let _service = fields.next()?;
+    let region = fields.next()?;
+    let account = fields.next()?;
+    // The resource field, which [`namespace_token`] reads: an ARN missing it is
+    // no ARN, and its own text is no part of the scope.
+    fields.next()?;
+    (!partition.is_empty()).then_some((partition, region, account))
 }
 
 /// The namespace token of a namespace ARN of either control plane — the part
@@ -139,33 +175,52 @@ fn namespace_token(namespace_arn: &str) -> &str {
 /// The name the datashare a registration creates carries in its ARN.
 ///
 /// A datashare ARN names the producer namespace and the datashare's own name
-/// (`arn:aws:redshift:<region>:<account>:datashare:<namespace>/<name>`). A share
-/// created on a producer's DATABASE is named by the `CREATE DATASHARE` that
+/// (`arn:<partition>:redshift:<region>:<account>:datashare:<namespace>/<name>`). A
+/// share created on a producer's DATABASE is named by the `CREATE DATASHARE` that
 /// created it; Amazon Redshift publishes no naming rule for the one a
-/// registration mints, so the name is the emulator's own and says what the share
-/// is: the one that registers this namespace with a Data Catalog.
+/// registration mints — `RegisterNamespace` carries no name to take it from
+/// (`smithy_query(query="operation", operation="RegisterNamespace")`: the input is
+/// the namespace and the consumer account alone) — so the name is the emulator's
+/// own and says what the share is: the one that registers this namespace with a
+/// Data Catalog. It is drawn from the namespace alone, so the same registered
+/// namespace always resolves to the same share and nothing here is a per-run
+/// value.
 const REGISTRATION_DATA_SHARE_NAME: &str = "datacatalog";
 
 /// The ARN of the datashare `name` the namespace `producer_arn` produces.
 ///
-/// A datashare ARN names the producer namespace and the datashare's own name
-/// (`arn:aws:redshift:<region>:<account>:datashare:<namespace>/<name>`), in the
-/// Region and account of the namespace that produces it: the datashare is an
-/// object OF that namespace. Derived from the namespace and the name alone, so
-/// the same share always resolves to the same ARN and nothing here is a per-run
-/// value.
+/// A datashare ARN names the producer namespace and the datashare's own name, in
+/// the SCOPE of the namespace that produces it — its partition, its Region and
+/// its account, every one of them read off that namespace's own ARN
+/// ([`arn_scope`]) rather than off this emulator's identity: the datashare is an
+/// object OF that namespace, so it cannot be written in a partition or an account
+/// the namespace does not belong to. Derived from the namespace and the name
+/// alone, so the same share always resolves to the same ARN and nothing here is a
+/// per-run value.
 ///
 /// The service field is this control plane's own for either arm: a datashare is
 /// a resource of the Amazon Redshift datashare API — the one
 /// `DescribeDataShares` answers and the five datashare writes act on — whichever
 /// control plane the namespace that produces it belongs to.
+///
+/// A `producer_arn` that is no ARN at all names no scope, which leaves the share
+/// in this emulator's own ([`engine::emulator_arn`]).
 #[must_use]
 pub fn data_share_arn(producer_arn: &str, name: &str) -> String {
-    ::engine::emulator_arn(
-        "redshift",
-        arn_region(producer_arn),
-        &format!("datashare:{}/{name}", namespace_token(producer_arn)),
-    )
+    let resource = format!(
+        "{ARN_SEGMENT_DATA_SHARE}:{}/{name}",
+        namespace_token(producer_arn)
+    );
+    match arn_scope(producer_arn) {
+        Some((partition, region, account)) => {
+            format!("arn:{partition}:{DATA_SHARE_ARN_SERVICE}:{region}:{account}:{resource}")
+        }
+        None => ::engine::emulator_arn(
+            DATA_SHARE_ARN_SERVICE,
+            arn_region(producer_arn),
+            &resource,
+        ),
+    }
 }
 
 /// The ARN of the datashare the registration of the namespace `producer_arn`

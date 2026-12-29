@@ -194,9 +194,10 @@ const RUN_HOST_CEILING: Duration = Duration::from_secs(60);
 /// than [`RUN_HOST_CEILING`] of this host, but it can only do so while the engine ASKS it: a
 /// script that keeps the engine inside a primitive that asks nothing is stopped by nothing
 /// inside the run. This is the bound on the CALL, in host code no script can reach — past it the
-/// run has been given up on ([`script_given_up_on`]), its own thread keeps the run slot until it
-/// really ends, and the caller is answered rather than left waiting. The grace above the ceiling
-/// is what lets a run the engine DOES ask report its own bound instead of this one.
+/// run has been given up on ([`script_given_up_on`]), its own thread goes on until it really
+/// ends while the slot it took comes back at once ([`RunSlot`]), and the caller is answered
+/// rather than left waiting. The grace above the ceiling is what lets a run the engine DOES ask
+/// report its own bound instead of this one.
 const RUN_HOST_WAIT: Duration = Duration::from_secs(RUN_HOST_CEILING.as_secs() + 5);
 
 /// What a run that was given up on reports: the reason, and no output, status or duration for
@@ -254,6 +255,81 @@ const MAX_READ_RESULT_BYTES: usize = 16 * 1024 * 1024;
 /// bounds what the engine can hold however many calls arrive at once, and it keeps the
 /// blocking pool from filling with CPU-bound runs.
 const MAX_CONCURRENT_RUNS: usize = 4;
+
+/// How many runs this service may have GIVEN UP on before it admits no more.
+///
+/// A run the call gave up on ([`RUN_HOST_WAIT`]) is still spending a thread of this host, and
+/// nothing in host code can take that thread back: the engine stops a run only while it ASKS
+/// its interrupt handler. So a given-up run gives its RUN SLOT back at once — the plane keeps
+/// serving every later caller rather than wedging on the four slots above — and what it goes
+/// on spending is accounted here instead, as one of this many threads the process may lose.
+/// A call that arrives once they are all lost is answered the modelled throttling at once,
+/// rather than adding another thread to a plane that has nothing left to run it with.
+const MAX_ABANDONED_RUNS: usize = 16;
+
+/// One of the service's run slots, given back by whichever side of a run finishes with it
+/// FIRST: the run's own thread when it really ends ([`HeldRunSlot`]), or the CALL when it gives
+/// up waiting for the answer.
+///
+/// A run slot bounds what this process is RUNNING at once, and a run nothing can stop is work
+/// no later caller should queue behind: giving the slot back on the give-up path is what keeps
+/// a handful of such runs from wedging the plane for every caller. What the abandoned run still
+/// spends is held against [`MAX_ABANDONED_RUNS`] (`given_up`), which is released by the run's
+/// own thread alone, so it really does fall away only when the run ends.
+struct RunSlot {
+    /// The slot itself, taken out by whichever side gives it back first.
+    permit: Mutex<Option<::tokio::sync::OwnedSemaphorePermit>>,
+    /// What a run the call gave up on is accounted by until its thread ends.
+    given_up: Mutex<Option<::tokio::sync::OwnedSemaphorePermit>>,
+}
+
+impl RunSlot {
+    /// The slot `permit` names, held for a run that is about to start.
+    fn holding(permit: ::tokio::sync::OwnedSemaphorePermit) -> Arc<Self> {
+        Arc::new(Self {
+            permit: Mutex::new(Some(permit)),
+            given_up: Mutex::new(None),
+        })
+    }
+
+    /// Give the run slot back to the service's pool. The second side to call it finds nothing
+    /// left to give back, so one run frees one slot however it ended.
+    fn release(&self) {
+        drop(
+            self.permit
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+    }
+
+    /// The call has GIVEN UP on this run: the slot goes back now, and `accounted` is what the
+    /// thread the run still holds is accounted by until it ends.
+    fn given_up_on(&self, accounted: Option<::tokio::sync::OwnedSemaphorePermit>) {
+        *self
+            .given_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = accounted;
+        self.release();
+    }
+}
+
+/// The RUN's own end of its slot, held by the thread performing it: the slot and whatever the
+/// run is accounted by come back when that thread really ends, panic included.
+struct HeldRunSlot(Arc<RunSlot>);
+
+impl Drop for HeldRunSlot {
+    fn drop(&mut self) {
+        self.0.release();
+        drop(
+            self.0
+                .given_up
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+    }
+}
 
 /// How long a call waits for one of those run slots before it is answered with the
 /// modelled `ThrottlingException` instead of queueing behind other callers' scripts.
@@ -423,6 +499,10 @@ pub struct InvokeCodeInterpreter<Eng> {
     /// The run slots [`MAX_CONCURRENT_RUNS`] declares, held by the service rather than
     /// by one request, so the bound is over every caller of this endpoint.
     runs: Arc<::tokio::sync::Semaphore>,
+    /// What the runs this service GAVE UP on are accounted by while their threads go on
+    /// ([`MAX_ABANDONED_RUNS`]), likewise held by the service: a thread no host code can take
+    /// back is lost to every caller, not to the one that submitted it.
+    given_up_runs: Arc<::tokio::sync::Semaphore>,
 }
 
 impl<Eng> InvokeCodeInterpreter<Eng> {
@@ -432,6 +512,7 @@ impl<Eng> InvokeCodeInterpreter<Eng> {
         Self {
             engine,
             runs: Arc::new(::tokio::sync::Semaphore::new(MAX_CONCURRENT_RUNS)),
+            given_up_runs: Arc::new(::tokio::sync::Semaphore::new(MAX_ABANDONED_RUNS)),
         }
     }
 }
@@ -790,11 +871,20 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         };
 
         let submitted = script.clone();
+        // A plane that has already lost every thread [`MAX_ABANDONED_RUNS`] allows has nothing
+        // left to run a program with, so a call is answered at once rather than adding one more
+        // thread nothing can take back.
+        if self.given_up_runs.available_permits() == 0 {
+            return Err(throttling(
+                "Too many code executions are running in this code interpreter. Retry the \
+                 request.",
+            ));
+        }
         // One of the service's run slots, waited for only as long as [`PERMIT_WAIT`]:
         // past that the caller is throttled rather than left queueing behind other
         // callers' scripts. It is held for the lifetime of the RUN — it travels into the
-        // run's own thread below — so a run this call gave up waiting for still accounts
-        // for the slot it is spending.
+        // run's own thread below ([`HeldRunSlot`]) — and it comes back the moment either the
+        // run ends or this call gives up on it, whichever happens first ([`RunSlot`]).
         let permit = ::tokio::time::timeout(PERMIT_WAIT, Arc::clone(&self.runs).acquire_owned())
             .await
             .map_err(|_| {
@@ -804,6 +894,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                 )
             })?
             .map_err(|error| internal(format!("the run slots are gone: {error}")))?;
+        let slot = RunSlot::holding(permit);
         // Off the async worker: an engine is synchronous and CPU-bound, and the runtime
         // has to stay responsive while a program runs.
         let (mut run, sandbox) = match engine {
@@ -812,13 +903,12 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                 // none, and this module installs none, so the workspace is untouched.
                 //
                 // The run SLOT travels into the run's own work rather than being held by
-                // this call: a run this call gives up waiting for is still running, so it
-                // keeps the slot it took until its own work really ends — otherwise an
-                // abandoned run would free a slot while still spending a thread of this
-                // host, and a caller submitting one program after another would be admitted
-                // a fresh slot for each while every earlier one was still running.
+                // this call: a run that ends gives it back from its own thread, panic
+                // included ([`HeldRunSlot`]), so a caller submitting one program after
+                // another is not admitted a fresh slot while its earlier run is still going.
+                let held = HeldRunSlot(Arc::clone(&slot));
                 let spawned = ::tokio::task::spawn_blocking(move || {
-                    let _slot = permit;
+                    let _slot = held;
                     run_script(&context_scripts, &submitted)
                 });
                 // And what this CALL may spend waiting for the answer is bounded here, in
@@ -832,7 +922,16 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                             "the script run could not be joined: {error}"
                         )))
                     }
-                    Err(_given_up_on) => script_given_up_on(),
+                    Err(_given_up_on) => {
+                        // Nothing in host code can take this run's thread back, so the slot
+                        // goes back to the pool now — the plane keeps serving every later
+                        // caller — and the thread the run still holds is accounted against
+                        // [`MAX_ABANDONED_RUNS`] until it really ends.
+                        slot.given_up_on(
+                            Arc::clone(&self.given_up_runs).try_acquire_owned().ok(),
+                        );
+                        script_given_up_on()
+                    }
                 };
                 (run, None)
             }
@@ -841,11 +940,14 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                 // The engine spawns the run's own thread and bounds the wait for its
                 // answer itself, so nothing of the run reaches the async worker. The run
                 // SLOT travels into that thread for the reason the JavaScript arm states:
-                // it is released when the run's own thread ends, not when this call stops
-                // waiting for it.
-                let run =
-                    crate::state::run_python(&context_scripts, &submitted, &filesystem, permit)
-                        .await;
+                // it is given back by the run that ends, from its own thread.
+                let run = crate::state::run_python(
+                    &context_scripts,
+                    &submitted,
+                    &filesystem,
+                    HeldRunSlot(Arc::clone(&slot)),
+                )
+                .await;
                 // The workspace the run read and wrote, taken back BY VALUE here — before
                 // any state guard is taken, and without ever waiting: `try_unwrap` answers
                 // at once, with the workspace when this call is its only holder and with
@@ -862,6 +964,11 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                 // room for is reported.
                 if written.is_none() {
                     stderr.push_str(WORKSPACE_NOT_TAKEN_BACK);
+                    // A run still holding that workspace is one this call gave up on: its
+                    // thread is beyond anything host code can do, so the slot goes back now
+                    // and the thread is accounted against [`MAX_ABANDONED_RUNS`] until it
+                    // ends, exactly as on the JavaScript arm.
+                    slot.given_up_on(Arc::clone(&self.given_up_runs).try_acquire_owned().ok());
                 }
                 (
                     ScriptRun {
@@ -1045,8 +1152,8 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         )
     }
 
-    /// `stopTask`: END the task the call names — its command chain is killed, so the command
-    /// never reaches its own end — and report the status it is in afterwards.
+    /// `stopTask`: END the task the call names — it is cancelled, so its command never reaches
+    /// its own end — and report the status it is in afterwards.
     fn stop_task(
         &self,
         state: &::engine::ServiceState<
@@ -1164,8 +1271,8 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                 };
                 task.performing = false;
                 // A task STOPPED while its command was being performed keeps what the stop
-                // left it with: the command was killed, so what it would have produced is
-                // not the task's answer.
+                // left it with: the task was cancelled, so what its command would have
+                // produced is not the task's answer.
                 if task.stopped_at.is_none() {
                     task.outcome = Some(crate::state::CommandTaskOutcome {
                         stdout: run.stdout,
@@ -1332,11 +1439,10 @@ struct TaskReport {
 /// the two streams, the exit status and the duration once its work is over — not before,
 /// because a task that is still working has produced no status to report.
 ///
-/// A task a stop KILLED reports the run a killed command leaves: both streams empty, because
-/// the command never reached its own end and what it would have written never arrived, and
-/// the status a process ended by that signal exits with
-/// ([`crate::state::KILLED_TASK_EXIT_CODE`]) — with no execution time, which is what a command
-/// that RAN to its own end leaves behind.
+/// A task a stop CANCELLED reports the run a cancelled command leaves: both streams empty,
+/// because the command never reached its own end and what it would have written never arrived,
+/// and NO exit status and no execution time, because no command of it ever exited or spent
+/// time a completed run would be timed by.
 fn task_report(task: &crate::state::CommandTaskRecord, now: SystemTime) -> TaskReport {
     let status = task.status_as_of(now);
     let finished = matches!(
@@ -1347,7 +1453,7 @@ fn task_report(task: &crate::state::CommandTaskRecord, now: SystemTime) -> TaskR
         Some(TaskRun {
             stdout: String::new(),
             stderr: String::new(),
-            exit_code: Some(crate::state::KILLED_TASK_EXIT_CODE),
+            exit_code: None,
             elapsed: None,
         })
     } else {
@@ -1428,9 +1534,9 @@ fn task_cannot_be_canceled(status: &str) -> String {
 /// status it stands in, the streams it wrote and the status it ended with.
 ///
 /// The stop itself is not an error result: the caller asked for the task to be ended, so the
-/// status a killed command leaves is what it asked for rather than a failure of this call. A
-/// later READ of the same task reads as the task's own run does, which for a killed one is a
-/// run that ended non-zero.
+/// status a cancelled command leaves is what it asked for rather than a failure of this call. A
+/// later READ of the same task reads as the task's own run does, which for a cancelled one is a
+/// task that exited with no status at all and so is no error either.
 fn stopped_outcome(task: &crate::state::CommandTaskRecord, now: SystemTime) -> ToolOutcome {
     let TaskReport {
         task_status, run, ..
@@ -1602,9 +1708,9 @@ impl ToolOutcome {
             },
             // A task report: its id and its status always, and the run's own report once
             // the command has been performed. A task whose command FAILED is an error
-            // result, on the same rule a synchronous run follows — a task a stop KILLED
-            // among them, because the kill left it a non-zero status; the STOP call itself is
-            // not, because the caller asked for the task to end ([`stopped_outcome`]).
+            // result, on the same rule a synchronous run follows; a task a stop CANCELLED is
+            // not, because no command of it exited at all and the caller asked for it to end
+            // ([`stopped_outcome`]).
             Self::Task {
                 content,
                 task_id,
@@ -2273,4 +2379,107 @@ fn install_console(ctx: &Ctx<'_>, capture: &Arc<Mutex<Capture>>) -> Result<(), S
         )
         .map_err(|error| format!("the console could not be installed: {error}"))?;
     run_one(ctx, CONSOLE_PRELUDE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HeldRunSlot, RunSlot, MAX_ABANDONED_RUNS, MAX_CONCURRENT_RUNS};
+    use std::sync::Arc;
+
+    /// RULE: a run slot comes back to the service's pool when the FIRST of the two sides of a
+    /// run finishes with it — the run's own thread when it ends, or the call when it gives up
+    /// waiting — so a run nothing can stop never leaves the plane short of slots; what such a
+    /// run goes on spending is accounted separately until its thread really ends.
+    ///
+    /// The rows span how a run ended: one whose thread ended normally, one the call gave up on
+    /// whose thread ended afterwards, and one the call gave up on whose thread is still going.
+    #[tokio::test]
+    async fn a_run_slot_comes_back_from_whichever_side_finishes_with_it_first() {
+        // (case, whether the call gives up on the run, whether the run's thread then ends)
+        let rows: [(&str, bool, bool); 3] = [
+            ("a run that ended by itself", false, true),
+            ("a run given up on whose thread then ended", true, true),
+            ("a run given up on that is still going", true, false),
+        ];
+        for (case, given_up, thread_ended) in rows {
+            let runs = Arc::new(::tokio::sync::Semaphore::new(MAX_CONCURRENT_RUNS));
+            let accounted = Arc::new(::tokio::sync::Semaphore::new(MAX_ABANDONED_RUNS));
+            let permit = Arc::clone(&runs)
+                .acquire_owned()
+                .await
+                .expect("the run slots are open");
+            let slot = RunSlot::holding(permit);
+            let held = HeldRunSlot(Arc::clone(&slot));
+            assert_eq!(
+                runs.available_permits(),
+                MAX_CONCURRENT_RUNS - 1,
+                "case {case:?}: a run that started holds one of the slots, got {} free",
+                runs.available_permits()
+            );
+            if given_up {
+                slot.given_up_on(Arc::clone(&accounted).try_acquire_owned().ok());
+                assert_eq!(
+                    (runs.available_permits(), accounted.available_permits()),
+                    (MAX_CONCURRENT_RUNS, MAX_ABANDONED_RUNS - 1),
+                    "case {case:?}: giving up returns the slot and accounts the thread the run \
+                     still holds"
+                );
+            }
+            if thread_ended {
+                drop(held);
+                assert_eq!(
+                    (runs.available_permits(), accounted.available_permits()),
+                    (MAX_CONCURRENT_RUNS, MAX_ABANDONED_RUNS),
+                    "case {case:?}: a run whose thread ended holds nothing of either bound"
+                );
+            } else {
+                assert_eq!(
+                    (runs.available_permits(), accounted.available_permits()),
+                    (MAX_CONCURRENT_RUNS, MAX_ABANDONED_RUNS - 1),
+                    "case {case:?}: the plane keeps every slot while the lost thread stays \
+                     accounted"
+                );
+                drop(held);
+            }
+        }
+    }
+
+    /// RULE: the slot a run holds is given back exactly once, however many times either side
+    /// finishes with it — so one run can never free a slot another run is holding.
+    #[tokio::test]
+    async fn a_run_gives_its_slot_back_exactly_once() {
+        let runs = Arc::new(::tokio::sync::Semaphore::new(MAX_CONCURRENT_RUNS));
+        let mut held: Vec<HeldRunSlot> = Vec::new();
+        for taken in 1..=MAX_CONCURRENT_RUNS {
+            let permit = Arc::clone(&runs)
+                .acquire_owned()
+                .await
+                .expect("the run slots are open");
+            held.push(HeldRunSlot(RunSlot::holding(permit)));
+            assert_eq!(
+                runs.available_permits(),
+                MAX_CONCURRENT_RUNS - taken,
+                "case \"{taken} runs started\": each one holds a slot of its own"
+            );
+        }
+        // The first run is given up on and its thread ends, twice over: the slot comes back
+        // once, so the three runs still going keep theirs.
+        let first = held.remove(0);
+        first.0.given_up_on(None);
+        first.0.release();
+        drop(first);
+        assert_eq!(
+            runs.available_permits(),
+            1,
+            "case \"one of {MAX_CONCURRENT_RUNS} runs ended\": exactly its own slot comes back, \
+             got {} free",
+            runs.available_permits()
+        );
+        drop(held);
+        assert_eq!(
+            runs.available_permits(),
+            MAX_CONCURRENT_RUNS,
+            "case \"every run ended\": the pool is whole again"
+        );
+    }
 }

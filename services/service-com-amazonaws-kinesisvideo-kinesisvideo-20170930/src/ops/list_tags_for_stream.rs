@@ -179,6 +179,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_clock();
 
+        // `StreamARN` targets the open `ResourceARN`, whose modeled `@pattern` leaves the
+        // resource KIND free, so an ARN of another kind this service mints reaches this
+        // handler where a stream's was asked for. Such an ARN is no stream's in any
+        // account or region, which is the condition this operation's
+        // `InvalidResourceFormatException` is declared for
+        // (`crate::state::stream_arn_format_violation`) — not a stream that is absent.
+        if let Some(violation) =
+            crate::state::stream_arn_format_violation(input.stream_arn.as_deref())
+        {
+            return Err(ListTagsForStreamErrorModeled::InvalidResourceFormatException(
+                InvalidResourceFormatException {
+                    message: Some(violation.to_string()),
+                },
+            )
+            .into());
+        }
+
         let stream = store
             .region(&region)
             .resolve(input.stream_name.as_deref(), input.stream_arn.as_deref())
@@ -202,7 +219,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// State the failure to resolve a `StreamName`/`StreamARN` pair as this operation's
 /// own modeled error: a pair that does not name exactly one identifier is a bad
 /// argument (400), a well-formed identifier for no stored stream is a missing
-/// resource (404).
+/// resource (404). A `StreamARN` that names no stream KIND never reaches here — the
+/// handler refuses it as an invalid `StreamARN` format (400) before resolving.
 fn lookup_error(error: crate::state::LookupError) -> ListTagsForStreamError {
     match error {
         crate::state::LookupError::NotExactlyOneIdentifier => {

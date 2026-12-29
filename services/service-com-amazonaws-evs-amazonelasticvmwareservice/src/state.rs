@@ -21,8 +21,8 @@ use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
 use crate::ops::types::{
     AccountSetting, Check, ConnectivityInfo, Connector, ConnectorCheck, EipAssociation, Environment,
     EnvironmentSummary, Host, InstanceTypeEsxVersionsInfo, LicenseInfo, NetworkInterface,
-    ResourceNotFoundException, ServiceAccessSecurityGroups, ValidationException, VcfHostnames,
-    VcfVersionInfo, Vlan, VmEntitlement,
+    ResourceNotFoundException, Secret, ServiceAccessSecurityGroups, ValidationException,
+    VcfHostnames, VcfVersionInfo, Vlan, VmEntitlement,
 };
 
 /// Whether IAM lets a request to this service perform the action it asks for — the
@@ -36,6 +36,10 @@ pub mod ec2_resources;
 /// The ARN of the Amazon Web Services Secrets Manager secret an Amazon EVS request
 /// named, which it may name by ARN or by name.
 pub mod secret_resources;
+
+/// The Amazon EVS MANAGED VCF credential secrets an environment's creation writes into the
+/// account's own Amazon Web Services Secrets Manager store, and its deletion removes again.
+pub mod vcf_credential_secrets;
 
 /// Whether the account holds the Amazon Web Services Premium Support subscription
 /// `CreateEnvironment` requires of it.
@@ -2030,6 +2034,18 @@ pub struct StoredEnvironment {
     pub hosts: BTreeMap<String, StoredHost>,
     /// The lifecycle transition the clock owes this environment, if any.
     pub pending: Option<PendingTransition>,
+    /// The ARNs of the Amazon EVS MANAGED VCF credential secrets created for this
+    /// environment in Amazon Web Services Secrets Manager, in the order the appliances they
+    /// belong to are listed ([`vcf_credential_secrets::VCF_CREDENTIAL_APPLIANCES`]), and
+    /// empty for an environment that has none.
+    ///
+    /// "During environment creation, the Amazon EVS control plane uses Amazon Web Services
+    /// Secrets Manager to create, encrypt, validate, and store secrets" (`Secret` doc), so
+    /// `CreateEnvironment` creates them and stores what that service allocated for each
+    /// ([`vcf_credential_secrets::create_environment_secrets`]); `Environment$credentials`
+    /// is this list ([`Self::to_wire`]), and `DeleteEnvironment` deletes the secrets it
+    /// names ([`vcf_credential_secrets::release_environment_secrets`]).
+    pub credential_secret_arns: Vec<String>,
     /// The authentication token this environment's Amazon EVS Custom Addon depot is
     /// reached with (`GetDepotUrlResponse$token`, "The authentication token for depot
     /// access"), or `None` while no token has been issued for the environment.
@@ -2938,9 +2954,11 @@ impl StoredEnvironment {
 
     /// This environment as the modelled `Environment` shape.
     ///
-    /// `credentials` is left absent: the VCF credential secrets are Secrets Manager
-    /// secrets Amazon EVS creates during installation, and this emulator does not
-    /// create them, so there is no secret ARN to report.
+    /// `credentials` reports the Amazon EVS managed VCF credential secrets this environment
+    /// holds, as the ARNs Secrets Manager allocated for them
+    /// ([`Self::credential_secret_arns`]) — `SecretList` is modelled with no minimum length,
+    /// but an environment Amazon EVS created no secret for has no list to report, so the
+    /// member is absent exactly while there is none.
     pub fn to_wire(&self) -> Environment {
         Environment {
             environment_id: Some(self.environment_id.clone()),
@@ -2962,7 +2980,14 @@ impl StoredEnvironment {
             vcf_hostnames: self.vcf_hostnames.clone(),
             kms_key_id: Some(self.kms_key_id.clone()),
             service_access_security_groups: self.service_access_security_groups.clone(),
-            credentials: None,
+            credentials: (!self.credential_secret_arns.is_empty()).then(|| {
+                self.credential_secret_arns
+                    .iter()
+                    .map(|secret_arn| Secret {
+                        secret_arn: Some(secret_arn.clone()),
+                    })
+                    .collect()
+            }),
         }
     }
 
@@ -3640,7 +3665,11 @@ impl ComAmazonawsEvsAmazonelasticvmwareserviceState {
     /// handler lifts the refusal into its own modelled errors with one `map_err`.
     ///
     /// A list is a request that acts on the environment it names, so it addresses exactly
-    /// the records its thirteen siblings do: an environment that has reached `DELETED` is
+    /// the records its fourteen siblings do — the handlers that reach the same rule
+    /// without this step, through [`Self::live_environment_in_region`], its mutable form
+    /// or its ARN form ([`Self::live_environment_by_arn`], which the three ARN-addressed
+    /// tagging operations reach through [`Self::tagged_environment`]), which is where a
+    /// reader recounts them: an environment that has reached `DELETED` is
     /// gone for a reader of its inventory as much as for a writer ("The resource might
     /// not be specified correctly, or it may have a `state` of `DELETED`",
     /// `ResourceNotFoundException` doc). The two readers that deliberately report a
@@ -4043,30 +4072,51 @@ pub const DEPOT_TOKEN_LENGTH: usize = 40;
 ///
 /// The token authenticates requests to the DEPOT, not to this emulator, so it must never
 /// be accepted as a SigV4 credential — but it is still a secret handed to a caller, and
-/// nothing in a service may construct a secret itself. It is therefore cut from a secret
-/// minted by the one component that generates secrets, the emulator's credential store,
-/// which is then removed from that store again: the caller gets the secret, and the
-/// emulator keeps no credential it would accept.
-///
-/// Only the alphanumeric characters of that secret are kept, because the token travels as
-/// a path component of the depot URL ("This URL includes the authentication token as a
-/// path component", `GetDepotUrlResponse$depotUrl` doc) while the store's secret alphabet
-/// also holds `+` and `/`, which no path carries unescaped.
+/// nothing in a service may construct a secret itself: it is therefore cut from the
+/// emulator's credential store through the one minter of this crate
+/// ([`mint_opaque_secret`]), which keeps only the alphanumeric characters of what the store
+/// minted — the token travels as a path component of the depot URL ("This URL includes the
+/// authentication token as a path component", `GetDepotUrlResponse$depotUrl` doc), and no
+/// path carries `+` or `/` unescaped.
 ///
 /// `None` when the store minted no secret with [`DEPOT_TOKEN_LENGTH`] usable characters,
 /// which leaves the operation to refuse rather than report a token it made up.
 pub fn mint_depot_token(store: &::emulator_server::CredentialStore) -> Option<String> {
+    mint_opaque_secret(store, DEPOT_TOKEN_LENGTH)
+}
+
+/// `length` characters of fresh secret material, for a secret value this service hands out
+/// or stores — a depot authentication token ([`mint_depot_token`]) or a field of an
+/// environment's VCF credential secrets
+/// ([`vcf_credential_secrets::create_environment_secrets`]).
+///
+/// Nothing in a service may construct a secret itself, so the material is cut from a secret
+/// minted by the one component that generates secrets, the emulator's credential store,
+/// which is then removed from that store again: what the value is used for is not a
+/// credential of this emulator, and the emulator keeps none it would accept.
+///
+/// Only the alphanumeric characters of that secret are kept, because such a value travels in
+/// places that carry no punctuation unescaped — a depot token is "a path component" of the
+/// depot URL (`GetDepotUrlResponse$depotUrl` doc) — while the store's secret alphabet also
+/// holds `+` and `/`.
+///
+/// `None` when the store minted no secret with `length` usable characters, which leaves the
+/// caller to refuse or to report nothing rather than to make a value up.
+pub fn mint_opaque_secret(
+    store: &::emulator_server::CredentialStore,
+    length: usize,
+) -> Option<String> {
     let minted = store.create(&::emulator_server::aws_credentials::AWS_SESSION);
-    let token: String = minted
+    let material: String = minted
         .secret(::emulator_server::aws_credentials::SESSION_TOKEN)
         .unwrap_or_default()
         .chars()
         .filter(char::is_ascii_alphanumeric)
-        .take(DEPOT_TOKEN_LENGTH)
+        .take(length)
         .collect();
-    // The token is not a credential of this emulator; see above.
+    // The material is not a credential of this emulator; see above.
     let _ = store.delete(&minted.id);
-    (token.chars().count() == DEPOT_TOKEN_LENGTH).then_some(token)
+    (material.chars().count() == length).then_some(material)
 }
 
 /// The URL that reaches one environment's Amazon EVS Custom Addon depot, carrying the
@@ -4115,12 +4165,17 @@ pub fn live_connector_of_type<'a>(
 /// tracking through the appliance it is being disconnected from, would act on a
 /// connection this service has already accepted the teardown of.
 ///
-/// [`live_connector_of_type`] draws the line one state later on purpose: a type whose
-/// connector is still being deleted is not free for a new connector yet, while the
-/// connector itself can no longer be used.
+/// This is the STRICTEST of the three lines this store resolves a `connectorId` at:
+/// [`live_connector_of_type`] and [`reportable_connector`] both draw it one state later,
+/// on the same predicate ([`FinishedRecord::is_finished`]), because a record on its way
+/// to `DELETED` is one this store still holds even though its connection can no longer
+/// be acted through — a type whose connector is still being deleted is not free for a new
+/// connector yet, and the records such a connector tracked are still reported through it.
 ///
-/// [`reportable_connector`] draws it one state earlier, and is the form a request that
-/// only REPORTS or REMOVES the records a connector tracked resolves the handle with.
+/// So [`reportable_connector`], one state later and never earlier, is the form a request
+/// that only REPORTS or REMOVES the records a connector tracked resolves the handle
+/// with, and this one is the form a request that acts THROUGH the connection resolves it
+/// with.
 pub fn live_connector<'a>(
     environment: &'a StoredEnvironment,
     connector_id: &str,
@@ -4780,6 +4835,122 @@ mod tests {
                 "case {case:?}: an applied change is a later change than the record's own \
                  stamp, got {stamped} against {stored}"
             );
+        }
+    }
+
+    /// One stored environment, in `state` and held in `region`. Only the members the
+    /// addressing rule reads — the Region the record is held at, its id, its ARN and its
+    /// `EnvironmentState` — carry anything the cases below vary.
+    fn stored_environment(region: &str, environment_id: &str, state: &str) -> StoredEnvironment {
+        StoredEnvironment {
+            environment_id: environment_id.to_string(),
+            region: region.to_string(),
+            environment_arn: environment_arn(region, environment_id),
+            environment_name: None,
+            state: state.to_string(),
+            state_details: None,
+            created_at_ms: 1_000,
+            modified_at_ms: 1_000,
+            vpc_id: "vpc-0123456789abcdef0".to_string(),
+            service_access_subnet_id: "subnet-0123456789abcdef0".to_string(),
+            vcf_version: "VCF-5.2.1".to_string(),
+            terms_accepted: true,
+            kms_key_id: "aws/secretsmanager".to_string(),
+            site_id: None,
+            license_info: Vec::new(),
+            connectivity_info: None,
+            vcf_hostnames: None,
+            service_access_security_groups: None,
+            tags: BTreeMap::new(),
+            vlans: Vec::new(),
+            checks: Vec::new(),
+            impaired_since_ms: BTreeMap::new(),
+            entitlements: BTreeMap::new(),
+            connectors: BTreeMap::new(),
+            hosts: BTreeMap::new(),
+            pending: None,
+            depot_token: None,
+            credential_secret_arns: Vec::new(),
+        }
+    }
+
+    /// The claim the doc of [`ComAmazonawsEvsAmazonelasticvmwareserviceState::listed_environment`]
+    /// makes about the step the environment-scoped lists share: a list addresses exactly
+    /// the records its siblings do, by `environmentId`
+    /// ([`ComAmazonawsEvsAmazonelasticvmwareserviceState::live_environment_in_region`]) and
+    /// by `resourceArn`
+    /// ([`ComAmazonawsEvsAmazonelasticvmwareserviceState::live_environment_by_arn`]) alike,
+    /// so a reader of one environment's inventory reports absent exactly the records a
+    /// writer cannot act on.
+    ///
+    /// The rows span what the rule generalises over: every `EnvironmentState` the model
+    /// declares (`smithy_query(query="shape", shape="EnvironmentState")`) and the Region
+    /// the request is signed for. The refusal a list adds ON TOP of the rule — the
+    /// environment still initializing — is not part of it, so a `CREATING` record is
+    /// addressed by a list as much as by its siblings, and refused for its state rather
+    /// than reported absent.
+    #[test]
+    fn an_environment_scoped_list_addresses_the_records_its_siblings_do() {
+        /// The Region the stored record is held at.
+        const HELD_IN: &str = "us-east-1";
+        /// Another Region, so a request signed for it reaches another endpoint of this
+        /// service and resolves no record this one holds.
+        const OTHER_REGION: &str = "eu-central-1";
+        const ENVIRONMENT_ID: &str = "env-0123456789";
+        // (case, the `EnvironmentState` the stored record is in, the Region the request
+        //  is signed for, whether a request addresses the record at all)
+        let rows: &[(&str, &str, &str, bool)] = &[
+            ("an environment still being built", STATE_CREATING, HELD_IN, true),
+            ("a built environment", STATE_CREATED, HELD_IN, true),
+            ("an environment on its way out", STATE_DELETING, HELD_IN, true),
+            ("an environment whose creation failed", "CREATE_FAILED", HELD_IN, true),
+            ("an environment that has reached DELETED", STATE_DELETED, HELD_IN, false),
+            ("a built environment, asked at another Region", STATE_CREATED, OTHER_REGION, false),
+            ("a DELETED environment, asked at another Region", STATE_DELETED, OTHER_REGION, false),
+        ];
+        for (case, state, signed_for, addressed) in rows {
+            let mut store = ComAmazonawsEvsAmazonelasticvmwareserviceState::default();
+            let record = stored_environment(HELD_IN, ENVIRONMENT_ID, state);
+            let arn = record.environment_arn.clone();
+            store.environments.insert(ENVIRONMENT_ID.to_string(), record);
+
+            let by_id = store
+                .live_environment_in_region(signed_for, ENVIRONMENT_ID)
+                .map(|environment| environment.environment_id.clone());
+            let by_arn = store
+                .live_environment_by_arn(signed_for, &arn)
+                .map(|environment| environment.environment_id.clone());
+            let listed = store.listed_environment(signed_for, ENVIRONMENT_ID);
+            let reported_absent = matches!(listed, Err(EnvironmentListRefusal::NotFound(_)));
+
+            assert_eq!(
+                by_id.is_some(),
+                *addressed,
+                "case {case:?}: the record is addressed by `environmentId` iff it is live in \
+                 the Region asked at, expected {addressed}, got {by_id:?}"
+            );
+            assert_eq!(
+                by_arn, by_id,
+                "case {case:?}: the ARN form resolves the same record as the id form, \
+                 expected {by_id:?}, got {by_arn:?}"
+            );
+            assert_eq!(
+                reported_absent,
+                by_id.is_none(),
+                "case {case:?}: a list reports absent exactly the records its siblings cannot \
+                 address, expected {}, got {}",
+                by_id.is_none(),
+                reported_absent
+            );
+            if let Ok(listed) = &listed {
+                assert_eq!(
+                    Some(&listed.environment_id),
+                    by_id.as_ref(),
+                    "case {case:?}: a list that resolves a record resolves the one its \
+                     siblings do, expected {by_id:?}, got {:?}",
+                    listed.environment_id
+                );
+            }
         }
     }
 }

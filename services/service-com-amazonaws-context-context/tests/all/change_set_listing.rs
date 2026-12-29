@@ -213,6 +213,9 @@ fn seed(wire: &Wire, agent_context_id: &str, spec: Seeded, age: u64) -> String {
             status: spec.status.to_string(),
             access_control: spec.access_control.to_string(),
             generated_by: spec.generated_by.map(str::to_string),
+            // A seeded record stands for a change set no connection produced, which is
+            // what `GetChangeSet`'s `connectionArn` is absent for.
+            connection_arn: None,
             version: 1,
             // A seeded record stands for a change set's METADATA, which is all a
             // listing reports: "Each item is a summary of the change set, without

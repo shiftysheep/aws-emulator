@@ -203,24 +203,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A map's KEYS are the one constrained leaf the validating walk does not judge — it
         // reads a key as the path segment it reports an entry's value at — so this operation
-        // holds them to the constraints the key shape declares
-        // ([`crate::service::element_constraints::outside_map_key_constraints`]), before the reserved namespace below,
-        // which is a rule about a key the shape admits.
-        if let Some(message) = crate::service::element_constraints::outside_map_key_constraints(
-            "tags",
-            input.tags.keys().map(String::as_str),
-        ) {
+        // holds them to the constraints the key shape declares and then to the namespace
+        // reserved for AWS's own tags, which is a rule about a key that shape admits
+        // ([`crate::state::tag_key_refusal`]): "the list of key-value pairs to associate with
+        // the resource" are the caller's own, and a reserved key is not, so a request naming
+        // one is a parameter specified incorrectly and assigns nothing. Every other door onto
+        // a tag set — the deprecated `TagLogGroup`, and each create that carries tags in —
+        // asks the same reading, so none admits what another refuses.
+        if let Some(message) =
+            crate::state::tag_key_refusal(ctx.parts(), "tags", input.tags.keys().map(String::as_str))
+        {
             return Err(invalid(&message));
-        }
-
-        // "The list of key-value pairs to associate with the resource" are the caller's own,
-        // and the reserved namespace is not: a request naming a key in it is a parameter
-        // specified incorrectly and assigns nothing. `TagKey`'s `@pattern` admits `:`, so the
-        // boundary validator passes such a key through to here. The deprecated `TagLogGroup`
-        // refuses it the same way, so neither door onto one tag set admits what the other
-        // refuses.
-        if crate::state::names_reserved_tag_key(input.tags.keys().map(String::as_str)) {
-            return Err(invalid(crate::state::RESERVED_TAG_KEY_MESSAGE));
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

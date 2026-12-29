@@ -22,7 +22,10 @@
 //! 4. a name this account holds no connector under is the modelled
 //!    `ResourceNotFoundException` (HTTP 404) naming it;
 //! 5. an update changes the members the request states and leaves the ones it does not,
-//!    and the connector reports the instant it was changed from then on;
+//!    and the connector reports the instant it was changed from then on — a stated list is
+//!    replaced WHOLESALE rather than merged with the one stored, the latest write is what
+//!    every later read reports, and the change reaches no other connector this account
+//!    holds;
 //! 6. a delete takes the connector away: it reports `DELETING` while it is being taken
 //!    away, and from then on this account holds none under that name — every read of the
 //!    name, and of the ARN the create minted, is the modelled 404, and the name can be
@@ -87,13 +90,29 @@ fn role_arn(name: &str) -> String {
 /// `count` subnet ids, each inside `SubnetId`'s `^subnet-[a-z0-9]+$` and its
 /// `@length(min: 15, max: 24)`.
 fn subnet_ids(count: usize) -> Vec<String> {
-    (0..count).map(|index| format!("subnet-{index:08}")).collect()
+    subnet_ids_from(0, count)
+}
+
+/// `count` subnet ids numbered from `first`, so a case can state a list DISJOINT from the
+/// one a connector already holds.
+fn subnet_ids_from(first: usize, count: usize) -> Vec<String> {
+    (first..first + count)
+        .map(|index| format!("subnet-{index:08}"))
+        .collect()
 }
 
 /// `count` security group ids, each inside `SecurityGroupId`'s `^sg-[a-z0-9]+$` and its
 /// `@length(min: 11, max: 20)`.
 fn security_group_ids(count: usize) -> Vec<String> {
-    (0..count).map(|index| format!("sg-{index:08}")).collect()
+    security_group_ids_from(0, count)
+}
+
+/// `count` security group ids numbered from `first`, the second, disjoint set an update
+/// swaps in.
+fn security_group_ids_from(first: usize, count: usize) -> Vec<String> {
+    (first..first + count)
+        .map(|index| format!("sg-{index:08}"))
+        .collect()
 }
 
 /// The ARN `CreateNetworkConnector` mints for `name`, as the model's own
@@ -764,4 +783,301 @@ async fn an_update_of_a_connector_being_deleted_is_refused() {
         message, expected,
         "case {case:?}: expected {expected:?}, got {message:?}"
     );
+}
+
+/// One replacement case: what the create stores, the change the update states, and what the
+/// connector carries afterwards.
+struct ReplacementRow {
+    case: &'static str,
+    stored_subnets: Vec<String>,
+    stored_groups: Vec<String>,
+    /// The `UpdateNetworkConnector` request body.
+    patch: Value,
+    expected_subnets: Vec<String>,
+    expected_groups: Vec<String>,
+}
+
+/// The replacement cases: the rows differ along which list the update states and along how
+/// the stated list relates to the stored one — as many ids swapped for others, shrunk to the
+/// fewest the list holds, grown to the most it holds, the stored ids restated in another
+/// order, and a list overlapping the stored one, which is where a merge would show.
+fn replacement_rows() -> Vec<ReplacementRow> {
+    let two_groups = security_group_ids(2);
+    let two_other_groups = security_group_ids_from(20, 2);
+    let most_groups = security_group_ids(MAX_SECURITY_GROUPS);
+    let one_other_group = security_group_ids_from(30, 1);
+    let three_subnets = subnet_ids(3);
+    let reordered_subnets: Vec<String> = three_subnets.iter().rev().cloned().collect();
+    let one_subnet = subnet_ids(1);
+    let most_other_subnets = subnet_ids_from(40, MAX_SUBNETS);
+    let overlapping_subnets = vec![three_subnets[1].clone(), subnet_ids_from(70, 1)[0].clone()];
+
+    vec![
+        ReplacementRow {
+            case: "as many security groups swapped for others",
+            stored_subnets: three_subnets.clone(),
+            stored_groups: two_groups.clone(),
+            patch: json!({ "SecurityGroupIds": two_other_groups.clone() }),
+            expected_subnets: three_subnets.clone(),
+            expected_groups: two_other_groups,
+        },
+        ReplacementRow {
+            case: "the security groups shrunk to the fewest the list holds",
+            stored_subnets: three_subnets.clone(),
+            stored_groups: most_groups.clone(),
+            patch: json!({ "SecurityGroupIds": one_other_group.clone() }),
+            expected_subnets: three_subnets.clone(),
+            expected_groups: one_other_group.clone(),
+        },
+        ReplacementRow {
+            case: "the security groups grown to the most the list holds",
+            stored_subnets: three_subnets.clone(),
+            // The same single id the row above states, here as the one the create stores.
+            stored_groups: one_other_group.clone(),
+            patch: json!({ "SecurityGroupIds": most_groups.clone() }),
+            expected_subnets: three_subnets.clone(),
+            expected_groups: most_groups,
+        },
+        ReplacementRow {
+            case: "the stored subnets restated in the opposite order",
+            stored_subnets: three_subnets.clone(),
+            stored_groups: two_groups.clone(),
+            patch: json!({ "SubnetIds": reordered_subnets.clone() }),
+            expected_subnets: reordered_subnets,
+            expected_groups: two_groups.clone(),
+        },
+        ReplacementRow {
+            case: "the subnets grown to the most the list holds",
+            stored_subnets: one_subnet,
+            stored_groups: two_groups.clone(),
+            patch: json!({ "SubnetIds": most_other_subnets.clone() }),
+            expected_subnets: most_other_subnets,
+            expected_groups: two_groups.clone(),
+        },
+        ReplacementRow {
+            case: "subnets overlapping the ones stored",
+            stored_subnets: three_subnets,
+            stored_groups: two_groups.clone(),
+            patch: json!({ "SubnetIds": overlapping_subnets.clone() }),
+            expected_subnets: overlapping_subnets,
+            expected_groups: two_groups,
+        },
+    ]
+}
+
+/// Rule 5, at the shape of the change a stated list makes: a list the update states REPLACES
+/// the stored one whole — the connector carries exactly the ids that request stated, in the
+/// order it stated them, never a union or an intersection with what it held — and the list
+/// the update leaves out is untouched.
+#[tokio::test]
+async fn an_update_replaces_a_stated_list_rather_than_merging_it() {
+    let emulator = Emulator::new();
+    for (index, row) in replacement_rows().iter().enumerate() {
+        let case = row.case;
+        let name = format!("replaced-{index}");
+        let request = json!({
+            "NetworkConnectorName": name,
+            "SubnetIds": row.stored_subnets,
+            "SecurityGroupIds": row.stored_groups,
+            "NetworkConnectorRoleArn": role_arn("connector"),
+        });
+        create_connector(&emulator, &request).await.ok(case);
+
+        let reply = update_connector(&emulator, &name, &row.patch).await;
+        assert_eq!(
+            reply.ok(case)["Status"].as_str(),
+            Some(STATUS_UPDATING),
+            "case {case:?}: expected the update to report {STATUS_UPDATING}, got {:?}",
+            reply.body
+        );
+
+        let body = get_connector(&emulator, &name).await.ok(case).clone();
+        assert_eq!(
+            body["SubnetIds"],
+            json!(row.expected_subnets),
+            "case {case:?}: expected exactly {:?}, got {body:?}",
+            row.expected_subnets
+        );
+        assert_eq!(
+            body["SecurityGroupIds"],
+            json!(row.expected_groups),
+            "case {case:?}: expected exactly {:?}, got {body:?}",
+            row.expected_groups
+        );
+        assert_eq!(
+            body["NetworkConnectorArn"].as_str(),
+            Some(connector_arn(&name).as_str()),
+            "case {case:?}: an update changes no connector's identity, got {body:?}"
+        );
+
+        // The replacement is what the connector carries once the change has settled too, not
+        // only while it is being applied.
+        let settled = read_until_status(&emulator, case, &name, STATUS_ACTIVE).await;
+        assert_eq!(
+            settled["SubnetIds"],
+            json!(row.expected_subnets),
+            "case {case:?}: a settled connector still reports exactly {:?}, got {settled:?}",
+            row.expected_subnets
+        );
+        assert_eq!(
+            settled["SecurityGroupIds"],
+            json!(row.expected_groups),
+            "case {case:?}: a settled connector still reports exactly {:?}, got {settled:?}",
+            row.expected_groups
+        );
+    }
+}
+
+/// Rule 5, over a SEQUENCE of updates: the latest write is what every later read reports, and
+/// the instant the connector was last changed at never moves backwards.
+///
+/// The rows differ along which members each successive update states, which is what makes the
+/// last write the one that decides every member.
+#[tokio::test]
+async fn the_latest_update_is_what_every_later_read_reports() {
+    let emulator = Emulator::new();
+    let case = "three updates in a row";
+    let name = "changed-again";
+    create_named(&emulator, case, name).await;
+    let created = read_until_status(&emulator, case, name, STATUS_ACTIVE).await;
+    let mut written_before = created["UpdatedAt"].as_f64();
+
+    let patches = [
+        json!({ "SubnetIds": subnet_ids_from(10, 4) }),
+        json!({ "SecurityGroupIds": security_group_ids_from(50, MAX_SECURITY_GROUPS) }),
+        json!({
+            "SubnetIds": subnet_ids_from(60, 1),
+            "SecurityGroupIds": security_group_ids_from(60, 1),
+            "NetworkConnectorRoleArn": role_arn("the-latest-role"),
+        }),
+    ];
+
+    for (step, patch) in patches.iter().enumerate() {
+        let case = format!("{case}, update {step}");
+        let case = case.as_str();
+        let reply = update_connector(&emulator, name, patch).await;
+        assert_eq!(
+            reply.ok(case)["Status"].as_str(),
+            Some(STATUS_UPDATING),
+            "case {case:?}: expected the update to report {STATUS_UPDATING}, got {:?}",
+            reply.body
+        );
+
+        // Once the change has settled, every member this update stated is what the read
+        // reports, and the connector is in place again.
+        let settled = read_until_status(&emulator, case, name, STATUS_ACTIVE).await;
+        for (member, stated) in patch.as_object().expect("the patch is an object") {
+            assert_eq!(
+                settled[member], *stated,
+                "case {case:?}: expected {member} to be {stated:?}, got {settled:?}"
+            );
+        }
+        assert_eq!(
+            settled["CreatedAt"], created["CreatedAt"],
+            "case {case:?}: an update changes the one connector, so it keeps the instant it \
+             was created at, got {settled:?}"
+        );
+        assert_eq!(
+            settled["NetworkConnectorArn"], created["NetworkConnectorArn"],
+            "case {case:?}: an update changes no connector's ARN, got {settled:?}"
+        );
+
+        let written_at = settled["UpdatedAt"].as_f64();
+        assert!(
+            written_at.is_some() && written_at >= written_before,
+            "case {case:?}: the instant of the latest write cannot precede the one before it, \
+             got {written_at:?} after {written_before:?}"
+        );
+        written_before = written_at;
+    }
+
+    // The members the earlier updates stated and the last one restated are the LAST ones
+    // stated: nothing the connector reports comes from a superseded write.
+    let body = get_connector(&emulator, name).await.ok(case).clone();
+    assert_eq!(
+        body["SubnetIds"],
+        json!(subnet_ids_from(60, 1)),
+        "case {case:?}: expected the subnets the last update stated, got {body:?}"
+    );
+    assert_eq!(
+        body["SecurityGroupIds"],
+        json!(security_group_ids_from(60, 1)),
+        "case {case:?}: expected the security groups the last update stated, got {body:?}"
+    );
+    assert_eq!(
+        body["NetworkConnectorRoleArn"].as_str(),
+        Some(role_arn("the-latest-role").as_str()),
+        "case {case:?}: expected the role the last update stated, got {body:?}"
+    );
+}
+
+/// Rule 5, at its REACH: an update addresses ONE connector, so every other connector this
+/// account holds is left exactly as it was, and the addressed connector keeps its name, its
+/// ARN, the instant it was created at and the tags it carries.
+#[tokio::test]
+async fn an_update_touches_only_the_connector_it_addresses() {
+    let emulator = Emulator::new();
+    let case = "one of three connectors updated";
+    let names = ["first", "second-is-updated", "third"];
+    for name in names {
+        let request = json!({
+            "NetworkConnectorName": name,
+            "SubnetIds": subnet_ids(2),
+            "SecurityGroupIds": security_group_ids(1),
+            "NetworkConnectorRoleArn": role_arn(name),
+            "Tags": { "connector": name },
+        });
+        create_connector(&emulator, &request).await.ok(case);
+    }
+
+    // Compare two SETTLED states, so the comparison is between what the connectors carry
+    // rather than against a transition the clock still owes.
+    let mut before: Vec<Value> = Vec::new();
+    for name in names {
+        before.push(read_until_status(&emulator, case, name, STATUS_ACTIVE).await);
+    }
+
+    let updated_name = names[1];
+    let patch = json!({ "SecurityGroupIds": security_group_ids_from(80, MAX_SECURITY_GROUPS) });
+    update_connector(&emulator, updated_name, &patch)
+        .await
+        .ok(case);
+
+    for (index, name) in names.iter().enumerate() {
+        let tags = list_tags(&emulator, &connector_arn(name)).await;
+        assert_eq!(
+            tags.ok(case)["Tags"],
+            json!({ "connector": name }),
+            "case {case:?}: an update changes no connector's tags, got {:?} for {name:?}",
+            tags.body
+        );
+        if name == &updated_name {
+            continue;
+        }
+        let body = get_connector(&emulator, name).await.ok(case).clone();
+        assert_eq!(
+            body, before[index],
+            "case {case:?}: expected {name:?} to be exactly what it was, got {body:?}"
+        );
+    }
+
+    let settled = read_until_status(&emulator, case, updated_name, STATUS_ACTIVE).await;
+    let was = &before[1];
+    assert_eq!(
+        settled["SecurityGroupIds"], patch["SecurityGroupIds"],
+        "case {case:?}: expected the security groups the update stated, got {settled:?}"
+    );
+    for member in [
+        "NetworkConnectorName",
+        "NetworkConnectorArn",
+        "CreatedAt",
+        "SubnetIds",
+        "NetworkConnectorRoleArn",
+    ] {
+        assert_eq!(
+            settled[member], was[member],
+            "case {case:?}: the update stated no {member}, so it is unchanged, got {settled:?} \
+             after {was:?}"
+        );
+    }
 }

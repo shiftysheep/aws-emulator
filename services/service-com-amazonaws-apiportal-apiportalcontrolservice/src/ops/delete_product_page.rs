@@ -180,22 +180,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let not_found = |message: &str| {
+            DeleteProductPageErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: message.to_string(),
+            })
+        };
+
         let now = crate::state::now_millis();
         let mut store = state.lock();
         store.settle(now);
 
-        let removed = store
-            .products
-            .get_mut(&input.product_id)
-            .and_then(|product| product.remove_page(&input.product_page_id));
-        if removed.is_none() {
-            return Err(DeleteProductPageErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::PRODUCT_PAGE_NOT_FOUND_MESSAGE.to_string(),
-                },
-            )
-            .into());
-        }
+        // The path is resolved in order — the parent product, then the page under it —
+        // so the refusal names the first of the two this store cannot resolve.
+        store
+            .remove_product_page(&input.product_id, &input.product_page_id)
+            .map_err(not_found)?;
 
         Ok(DeleteProductPageOutput)
     }

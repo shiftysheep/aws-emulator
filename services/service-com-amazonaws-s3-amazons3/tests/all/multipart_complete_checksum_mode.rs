@@ -11,18 +11,19 @@
 //! `ChecksumType` "determines how part-level checksums are combined to create an object-level
 //! checksum for multipart objects" (`CompleteMultipartUploadRequest$ChecksumType`), and which
 //! composition that is was settled by the INITIATION — so a completion stating the OTHER mode
-//! is refused 400 `InvalidRequest` naming the mode the upload carries, and stores no object,
-//! while one that repeats the upload's mode (or states none at all) completes. The refusal is
-//! about the MODE whatever digest the request also declares: a full-object digest offered to a
-//! composite upload is the wrong mode, not a wrong value, so the answer must not point at a
-//! digest mismatch and send the caller back with the same mode.
+//! is refused 400 `InvalidRequest` naming the mode the upload was CREATED with (the mode its
+//! own record carries, which is `null` for an upload created under no checksum algorithm), and
+//! stores no object, while one that repeats the upload's mode (or states none at all)
+//! completes. The refusal is about the MODE whatever digest the request also declares: a
+//! full-object digest offered to a composite upload is the wrong mode, not a wrong value, so the
+//! answer must not point at a digest mismatch and send the caller back with the same mode.
 //!
 //! The rows differ along what the rule generalises over: the ALGORITHM the upload was created
 //! under (one that settles a composition, one that admits a full-object checksum, the one that
-//! is always a full-object checksum, and none at all), HOW the upload's mode was settled (from
-//! the algorithm or asked for explicitly), WHICH mode the completion states (each of the two
-//! values the enum publishes, and none), and whether the completion also declares an
-//! object-level digest.
+//! is always a full-object checksum, and none at all — whose record carries no mode for the
+//! refusal to name), HOW the upload's mode was settled (from the algorithm or asked for
+//! explicitly), WHICH mode the completion states (each of the two values the enum publishes,
+//! and none), and whether the completion also declares an object-level digest.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -51,7 +52,8 @@ const BAD_DIGEST: &str = "BadDigest";
 const PART: &[u8] = b"one part, completed under a checksum mode";
 
 /// The sentence S3 refuses a completion stating the wrong mode with: fixed text around the
-/// mode the UPLOAD was created with. Written out here from the published wording rather than
+/// mode the UPLOAD was created with, which is the mode recorded on the upload — `null` where
+/// the initiation settled none. Written out here from the published wording rather than
 /// read off the handler, so a wording regression fails this suite.
 fn mismatched_mode_message(upload_mode: &str) -> String {
     format!(
@@ -182,12 +184,19 @@ struct Row {
     /// Whether the completion also declares the OBJECT's own digest, under the algorithm the
     /// upload was created with.
     declares_object_digest: bool,
-    /// The mode the upload carries — what a served completion reports and what a refused one
-    /// names. For an upload created under no algorithm at all it is the mode of the algorithm
-    /// every object S3 stores is protected by, whose checksum "is always a full object
-    /// checksum" (`ChecksumCRC64NVME`).
+    /// The mode the upload carries — what a served completion reports. For an upload created
+    /// under no algorithm at all it is the mode of the algorithm every object S3 stores is
+    /// protected by, whose checksum "is always a full object checksum" (`ChecksumCRC64NVME`).
     upload_mode: &'static str,
+    /// The mode the upload's own record carries, which is what a REFUSED completion names: an
+    /// upload the initiation settled no mode for carries none, which the refusal spells `null`.
+    recorded_mode: &'static str,
 }
+
+/// How a refusal spells the mode of an upload the initiation settled NONE for: an upload
+/// created under no checksum algorithm records no checksum mode, and the sentence names the
+/// absent value.
+const NO_MODE: &str = "null";
 
 /// The table: one row per (created, stated) pair the rule distinguishes.
 fn rows() -> Vec<Row> {
@@ -199,6 +208,7 @@ fn rows() -> Vec<Row> {
             stated_type: Some(FULL_OBJECT),
             declares_object_digest: false,
             upload_mode: COMPOSITE,
+            recorded_mode: COMPOSITE,
         },
         Row {
             case: "a composite upload completed as a full-object one, digest and all",
@@ -207,6 +217,7 @@ fn rows() -> Vec<Row> {
             stated_type: Some(FULL_OBJECT),
             declares_object_digest: true,
             upload_mode: COMPOSITE,
+            recorded_mode: COMPOSITE,
         },
         Row {
             case: "a composite upload under a hash algorithm completed as a full-object one",
@@ -215,6 +226,7 @@ fn rows() -> Vec<Row> {
             stated_type: Some(FULL_OBJECT),
             declares_object_digest: false,
             upload_mode: COMPOSITE,
+            recorded_mode: COMPOSITE,
         },
         Row {
             case: "a full-object upload completed as a composite one",
@@ -223,6 +235,7 @@ fn rows() -> Vec<Row> {
             stated_type: Some(COMPOSITE),
             declares_object_digest: false,
             upload_mode: FULL_OBJECT,
+            recorded_mode: FULL_OBJECT,
         },
         Row {
             case: "the always-full-object algorithm completed as a composite one",
@@ -231,6 +244,7 @@ fn rows() -> Vec<Row> {
             stated_type: Some(COMPOSITE),
             declares_object_digest: false,
             upload_mode: FULL_OBJECT,
+            recorded_mode: FULL_OBJECT,
         },
         Row {
             case: "an upload created under no algorithm completed as a composite one",
@@ -239,6 +253,7 @@ fn rows() -> Vec<Row> {
             stated_type: Some(COMPOSITE),
             declares_object_digest: false,
             upload_mode: FULL_OBJECT,
+            recorded_mode: NO_MODE,
         },
         Row {
             case: "a composite upload completed as the composite one it is",
@@ -247,6 +262,7 @@ fn rows() -> Vec<Row> {
             stated_type: Some(COMPOSITE),
             declares_object_digest: false,
             upload_mode: COMPOSITE,
+            recorded_mode: COMPOSITE,
         },
         Row {
             case: "a full-object upload completed as the full-object one it is",
@@ -255,6 +271,7 @@ fn rows() -> Vec<Row> {
             stated_type: Some(FULL_OBJECT),
             declares_object_digest: false,
             upload_mode: FULL_OBJECT,
+            recorded_mode: FULL_OBJECT,
         },
         Row {
             case: "a composite upload completed stating no mode at all",
@@ -263,6 +280,7 @@ fn rows() -> Vec<Row> {
             stated_type: None,
             declares_object_digest: false,
             upload_mode: COMPOSITE,
+            recorded_mode: COMPOSITE,
         },
         Row {
             case: "an upload created under no algorithm completed stating no mode at all",
@@ -271,6 +289,7 @@ fn rows() -> Vec<Row> {
             stated_type: None,
             declares_object_digest: false,
             upload_mode: FULL_OBJECT,
+            recorded_mode: NO_MODE,
         },
         Row {
             case: "an upload created under no algorithm completed as a full-object one",
@@ -279,12 +298,14 @@ fn rows() -> Vec<Row> {
             stated_type: Some(FULL_OBJECT),
             declares_object_digest: false,
             upload_mode: FULL_OBJECT,
+            recorded_mode: NO_MODE,
         },
     ]
 }
 
 /// RULE: a completion may state only the checksum mode its upload was created with; any other
-/// mode is refused 400 `InvalidRequest` naming the upload's mode, and stores no object.
+/// mode is refused 400 `InvalidRequest` naming the mode the upload's own record carries, and
+/// stores no object.
 #[tokio::test]
 async fn a_completion_may_only_state_the_mode_its_upload_was_created_with() {
     let router = router();
@@ -357,7 +378,7 @@ async fn a_completion_may_only_state_the_mode_its_upload_was_created_with() {
             );
             assert_eq!(
                 answered.error_message(),
-                mismatched_mode_message(row.upload_mode),
+                mismatched_mode_message(row.recorded_mode),
                 "case {:?}: expected the sentence naming the upload's mode, got {:?}",
                 row.case,
                 answered.error_message()

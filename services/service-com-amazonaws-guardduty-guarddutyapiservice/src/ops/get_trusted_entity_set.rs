@@ -8,12 +8,12 @@
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
 //! that names no record — one no create minted and one minted under another
 //! detector — is refused with the family's own
-//! absence wording under the not-found class
+//! absence wording under the one client-error class this operation models
 //! ([`crate::state::entity_set_not_found`]), never a hollow 200. A set whose
-//! `DeleteTrustedEntitySet` has been ACCEPTED is that same absence: the delete takes
-//! the set out of the detector's holdings, so this read reports it missing exactly as
-//! the update and a second delete do, and no operation addressing that id answers for
-//! it again.
+//! `DeleteTrustedEntitySet` has been ACCEPTED is NOT that absence: the delete takes the
+//! set out of the detector's holdings — its update and a second delete are refused — while
+//! this read goes on reporting the deletion itself, `DELETE_PENDING` settling to the
+//! terminal `DELETED`, until the clock takes the record away.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -200,24 +200,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         // What the CLOCK already owed each of this detector's sets, materialised
-        // before the id is resolved: the status change a transition was due. It was
-        // due at its own instant whether or not anybody called, so this shows no
-        // caller a store a later reader would not have seen.
+        // before the id is resolved: the status change a transition was due, and the
+        // removal of a record whose deletion has by now ENDED. Each was due at its own
+        // instant whether or not anybody called, so this shows no caller a store a
+        // later reader would not have seen.
         detector.settle_trusted_entity_sets(now);
-        // An id the detector holds no LIVE record for is one absence however it came
-        // to name no set: a value no create minted, one minted under another detector,
-        // and one whose delete has been ACCEPTED — that delete took the set out of the
-        // detector's holdings, so this read answers for it exactly as the update and a
-        // second delete do ([`crate::state::EntitySetRecord::is_deleting`]).
-        let Some(set) = detector
-            .trusted_entity_sets
-            .get(&input.trusted_entity_set_id)
-            .filter(|set| !set.is_deleting())
-        else {
+        // An id the detector holds no record for is one absence however it came to name
+        // no set: a value no create minted, one minted under another detector, and one
+        // whose retained deleted record the clock has by now taken away.
+        //
+        // A record whose delete has been ACCEPTED is NOT that absence: the delete is
+        // asynchronous, and `Status` is `@required` with `DELETE_PENDING` and `DELETED`
+        // among its members, so the deletion is REPORTED here while it runs rather than
+        // denied — exactly as the sibling uploaded-list reads report theirs. Only the
+        // WRITES treat it as a set the detector no longer holds
+        // ([`crate::state::EntitySetRecord::is_deleting`]).
+        let Some(set) = detector.trusted_entity_sets.get(&input.trusted_entity_set_id) else {
             // The one refusal BOTH entity-set families word an id that resolves to
             // nothing with ([`crate::state::entity_set_not_found`]) — which names
-            // neither the member nor the value — under the not-found class this
-            // service answers an identifier that resolves to no resource with.
+            // neither the member nor the value — under the single client-error class
+            // this operation's own `errors` list declares.
             return Err(crate::state::entity_set_not_found());
         };
 

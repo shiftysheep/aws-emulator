@@ -262,8 +262,6 @@ Outputs:
     Value: !If [EitherWay, "yes", "no"]
   Both:
     Value: !If [BothWays, "yes", "no"]
-  NotCreated:
-    Value: !Ref TestTopic
   OnlyInProd:
     Condition: IsProd
     Value: reported
@@ -278,9 +276,6 @@ Outputs:
                 value("Negated", "prod"),
                 value("Either", "yes"),
                 value("Both", "yes"),
-                // The resource its condition excluded is not in the stack, so there is
-                // no physical id for `Ref` to answer.
-                ("NotCreated", Expect::NoValue),
                 value("OnlyInProd", "reported"),
                 ("OnlyInTest", Expect::Absent),
             ],

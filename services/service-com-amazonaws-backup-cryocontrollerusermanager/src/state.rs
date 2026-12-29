@@ -299,6 +299,12 @@ pub use stack_template_restore::*;
 mod efs_file_system;
 pub use efs_file_system::*;
 
+/// The Amazon EC2 arms of a backup's two halves: the configuration a backup captures of a
+/// volume and of an instance, and the volume or instance a restore of that recovery point
+/// creates back in Amazon EC2. Re-exported for the reason given on `events`.
+mod ec2_restore;
+pub use ec2_restore::*;
+
 /// The records this store holds — the vault, the recovery points and jobs in it,
 /// and the plans, selections, frameworks and legal holds of the account — and the
 /// projections the reads of them report. Re-exported for the reason given on
@@ -418,6 +424,10 @@ pub const BACKUP_JOB_STATE_FAILED: &str = "FAILED";
 pub const COPY_JOB_STATE_CREATED: &str = "CREATED";
 /// `CopyJobState` a settled copy job is in.
 pub const COPY_JOB_STATE_COMPLETED: &str = "COMPLETED";
+/// `CopyJobState` a copy job that produced no destination recovery point ends in (same enum);
+/// it carries the reason as the job's `StatusMessage`, the way a backup job that produced none
+/// does ([`BACKUP_JOB_STATE_FAILED`]).
+pub const COPY_JOB_STATE_FAILED: &str = "FAILED";
 /// `DestinationVaultLockState` of a destination vault a Backup Vault Lock has
 /// been applied to (`CopyJob$DestinationVaultLockState`: "Valid values include
 /// LOCKED and UNLOCKED").
@@ -3939,6 +3949,7 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
             is_parent: point.is_parent,
             parent_recovery_point_arn: point.parent_recovery_point_arn.clone(),
             composite_member_identifier: point.composite_member_identifier.clone(),
+            source_backup_vault_arn: point.source_backup_vault_arn.clone(),
             vault_type: vault.map(|vault| vault.vault_type.clone()),
             index_status: point.index_status.clone(),
             storage_class: point.storage_class(now).to_string(),

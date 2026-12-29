@@ -13,18 +13,17 @@
 //!
 //! THE RULES UNDER TEST:
 //!
-//! * A `NotFoundException` names the FIRST LINK OF THE ADDRESS that does not resolve. A verb
-//!   the resource holds no method under is reported as the METHOD by every call carrying that
-//!   verb — the integration's own read and patch, and every call on one of its integration
-//!   responses, as much as the calls whose own target IS the method — and a method standing
-//!   with an empty slot is reported as the INTEGRATION. The records UNDER a
-//!   standing integration are keyed by a `statusCode` the CALLER names, so a code that
-//!   resolves to no response reports that status code instead, and the resource half above
-//!   all of them is reported as the resource.
+//! * A `NotFoundException` names THE RECORD THE CALL ITSELF HAD TO FIND. A call that needs the
+//!   INTEGRATION — the integration's own read and patch, and every call on one of its
+//!   integration responses — is refused with the integration whenever none stands at the
+//!   address: a method standing with an empty slot and a verb the resource holds no method
+//!   under alike. The records UNDER a standing integration are keyed by a `statusCode` the
+//!   CALLER names, so a code that resolves to no response reports that status code instead, and
+//!   the resource half above all of them is reported as the resource.
 //! * `PutIntegration` CREATES the integration, so the record it has to find is the METHOD
 //!   it attaches it to, and `DeleteIntegration` CLEARS that slot, so the record it has to
-//!   find is the method too: both report the unresolvable METHOD identifier, which is the
-//!   same sentence the reads below that verb state.
+//!   find is the method too: both report the unresolvable METHOD identifier, the same sentence
+//!   the calls whose own target IS the method state.
 //! * `DeleteIntegration` asks for a method that carries no integration. A method that
 //!   carries none is already in that state, so the call answers the modelled 204 and
 //!   changes nothing — repeating it, or making it for a method that never had one, answers
@@ -124,7 +123,7 @@ async fn an_unresolvable_integration_address_reports_the_record_the_call_needed(
             "GET",
             integration(&wired, "PUT"),
             None,
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "UpdateIntegration on a method carrying none",
@@ -138,7 +137,7 @@ async fn an_unresolvable_integration_address_reports_the_record_the_call_needed(
             "PATCH",
             integration(&wired, "PUT"),
             no_patches(),
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "DeleteIntegration on a verb naming no method",
@@ -147,9 +146,9 @@ async fn an_unresolvable_integration_address_reports_the_record_the_call_needed(
             None,
             NO_SUCH_METHOD,
         ),
-        // A record hanging off the integration: a call for it has to find every link of the
-        // address above it, so it reports the method for a verb naming none and the
-        // integration for a method standing with an empty slot, whatever is addressed below.
+        // A record hanging off the integration: a call for it needs that integration, so it
+        // reports the integration for a method standing with an empty slot and for a verb
+        // naming no method alike, whatever is addressed below.
         (
             "GetIntegrationResponse on a method carrying no integration",
             "GET",
@@ -162,7 +161,7 @@ async fn an_unresolvable_integration_address_reports_the_record_the_call_needed(
             "GET",
             integration_response(&wired, "PUT", STORED_CODE),
             None,
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "PutIntegrationResponse on a method carrying no integration",
@@ -176,7 +175,7 @@ async fn an_unresolvable_integration_address_reports_the_record_the_call_needed(
             "PUT",
             integration_response(&wired, "PUT", STORED_CODE),
             Some(json!({})),
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "UpdateIntegrationResponse on a method carrying no integration",
@@ -190,7 +189,7 @@ async fn an_unresolvable_integration_address_reports_the_record_the_call_needed(
             "PATCH",
             integration_response(&wired, "PUT", STORED_CODE),
             no_patches(),
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "DeleteIntegrationResponse on a method carrying no integration",
@@ -204,7 +203,7 @@ async fn an_unresolvable_integration_address_reports_the_record_the_call_needed(
             "DELETE",
             integration_response(&wired, "PUT", STORED_CODE),
             None,
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         // The calls that WRITE the method's integration slot report the method they must
         // attach an integration to, or clear it on.

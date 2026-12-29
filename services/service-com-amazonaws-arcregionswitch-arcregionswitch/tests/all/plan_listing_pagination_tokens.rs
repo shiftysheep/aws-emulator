@@ -4,14 +4,14 @@
 //!
 //! The rule under test, over a SET of values and over BOTH listings rather than one
 //! recorded call: a pagination token of this service is an opaque value the service itself
-//! serialises — the position in the list being paged that the next page resumes at — so a
-//! `nextToken` the service cannot recover a position of its own issuing from (a value of
-//! another form, or a position no page of THAT list ever handed out) is refused as a 400
-//! client error whose message is the fixed text `Failed to decrypt or deserialize the
-//! token: ` followed by the rejected value exactly as the request carried it, while a
-//! token the listing DID issue resumes its walk. The position is one in the SELECTED list,
-//! so the Region-scoped listing refuses a position past the plans available in its Region
-//! even when the account-wide listing still has entries there.
+//! serialises — it NAMES the plan the next page resumes after — so a `nextToken` the
+//! service cannot recover a plan of its own serialising from is refused as a 400 client
+//! error whose message is the fixed text `Failed to decrypt or deserialize the token: `
+//! followed by the rejected value exactly as the request carried it, while a token the
+//! listing DID issue resumes its walk at the plan the listing reports after the named one.
+//! Because the token names a plan rather than a position, each listing resolves it against
+//! its OWN selection: the Region-scoped listing resumes after that plan's place in ARN
+//! order whether or not the plan itself is one it reports.
 //!
 //! Every case drives the emulator through the same `MultiServiceRouter::dispatch` the
 //! router serves on a socket, so what these tests observe is what an SDK observes:
@@ -62,8 +62,8 @@ async fn assert_refused(
     );
     let code = error_code(&body);
     assert_eq!(
-        code, "ValidationException",
-        "case {case:?}: expected ValidationException, got {code:?} in {body}"
+        code, "IllegalArgumentException",
+        "case {case:?}: expected IllegalArgumentException, got {code:?} in {body}"
     );
     let expected = format!("{REFUSAL_PREFIX}{token}");
     let message = error_message(&body);
@@ -86,7 +86,8 @@ fn arns_of(page: &Value) -> Vec<String> {
 
 /// Both plan listings refuse a `nextToken` of a form they could not have issued — the
 /// rows differ in form and in size, and one of them is the very ARN the store is keyed by,
-/// a value that sorts inside the listing and must still not be read as a position.
+/// a value that names a plan the listing reports and must still not be read as a token of
+/// this service's own serialising.
 #[tokio::test]
 async fn plan_listings_refuse_a_next_token_of_a_form_they_never_issued() {
     let router = router();
@@ -124,13 +125,15 @@ async fn plan_listings_refuse_a_next_token_of_a_form_they_never_issued() {
     }
 }
 
-/// A token is a position in the list the operation pages, so each listing accepts exactly
-/// the positions inside ITS OWN selection and refuses the rest: the Region-scoped listing
-/// refuses a position the account-wide one still serves.
+/// RULE: a token names the PLAN the next page resumes after, so each listing resolves it
+/// against its own selection — the walk of a listing serves every plan it reports exactly
+/// once, in ARN order, and a token the ACCOUNT-WIDE listing issued resumes the
+/// Region-scoped one after that same plan's place in ARN order even when the named plan is
+/// one the Region does not hold.
 #[tokio::test]
-async fn a_plan_listing_token_is_a_position_in_the_list_it_pages() {
+async fn a_plan_listing_token_names_the_plan_its_next_page_resumes_after() {
     // Rows differ in how many plans the queried Region holds and how many are stored only
-    // elsewhere, so the two listings disagree about where their lists end.
+    // elsewhere, so the two listings disagree about which plans their lists hold.
     for (available, elsewhere) in [(0usize, 0usize), (0, 2), (1, 2), (3, 1)] {
         let router = router();
         let mut here: Vec<String> = Vec::new();
@@ -147,17 +150,16 @@ async fn a_plan_listing_token_is_a_position_in_the_list_it_pages() {
 
         for (operation, expected) in [("ListPlans", &all), ("ListPlansInRegion", &here)] {
             let total = expected.len();
-            // Every position strictly inside the list is one the listing could have issued
-            // a token for, and resumes the walk at that entry.
-            for (offset, resumed_at) in expected.iter().enumerate().skip(1) {
-                let case =
-                    format!("{operation} over {total} plans resuming at position {offset}");
-                let (status, page) = list(
-                    &router,
-                    operation,
-                    &json!({"maxResults": 1, "nextToken": offset.to_string()}),
-                )
-                .await;
+            // One page per plan: each page carries the plan the listing reports next and
+            // hands out a token naming it, until the last one hands out none.
+            let mut token: Option<String> = None;
+            for (index, resumed_at) in expected.iter().enumerate() {
+                let case = format!("{operation} over {total} plans at page {index}");
+                let mut request = json!({"maxResults": 1});
+                if let Some(token) = &token {
+                    request["nextToken"] = json!(token);
+                }
+                let (status, page) = list(&router, operation, &request).await;
                 assert_eq!(
                     status, 200,
                     "case {case:?}: expected 200, got {status} with {page}"
@@ -166,18 +168,71 @@ async fn a_plan_listing_token_is_a_position_in_the_list_it_pages() {
                 assert_eq!(
                     arns,
                     vec![resumed_at.clone()],
-                    "case {case:?}: expected the entry at that position, got {arns:?}"
+                    "case {case:?}: expected the plan this listing reports next, got {arns:?}"
+                );
+                token = page["nextToken"].as_str().map(str::to_string);
+                assert_eq!(
+                    token.is_some(),
+                    index + 1 < total,
+                    "case {case:?}: expected a further token only while plans remain, got \
+                     {token:?}"
                 );
             }
-            // The end of the list, one past it and far past it are positions no page of
-            // this list handed out. Position 0 is not among them: it is where a request
-            // carrying no token at all starts, the one position every listing serves.
-            for offset in [total.max(1), total + 1, total + 99] {
-                let case = format!(
-                    "{operation} over {total} plans asked for position {offset}, past its end"
+
+            // A listing with nothing to report serves an empty page and hands out no token
+            // to resume from.
+            if total == 0 {
+                let case = format!("{operation} over no plans at all");
+                let (status, page) = list(&router, operation, &json!({"maxResults": 1})).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected 200, got {status} with {page}"
                 );
-                assert_refused(&router, operation, &offset.to_string(), &case).await;
+                assert!(
+                    arns_of(&page).is_empty() && page["nextToken"].is_null(),
+                    "case {case:?}: expected an empty page and no token, got {page}"
+                );
             }
+        }
+
+        // A token the account-wide listing issued names a plan; the Region-scoped listing
+        // resumes after that plan's place in ARN order, whether or not it reports the plan
+        // itself.
+        let mut token: Option<String> = None;
+        for (index, named) in all.iter().enumerate() {
+            let case =
+                format!("ListPlansInRegion resuming after the plan at ARN order {index}");
+            let mut request = json!({"maxResults": 1});
+            if let Some(token) = &token {
+                request["nextToken"] = json!(token);
+            }
+            let (_, page) = list(&router, "ListPlans", &request).await;
+            token = page["nextToken"].as_str().map(str::to_string);
+            let Some(issued) = &token else {
+                break;
+            };
+            let expected: Vec<String> = here
+                .iter()
+                .filter(|candidate| *candidate > named)
+                .take(1)
+                .cloned()
+                .collect();
+            let (status, resumed) = list(
+                &router,
+                "ListPlansInRegion",
+                &json!({"maxResults": 1, "nextToken": issued}),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status} with {resumed}"
+            );
+            let arns = arns_of(&resumed);
+            assert_eq!(
+                arns, expected,
+                "case {case:?}: expected the plans this Region holds after {named:?}, got \
+                 {arns:?}"
+            );
         }
     }
 }

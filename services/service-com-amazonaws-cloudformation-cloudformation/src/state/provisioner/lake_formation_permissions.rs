@@ -644,7 +644,11 @@ fn legacy_resource_arn(declared: &Value, region: &str) -> Option<String> {
 /// ACCOUNT field replaced by the catalog id where a declaration states one — a grant may be
 /// made on an entity of another account's catalog, and that account is what such an ARN
 /// names.
-fn glue_arn(region: &str, catalog_id: Option<&str>, resource: &str) -> String {
+///
+/// Visible to the rest of the provisioner because every Data Catalog entity's ARN has this one
+/// layout: a type whose `Ref` returns one builds it here rather than carrying a second copy
+/// ([`super::glue_user_defined_functions`]).
+pub(super) fn glue_arn(region: &str, catalog_id: Option<&str>, resource: &str) -> String {
     let canonical = ::emulator_server::emulator_arn(GLUE_ARN_NAMESPACE, region, resource);
     let Some(catalog_id) = catalog_id.filter(|catalog| !catalog.is_empty()) else {
         return canonical;

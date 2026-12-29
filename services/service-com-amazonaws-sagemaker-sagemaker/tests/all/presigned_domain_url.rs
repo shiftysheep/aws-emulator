@@ -182,6 +182,24 @@ async fn prepare(emulator: &Emulator, row: &Row, domain_id: &str) {
             "case {}: CreateSpace must succeed, got {status} {created}",
             row.case
         );
+        // A session that lands in a space reaches that space's own landing, which serves
+        // nothing while the space is still launching: wait for the CONDITION the clock owes
+        // it, never for a span.
+        let read = json!({ "DomainId": domain_id, "SpaceName": space });
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        loop {
+            let (status, described) = emulator.call_in(row.region, "DescribeSpace", &read).await;
+            if status == 200 && str_field(&described, "Status") == sm::SPACE_STATUS_IN_SERVICE {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {}: the space must reach {} on the clock, last read {status} {described}",
+                row.case,
+                sm::SPACE_STATUS_IN_SERVICE
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
     }
 }
 

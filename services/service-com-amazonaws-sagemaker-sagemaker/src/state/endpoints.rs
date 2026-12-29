@@ -593,8 +593,9 @@ pub fn instances_of_type<'variants>(
         .sum()
 }
 
-/// The instance FAMILIES SageMaker hosts no INFERENCE-COMPONENT endpoint on: the BURSTABLE
-/// generations, whose compute allowance is credit-based rather than dedicated.
+/// Whether `instance_type` belongs to an instance family SageMaker hosts no
+/// INFERENCE-COMPONENT endpoint on: the BURSTABLE generations, whose compute allowance is
+/// credit-based rather than dedicated.
 ///
 /// An endpoint that SUPPORTS INFERENCE COMPONENTS — one whose variant carries the
 /// inference-component configuration ([`configured_for_inference_components`]) — has the
@@ -604,24 +605,27 @@ pub fn instances_of_type<'variants>(
 /// A variant that is NOT configured for inference components is held to no such rule: the
 /// type it names is the fleet it asks for, and the configuration is stored.
 ///
-/// Keyed on the FAMILY — the middle segment of an `ml.<family>.<size>` instance type — so
-/// the rule is one about generations rather than a list of every size, and a size AWS adds
-/// to one of them needs no edit here. `t2` is the only burstable family the hosting instance
-/// enum still declares (`smithy_query(query="shape",shape="ProductionVariantInstanceType")`,
-/// read through [`crate::ops::types::PRODUCTION_VARIANT_INSTANCE_TYPE_VALUES`]); every other
-/// family it declares is a dedicated-compute or accelerated one.
-const UNHOSTABLE_INSTANCE_FAMILIES: [&str; 1] = ["t2"];
-
-/// Whether `instance_type` names a type an inference-component endpoint cannot be sized
-/// from, i.e. one of [`UNHOSTABLE_INSTANCE_FAMILIES`].
+/// Read off the FAMILY — the middle segment of an `ml.<family>.<size>` instance type — so
+/// the rule is one about generations rather than a list of every size, and neither a size
+/// nor a whole burstable generation AWS adds to the hosting instance enum
+/// (`smithy_query(query="shape",shape="ProductionVariantInstanceType")`, read through
+/// [`crate::ops::types::PRODUCTION_VARIANT_INSTANCE_TYPE_VALUES`]) needs an edit here. A
+/// burstable family is named `t` then its generation number, optionally then the processor
+/// family it runs on — `t2`, `t3`, a `t4g` — which is what this reads; every other family
+/// the enum declares is a dedicated-compute or accelerated one, including the ones whose
+/// name merely STARTS with a `t` (the `trn` accelerators), whose `t` is not followed by a
+/// generation digit.
 ///
-/// A value that is not in `ml.<family>.<size>` form names none of those families; the
-/// boundary validator has already refused anything outside the modelled enum by the time a
-/// handler asks.
+/// A value that is not in `ml.<family>.<size>` form names no family at all; the boundary
+/// validator has already refused anything outside the modelled enum by the time a handler
+/// asks.
 #[must_use]
 pub fn unsupported_hosting_instance_type(instance_type: &str) -> bool {
     let family = instance_type.split('.').nth(1).unwrap_or_default();
-    UNHOSTABLE_INSTANCE_FAMILIES.contains(&family)
+    family
+        .strip_prefix('t')
+        .and_then(|generation| generation.chars().next())
+        .is_some_and(|digit| digit.is_ascii_digit())
 }
 
 /// How SageMaker words an instance type an inference-component endpoint cannot be sized
@@ -674,6 +678,28 @@ pub fn unsupported_instance_type_refusal<'variants>(
     })
 }
 
+/// The production variant HOSTING something deployed onto `endpoint`: the one it named, and
+/// otherwise the fleet's own production variant.
+///
+/// "The name of an existing production variant where you host the inference component"
+/// (`CreateInferenceComponent$VariantName`) is the variant a component is placed on; a
+/// component that names none is placed by SageMaker onto the fleet it was deployed to, and
+/// the modelled `ProductionVariantList` is `@length 1..10`, so a stored fleet always carries
+/// one to resolve. `None` only where the fleet carries no production variant at all — a
+/// record this store no longer holds. Stated once here so every reader that resolves the
+/// hosting variant, or a property OF it ([`variant_instance_type`]), resolves it the same
+/// way.
+#[must_use]
+pub fn hosting_variant_name(endpoint: &Endpoint, variant_name: Option<&str>) -> Option<String> {
+    match variant_name {
+        Some(named) => Some(named.to_string()),
+        None => endpoint
+            .production_variants
+            .first()
+            .map(|variant| variant.variant_name.clone()),
+    }
+}
+
 /// The ML instance type the fleet `endpoint_name` runs its variant `variant_name` on, and
 /// `None` when this store holds no endpoint of that name, no configuration behind it, or
 /// no such variant naming an instance type.
@@ -682,8 +708,7 @@ pub fn unsupported_instance_type_refusal<'variants>(
 /// inference component is placed on": a component's copies run on the instances of the
 /// endpoint variant HOSTING them, so the type is the one that variant's production
 /// configuration names, read from the fleet rather than snapshotted on the component.
-/// `variant_name` of `None` selects a single-variant fleet's only variant — a component
-/// that names none is placed by SageMaker, and such a fleet leaves one choice.
+/// WHICH variant hosts them is [`hosting_variant_name`]'s one answer.
 #[must_use]
 pub fn variant_instance_type(
     endpoints: &BTreeMap<String, Endpoint>,
@@ -692,15 +717,14 @@ pub fn variant_instance_type(
     variant_name: Option<&str>,
 ) -> Option<String> {
     let endpoint = endpoints.get(endpoint_name)?;
-    let variants = &endpoint_configs.get(&endpoint.config_name)?.production_variants;
-    let variant = match variant_name {
-        Some(name) => variants.iter().find(|variant| variant.variant_name == name)?,
-        None => match variants.as_slice() {
-            [only] => only,
-            _ => return None,
-        },
-    };
-    variant.instance_type.clone()
+    let hosting = hosting_variant_name(endpoint, variant_name)?;
+    endpoint_configs
+        .get(&endpoint.config_name)?
+        .production_variants
+        .iter()
+        .find(|variant| variant.variant_name == hosting)?
+        .instance_type
+        .clone()
 }
 
 /// Materialise the `Creating` -> `InService` transition the clock already owes a
@@ -1128,6 +1152,156 @@ impl InferenceComponent {
             (Some(single), None) => ::std::slice::from_ref(single),
             (None, Some(list)) => list.as_slice(),
             _ => &[],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{
+        instance_type_not_supported_for_hosting, unsupported_hosting_instance_type,
+        unsupported_instance_type_refusal,
+    };
+    use crate::ops::types::{ProductionVariant, PRODUCTION_VARIANT_INSTANCE_TYPE_VALUES};
+
+    /// A variant hosting inference components — one naming no model of its own — on
+    /// `instance_type`.
+    fn component_variant(instance_type: &str) -> ProductionVariant {
+        ProductionVariant {
+            variant_name: "variant".to_string(),
+            instance_type: Some(instance_type.to_string()),
+            ..ProductionVariant::default()
+        }
+    }
+
+    /// RULE: a hosting instance type belongs to the burstable generation exactly when the
+    /// family of its `ml.<family>.<size>` name is a `t` followed by a generation digit, so
+    /// every size of such a generation is one an inference-component endpoint cannot be
+    /// sized from, and no other family the modelled hosting enum declares is — the `trn`
+    /// accelerators, whose name merely starts with a `t`, among them.
+    #[test]
+    fn every_burstable_family_of_the_hosting_enum_is_unsupported() {
+        // Read over every value the modelled hosting enum declares
+        // (`smithy_query(query="shape",shape="ProductionVariantInstanceType")`, through the
+        // generated constant), so no size of a generation is missed.
+        let (refused, accepted): (Vec<&str>, Vec<&str>) = PRODUCTION_VARIANT_INSTANCE_TYPE_VALUES
+            .iter()
+            .partition(|instance_type| unsupported_hosting_instance_type(instance_type));
+        let families = |values: &[&str]| -> BTreeSet<String> {
+            values
+                .iter()
+                .map(|value| value.split('.').nth(1).unwrap_or_default().to_string())
+                .collect()
+        };
+        let refused_families = families(&refused);
+        let accepted_families = families(&accepted);
+
+        // The rule is one about GENERATIONS, so no family is refused in one size and
+        // accepted in another.
+        let split: Vec<&String> = refused_families.intersection(&accepted_families).collect();
+        assert!(
+            split.is_empty(),
+            "case the whole hosting enum: expected every family to classify alike, \
+             got {split:?} classified both ways"
+        );
+        // Every family refused is a burstable one, named `t` then its generation.
+        for family in &refused_families {
+            assert!(
+                family.starts_with('t'),
+                "case family {family:?}: expected only burstable families to be refused, \
+                 got {refused_families:?}"
+            );
+        }
+        // The burstable generations this enum declares, and the accelerator families whose
+        // name merely starts with a `t`.
+        for burstable in ["t2", "t3"] {
+            assert!(
+                refused_families.contains(burstable),
+                "case family {burstable:?}: expected a refused burstable generation, \
+                 got refused {refused_families:?}"
+            );
+        }
+        for accelerator in ["trn1", "trn1n", "trn2"] {
+            assert!(
+                accepted_families.contains(accelerator),
+                "case family {accelerator:?}: expected an accepted accelerator family, \
+                 got refused {refused_families:?}"
+            );
+        }
+
+        // Both burstable generations the enum declares, an accelerator family that starts
+        // with the same letter, a burstable generation named with a processor suffix, and a
+        // value in no `ml.<family>.<size>` form at all.
+        // (case, instance type, unsupported)
+        let rows: [(&str, &str, bool); 7] = [
+            ("the first burstable generation", "ml.t2.medium", true),
+            ("a later burstable generation", "ml.t3.2xlarge", true),
+            ("a burstable generation on another processor", "ml.t4g.small", true),
+            ("a training accelerator", "ml.trn1.32xlarge", false),
+            ("a newer training accelerator", "ml.trn2.48xlarge", false),
+            ("a dedicated-compute family", "ml.c5.large", false),
+            ("no family at all", "burstable", false),
+        ];
+        for (case, instance_type, unsupported) in rows {
+            let actual = unsupported_hosting_instance_type(instance_type);
+            assert_eq!(
+                actual, unsupported,
+                "case {case:?} ({instance_type:?}): expected unsupported={unsupported}, \
+                 got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the refusal a variant list earns names the FIRST variant that is configured for
+    /// inference components and names a burstable instance type, worded with the type as the
+    /// caller sent it; a list with no such variant earns none.
+    #[test]
+    fn the_refusal_names_the_first_burstable_component_variant() {
+        let hosted = ProductionVariant {
+            model_name: Some("model".to_string()),
+            ..component_variant("ml.t3.medium")
+        };
+        // (case, variants, refused type)
+        let rows: Vec<(&str, Vec<ProductionVariant>, Option<&str>)> = vec![
+            ("no variants at all", vec![], None),
+            (
+                "a component variant on a dedicated-compute family",
+                vec![component_variant("ml.c6i.xlarge")],
+                None,
+            ),
+            (
+                "a model-hosted variant on a burstable family",
+                vec![hosted.clone()],
+                None,
+            ),
+            (
+                "a component variant on a burstable family",
+                vec![component_variant("ml.t2.large")],
+                Some("ml.t2.large"),
+            ),
+            (
+                "a hosted burstable variant ahead of a component burstable one",
+                vec![hosted, component_variant("ml.t3.xlarge")],
+                Some("ml.t3.xlarge"),
+            ),
+            (
+                "two component burstable variants",
+                vec![
+                    component_variant("ml.t3.2xlarge"),
+                    component_variant("ml.t2.medium"),
+                ],
+                Some("ml.t3.2xlarge"),
+            ),
+        ];
+        for (case, variants, refused) in rows {
+            let actual = unsupported_instance_type_refusal(variants.iter());
+            let expected = refused.map(instance_type_not_supported_for_hosting);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
         }
     }
 }

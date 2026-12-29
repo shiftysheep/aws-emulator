@@ -434,29 +434,31 @@ pub(super) const MAX_TABLE_ARN_LENGTH: usize = 1024;
 /// of at least one character — so the ONE value below it is the empty one.
 pub(super) const MIN_TABLE_ARN_LENGTH: usize = 1;
 
-/// Every rule of that form the value a table-naming member CARRIED breaks, for a reader that
-/// has the submitted text rather than a resolved name — and NONE for a value spelled as an
-/// ARN, which is read by its own fields rather than held to the form a bare name takes
-/// ([`resolve_table_name_framed`]).
+/// The rule of that form the value a table-naming member CARRIED breaks, for a reader that
+/// has the submitted text rather than a resolved name — and NONE for a value that takes the
+/// form, and for one spelled as an ARN, which is read by its own fields rather than held to
+/// the form a bare name takes ([`resolve_table_name_framed`]).
+///
+/// AT MOST ONE, which is the ONE violation a refusal counts for any member, so the answer is
+/// a single rule rather than a list of them: a name both below the form's floor and spelled
+/// with a character the expression excludes is reported by its LENGTH, in the order the form
+/// states its rules ([`table_name_rules`] — the length bounds, then the characters), exactly
+/// as the handler's own resolution of such a name reports it
+/// ([`NameFormReport::FirstRule`]). The name of NO characters is one such value — the
+/// expression admits one or more characters, so no empty value satisfies it — and it too is
+/// reported by the floor alone.
 ///
 /// The bound the MODEL declares on such a member is wider than this form, because the member
 /// admits a table's ARN as well as its name (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#TableArn")` gives `@length` 1..1024), so a request whose name
-/// is refused ahead of the handler is refused by THIS form — the same clauses the handler
-/// would have worded for the same value ([`table_name_form_clauses`]), the form's own ceiling
-/// included: a value the member ADMITS and that is not spelled as an ARN is a NAME, so the 255
-/// characters a name may carry is a rule of it whether or not a handler ever reads it, and a
-/// request refused before one does states that rule beside the clauses of the other members it
-/// broke rather than one violation fewer.
-///
-/// A name below the form's floor is held to its characters TOO: a value is held to every rule
-/// of the form rather than refused by the first, so a name both shorter than the floor and
-/// spelled with a character the expression excludes earns the floor's clause and the
-/// expression's, the floor's first. The name of NO characters is one such value — the
-/// expression admits one or more characters, so no empty value satisfies it.
-pub fn submitted_table_name_rules(submitted: &str) -> Vec<TableNameRule> {
+/// is refused ahead of the handler is refused by THIS form — the clause the handler would have
+/// worded for the same value ([`table_name_form_clauses`]), the form's own ceiling included: a
+/// value the member ADMITS and that is not spelled as an ARN is a NAME, so the 255 characters a
+/// name may carry is a rule of it whether or not a handler ever reads it, and a request refused
+/// before one does states that rule beside the clauses of the other members it broke.
+pub fn submitted_table_name_rules(submitted: &str) -> Option<TableNameRule> {
     if submitted.starts_with(ARN_PREFIX) {
-        return Vec::new();
+        return None;
     }
     // A value past the MEMBER's own declared ceiling is outside the bound that member
     // declares, which is the bound the validating walk reports for it, so the form's
@@ -465,8 +467,7 @@ pub fn submitted_table_name_rules(submitted: &str) -> Vec<TableNameRule> {
     let past_the_members_ceiling = submitted.chars().count() > MAX_TABLE_ARN_LENGTH;
     table_name_rules(submitted)
         .into_iter()
-        .filter(|rule| !(past_the_members_ceiling && matches!(rule, TableNameRule::TooLong(_))))
-        .collect()
+        .find(|rule| !(past_the_members_ceiling && matches!(rule, TableNameRule::TooLong(_))))
 }
 
 /// The requirement phrase an ARN addressing a REGION other than the one the request arrived

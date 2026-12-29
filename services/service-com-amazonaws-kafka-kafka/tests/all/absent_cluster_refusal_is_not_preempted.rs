@@ -132,11 +132,10 @@ fn rows() -> Vec<Row> {
             None,
         ),
         // The same operation with an entry it CANNOT read is NOT a row of this
-        // table: those entries reference secrets of another service and are read
-        // from the request alone, ahead of the cluster
-        // (`scram_secret_reference_order.rs`), so such a request is answered about
-        // the entry rather than about the cluster. The control at the end of this
-        // test pins that answer.
+        // table: such a request IS answered about the absent cluster too, the
+        // cluster being resolved before any entry is read
+        // (`scram_secret_reference_order.rs` carries that table), so the row would
+        // say nothing this one does not.
         // And the body-addressed half, one unusable member at a time.
         connection(
             "a vpcId that is no EC2 VPC id",

@@ -58,6 +58,10 @@ pub mod body_rejection;
 /// How this data plane words a `ChannelARN` it cannot serve — the one wording both
 /// routes and this file's boundary refusal state.
 pub mod channel_refusal;
+/// The credential an opening handshake against a channel's announced socket presents, and
+/// whether it verified — the question the front door asks of a modelled request, asked by
+/// the one surface of this service the front door never sees.
+pub mod handshake_credential;
 /// What the `x-amzn-errortype` header of a failure this endpoint answers carries, and what it
 /// does not.
 pub mod error_type_header;

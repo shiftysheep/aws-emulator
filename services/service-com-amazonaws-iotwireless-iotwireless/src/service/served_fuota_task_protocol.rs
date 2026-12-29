@@ -107,7 +107,10 @@ pub static SERVED_RESPONSE: RestatedRefusalOperation =
 /// `resp` as this service answers it, for a response to `req`, with `withheld` the words
 /// `Service::override_refusal` stated for the stack that withholds the rejected value.
 ///
-/// The four cannot collide: the member is written onto a SUCCESS body alone, the media type a
+/// The rewrites cannot collide: a member is written onto a SUCCESS body alone — the FUOTA
+/// task's protocol family onto a task's own record, the queued priority onto each entry of a
+/// served queue ([`super::served_queued_message_priority`]) and a read's own output members
+/// onto an answer that rendered empty ([`super::served_output_members`]) — the media type a
 /// position payload is labelled with is one HEADER of the position read's response, the
 /// framing drops the empty envelope of a position read that carries no document, and the
 /// envelope is restated on a FAILURE the framework's own refusal renderer wrote.
@@ -119,6 +122,12 @@ pub fn with_served_response(
 ) -> RtResponse {
     let operation = served_operation().unwrap_or_default();
     let served = with_rewritten_success_body(resp, |body| served_success_body(&operation, body));
+    let served = with_rewritten_success_body(served, |body| {
+        super::served_queued_message_priority::served_success_body(&operation, body)
+    });
+    let served = with_rewritten_success_body(served, |body| {
+        super::served_output_members::served_success_body(&operation, body)
+    });
     let served = super::position_payload_framing::framed(&operation, served);
     let served = super::position_payload_media_type::announced(&operation, served);
     super::refusal_envelope::with_refusal_envelope(req, served, withheld)

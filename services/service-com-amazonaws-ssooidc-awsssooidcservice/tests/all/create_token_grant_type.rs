@@ -3,12 +3,14 @@
 //! `CreateToken`'s `grantType`, end to end over the wire.
 //!
 //! RULE: `CreateToken` serves exactly the three grants its model enumerates, and a
-//! `grantType` carrying any other value names no grant flow of the endpoint at all,
-//! so the request is refused as a MALFORMED one — HTTP 400, `InvalidRequestException`,
-//! OAuth `error` `invalid_request`, and the fixed text of that class — whatever grant
-//! types the presenting client registered and whatever the rejected value looks like,
-//! while each of the three served grants keeps flowing to grant resolution and gets
-//! its own modeled refusal (or a token).
+//! `grantType` carrying any other value names no grant flow of the endpoint at all —
+//! which is the condition the model declares `UnsupportedGrantTypeException` for
+//! ("indicates that the grant type in the request is not supported by the service"), so
+//! the request is refused as that: HTTP 400, `UnsupportedGrantTypeException`, OAuth
+//! `error` `unsupported_grant_type`, and the fixed text of that class, whatever grant
+//! types the presenting client registered, whatever credential it presented and
+//! whatever the rejected value looks like, while each of the three served grants keeps
+//! flowing to grant resolution and gets its own modeled refusal (or a token).
 //!
 //! Every case drives the service through the router the production emulator serves,
 //! using the harness the device-flow suite beside this file builds.
@@ -18,7 +20,7 @@ use serde_json::{json, Value};
 use ssooidc::state::{
     DESCRIPTION_AUTHORIZATION_CODE_REQUIRED, DESCRIPTION_DEVICE_CODE_REQUIRED,
     DESCRIPTION_INVALID_AUTHORIZATION_CODE, DESCRIPTION_INVALID_DEVICE_CODE,
-    DESCRIPTION_INVALID_REFRESH_TOKEN, DESCRIPTION_INVALID_REQUEST,
+    DESCRIPTION_INVALID_REFRESH_TOKEN, DESCRIPTION_UNSUPPORTED_GRANT_TYPE,
     GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE, GRANT_TYPE_REFRESH_TOKEN,
 };
 use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
@@ -94,7 +96,7 @@ fn unserved_grant_types() -> Vec<Unserved> {
 /// Assert the whole refusal of one out-of-enum `grantType`: the status, the modeled
 /// shape named by both the body and the error-type header, the OAuth `error` code,
 /// the fixed text, and that the rejected value is not echoed back.
-async fn assert_malformed_request(emulator: &Emulator, case: &str, body: &Value) {
+async fn assert_unsupported_grant_type(emulator: &Emulator, case: &str, body: &Value) {
     let (status, error_type, response) = emulator
         .post_with_error_type(TOKEN_PATH, REGION, body)
         .await;
@@ -103,22 +105,26 @@ async fn assert_malformed_request(emulator: &Emulator, case: &str, body: &Value)
         "case {case:?}: expected HTTP 400, got {status} with {response}"
     );
     assert!(
-        error_shape(&response).contains("InvalidRequestException"),
-        "case {case:?}: expected the InvalidRequestException shape, got {response}"
+        error_shape(&response).contains("UnsupportedGrantTypeException"),
+        "case {case:?}: expected the UnsupportedGrantTypeException shape, got {response}"
     );
     assert!(
         error_type
             .as_deref()
-            .is_some_and(|named| named.contains("InvalidRequestException")),
-        "case {case:?}: expected the InvalidRequestException error-type header, got {error_type:?}"
+            .is_some_and(|named| named.contains("UnsupportedGrantTypeException")),
+        "case {case:?}: expected the UnsupportedGrantTypeException error-type header, \
+         got {error_type:?}"
     );
     assert_eq!(
         (
             response["error"].as_str(),
             response["error_description"].as_str(),
         ),
-        (Some("invalid_request"), Some(DESCRIPTION_INVALID_REQUEST)),
-        "case {case:?}: expected the fixed invalid-request refusal, got {response}"
+        (
+            Some("unsupported_grant_type"),
+            Some(DESCRIPTION_UNSUPPORTED_GRANT_TYPE)
+        ),
+        "case {case:?}: expected the fixed unsupported-grant-type refusal, got {response}"
     );
     let rejected = body["grantType"].as_str().unwrap_or_default();
     assert!(
@@ -131,11 +137,11 @@ async fn assert_malformed_request(emulator: &Emulator, case: &str, body: &Value)
     );
 }
 
-/// RULE (above): a `grantType` outside the three `CreateToken` serves is refused as a
-/// malformed request, whatever grant types the client registered. The table spans the
-/// unserved values; the registrations span what the client itself registered.
+/// RULE (above): a `grantType` outside the three `CreateToken` serves is refused as the
+/// unsupported grant type it is, whatever grant types the client registered. The table
+/// spans the unserved values; the registrations span what the client itself registered.
 #[tokio::test]
-async fn create_token_refuses_an_unserved_grant_type_as_a_malformed_request() {
+async fn create_token_refuses_an_unserved_grant_type_as_an_unsupported_grant_type() {
     let emulator = Emulator::new();
 
     // What the presenting client registered must make no difference: one client
@@ -164,7 +170,7 @@ async fn create_token_refuses_an_unserved_grant_type_as_a_malformed_request() {
         let (client_id, client_secret) = emulator.registered_client(extra).await;
         for Unserved { case, grant_type } in unserved_grant_types() {
             let case = format!("{case} presented by {registration}");
-            assert_malformed_request(
+            assert_unsupported_grant_type(
                 &emulator,
                 &case,
                 &json!({
@@ -178,8 +184,8 @@ async fn create_token_refuses_an_unserved_grant_type_as_a_malformed_request() {
     }
 }
 
-/// RULE (above): the refusal is settled on the request alone, so the members a served
-/// grant would need, and the credential presented beside them, do not change it.
+/// RULE (above): the refusal is settled on the grant type alone, so the members a
+/// served grant would need, and the credential presented beside them, do not change it.
 #[tokio::test]
 async fn an_unserved_grant_type_is_refused_whatever_else_the_request_carries() {
     let emulator = Emulator::new();
@@ -238,7 +244,7 @@ async fn an_unserved_grant_type_is_refused_whatever_else_the_request_carries() {
     ];
 
     for (case, body) in rows {
-        assert_malformed_request(&emulator, case, &body).await;
+        assert_unsupported_grant_type(&emulator, case, &body).await;
     }
 
     // The live refresh token was not spent by any of the refused requests: the

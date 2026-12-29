@@ -73,6 +73,14 @@ pub const CONTROL_TYPE_CUSTOM: &str = "CUSTOM";
 /// service defaults this to automated-scan."
 pub const DEFAULT_WORKFLOW_TYPE: &str = "automated-scan";
 
+/// How an assessment evaluates a leaf control it has no technical control intent to scan for.
+///
+/// `WorkflowType` declares `automated-scan`, `document` and `hybrid`
+/// (`smithy_query(query="shape",shape="WorkflowType")`), and `Control$controlIntents` classifies
+/// "how an assessment evaluates this leaf control" — so this is the one of the three that asks an
+/// assessment for nothing to scan.
+pub const WORKFLOW_TYPE_FROM_DOCUMENTS: &str = "document";
+
 /// The release status a framework settles in once it has been published.
 ///
 /// `PublishFramework`: "Publishes a custom framework, transitioning its status from PENDING
@@ -388,6 +396,18 @@ pub struct ControlRecord {
 }
 
 impl StoredFramework {
+    /// Whether this framework version has been published, which is the point its definition
+    /// stops being editable.
+    ///
+    /// `PublishFramework` "publishes a custom framework, transitioning its status from PENDING to
+    /// ACTIVE", and what it publishes is the framework's definition — the control tree a caller
+    /// built in it — so a version that has reached [`STATUS_ACTIVE`] is a released one, and a
+    /// caller that wants to change what it holds releases another version instead (see
+    /// [`framework_published_message`]).
+    pub fn is_published(&self) -> bool {
+        self.framework.status.as_deref() == Some(STATUS_ACTIVE)
+    }
+
     /// The control group this framework version holds under `control_id`, as a read reports
     /// it.
     pub fn control_group(&self, control_id: &str) -> Option<ControlGroup> {
@@ -444,7 +464,12 @@ impl StoredFramework {
             title: Some(record.title.clone()),
             description: record.description.clone(),
             requirements: record.requirements.clone(),
-            control_intents: record.control_intents.clone(),
+            // "The technical control intents classify how an assessment evaluates this leaf
+            // control" (`Control$controlIntents`): every leaf control is classified, by none or
+            // by several, so the member is always PRESENT and a control classified by none
+            // carries the empty classification — unlike `requirements`, which `Control` words as
+            // "Absent when the control has none".
+            control_intents: Some(record.control_intents.clone().unwrap_or_default()),
             workflow_type: record.workflow_type.clone(),
             // A leaf control has no publish of its own: the framework version is what
             // `PublishFramework` moves from PENDING to ACTIVE, so the control's lifecycle
@@ -884,14 +909,16 @@ pub fn control_group_not_found_message(framework: &str, control_id: &str) -> Str
     format!("Control group not found: {framework}/{control_id}")
 }
 
-/// How this service states, on the UPDATE path, that the framework version holds no control
-/// group under the identifier the request named.
+/// How this service states, to a request that NAMES a control group as part of what it asks
+/// about, that the framework version holds no group under the identifier it named.
 ///
-/// An update addresses the group it rewrites by the identifier the group was created under —
-/// the framework and its version select the version to look in rather than being part of what
-/// is missing — so the refusal names that identifier alone, where a READ of the group names it
-/// by the framework together with the identifier (see [`control_group_not_found_message`]).
-pub fn control_group_to_update_not_found_message(control_id: &str) -> String {
+/// Such a request — the group an update rewrites, the parent a create hangs a leaf control off —
+/// names the group by the identifier it was created under, the framework and its version
+/// selecting the version to look in rather than being part of what is missing, so the refusal
+/// names that identifier alone. Only a READ of the group, whose answer would have CARRIED the
+/// group, names it by the framework together with the identifier (see
+/// [`control_group_not_found_message`]).
+pub fn named_control_group_not_found_message(control_id: &str) -> String {
     format!("Control group not found: {control_id}")
 }
 
@@ -916,13 +943,14 @@ pub fn control_group_id_too_long_message(length: usize) -> String {
     )
 }
 
-/// Whether `control_id` carries a letter this service would have a control group's identifier
-/// in upper case.
+/// Whether `control_id` carries a letter this service would have a node of a framework's
+/// control tree identified in upper case.
 ///
-/// An identifier a caller creates a control group under follows the convention AWS's own
-/// managed control identifiers are written in, which carries no lower-case letter at all; the
-/// digits and the punctuation `ControlID` admits are unaffected, since neither has a case.
-pub fn control_group_id_is_lower_cased(control_id: &str) -> bool {
+/// An identifier a caller creates a control group OR a leaf control under follows the
+/// convention AWS's own managed control identifiers are written in, which carries no lower-case
+/// letter at all; the digits and the punctuation `ControlID` admits are unaffected, since
+/// neither has a case.
+pub fn control_id_is_lower_cased(control_id: &str) -> bool {
     control_id.chars().any(char::is_lowercase)
 }
 
@@ -978,12 +1006,181 @@ pub fn control_conflict_message(control_id: &str) -> String {
     format!("Control already exists: {control_id}")
 }
 
+/// How this service states that the identifier a create named for a leaf control is not in the
+/// case a node of a framework's control tree is identified in.
+///
+/// The sentence states the rule and why it holds, then names the member the request carried the
+/// identifier in, the identifier itself, and the identifier as it would have to be written —
+/// both taken from the request, so the caller can resend the same create with the value the
+/// message spells out. It is the leaf-control wording of
+/// [`control_group_id_not_upper_case_message`].
+pub fn control_id_not_upper_case_message(control_id: &str) -> String {
+    format!(
+        "A new control id must be upper case, as managed control ids are: controlId \
+         \"{control_id}\" contains lower-case letters; use \"{}\"",
+        control_id.to_uppercase()
+    )
+}
+
+/// How this service states that the identifier a create named is already taken, within this
+/// framework version, by a control GROUP.
+///
+/// A control group and a leaf control are two kinds of node of ONE control tree, so they are
+/// identified out of one namespace: the sentence names the kind of node that holds the
+/// identifier and the identifier the request named, so the caller knows to choose another.
+pub fn control_group_holds_id_message(control_id: &str) -> String {
+    format!("A control group with this id already exists: {control_id}")
+}
+
+/// How this service states that the identifier a create named is already taken, within this
+/// framework version, by a LEAF control — the mirror of [`control_group_holds_id_message`]
+/// across the one namespace the two kinds of node share.
+pub fn control_holds_id_message(control_id: &str) -> String {
+    format!("A control with this id already exists: {control_id}")
+}
+
+/// The identifier this service issues for the requirement of `control_id` that `requirement_id`
+/// names — `None` when the submitted identifier is in none of the forms a requirement may be
+/// named by.
+///
+/// A requirement is addressed WITHIN the control it belongs to — "findings, assessment results,
+/// and remediation tasks reference the requirement by id"
+/// (`smithy_query(query="doc",shape="Requirement",member="id")`) — so a requirement names one
+/// sequence number of its control and this service issues it the identifier
+/// `<controlId>-R<n>`. A caller may write that identifier in full, write the number alone as
+/// `R<n>`, or join the two with a dot, and the letter's case is its own; anything else names no
+/// requirement of the control and is not accepted (see
+/// [`requirement_id_unsupported_form_message`]).
+pub fn issued_requirement_id(control_id: &str, requirement_id: &str) -> Option<String> {
+    // The number may be written on its own or after the control's own identifier, joined to it by
+    // either separator.
+    let numbered = requirement_id
+        .strip_prefix(control_id)
+        .and_then(|rest| rest.strip_prefix('-').or_else(|| rest.strip_prefix('.')))
+        .unwrap_or(requirement_id);
+    let digits = numbered
+        .strip_prefix('R')
+        .or_else(|| numbered.strip_prefix('r'))?;
+    // `parse` alone would accept a sign, which no sequence number carries.
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let number = digits.parse::<u32>().ok()?;
+    // The sequence starts at the control's first requirement, so there is no number before it.
+    (number > 0).then(|| format!("{control_id}-R{number}"))
+}
+
+/// The first requirement of `requirements` whose submitted identifier names no requirement of the
+/// control `control_id` — `None` when every one of them does.
+pub fn unsupported_requirement_id(control_id: &str, requirements: &[Requirement]) -> Option<String> {
+    requirements
+        .iter()
+        .find(|requirement| issued_requirement_id(control_id, &requirement.id).is_none())
+        .map(|requirement| requirement.id.clone())
+}
+
+/// The requirements of a control as this service STORES them: each under the identifier it issues
+/// for it ([`issued_requirement_id`]) rather than under the shorthand the request may have written
+/// it as.
+///
+/// "Findings, assessment results, and remediation tasks reference the requirement by id"
+/// (`smithy_query(query="doc",shape="Requirement",member="id")`), so what a read reports and what
+/// a decision addresses is the issued identifier — one requirement of one control has exactly one,
+/// whichever of its accepted forms a caller wrote. An identifier naming no requirement of the
+/// control is kept as written: whether it may be stored at all is the caller's question, answered
+/// by [`unsupported_requirement_id`] before anything is stored.
+pub fn issued_requirements(
+    control_id: &str,
+    requirements: Option<&Vec<Requirement>>,
+) -> Option<Vec<Requirement>> {
+    requirements.map(|requirements| {
+        requirements
+            .iter()
+            .map(|requirement| Requirement {
+                id: issued_requirement_id(control_id, &requirement.id)
+                    .unwrap_or_else(|| requirement.id.clone()),
+                description: requirement.description.clone(),
+            })
+            .collect()
+    })
+}
+
+/// The first two requirements of `requirements` that name the SAME requirement of the control
+/// `control_id`, as (the earlier submitted identifier, the later one, the identifier they both
+/// name) — `None` when every requirement in the list names a different one.
+///
+/// A requirement is addressed by the identifier this service issues for it
+/// ([`issued_requirement_id`]), so two entries of one submitted list that issue the same
+/// identifier are one requirement submitted twice, whatever the caller wrote them as. An entry
+/// naming no requirement at all is passed over here: it is refused for its form instead.
+pub fn colliding_requirements(
+    control_id: &str,
+    requirements: &[Requirement],
+) -> Option<(String, String, String)> {
+    let mut issued: BTreeMap<String, String> = BTreeMap::new();
+    for requirement in requirements {
+        let Some(canonical) = issued_requirement_id(control_id, &requirement.id) else {
+            continue;
+        };
+        if let Some(first) = issued.get(&canonical) {
+            return Some((first.clone(), requirement.id.clone(), canonical));
+        }
+        issued.insert(canonical, requirement.id.clone());
+    }
+    None
+}
+
+/// How this service states that a submitted requirement identifier names no requirement of the
+/// control it was submitted for.
+///
+/// The sentence names the identifier the request carried and the control it was submitted for,
+/// then spells the forms a requirement may be named by OUT, built from that control's own
+/// identifier — the first two of the sequence, and the two shorthands with the identifier the
+/// shorthand is stored as — so the caller can rewrite the entry from the message alone.
+pub fn requirement_id_unsupported_form_message(control_id: &str, requirement_id: &str) -> String {
+    format!(
+        "Requirement id \"{requirement_id}\" on control \"{control_id}\" is not in a supported \
+         form. Use \"{control_id}-R1\", \"{control_id}-R2\", ...; \"R1\" and \"{control_id}.R1\" \
+         are also accepted and stored as \"{control_id}-R1\"."
+    )
+}
+
+/// How this service states that two of the requirements a request carried for one control name
+/// the same requirement of it.
+///
+/// The sentence names both identifiers as the request wrote them, the control they were
+/// submitted for, and the identifier they both name ([`issued_requirement_id`]), then states
+/// the rule — every value taken from the request and the identifier this service would issue.
+pub fn duplicate_requirement_message(
+    first: &str,
+    second: &str,
+    control_id: &str,
+    requirement_id: &str,
+) -> String {
+    format!(
+        "Requirements \"{first}\" and \"{second}\" on control \"{control_id}\" are both \
+         requirement \"{requirement_id}\"; requirement ids must be unique within a control."
+    )
+}
+
 /// How this service states that a framework version holds as many leaf controls as it may.
 pub fn control_quota_message(framework: &str, version: &str) -> String {
     format!(
         "The request would exceed the quota of {MAX_CONTROLS_PER_FRAMEWORK} controls for \
          framework {framework} version {version}. Review your quota and request an increase if \
          needed."
+    )
+}
+
+/// How this service states that a framework version a request would change has been published.
+///
+/// The sentence names the identity the request addressed — a framework's name together with its
+/// version, which is what every framework operation names one by — the state it is in, and the
+/// remediation, which is the caller's next call: another version to make the change in.
+pub fn framework_published_message(framework: &str, version: &str) -> String {
+    format!(
+        "Framework {framework} version {version} is published and can no longer be edited. \
+         Create a new version of the framework to make changes"
     )
 }
 
@@ -1039,6 +1236,35 @@ pub fn workflow_type_of(
             .is_some_and(|intents| !intents.is_empty())
             .then(|| DEFAULT_WORKFLOW_TYPE.to_string()),
     }
+}
+
+/// Whether a create asked for the scanning workflow without giving an assessment anything to
+/// scan for.
+///
+/// `CreateControlInput$controlIntents`: "Supplying at least one intent makes the control eligible
+/// for automated scanning" — so the scanning workflow ([`DEFAULT_WORKFLOW_TYPE`]) is the one a
+/// control reaches BY being classified by intent, and asking for it while classifying the control
+/// by none leaves nothing for an assessment to evaluate.
+pub fn workflow_needs_a_control_intent(
+    workflow_type: Option<&String>,
+    control_intents: Option<&Vec<String>>,
+) -> bool {
+    workflow_type.is_some_and(|chosen| chosen == DEFAULT_WORKFLOW_TYPE)
+        && control_intents.is_none_or(|intents| intents.is_empty())
+}
+
+/// How this service states that the workflow a create asked for has no control intent to scan
+/// for.
+///
+/// The sentence names the member the request carried the workflow in and the workflow it asked
+/// for, the member that would make it evaluable, and the workflow to ask for instead — the
+/// workflow that evaluates a control from its documents alone
+/// ([`WORKFLOW_TYPE_FROM_DOCUMENTS`]).
+pub fn workflow_without_a_control_intent_message(workflow_type: &str) -> String {
+    format!(
+        "workflowType \"{workflow_type}\" needs at least one controlIntent; use \
+         \"{WORKFLOW_TYPE_FROM_DOCUMENTS}\" for a control evaluated only from uploaded documents"
+    )
 }
 
 /// How this service states that an environment holds as many frameworks as it may.

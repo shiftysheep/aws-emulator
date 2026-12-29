@@ -39,7 +39,7 @@ use serde_json::{json, Value};
 use crate::detector_lifecycle::{call, call_in, enabled_detector, new_router, Router};
 use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may run before the emulator is considered to have left the deletion
@@ -313,14 +313,24 @@ async fn a_delete_is_accepted_and_the_deletion_is_reported_when_it_is_served() {
                 status, 200,
                 "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
-            // Rule 1: the very next read is already the absence, whatever status
-            // the delete arrived at.
+            // Rule 1: the very next read REPORTS the deletion, whatever status the
+            // delete arrived at.
             let (status, body) = family.get(&router, &detector_id, &set_id).await;
-            assert_entity_set_absent(
-                &format!("{case}: the read straight after the delete"),
-                status,
-                &body,
-                &set_id,
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the read straight after the delete must report the deletion, \
+                 got {status} {body:?}"
+            );
+            let reported = body["status"].as_str().unwrap_or_default();
+            assert!(
+                [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED].contains(&reported),
+                "case {case:?}: expected {ENTITY_SET_DELETE_PENDING} or {ENTITY_SET_DELETED} \
+                 straight after the delete, got {body:?}"
+            );
+            assert_eq!(
+                body["name"], row.create["name"],
+                "case {case:?}: a record reporting its deletion still reports the stored name, \
+                 got {body:?}"
             );
             // Rule 2: the set stops being one the detector holds at once.
             let listing = family.listed(&router, &detector_id, case).await;
@@ -347,16 +357,25 @@ async fn a_delete_is_accepted_and_the_deletion_is_reported_when_it_is_served() {
                 &set_id,
             );
 
-            // Rule 1: a handful of further reads agree, so what they report is the
-            // state the store is in and not one answer.
+            // Rule 1: the deletion reaches its terminal status, and a handful of
+            // further reads agree — what they report is the state the store is in and
+            // not one answer. Once the clock has taken the retained record away the id
+            // resolves to nothing, which ends the sequence.
+            family
+                .read_until_status(&router, &detector_id, &set_id, ENTITY_SET_DELETED, case)
+                .await;
             for attempt in 1..=REPEATED_READS {
                 let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                assert_entity_set_absent(
-                    &format!("{case}: read {attempt} after the delete"),
-                    status,
-                    &body,
-                    &set_id,
-                );
+                let read_case = format!("{case}: read {attempt} after the delete");
+                if status == 200 {
+                    assert_eq!(
+                        body["status"].as_str().unwrap_or_default(),
+                        ENTITY_SET_DELETED,
+                        "case {read_case:?}: {ENTITY_SET_DELETED} is terminal, got {body:?}"
+                    );
+                } else {
+                    assert_entity_set_absent(&read_case, status, &body, &set_id);
+                }
             }
         }
     }

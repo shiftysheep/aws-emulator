@@ -2,8 +2,9 @@
 
 //! What `Ref` returns for one of the Amazon Bedrock ESTATE's resources and what `Fn::GetAtt`
 //! reads off it: the guardrail of Amazon Bedrock's own control plane, the flow, the knowledge
-//! base and the data source of Amazon Bedrock Agent's build-time plane, the session of its
-//! RUNTIME plane, the application inference profile of Amazon Bedrock's own plane, the three
+//! base and the data source of Amazon Bedrock Agent's build-time plane, the RETRIEVAL
+//! INSTRUCTION of that same plane, the session of its RUNTIME plane, the application inference
+//! profile of Amazon Bedrock's own plane, the three
 //! resources of Amazon Bedrock Data Automation's build-time plane, and the rest of Amazon
 //! Bedrock's own control-plane estate — a guardrail's immutable VERSION, the account-level
 //! ENFORCED guardrail configuration, a RESOURCE POLICY, an AUTOMATED REASONING POLICY, a
@@ -159,6 +160,36 @@ pub(super) fn row(
                 bedrock_data_source_identity(&knowledge_base_id, &data_source_id),
                 attributes,
             )
+        }
+        // Amazon Bedrock Agent's build-time control plane: the retrieval instruction an
+        // `AWS::Bedrock::RetrievalInstruction` declares. `Ref` returns the retrieval
+        // instruction's ARN (the type's primary identifier), which `Fn::GetAtt` reads beside the
+        // id inside it. That service MINTS the id — `CreateRetrievalInstruction` answers
+        // a `retrievalInstructionId` of `^[a-z0-9]{10}$`, which is what every call on one binds
+        // as its URI label and which the instruction's NAME
+        // (`^([0-9a-zA-Z][_-]?){1,100}$`) is not — so the two values here are STAND-INS of the
+        // forms that service's own model fixes, and `super::provisioning` re-points them at what
+        // the create really answered
+        // ([`super::provisioner::Provisioner::BedrockRetrievalInstruction`]). The two status
+        // members and the two instants are that service's to report and are not computed here:
+        // they reach the resource off its create's own answer.
+        BEDROCK_RETRIEVAL_INSTRUCTION => {
+            let id = service_assigned_label(
+                BEDROCK_RETRIEVAL_INSTRUCTION_ID_SALT,
+                name,
+                BEDROCK_RETRIEVAL_INSTRUCTION_ID_DIGITS,
+            );
+            let arn = ::emulator_server::emulator_arn(
+                BEDROCK_ARN_NAMESPACE,
+                region,
+                &format!("{BEDROCK_RETRIEVAL_INSTRUCTION_PATH}/{id}"),
+            );
+            attributes.insert(
+                BEDROCK_RETRIEVAL_INSTRUCTION_ARN_ATTRIBUTE.to_string(),
+                arn.clone(),
+            );
+            attributes.insert(BEDROCK_RETRIEVAL_INSTRUCTION_ID_ATTRIBUTE.to_string(), id);
+            (arn, attributes)
         }
         // Amazon Bedrock Agent's RUNTIME plane: the session an `AWS::Bedrock::Session`
         // declares. `Ref` returns the session ARN (the type's primary identifier); `Fn::GetAtt`

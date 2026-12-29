@@ -213,6 +213,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             statistics,
         );
 
+        // A listing that served a page reports the token that continues it, empty when
+        // nothing follows; one that served no device reports none.
+        let next_token = crate::state::served_page_token(page.len(), next_token);
         Ok(ListWirelessDevicesOutput {
             next_token,
             wireless_device_list: Some(page),
@@ -296,17 +299,23 @@ fn statistics(device: &crate::state::WirelessDevice) -> WirelessDeviceStatistics
         }),
         // A FUOTA status exists only for a device that belongs to a task: one that has
         // just joined is at the first modelled status, because no FUOTA session has
-        // reported anything for it. The multicast members stay unset for a reason of the
-        // same kind: `MulticastDeviceStatus` reports how a multicast SETUP session went
-        // and `McGroupId` is the numeric LoRaWAN group address such a session assigns,
-        // and no multicast session runs here, so neither is reported for work nothing
-        // ran. A device's group membership is reported by the filter above.
+        // reported anything for it. A device's MULTICAST membership is reported the same
+        // way: a device that belongs to a group reports the status of that membership —
+        // the initial one until a multicast setup session reports otherwise — and the
+        // LoRaWAN group address such a session assigns it, which is the unassigned address
+        // until one does. A device in no group reports neither.
         fuota_device_status: device
             .fuota_task_id
             .is_some()
             .then(|| crate::state::FUOTA_DEVICE_STATUS_INITIAL.to_string()),
-        multicast_device_status: None,
-        mc_group_id: None,
+        multicast_device_status: device
+            .multicast_group_id
+            .is_some()
+            .then(|| crate::state::MULTICAST_DEVICE_STATUS_INITIAL.to_string()),
+        mc_group_id: device
+            .multicast_group_id
+            .is_some()
+            .then_some(crate::state::MULTICAST_GROUP_ADDRESS_UNASSIGNED),
         positioning: Some(device.positioning.clone()),
     }
 }

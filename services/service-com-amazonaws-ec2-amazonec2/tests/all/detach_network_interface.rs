@@ -467,16 +467,16 @@ async fn detach_tells_an_unissuable_attachment_id_from_one_that_names_nothing() 
     let (network_interface_id, held_attachment_id) =
         seed_attached_interface(&engine, &instance_id, &subnet_id, 1, None);
 
-    // Two values a digit apart around the mint's own position: the one AT or below it is an
+    // Two values around the mint's own position: the one INSIDE the run it allots from is an
     // identifier this service could have handed out, so it is read and looked up, while the one
-    // just above it was issued to nothing and cannot be decoded at all.
+    // just above that run was issued to nothing and cannot be decoded at all.
     let (issued_but_unheld, the_next_unissued) = {
         let state = engine.state::<Ec2State>();
         let mut store = state.lock();
         let issued = store.next_id(NETWORK_INTERFACE_ATTACHMENT_ID_PREFIX);
         let unissued = format!(
             "{NETWORK_INTERFACE_ATTACHMENT_ID_PREFIX}-{:017x}",
-            store.id_counter + 1
+            store.allotted_long_identifier_reach() + 1
         );
         (issued, unissued)
     };

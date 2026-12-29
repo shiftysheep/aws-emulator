@@ -6,12 +6,12 @@
 //! earlier one stored.
 //!
 //! The rule these cases pin, in one sentence: a read of a configuration set reports the
-//! `DeliveryOptions` structure only for a set that carries a delivery configuration of its
-//! own, carrying the members a write configured and the shared-pool delivery mode the set is
-//! delivered under — the one a write stated, or the `ACCOUNT` value the member documents for a
-//! configuration that states none — so a set nothing configured delivery for reads back with
-//! no such member at all, and a later write that states one member leaves the members an
-//! earlier write stored absent rather than retaining them.
+//! `DeliveryOptions` structure for EVERY set the account holds, carrying the members a write
+//! configured and the shared-pool delivery mode the set is delivered under — the one a write
+//! stated, or the `ACCOUNT` value the member documents for a configuration that states none —
+//! so a set nothing configured delivery for reads back with that mode alone, and a later write
+//! that states one member leaves the members an earlier write stored absent rather than
+//! retaining them.
 //!
 //! Every case drives the real wire path — `MultiServiceRouter::dispatch` with this service
 //! registered — through the shared harness in the sibling [`crate::configuration_sets`]
@@ -184,15 +184,15 @@ async fn a_sets_delivery_options_are_reported_at_every_stage_of_its_lifecycle() 
             created.message()
         );
 
-        // Nothing has configured the set's delivery: the set overrides no delivery behaviour,
-        // so the read reports no such member at all — and nothing inside it either, the TLS
-        // policy included, which no write has stated.
+        // Nothing has configured the set's delivery: the read still reports the structure,
+        // stating the account's delivery behaviour — the shared-pool delivery mode alone — and
+        // no other member, the TLS policy included, which no write has stated.
         let fresh = reported(&ses, case, set).await;
         assert_eq!(
             fresh,
             reported_delivery_options(json!({})),
-            "case {case:?}: a freshly created set must report no DeliveryOptions member, got \
-             {fresh:?}"
+            "case {case:?}: a freshly created set must report the account's delivery behaviour, \
+             got {fresh:?}"
         );
         assert_eq!(
             fresh.get("TlsPolicy"),

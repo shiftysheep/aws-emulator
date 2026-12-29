@@ -599,19 +599,30 @@ impl UniversalCall {
     /// in-process transport ITSELF, rather than from the service addressed, is no answer
     /// about the request at all: nothing served the call, so nothing is reported as
     /// having failed it.
+    /// `signing` is the session of the schedule's execution role the call is made as
+    /// ([`super::target_role_session`]), so the invoked service resolves that session as its
+    /// caller; `None` leaves the call signed with this emulator's own credential.
     pub(crate) async fn invoke(
         &self,
         callback: &::smithy_server_runtime::EmbeddedEmulator,
         region: &str,
+        signing: Option<&super::RoleSession>,
     ) -> Attempt {
-        let answered =
-            match integration::call_answered(callback, region, &self.call, &self.request).await {
-                Ok(answered) => answered,
-                // The call was made and nothing came back: that establishes nothing
-                // about the request, so it is reported as a failure another attempt
-                // could still come to something else for.
-                Err(why) => return Attempt::Failed(unanswered(&why)),
-            };
+        let answered = match integration::call_answered_as(
+            callback,
+            region,
+            &self.call,
+            &self.request,
+            signing,
+        )
+        .await
+        {
+            Ok(answered) => answered,
+            // The call was made and nothing came back: that establishes nothing
+            // about the request, so it is reported as a failure another attempt
+            // could still come to something else for.
+            Err(why) => return Attempt::Failed(unanswered(&why)),
+        };
         if ::service_common::in_process_refusal::is_transport_refusal(answered.payload()) {
             return Attempt::NotAttempted(format!(
                 "no service of this emulator served the '{}' call the universal target names",

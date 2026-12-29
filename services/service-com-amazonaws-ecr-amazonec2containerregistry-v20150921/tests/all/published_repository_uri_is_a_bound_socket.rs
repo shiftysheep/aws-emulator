@@ -2,10 +2,11 @@
 
 //! Whether what `Repository$repositoryUri` announces is an address this emulator answers on.
 //!
-//! The rule under test: **the authority a repository is announced at is the `host:port` of the
+//! The rule under test: **the authority a repository is announced at names the registry holding it
+//! in the layout AWS publishes a registry host in, over the ZONE and the PORT of the
 //! SOCKET this emulator serves
-//! that registry's registry API on, and never the registry host AWS serves, whose zone resolves
-//! at genuine Amazon ECR, nor that layout over any other zone, which resolves nowhere at all.**
+//! that registry's registry API on, and never the zone AWS serves its own registries in, which
+//! resolves at genuine Amazon ECR.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -13,12 +14,13 @@
 //!
 //! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
 //! image `push` and `pull` operations": a container client splits the value on the first `/`,
-//! OPENS A CONNECTION to what is ahead of that `/` and asks it for the repository the path names.
+//! reads the registry off what is ahead of that `/`, OPENS A CONNECTION to it and asks it for the
+//! repository the path names.
 //! On AWS that authority is the registry's own DNS name (`AuthorizationData$proxyEndpoint`: "The
 //! Amazon ECR registry URL format is `https://aws_account_id.dkr.ecr.region.amazonaws.com`"),
-//! which AWS's own resolvers answer. Here it is the socket's own `host:port`, the one address a
-//! client on the machine this emulator runs on opens a connection to without resolving a name at
-//! all. That registry's own AWS-shaped name over this socket's zone and port is served beside it,
+//! which AWS's own resolvers answer. Here it is those same labels over the zone and port of the
+//! socket serving that registry, which a client on the machine this emulator runs on resolves to
+//! that socket. The socket's own bare `host:port` is served beside it,
 //! and which registry holds the repository is reported beside
 //! the value by `Repository$registryId` and `Repository$repositoryArn` as well.
 //!
@@ -108,9 +110,10 @@ async fn a_published_repository_uri_announces_the_port_serving_its_registry() {
                     name,
                 );
 
-                // The address is the socket's own, as the core reports it. Read out of the
+                // The PORT is the socket's own, as the core reports it. Read out of the
                 // engine's record rather than composed, so an announcement made over any other
-                // address fails this row; the host AWS publishes for the registry is never it.
+                // socket fails this row; the host AWS publishes for the registry, in AWS's own
+                // zone, is never it.
                 let aws_host = registry_host_in(region);
                 assert_ne!(
                     announced, aws_host,
@@ -119,8 +122,9 @@ async fn a_published_repository_uri_announces_the_port_serving_its_registry() {
                 );
                 let socket = registry_socket_address(&engine, region);
                 assert_eq!(
-                    announced, socket,
-                    "case {case:?}: expected the address of the socket the core bound for this \
+                    ::service_common::data_plane_addressing::addressed_port(Some(&announced)),
+                    ::service_common::data_plane_addressing::addressed_port(Some(&socket)),
+                    "case {case:?}: expected the port of the socket the core bound for this \
                      registry, got {announced:?} against {socket:?}"
                 );
 

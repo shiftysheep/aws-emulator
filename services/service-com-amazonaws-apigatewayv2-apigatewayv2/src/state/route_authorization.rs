@@ -130,6 +130,44 @@ pub fn validate_route_authorization(
     Ok(())
 }
 
+/// How API Gateway words the refusal of authorization SCOPES set on a route whose
+/// authorization type cannot evaluate any.
+///
+/// Fixed text in full: it names the authorization types whose decision is made from the
+/// scopes of a token and interpolates nothing of the request — not the scopes that were
+/// listed, and not the type that was asked for. `COGNITO_USER_POOLS` is a type of the other
+/// API Gateway control plane, named here because this is the sentence the service answers for
+/// the member; of the types THIS model carries (`AUTHORIZATION_TYPE_VALUES`) only
+/// [`JWT_AUTHORIZATION_TYPE`] is scope-bearing, which is what
+/// [`validate_route_authorization_scopes`] holds a route to.
+pub const AUTHORIZATION_SCOPES_TYPE_MESSAGE: &str =
+    "Invalid Route authorization type specified. Authorization Scopes are only valid for \
+     COGNITO_USER_POOLS and JWT authorization types";
+
+/// `Ok(())`, or the sentence a route carrying `AuthorizationScopes` its authorization type
+/// cannot evaluate is refused with — the message for the operation's `BadRequestException`.
+///
+/// One rule: a scope is a claim OF A TOKEN — "the authorization scopes supported by this
+/// route … the scopes are used with a JWT authorizer to authorize the method invocation"
+/// (`Route$AuthorizationScopes`) — so only an authorization type whose decision is made from a
+/// token's scopes can evaluate any, and a route of any other type that lists scopes lists
+/// claims nothing would ever read. A route that lists NO scope asks for nothing to be
+/// evaluated and is refused under no type at all: the member is absent on a route of every
+/// type that decides without a token.
+///
+/// Shared by every writer of a route, so the requirement cannot differ between the create and
+/// a later update; an update weighs the MERGED route, since it is the route as it ends up that
+/// has to hold together.
+pub fn validate_route_authorization_scopes(
+    authorization_type: &str,
+    authorization_scopes: &[String],
+) -> Result<(), &'static str> {
+    if authorization_scopes.is_empty() || authorization_type == JWT_AUTHORIZATION_TYPE {
+        return Ok(());
+    }
+    Err(AUTHORIZATION_SCOPES_TYPE_MESSAGE)
+}
+
 /// How API Gateway words the refusal of authorization set on a WEBSOCKET route other than
 /// the one that serves the connection request.
 ///
@@ -179,7 +217,8 @@ mod tests {
     use super::{
         authorizer_type_authorizing, invalid_authorizer_reference_message,
         jwt_authorization_restriction, validate_route_authorization,
-        validate_websocket_route_authorization, CONNECT_ONLY_AUTHORIZATION_MESSAGE,
+        validate_route_authorization_scopes, validate_websocket_route_authorization,
+        AUTHORIZATION_SCOPES_TYPE_MESSAGE, CONNECT_ONLY_AUTHORIZATION_MESSAGE,
         CUSTOM_AUTHORIZATION_TYPE, JWT_AUTHORIZATION_TYPE, UNRESOLVED_AUTHORIZER_MESSAGE,
     };
     use crate::state::{Authorizer, AUTHORIZER_TYPE_JWT, AUTHORIZER_TYPE_REQUEST};
@@ -336,6 +375,51 @@ mod tests {
                 "case {authorization_type:?}: expected the association requirement, got \
                  {message:?}"
             );
+        }
+    }
+
+    /// RULE: a scope is a claim of a token, so only an authorization type whose decision is
+    /// made from a token's scopes may carry any; a route listing none is refused under no
+    /// type at all.
+    #[test]
+    fn authorization_scopes_are_carried_only_by_a_token_scoped_authorization_type() {
+        // The rows span the whole modelled `AUTHORIZATION_TYPE_VALUES` catalog against what
+        // the route lists: no scopes, one scope, several.
+        let one = vec!["profile".to_string()];
+        let several = vec!["profile".to_string(), "orders/read".to_string()];
+        let none: Vec<String> = Vec::new();
+        let cases: &[(&str, &str, &Vec<String>, bool)] = &[
+            ("JWT with one scope", JWT_AUTHORIZATION_TYPE, &one, true),
+            ("JWT with several scopes", JWT_AUTHORIZATION_TYPE, &several, true),
+            ("JWT with no scope", JWT_AUTHORIZATION_TYPE, &none, true),
+            ("CUSTOM with one scope", CUSTOM_AUTHORIZATION_TYPE, &one, false),
+            (
+                "CUSTOM with several scopes",
+                CUSTOM_AUTHORIZATION_TYPE,
+                &several,
+                false,
+            ),
+            ("CUSTOM with no scope", CUSTOM_AUTHORIZATION_TYPE, &none, true),
+            ("AWS_IAM with one scope", "AWS_IAM", &one, false),
+            ("AWS_IAM with no scope", "AWS_IAM", &none, true),
+            ("NONE with one scope", "NONE", &one, false),
+            ("NONE with several scopes", "NONE", &several, false),
+            ("NONE with no scope", "NONE", &none, true),
+        ];
+        for (case, authorization_type, scopes, expected) in cases {
+            let weighed = validate_route_authorization_scopes(authorization_type, scopes);
+            assert_eq!(
+                weighed.is_ok(),
+                *expected,
+                "case {case:?}: expected accepted {expected}, got {weighed:?}"
+            );
+            if !*expected {
+                assert_eq!(
+                    weighed,
+                    Err(AUTHORIZATION_SCOPES_TYPE_MESSAGE),
+                    "case {case:?}: expected the member's one refusal sentence, got {weighed:?}"
+                );
+            }
         }
     }
 

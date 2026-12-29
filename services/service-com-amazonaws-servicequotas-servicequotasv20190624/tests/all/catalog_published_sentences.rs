@@ -345,12 +345,17 @@ fn sentences() -> Vec<Sentence> {
         published(
             "iottwinmaker",
             "L-E97A4C92",
-            "The maximum number of component types allowed per workspace.",
+            "The maximum number of unique component types per workspace.",
         ),
         published(
             "iottwinmaker",
             "L-FE672086",
-            "The maximum number of components allowed per entity.",
+            "The maximum number of components that can be defined on one entity.",
+        ),
+        published(
+            "iottwinmaker",
+            "L-56552C16",
+            "The maximum number of SiteWise import resources per job.",
         ),
     ]
 }

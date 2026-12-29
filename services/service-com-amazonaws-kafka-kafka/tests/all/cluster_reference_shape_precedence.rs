@@ -223,13 +223,13 @@ async fn a_cluster_identifier_carrying_no_uuid_is_a_parameter_refusal_not_an_abs
     );
 }
 
-/// RULE 2: every entry of a `BatchAssociateScramSecret` batch is read before the
-/// cluster it is addressed to is resolved, so an entry this call cannot read as a
-/// Secrets Manager secret reference is refused about the LIST whatever cluster the
-/// batch names — while a batch it can read reaches the cluster, where one this
-/// endpoint holds no record of answers.
+/// RULE 2: the cluster a `BatchAssociateScramSecret` batch is ADDRESSED to is
+/// resolved before any entry of it is read, so a batch addressed to a cluster this
+/// endpoint holds no record of is answered as that absence whatever its entries
+/// carry — while a batch addressed to a cluster the endpoint holds is answered
+/// about an entry it cannot read as a Secrets Manager secret reference.
 #[tokio::test]
-async fn a_secret_entry_is_read_before_the_addressed_cluster_resolves() {
+async fn the_addressed_cluster_resolves_before_a_secret_entry_is_read() {
     let emulator = Emulator::new();
     let live = emulator
         .create_ok(&ClusterRequest {
@@ -241,34 +241,34 @@ async fn a_secret_entry_is_read_before_the_addressed_cluster_resolves() {
     let absent = cluster_arn("shape-precedence-scram-absent", &format!("{UUID}-1"));
 
     // The rows differ along what makes the entry unreadable and along the cluster
-    // it is submitted against: the entry answers whichever cluster it is sent to,
-    // the one this endpoint holds no record of included.
+    // it is submitted against: the cluster answers first, so the same entry earns
+    // the absence against the cluster this endpoint holds no record of and the
+    // secret-ARN refusal against the one it holds.
     let unreadable = [
         ("free text", "not-a-secrets-manager-arn"),
         ("a secret name", "AmazonMSK_orders-1a2b3c"),
         ("a truncated ARN", "arn:aws:secretsmanager"),
     ];
     for (entry_case, entry) in unreadable {
-        for (cluster_case, cluster) in [
-            ("the absent cluster", absent.as_str()),
-            ("the live cluster", live.as_str()),
-        ] {
-            let case = format!("{entry_case} against {cluster_case}");
-            let reply = associate(&emulator, cluster, &[entry.to_string()]).await;
-            assert_eq!(
-                (reply.status, reply.error_code(), reply.error_message()),
-                (400, "BadRequestException", SECRET_ARN_INVALID_MESSAGE),
-                "case {case}: expected the fixed secret-ARN refusal, got {} {}",
-                reply.status,
-                reply.body
-            );
-            assert_eq!(
-                reply.at("/invalidParameter").as_str(),
-                Some(SECRET_ARN_LIST),
-                "case {case}: expected the refusal to name {SECRET_ARN_LIST}, got {}",
-                reply.body
-            );
-        }
+        let case = format!("{entry_case} against the absent cluster");
+        let reply = associate(&emulator, &absent, &[entry.to_string()]).await;
+        assert_absent_cluster(&reply, &case);
+
+        let case = format!("{entry_case} against the live cluster");
+        let reply = associate(&emulator, &live, &[entry.to_string()]).await;
+        assert_eq!(
+            (reply.status, reply.error_code(), reply.error_message()),
+            (400, "BadRequestException", SECRET_ARN_INVALID_MESSAGE),
+            "case {case}: expected the fixed secret-ARN refusal, got {} {}",
+            reply.status,
+            reply.body
+        );
+        assert_eq!(
+            reply.at("/invalidParameter").as_str(),
+            Some(SECRET_ARN_LIST),
+            "case {case}: expected the refusal to name {SECRET_ARN_LIST}, got {}",
+            reply.body
+        );
     }
 
     // A batch whose entries are all ARNs of a secret is answered the same way by

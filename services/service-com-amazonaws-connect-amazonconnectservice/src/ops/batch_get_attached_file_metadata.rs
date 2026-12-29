@@ -176,9 +176,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // One answer per identifier the request named, in the order it named them: the metadata
-        // of the file when this resource holds one under that identifier, and otherwise the
-        // per-file error this batch reports for it — which is the same refusal the single read
-        // of such a file answers, carried inside the batch instead of as the call's own.
+        // of the file when this resource holds one under that identifier, and otherwise this
+        // batch's own per-identifier reason for it — the batch answers per file rather than
+        // refusing the call, so it states its own sentence rather than the one the single read
+        // of such a file is refused with, and every identifier it resolves no file for (never
+        // issued, issued for another resource, or removed by a delete) takes that one reason.
         let mut files = Vec::new();
         let mut errors = Vec::new();
         for file_id in &input.file_ids {
@@ -186,7 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(file) => files.push(file.to_attached_file()),
                 None => errors.push(AttachedFileError {
                     error_code: Some(FILE_NOT_FOUND_CODE.to_string()),
-                    error_message: crate::state::attached_file_not_found(file_id).message,
+                    error_message: Some(crate::state::attached_file_not_resolved(file_id)),
                     file_id: Some(file_id.clone()),
                 }),
             }

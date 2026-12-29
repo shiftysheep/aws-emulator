@@ -298,6 +298,67 @@ pub(crate) fn bedrock_flow_alias_identity_parts(identity: &str) -> Option<(&str,
     composite_identity_pair_parts(identity)
 }
 
+/// The `AWS::<cloudFormationName>::<Resource>` type of an Amazon Bedrock RETRIEVAL
+/// INSTRUCTION: the named instruction content Amazon Bedrock Agent's
+/// `CreateRetrievalInstruction` stores, `UpdateRetrievalInstruction` puts a new revision of
+/// under review and `DeleteRetrievalInstruction` removes, which the agentic retrieval plane
+/// resolves by its `retrievalInstructionId`.
+///
+/// `Ref` returns the retrieval instruction's ARN — the type's primary identifier, the
+/// `retrieval-instruction/<id>` ARN Amazon Bedrock Agent built around the id it minted — and
+/// `Fn::GetAtt` reads that ARN, the `RetrievalInstructionId` inside it (the
+/// `retrievalInstructionId` every call on an instruction binds as its URI label), the two
+/// status members that service keeps and the two instants of its clock. That service mints the
+/// id (`RetrievalInstructionId`: `^[a-z0-9]{10}$`) and the ARN around it, which is why
+/// [`identity_is_service_assigned`] names this type.
+pub const BEDROCK_RETRIEVAL_INSTRUCTION: &str = "AWS::Bedrock::RetrievalInstruction";
+
+/// The ARN path segment a [`BEDROCK_RETRIEVAL_INSTRUCTION`] carries before its identifier, as
+/// the modelled `RetrievalInstructionArn` spells it (`retrieval-instruction/<id>`).
+pub(super) const BEDROCK_RETRIEVAL_INSTRUCTION_PATH: &str = "retrieval-instruction";
+
+/// The id half of a retrieval instruction's ARN: `RetrievalInstructionArn` is
+/// `…:retrieval-instruction/<id>`, so the `retrievalInstructionId` every call on one binds as
+/// its URI label is that ARN's last path segment — and a value carrying no path separator is
+/// the id itself.
+pub(crate) fn bedrock_retrieval_instruction_id_in(identifier: &str) -> &str {
+    match identifier.rsplit_once('/') {
+        Some((_, id)) => id,
+        None => identifier,
+    }
+}
+
+/// The salt the retrieval-instruction-id stand-in is derived under, and how many characters it
+/// carries: a `RetrievalInstructionId` is `^[a-z0-9]{10}$`, so the stand-in is exactly ten
+/// lower-case hexadecimal characters, which that set admits.
+pub(super) const BEDROCK_RETRIEVAL_INSTRUCTION_ID_SALT: &str = "bedrock/retrieval-instruction";
+/// See [`BEDROCK_RETRIEVAL_INSTRUCTION_ID_SALT`].
+pub(super) const BEDROCK_RETRIEVAL_INSTRUCTION_ID_DIGITS: usize = 10;
+
+/// The attributes a [`BEDROCK_RETRIEVAL_INSTRUCTION`] publishes that carry the identity Amazon
+/// Bedrock Agent minted: the id every call on one takes and the ARN built around it.
+pub(crate) const BEDROCK_RETRIEVAL_INSTRUCTION_ID_ATTRIBUTE: &str = "RetrievalInstructionId";
+/// See [`BEDROCK_RETRIEVAL_INSTRUCTION_ID_ATTRIBUTE`].
+pub(crate) const BEDROCK_RETRIEVAL_INSTRUCTION_ARN_ATTRIBUTE: &str = "RetrievalInstructionArn";
+
+/// The property a [`BEDROCK_RETRIEVAL_INSTRUCTION`] states the customer managed key its content
+/// is encrypted at rest with in, which `CreateRetrievalInstruction` takes and
+/// `UpdateRetrievalInstruction` does not — so it is one of the type's create-only properties
+/// ([`replacement_properties`]).
+pub(crate) const BEDROCK_RETRIEVAL_INSTRUCTION_KEY_PROPERTY: &str = "CustomerEncryptionKeyArn";
+
+/// Every `Fn::GetAtt` attribute a [`BEDROCK_RETRIEVAL_INSTRUCTION`] publishes that these naming
+/// rules can compute a stand-in for, in the sorted order a resource's own attribute map holds
+/// them in.
+///
+/// The two status members and the two instants are Amazon Bedrock Agent's to report: they reach
+/// the resource off its create's own answer rather than being computed here, exactly as a
+/// knowledge base's status and instants do.
+pub(crate) const BEDROCK_RETRIEVAL_INSTRUCTION_ATTRIBUTES: &[&str] = &[
+    BEDROCK_RETRIEVAL_INSTRUCTION_ARN_ATTRIBUTE,
+    BEDROCK_RETRIEVAL_INSTRUCTION_ID_ATTRIBUTE,
+];
+
 /// The `AWS::<cloudFormationName>::<Resource>` types of the rest of Amazon Bedrock's OWN
 /// control-plane estate a template declares, beside its guardrail and its application
 /// inference profile: the immutable VERSION of a guardrail, the account-level ENFORCED

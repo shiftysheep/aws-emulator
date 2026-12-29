@@ -52,6 +52,8 @@ mod recovery_time;
 pub use recovery_time::*;
 /// The service quota warnings a plan carries, which `ListServiceQuotaWarnings` reports.
 pub mod service_quota_warnings;
+mod pagination;
+pub use pagination::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
@@ -671,14 +673,54 @@ fn boolean_value(value: &str) -> Option<bool> {
     }
 }
 
+/// Every operation of this service that addresses a plan by the ARN its request carries,
+/// and so the set [`plan_not_found_message`] words the refusal for.
+///
+/// The set is the operations whose input carries a member targeting `PlanArn`
+/// (`smithy_query(query="digest", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`):
+/// resolving that ARN to a stored plan is what each of them does before anything else it
+/// is asked for, so an ARN this emulator holds no plan under is refused by every one of
+/// them. `ListServiceQuotaWarnings` is not one: its `planArns` targets `PlanArnList` and
+/// is documented to ignore a plan ARN the caller cannot reach, so it resolves no single
+/// plan and refuses nothing.
+///
+/// Written down ONCE, named by the input member that defines it rather than by a reading
+/// of which handlers happen to call the function, and checked against the shipped model
+/// by this crate's `plan_not_found_census` suite — so the set the sentence governs cannot
+/// drift from the set of operations that resolve a plan.
+pub const PLAN_ADDRESSED_OPERATIONS: [&str; 18] = [
+    "ApprovePlanExecutionStep",
+    "CancelPlanExecution",
+    "DeletePlan",
+    "GetPlan",
+    "GetPlanEvaluationStatus",
+    "GetPlanExecution",
+    "GetPlanInRegion",
+    "ListPlanExecutionEvents",
+    "ListPlanExecutions",
+    "ListRoute53HealthChecks",
+    "ListRoute53HealthChecksInRegion",
+    "ListTagsForResource",
+    "StartPlanExecution",
+    "TagResource",
+    "UntagResource",
+    "UpdatePlan",
+    "UpdatePlanExecution",
+    "UpdatePlanExecutionStep",
+];
+
 /// The `ResourceNotFoundException` message for a plan ARN this emulator cannot resolve a
 /// plan from, built from the ARN the REQUEST carried.
 ///
 /// One function so every operation that looks a plan up by ARN renders that refusal
-/// identically — `GetPlan`, `DeletePlan`, `StartPlanExecution`,
-/// `ListRoute53HealthChecks`, and the Region-scoped reads, which answer the same shape
-/// and the same message at [`IN_REGION_NOT_FOUND_STATUS`] instead of the status the
-/// shape's `@httpError` names.
+/// identically — the whole of [`PLAN_ADDRESSED_OPERATIONS`], reaching it from its own
+/// handler or through [`ExecutionMiss::message`]. A change to this sentence is a change
+/// to every operation that set names.
+///
+/// Each of them answers it with the status its own response carries: the one
+/// `ResourceNotFoundException`'s `@httpError` names, except the Region-scoped
+/// (`...InRegion`) reads, which answer the same shape and the same message at
+/// [`IN_REGION_NOT_FOUND_STATUS`] instead.
 pub fn plan_not_found_message(arn: &str) -> String {
     format!("Plan not found for ARN: {arn}")
 }
@@ -734,86 +776,6 @@ pub fn no_ongoing_execution_message(plan_arn: &str) -> String {
 /// client error. Only the status is the service's own — everything on the wire stays the
 /// modelled shape's.
 pub const IN_REGION_NOT_FOUND_STATUS: u16 = 400;
-
-/// The page size a paginated operation of this service serves.
-///
-/// `ListPlans`, `GetPlanExecution`, `ListPlanExecutionEvents` and `ListPlanExecutions`
-/// all constrain `maxResults` to `@range(1..100)`; an absent one asks for as many as
-/// that range allows. One helper so the rule is written once.
-pub fn page_size(requested: Option<i32>) -> usize {
-    const MAX_PAGE_SIZE: i32 = 100;
-    let clamped = requested.unwrap_or(MAX_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE);
-    usize::try_from(clamped).unwrap_or(1)
-}
-
-/// The message every paginated operation of this service renders for a `nextToken` it
-/// cannot resolve to a page of its own issuing.
-///
-/// A pagination token of this service is one opaque value the service itself serialises
-/// and protects, so a value no page of this service handed out carries no position to
-/// recover: the refusal says the token could not be decrypted or deserialized and names
-/// the rejected value. Its fixed text is "Failed to decrypt or deserialize the token: "
-/// and its only variable part is the `nextToken` the REQUEST carried, echoed exactly as
-/// it carried it — nothing about the list, the page or the resource is interpolated,
-/// since the service never decoded the token far enough to know any of it.
-///
-/// One function so the wording is written once, for every operation that pages:
-/// `ListPlans`, `ListPlansInRegion`, `ListPlanExecutions`, `ListPlanExecutionEvents`,
-/// `GetPlanExecution`, `GetPlanEvaluationStatus`, `ListRoute53HealthChecks` and
-/// `ListRoute53HealthChecksInRegion`. Each keeps the error shape its own model binds —
-/// the message is the service's, the code is the operation's.
-pub fn undecodable_next_token_message(next_token: &str) -> String {
-    format!("Failed to decrypt or deserialize the token: {next_token}")
-}
-
-/// The position in the selected list a `nextToken` resumes at, or
-/// [`undecodable_next_token_message`] for a value this service could not have issued.
-///
-/// An absent token starts at the first item. A present one is a position this service
-/// serialised, so a value that is not one is refused rather than silently read as the
-/// first page — a caller replaying a stale or forged token is told so instead of being
-/// handed results it did not ask for. Whether a decoded position is one this service
-/// actually handed out depends on the length of the list, which is known only once the
-/// store is read: [`next_token_resumes_inside`] decides that half.
-pub fn next_token_offset(next_token: Option<&str>) -> Result<usize, String> {
-    match next_token {
-        None => Ok(0),
-        Some(token) => {
-            serialised_position(token).ok_or_else(|| undecodable_next_token_message(token))
-        }
-    }
-}
-
-/// The position `token` carries, or `None` for a value this service could not have
-/// serialised a position as.
-///
-/// A position leaves this service as the decimal rendering of the index the next page
-/// starts at, which is ASCII digits and nothing else: no sign, no padding, no separator,
-/// and no leading zero in front of a non-zero value. Every other spelling of the same
-/// number is a different value, and so no more a token of this service's issuing than a
-/// word is — a form check rather than an integer parse, since Rust's unsigned `FromStr`
-/// also accepts a leading `+` and arbitrary leading zeros, forms this service never hands
-/// out. A run of digits too long to be a position of any list is no position either.
-fn serialised_position(token: &str) -> Option<usize> {
-    if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    if token.len() > 1 && token.starts_with('0') {
-        return None;
-    }
-    token.parse::<usize>().ok()
-}
-
-/// Whether `offset` is a position this service could have issued a token for over a list
-/// of `total` items.
-///
-/// The only offsets it hands out are 0 (no token at all) and a position strictly inside
-/// the list, since `nextToken` is set only when a page ends before the last item. A
-/// position at or past the end is therefore no more one of its tokens than an
-/// undecodable one, and is refused rather than answered with an empty page.
-pub fn next_token_resumes_inside(offset: usize, total: usize) -> bool {
-    offset < total.max(1)
-}
 
 /// A Region switch plan as this emulator persists it: the modelled resource plus the
 /// bookkeeping that is not part of the `Plan` shape.
@@ -1367,6 +1329,16 @@ fn block_timeout(timeout_minutes: i32) -> Duration {
 pub struct StoredExecution {
     pub plan_arn: String,
     pub execution_id: String,
+    /// Where this execution sits in the order the plan's executions were STARTED: the
+    /// store's monotonic seed ([`ComAmazonawsArcregionswitchArcregionswitchState::next_seed`])
+    /// at the instant it was started, so later starts carry greater values and no two
+    /// executions share one.
+    ///
+    /// It is this execution's identity in the history `ListPlanExecutions` reports — the
+    /// listing reports that history newest first, so its keys are these values in
+    /// descending order and a token can name the execution a page ended on rather than how
+    /// far into the history it sat ([`page_after`]).
+    pub sequence: u64,
     /// The plan `version` this execution was started against.
     pub plan_version: String,
     /// The plan AS IT STOOD at that version, captured when the execution started, with its
@@ -1397,6 +1369,15 @@ pub struct StoredExecution {
     /// updates (pausing and resuming, say) appends events after the workflow's own, so
     /// the timeline has a ceiling and drops its oldest event at it.
     pub events: Vec<ExecutionEvent>,
+    /// How many events this execution's timeline has dropped from its head at the ceiling
+    /// above, so the event at index `i` of [`Self::events`] is the
+    /// `events_evicted + i`-th event the execution ever appended.
+    ///
+    /// That running count is each event's identity in the timeline
+    /// `ListPlanExecutionEvents` reports: the timeline grows at its tail and is evicted
+    /// from its head, so an absolute ordinal names the same event for the whole of a walk
+    /// while an index into what is currently stored does not ([`page_after`]).
+    pub events_evicted: u64,
     /// When the clock owes this execution its next transition; `None` once it owes none —
     /// because the execution has reached a state it never leaves, or because it is waiting
     /// for a call (an approval) rather than for the clock.
@@ -1426,6 +1407,23 @@ pub struct StoredExecution {
 }
 
 impl StoredExecution {
+    /// This execution's key in the history `ListPlanExecutions` pages, from
+    /// [`Self::sequence`].
+    pub fn listing_key(&self) -> String {
+        ordinal_key(self.sequence)
+    }
+
+    /// The key of the event at `index` of [`Self::events`] in the timeline
+    /// `ListPlanExecutionEvents` pages: its ordinal among every event this execution ever
+    /// appended, the head the timeline has dropped included
+    /// ([`Self::events_evicted`]).
+    pub fn event_key(&self, index: usize) -> String {
+        ordinal_key(
+            self.events_evicted
+                .saturating_add(u64::try_from(index).unwrap_or(u64::MAX)),
+        )
+    }
+
     /// Whether the execution has reached a state it never leaves, so the plan is free.
     pub fn is_terminal(&self) -> bool {
         TERMINAL_EXECUTION_STATES.contains(&self.execution_state.as_str())
@@ -1887,7 +1885,8 @@ pub enum StepUpdateOutcome {
 #[derive(Debug, Default)]
 pub struct ComAmazonawsArcregionswitchArcregionswitchState {
     /// Plans by ARN, at most [`MAX_PLANS`] of them. A `BTreeMap` so `ListPlans` pages in
-    /// a stable order and a token can simply name the ARN to resume from.
+    /// a stable order and a token names the ARN to resume after, which is what
+    /// [`Self::page_of_plans`] serves.
     pub plans: BTreeMap<String, StoredPlan>,
     /// Executions by `(plan ARN, executionId)`, at most [`MAX_EXECUTIONS_PER_PLAN`] per
     /// plan.
@@ -1959,8 +1958,8 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     /// order: what the account-wide listing (`ListPlans`) and the Region-scoped one
     /// (`ListPlansInRegion`) each report.
     ///
-    /// `offset` is the position in the selected list the page resumes at — what
-    /// [`next_token_offset`] recovered from the request's `nextToken`, 0 without one —
+    /// `resume_after` is the ARN of the plan the walk last served — the key
+    /// [`next_token_key`] recovered from the request's `nextToken`, `None` without one —
     /// `page_size` how many entries the page carries at most, and `include` what narrows
     /// the listing: every stored plan account-wide, and the plans
     /// [`StoredPlan::is_available_in_region`] holds for the Region a Region-scoped listing
@@ -1968,36 +1967,41 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     /// from, `None` when this page is the last — so a caller paginating until the token is
     /// null terminates.
     ///
-    /// `None` for an `offset` this listing never handed a token out for
-    /// ([`next_token_resumes_inside`]): the caller is refused with
-    /// [`undecodable_next_token_message`] rather than answered with a page it did not ask
-    /// for, the same as for every other paginated operation of this service.
+    /// A plan IS its ARN here: the store is keyed by it and pages in its order, so the
+    /// page starts at the first selected plan the listing reports after the named one and
+    /// a plan created or deleted mid-walk moves no other plan's place in it
+    /// ([`page_after`]).
     ///
     /// One function so both listings page alike, and a plan the narrowing excludes is
-    /// never served, never ends a page and never occupies a position.
+    /// never served and never ends a page.
     pub fn page_of_plans(
         &self,
-        offset: usize,
+        resume_after: Option<&str>,
         page_size: usize,
         include: impl Fn(&StoredPlan) -> bool,
-    ) -> Option<(Vec<AbbreviatedPlan>, Option<String>)> {
+    ) -> (Vec<AbbreviatedPlan>, Option<String>) {
         let selected: Vec<&StoredPlan> = self
             .plans
             .values()
             .filter(|record| include(record))
             .collect();
-        let total = selected.len();
-        if !next_token_resumes_inside(offset, total) {
-            return None;
-        }
-        let end = offset.saturating_add(page_size).min(total);
-        let plans = selected
-            .get(offset..end)
-            .unwrap_or_default()
+        // A plan IS its ARN, and the store pages in ARN order.
+        let keys: Vec<String> = selected
+            .iter()
+            .map(|record| record.plan.arn.clone())
+            .collect();
+        let (page, next_token) = page_after(
+            &selected,
+            &keys,
+            resume_after,
+            page_size,
+            KeyOrder::Ascending,
+        );
+        let plans = page
             .iter()
             .map(|record| record.as_abbreviated_plan())
             .collect();
-        Some((plans, (end < total).then(|| end.to_string())))
+        (plans, next_token)
     }
 
     /// Apply the state changes the clock already made due at `now`.
@@ -2987,6 +2991,9 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 .saturating_sub(MAX_EVENTS_PER_EXECUTION);
             if overflow > 0 {
                 execution.events.drain(..overflow);
+                execution.events_evicted = execution
+                    .events_evicted
+                    .saturating_add(overflow as u64);
                 if let Some(oldest) = execution.events.first_mut() {
                     oldest.previous_event_id = None;
                 }
@@ -3343,71 +3350,5 @@ mod region_label_tests {
                  {actual}"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod pagination_token_form_tests {
-    use super::*;
-
-    /// Every position this service can serialise round-trips through the token it writes:
-    /// what a handler renders with `to_string()` is what [`next_token_offset`] recovers,
-    /// for the first position, a small one, a page-sized one and a large one.
-    #[test]
-    fn a_serialised_position_round_trips_through_its_token() {
-        for offset in [0_usize, 1, 7, 100, 4096, 123_456_789] {
-            let token = offset.to_string();
-            let recovered = next_token_offset(Some(&token));
-            assert_eq!(
-                recovered,
-                Ok(offset),
-                "case {token:?}: expected the position {offset} back, got {recovered:?}"
-            );
-        }
-    }
-
-    /// A value that is not this service's own rendering of a position carries no position,
-    /// whatever number a reader that parses an integer would read out of it: the table
-    /// spans the forms an integer parse accepts but this service never writes (a sign, a
-    /// zero pad, a run of digits past any position) beside the forms it already refused.
-    #[test]
-    fn a_value_of_another_form_carries_no_position() {
-        let cases: Vec<(&str, String)> = vec![
-            ("a word", "page-two".to_string()),
-            ("the empty value", String::new()),
-            ("a negative position", "-1".to_string()),
-            ("a position carrying a plus sign", "+1".to_string()),
-            ("the first position carrying a plus sign", "+0".to_string()),
-            ("a position padded with a zero", "01".to_string()),
-            ("a position padded with two zeros", "001".to_string()),
-            ("the first position padded with a zero", "00".to_string()),
-            ("a position padded with a space", " 1".to_string()),
-            ("a position followed by a space", "1 ".to_string()),
-            ("a decimal position", "1.5".to_string()),
-            ("a hexadecimal position", "0x1".to_string()),
-            ("a position with a thousands separator", "1,000".to_string()),
-            ("a position with a digit separator", "1_000".to_string()),
-            ("a run of digits longer than any position", "9".repeat(40)),
-            ("a value that is not ASCII", "jeton-contrôlé".to_string()),
-        ];
-        for (case, token) in cases {
-            let refused = next_token_offset(Some(&token));
-            assert_eq!(
-                refused,
-                Err(undecodable_next_token_message(&token)),
-                "case {case:?}: expected {token:?} to be refused as undecodable, got {refused:?}"
-            );
-        }
-    }
-
-    /// A request carrying no `nextToken` asks for the first page rather than being refused.
-    #[test]
-    fn an_absent_token_starts_at_the_first_item() {
-        let first = next_token_offset(None);
-        assert_eq!(
-            first,
-            Ok(0),
-            "case \"no token\": expected the first position, got {first:?}"
-        );
     }
 }

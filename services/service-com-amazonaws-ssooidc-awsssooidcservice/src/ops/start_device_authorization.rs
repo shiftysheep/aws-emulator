@@ -280,6 +280,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             user_code,
             client_id: input.client_id.clone(),
             start_url: input.start_url.clone(),
+            // The authorization this endpoint mints is an authorization of this
+            // endpoint's own region — the verification endpoint it is approved at is
+            // that region's — so the region it was issued by is recorded on it.
+            region: region.clone(),
             created_at: now,
             expires_in: st::DEVICE_CODE_EXPIRES_IN,
             interval: st::DEVICE_CODE_INTERVAL,

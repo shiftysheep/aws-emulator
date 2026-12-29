@@ -51,7 +51,7 @@
 //! therefore stated for such a call here, at the one place that sees both the request and
 //! what the framework answered ([`verdict_for_a_refused_probe`]).
 //!
-//! Two refusals stay in front of the verdict, because neither is a value held to a rule:
+//! Three refusals stay in front of the verdict:
 //!
 //! * a member the request does not state AT ALL (`@required`), which leaves no request to
 //!   probe — the refusal every operation of this service already answers for one, whether or
@@ -60,7 +60,16 @@
 //!   form: the flag itself is read out of that request, so a request that cannot be read is
 //!   answered for what cannot be read in it ([`super::integer_parameters`],
 //!   [`super::blob_parameters`], screened before [`reading_an_input_that_declares_the_flag`]
-//!   records the input as one whose probe can be answered).
+//!   records the input as one whose probe can be answered);
+//! * a value of the request's OWN members that this service words the refusal of ITSELF,
+//!   which is the service's own request validation rather than a rule of the model: the
+//!   service reads that value to decide whether the request could have succeeded at all, so it
+//!   is refused ahead of the verdict ([`refused_by_this_services_own_validation`]).
+//!
+//! And so does every value of an operation that answers the probe only once it has READ the
+//! request's own values ([`OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES`]): where
+//! the probe stands in an operation's sequence is a fact of that operation, so the gate
+//! below is not given one whose own sequence puts the verdict last.
 
 use ::std::cell::Cell;
 
@@ -118,6 +127,19 @@ pub const OPERATIONS_WHOSE_HANDLER_ANSWERS_NOT_IMPLEMENTED: &[&str] = &[
     "RunInstances",
     "UnassignPrivateIpAddresses",
 ];
+
+/// The operations whose probe is answered only after the request's own VALUES have been read,
+/// so a value outside the rules the model declares is refused for that value whether or not the
+/// flag is set.
+///
+/// Where the probe stands among an operation's checks is a fact of that operation, recorded per
+/// operation — and no operation of this service is recorded answering the flag behind a rule the
+/// MODEL alone imposes. What stands in front of the verdict is keyed on the VALUE rather than on
+/// the operation: a value this service validates ITSELF
+/// ([`refused_by_this_services_own_validation`]) and the service checks a handler makes, which
+/// a framework refusal never reaches. So the list is empty and stays that way until an operation
+/// is recorded refusing a probe for a value held only to the model's own rules.
+pub const OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES: &[&str] = &[];
 
 /// Whether `request` sets the `DryRun` flag.
 ///
@@ -247,14 +269,26 @@ pub fn reading_an_input_that_declares_the_flag(input_schema: &Schema) {
 /// VALUES the request stated.
 ///
 /// Called from the one seam the framework asks this service to word such a refusal at
-/// ([`super::EmulatedService::override_refusal`]), whether or not this service has EC2's own
-/// wording for it: what the verdict stands in front of is the refusal, not the wording.
+/// ([`super::EmulatedService::override_refusal`]), with `worded_by_this_service` saying whether
+/// this service has EC2's own code and sentence for that refusal
+/// ([`super::parameter_refusals::ec2_refusal`]): what the verdict stands in front of is a rule
+/// the MODEL alone imposes, so a value this service validates ITSELF is not one of them.
 ///
 /// A member the request states NO value for is not one of them ([`is_a_stated_value`]), and a
 /// refusal that names one at all is that member's: a request the model's own rules find
 /// INCOMPLETE is refused for what it left out, whether or not it carries the flag.
-pub(super) fn refused_against_a_modelled_value(violations: &[Violation]) {
+pub(super) fn refused_against_a_modelled_value(
+    violations: &[Violation],
+    worded_by_this_service: bool,
+) {
     if violations.is_empty() || !violations.iter().all(is_a_stated_value) {
+        return;
+    }
+    // A value this SERVICE validates is not one of them: the verdict stands in front of a
+    // refusal the MODEL alone imposes, and a member the service reads against a catalog or a
+    // rule of its own is refused by the service's own request validation, which is answered
+    // before the flag.
+    if refused_by_this_services_own_validation(violations, worded_by_this_service) {
         return;
     }
     PROBED.with(|slot| {
@@ -262,6 +296,40 @@ pub(super) fn refused_against_a_modelled_value(violations: &[Violation]) {
         held.refused_against_a_value = true;
         slot.set(held);
     });
+}
+
+/// Whether `violations` describe a refusal this SERVICE makes rather than one the model alone
+/// imposes: it has EC2's own code and sentence for it (`worded_by_this_service`) AND the value
+/// at fault is one of the REQUEST'S OWN ([`names_one_of_the_requests_own_values`]).
+///
+/// Both halves are needed. A value held only to the model's rules answers the framework's own
+/// clause, and the service reads nothing of it before the flag — so a probe carrying one is
+/// answered the verdict. And a value the service DOES word a refusal for is still only read
+/// where the request itself states it: a value of a SPECIFICATION the call would have stored
+/// (a Fleet's launch-template overrides, a Spot Fleet's launch specifications) is a value of
+/// the record the call would write, which the flag's answer stands in front of exactly as it
+/// stands in front of every other value the request carries.
+fn refused_by_this_services_own_validation(
+    violations: &[Violation],
+    worded_by_this_service: bool,
+) -> bool {
+    worded_by_this_service && violations.iter().any(names_one_of_the_requests_own_values)
+}
+
+/// Whether `violation` names a value of the REQUEST'S OWN — a member of the request, or of one
+/// of the option structures it carries for itself — as against a value of a specification the
+/// call would have STORED.
+///
+/// A violation names the offending member as a dotted path in lowerCamel
+/// (`aws_smithy_schema_server::constraints::path`), and a specification a request carries
+/// several of is a LIST entry, so the element position in the path is what tells the two apart:
+/// the launch's own `metadataOptions.httpTokens` against a Fleet's
+/// `launchTemplateConfigs.1.overrides.1.metadataOptions.httpTokens`.
+fn names_one_of_the_requests_own_values(violation: &Violation) -> bool {
+    !violation
+        .path
+        .split('.')
+        .any(|step| !step.is_empty() && step.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// Whether `violation` is about a VALUE the request stated, rather than about a member it left
@@ -273,16 +341,22 @@ fn is_a_stated_value(violation: &Violation) -> bool {
 
 /// The verdict EC2 gives a `DryRun` request the framework refused against a rule the MODEL
 /// declares for a value the request stated, or `None` when the request does not set the flag,
-/// when its input declares no such member, or when the framework refused it for anything else.
+/// when its input declares no such member, when `operation` answers the probe only once it has
+/// read those values ([`OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES`]), or when the
+/// framework refused it for anything else.
 ///
 /// The flag is answered without the request being made, so those values are never reached: a
 /// probe carrying one outside its enum catalog, its `@range`, its `@length` or its `@pattern`
 /// is answered the verdict rather than the value's refusal — where the same request without the
 /// flag is refused for the value exactly as before.
 #[must_use]
-pub fn verdict_for_a_refused_probe(request: &RtRequest) -> Option<RtResponse> {
+pub fn verdict_for_a_refused_probe(request: &RtRequest, operation: &str) -> Option<RtResponse> {
     let probed = PROBED.with(Cell::get);
-    if !probed.probeable || !probed.refused_against_a_value || !requested(request) {
+    if !probed.probeable
+        || !probed.refused_against_a_value
+        || OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES.contains(&operation)
+        || !requested(request)
+    {
         return None;
     }
     verdict()

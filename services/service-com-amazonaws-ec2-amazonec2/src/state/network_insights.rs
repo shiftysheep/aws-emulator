@@ -1912,6 +1912,38 @@ pub fn is_subscription_parameter_catalog(allowed: &[String]) -> bool {
     .any(|catalog| is_modelled_catalog(allowed, catalog))
 }
 
+/// The path the constraint walk reports a member of ONE data query under: the list of queries a
+/// network performance report is asked by (`GetAwsNetworkPerformanceDataRequest$DataQueries`),
+/// with the entry's position and the entry member's own name after it.
+pub const DATA_QUERY_MEMBER_PATH_PREFIX: &str = "dataQueries.";
+
+/// Whether the member at `path` is a member of one of those data queries.
+///
+/// The READ of network performance data words a value outside a published value set
+/// differently from the subscription surface beside it
+/// ([`unpublished_enum_value_message`], which the enable and the disable of a subscription
+/// answer), so which sentence a refusal carries is a fact of the SURFACE the member sits on —
+/// and the data query's members are the ones the walk paths through the list of queries.
+pub fn is_network_performance_data_query_member(path: &str) -> bool {
+    path.starts_with(DATA_QUERY_MEMBER_PATH_PREFIX)
+}
+
+/// How the network performance READ states a value outside the value set one of its data
+/// query's members publishes: `Found invalid value for <member>: <value>. Valid values are:
+/// [<set>]`.
+///
+/// `member` is named as the REQUEST spells it — lowerCamel, the spelling the constraint walk
+/// paths it by — `allowed` is the value set that member publishes, read off the generated
+/// catalog rather than written out here, and `value` is what the request sent, bounded by the
+/// one echo every refusal of this crate quotes a request value through.
+pub fn data_query_unpublished_value_message(member: &str, value: &str, allowed: &[&str]) -> String {
+    format!(
+        "Found invalid value for {member}: {value}. Valid values are: [{allowed}]",
+        value = echoed_resource_id(value),
+        allowed = allowed.join(", "),
+    )
+}
+
 /// The store key — and the pagination cursor — of the subscription between `source` and
 /// `destination` for one metric and statistic.
 ///

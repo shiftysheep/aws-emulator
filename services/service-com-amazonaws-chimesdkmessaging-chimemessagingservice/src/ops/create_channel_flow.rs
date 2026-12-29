@@ -206,14 +206,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(app_instance_scope_refused(refusal));
         }
 
-        // `FallbackAction` and `InvocationType` are modelled as enums but arrive as
-        // strings, so the values the model declares are checked here — as `CreateChannel`
-        // checks `Mode` and `Privacy`. `UpdateChannelFlow` reads the same rule from the
-        // same place, so the two writes of a channel flow's processors agree.
-        if let Some(reason) = crate::state::unmodelled_processor_value(&input.processors) {
-            return Err(bad_request(reason));
-        }
-
         // A create carrying `Tags` WRITES those keys, so it asks the same question the
         // crate's tagging writes ask: a key in the namespace the platform reserves for its
         // own tags is refused as a WHOLE, before any channel flow is minted

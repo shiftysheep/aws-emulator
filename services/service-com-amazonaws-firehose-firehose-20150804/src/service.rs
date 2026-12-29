@@ -111,6 +111,12 @@ const ROLE_ARN_PATTERN: &str = r"^arn:.*:iam::\d{12}:role/[a-zA-Z_0-9+=,.@\-_/]+
 /// validated by the service and not by the generic constraint walk.
 const INVALID_ROLE_ARN: &str = "Invalid role ARN.";
 
+/// What Firehose states for an Amazon S3 destination configuration it has to build whole —
+/// a destination of a new type merges no parameter of the old one — that carries no role:
+/// the parameter that is missing and the destination it is required for, as fixed text
+/// with nothing of the request in it, and nothing of why the service merged no value.
+pub const REQUIRED_S3_ROLE_ARN: &str = "Role ARN is required for S3 destination";
+
 /// Render one constraint violation the way Firehose states it: the member path and the
 /// violated constraint, and NOTHING of the value that was rejected.
 ///
@@ -216,11 +222,13 @@ fn element_clause(member: &str, constraints: &[String]) -> String {
 ///   look-around is positioned by the anchor it sits behind, so an expression without it
 ///   admits values the constraint refuses — except an end anchor standing behind an
 ///   unbounded run of ANY character, which that run already reaches on its own:
-///   `^(?!\s*$).+$` is reported as `^(?!\s*$).+`.
+///   `^(?!\s*$).+$` is reported as `^(?!\s*$).+`, and `^(?!aws:)[\p{L}]*$` as the model
+///   spells it, look-ahead included.
 ///
-/// Every form describes exactly the values the constraint admits, and none of them is the
-/// raw model string, which is what a client re-validating with the pattern it read out of
-/// a message would otherwise get.
+/// Every form describes exactly the values the constraint admits. A clause about an
+/// ELEMENT of a list states the element shape's whole constraint SET rather than the one
+/// clause that failed, and there the expression is stated without the reserved-prefix
+/// look-ahead ([`element_set_pattern`]).
 fn reported_pattern(pattern: &str) -> String {
     let anchored_start = pattern.starts_with('^');
     let anchored_end = without_end_anchor(pattern).is_some();
@@ -257,6 +265,52 @@ fn reported_pattern(pattern: &str) -> String {
 /// The expression for a run of any characters, which is what an end a model left
 /// unanchored admits.
 const ANY_CHARACTER_RUN: &str = ".*";
+
+/// The characters a regular expression gives a meaning beyond themselves, so a group whose
+/// body carries none of them states a LITERAL string and nothing else.
+const EXPRESSION_METACHARACTERS: &[char] = &[
+    '\\', '^', '$', '.', '|', '?', '*', '+', '(', ')', '[', ']', '{', '}',
+];
+
+/// The requirement one violated constraint states inside the constraint SET of a list's
+/// ELEMENT, which quotes a `@pattern` one step short of the expression the model spells.
+///
+/// A set states what the element shape admits rather than what one value got wrong, and the
+/// reserved-PREFIX look-ahead ([`without_prefix_exclusion`]) is left out of it: that clause
+/// of the expression holds a namespace back from a caller instead of saying what the value
+/// is written with. Every other class is the clause [`constraint_requirement`] states.
+fn element_set_requirement(kind: &ViolationKind) -> Option<String> {
+    let ViolationKind::Pattern(pattern) = kind else {
+        return constraint_requirement(kind);
+    };
+    Some(format!(
+        "Member must satisfy regular expression pattern: {}",
+        element_set_pattern(pattern)
+    ))
+}
+
+/// A `@pattern` as the constraint SET of a list's element quotes it: without the
+/// reserved-prefix look-ahead the model may spell in front of it, and otherwise exactly as
+/// [`reported_pattern`] quotes it.
+fn element_set_pattern(pattern: &str) -> String {
+    without_prefix_exclusion(pattern).unwrap_or_else(|| reported_pattern(pattern))
+}
+
+/// `expression` without the PREFIX EXCLUSION it opens with — a negative look-ahead over a
+/// literal standing behind the start anchor — or `None` when it opens with none.
+///
+/// Such a look-ahead states a prefix the member may not open with, a namespace held back
+/// from a caller, rather than what the value is written with; the rest is kept as the model
+/// spells it, since the anchors the look-ahead stood behind still position what is left. A
+/// look-ahead over anything else is a clause about the value itself.
+fn without_prefix_exclusion(expression: &str) -> Option<String> {
+    let (excluded, rest) = expression
+        .strip_prefix('^')?
+        .strip_prefix("(?!")?
+        .split_once(')')?;
+    (!excluded.is_empty() && !excluded.contains(EXPRESSION_METACHARACTERS))
+        .then(|| format!("^{rest}"))
+}
 
 /// Whether `expression` ends in an UNBOUNDED run of any character (`.*` or `.+`). Such a
 /// run reaches a value's last character by itself, so an end anchor behind one states
@@ -712,7 +766,7 @@ fn tag_key_constraints() -> Vec<String> {
         ViolationKind::Pattern(TAG_KEY_PATTERN.to_string()),
     ]
     .iter()
-    .filter_map(constraint_requirement)
+    .filter_map(element_set_requirement)
     .collect()
 }
 
@@ -1109,6 +1163,16 @@ pub const UNSUPPORTED_DYNAMIC_PARTITIONING_CHANGE: &str =
 /// away, and names neither the destination kind nor either mode.
 pub const UNSUPPORTED_S3_BACKUP_DISABLE: &str = "Disabling S3 backup is not currently supported.";
 
+/// An update that would take away the append-only delivery an Apache Iceberg Tables
+/// destination already performs, which Firehose refuses once that delivery is in force
+/// (`crate::state::destination_change`).
+///
+/// Wholly fixed text: the sentence names the FIELD whose setting cannot be moved back and
+/// neither the stream, nor the destination it addresses, nor the version it was submitted
+/// against, because the fault is the change itself rather than any value of the request.
+pub const UNSUPPORTED_APPEND_ONLY_DISABLE: &str =
+    "AppendOnly field cannot be disabled once set to true.";
+
 /// A create of a stream type whose source configuration is absent: the configuration that
 /// type is fed by, and the type that requires it.
 pub fn mandatory_source_configuration_message(configuration: &str, stream_type: &str) -> String {
@@ -1389,8 +1453,9 @@ pub fn exclusive_destination_members_message(deprecated: &str, replacement: &str
     format!("Exactly one of {deprecated} or {replacement} must be specified.")
 }
 
-/// Whether a boundary refusal is ABOUT a role ARN: one of its violations is a `@pattern`
-/// violation of the `RoleARN` expression.
+/// Whether a boundary refusal is ABOUT the FORM of a role ARN: one of its violations is a
+/// `@pattern` violation of the `RoleARN` expression, and the request broke no `@length`
+/// bound.
 ///
 /// Keyed to the expression the model constrains every `RoleARN` member with, so the rule
 /// holds for whichever member of whichever operation carried the value — the destination
@@ -1398,10 +1463,26 @@ pub fn exclusive_destination_members_message(deprecated: &str, replacement: &str
 /// never to a path spelled out here. A refusal that ALSO carries other violations is
 /// still answered as the role fault: Firehose validates the role itself, so that is the
 /// fault it reports.
+///
+/// A `@length` bound is the exception, because it is a MEASURE of the value rather than a
+/// reading of its form, and that measure is taken over the WHOLE request before any value's
+/// form is read: a refusal carrying one was decided by the boundary's walk, so it is stated
+/// as that walk's report over every constraint the request broke — the bound, and the
+/// expression as well for a value that is not a role ARN either — and not as this service's
+/// own parameter-value sentence, whichever member carried the bound that was broken.
 fn refused_role_arn(violations: &[Violation]) -> bool {
-    violations.iter().any(|violation| {
-        matches!(&violation.kind, ViolationKind::Pattern(pattern) if pattern == ROLE_ARN_PATTERN)
-    })
+    !violations.iter().any(breaks_a_length_bound)
+        && violations.iter().any(|violation| {
+            matches!(&violation.kind, ViolationKind::Pattern(pattern) if pattern == ROLE_ARN_PATTERN)
+        })
+}
+
+/// Whether one violation is of a `@length` bound its member declares — either end of it.
+fn breaks_a_length_bound(violation: &Violation) -> bool {
+    matches!(
+        violation.kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    )
 }
 
 /// A role Firehose could not assume: the ARN the request named, and what to do about it.
@@ -1619,7 +1700,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // A role ARN is the exception: Firehose validates a `RoleARN` member itself, so a
         // value that is not shaped like an IAM role ARN is answered under the service's
         // own parameter-value code and sentence, and the generic constraint walk is not
-        // the terminal responder for it ([`refused_role_arn`]).
+        // the terminal responder for it ([`refused_role_arn`]) — unless the request broke
+        // a `@length` bound, which is measured before any form is read and is reported by
+        // that walk like every other request-shape fault.
         //
         // An authentication refusal keeps the framework's wording: it is not an
         // input-constraint failure.

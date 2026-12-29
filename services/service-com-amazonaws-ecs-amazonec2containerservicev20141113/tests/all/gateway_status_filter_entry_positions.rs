@@ -3,9 +3,9 @@
 //! WHERE in a gateway listing's `status` filter an entry outside that listing's own enum sits,
 //! and what it earns.
 //!
-//! The rule under test, for every listing of this surface whose `status` filter is a LIST
-//! (`smithy_query(query="operation",operation="ListGateways,ListGatewayRoutes,\
-//! ListGatewayClusterAssociations")`):
+//! The rule under test, for the listings of this surface that HOLD their `status` filter to
+//! their own enum (`smithy_query(query="operation",operation="ListGateways,\
+//! ListGatewayRoutes")`):
 //!
 //! > **A `status` filter names the set of statuses to report, and each VALUE it names is held to
 //! > the listing's own enum.** An entry that is no member of it names no status the resource is
@@ -13,6 +13,11 @@
 //! > `ClientException` (HTTP 400) and `Invalid status filter value: <the first entry it could not
 //! > read as one>` — wherever that entry sits and whatever else the filter carries, a published
 //! > status of the resource beside it included.
+//!
+//! The gateway-cluster ASSOCIATION listing is recorded reading its own filter as a SET and
+//! nothing more — an entry it cannot read as a status selects nothing and the listing is served —
+//! so every row below is driven against it too, and asserted SERVED
+//! ([`crate::list_status_filter_sets`] spans what such a filter then selects).
 //!
 //! The rows differ along what the rule generalises over: WHICH listing is filtered, WHERE the
 //! entry outside the enum sits (alone, ahead of the other entries, after them, between two of
@@ -26,7 +31,7 @@
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front door a
 //! client uses, so nothing reaches into the state struct.
 
-use crate::ecs_wire::refusal;
+use crate::ecs_wire::{ok, refusal};
 use crate::list_status_filter_sets::{
     filter, gateway_environment, selected, ASSOCIATION_STATUSES, GATEWAY_ROUTE_STATUSES,
     GATEWAY_STATUSES,
@@ -48,6 +53,9 @@ struct Listing {
     held: &'static str,
     held_count: usize,
     siblings_own: &'static str,
+    /// Whether this listing REFUSES an entry its own enum does not publish, or serves the page
+    /// the rest of the filter selects instead.
+    refuses_an_entry_outside_its_enum: bool,
 }
 
 /// The three listings, each with its own enum and the one resource the environment holds for it:
@@ -63,6 +71,7 @@ const LISTINGS: [Listing; 3] = [
         held_count: 1,
         // `INACTIVE` is a status of the gateway-cluster association enum, not of the gateway one.
         siblings_own: "INACTIVE",
+        refuses_an_entry_outside_its_enum: true,
     },
     Listing {
         operation: "ListGatewayRoutes",
@@ -71,6 +80,7 @@ const LISTINGS: [Listing; 3] = [
         held: "ACTIVE",
         held_count: 0,
         siblings_own: "INACTIVE",
+        refuses_an_entry_outside_its_enum: true,
     },
     Listing {
         operation: "ListGatewayClusterAssociations",
@@ -78,8 +88,9 @@ const LISTINGS: [Listing; 3] = [
         published: &ASSOCIATION_STATUSES,
         held: "ACTIVE",
         held_count: 1,
-        // `DELETED` is a status of the gateway enum, not of the association one.
-        siblings_own: "DELETED",
+        // `UPDATE_COMPLETE` is a status of the gateway enum, which no association is in.
+        siblings_own: "UPDATE_COMPLETE",
+        refuses_an_entry_outside_its_enum: false,
     },
 ];
 
@@ -139,6 +150,19 @@ async fn a_filter_naming_no_status_of_its_own_enum_is_refused_for_its_first_such
 
         for (shape, statuses, named) in rows {
             let row = format!("{}: {shape}", listing.operation);
+            if !listing.refuses_an_entry_outside_its_enum {
+                // This listing reads such an entry as a status nothing is in: it selects the
+                // resources the rest of the filter names, so the call is SERVED with its own
+                // member present.
+                let body = ok(&router, listing.operation, filter(&statuses), &row).await;
+                assert!(
+                    body[listing.member].is_array(),
+                    "case {row:?}: expected the filter {statuses:?} to be served with {} present, \
+                     got {body}",
+                    listing.member
+                );
+                continue;
+            }
             let (code, message) = refusal(&router, listing.operation, filter(&statuses), &row).await;
             assert_eq!(
                 (code.as_str(), message.as_str()),
@@ -217,6 +241,22 @@ async fn an_entry_outside_the_enum_is_refused_wherever_a_published_status_travel
 
         for (shape, statuses, named) in rows {
             let row = format!("{}: {shape}", listing.operation);
+            if !listing.refuses_an_entry_outside_its_enum {
+                // Served, and the status the resource IS in still selects it: the entries this
+                // listing cannot read as a status take nothing away from the filter.
+                assert_eq!(
+                    selected(&router, listing.operation, listing.member, filter(&statuses), &row)
+                        .await,
+                    if statuses.contains(&held) {
+                        listing.held_count
+                    } else {
+                        0
+                    },
+                    "case {row:?}: expected the filter {statuses:?} to be served by the listing \
+                     that reads such an entry as a status nothing is in"
+                );
+                continue;
+            }
             let (code, message) = refusal(&router, listing.operation, filter(&statuses), &row).await;
             assert_eq!(
                 (code.as_str(), message.as_str()),

@@ -21,7 +21,10 @@
 //! leaves behind is a fact about the object store, so the status the clock then owes the
 //! export is read off it: an export whose data was written reaches `SUCCEEDED`, and one the
 //! object store refused reaches `FAILED` carrying that refusal
-//! ([`super::StoredExport::settle`]).
+//! ([`super::StoredExport::settle`]). A write NOTHING answered is neither of those facts —
+//! it establishes nothing about the object store at all — so the run answers that it has not
+//! answered ([`super::ExportRunOutcome::Running`]) and the export is owed no terminal status
+//! until something does.
 //!
 //! # The serialized form
 //!
@@ -390,9 +393,12 @@ fn item_document(item_name: &str, attributes: &ItemAttributes) -> ::serde_json::
     ::serde_json::json!({ "itemName": item_name, "attributes": attributes })
 }
 
-/// Write `objects` into `destination` through this emulator's own Amazon S3, answering the
-/// failure the export carries when the store refused the write and `None` when the data is
-/// in the bucket.
+/// Write `objects` into `destination` through this emulator's own Amazon S3, answering what
+/// the run ESTABLISHED about that write: [`super::ExportRunOutcome::Written`] when the data
+/// is in the bucket, [`super::ExportRunOutcome::Refused`] carrying the failure the export
+/// reports when the store answered the write with a refusal of its own, and
+/// [`super::ExportRunOutcome::Running`] — nothing established, nothing recorded — when
+/// nothing answered the write at all.
 ///
 /// The bucket is RESOLVED first, with the operation Amazon S3 documents for exactly that
 /// question ([`::service_common::s3_client::bucket_is_absent`]): an export pointed at a
@@ -410,9 +416,11 @@ pub async fn run_export(
     region: &str,
     destination: &ExportDestination,
     objects: &[ExportObject],
-) -> Option<ExportFailure> {
+) -> super::ExportRunOutcome {
     if ::service_common::s3_client::bucket_is_absent(ctx, region, &destination.bucket).await {
-        return Some(ExportFailure::no_such_bucket(&destination.bucket));
+        return super::ExportRunOutcome::Refused(ExportFailure::no_such_bucket(
+            &destination.bucket,
+        ));
     }
     let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
     for object in objects {
@@ -440,7 +448,7 @@ pub async fn run_export(
             write = write.ssekms_key_id(key_id);
         }
         if let Err(error) = write.send().await {
-            return ExportFailure::refusing(&error, &destination.bucket, &object.key);
+            return refusal_outcome(&error, &destination.bucket, &object.key);
         }
     }
     ::tracing::debug!(
@@ -448,7 +456,29 @@ pub async fn run_export(
         objects = objects.len(),
         "a domain export wrote its objects into the bucket it was started for"
     );
-    None
+    super::ExportRunOutcome::Written
+}
+
+/// What a run RECORDS for a write the object store refused: the failure the export carries
+/// when that refusal was an answer ABOUT the write ([`ExportFailure::refusing`]), and no
+/// answer at all when it carried no code.
+///
+/// A refusal naming no code establishes nothing about the write, so nothing is recorded
+/// against the caller's export and its run stands exactly where it stood — not answered.
+/// Collapsing that onto the written outcome would publish a manifest, a data cutoff and an
+/// items count for objects no store holds; collapsing it onto a refusal would publish a
+/// failure nothing stated. Neither is a true statement about the bucket, so the export is
+/// owed no terminal status at all until something answers
+/// ([`super::StoredExport::settle`]).
+fn refusal_outcome<E: ProvideErrorMetadata + ::std::fmt::Debug>(
+    error: &E,
+    bucket: &str,
+    key: &str,
+) -> super::ExportRunOutcome {
+    match ExportFailure::refusing(error, bucket, key) {
+        Some(failure) => super::ExportRunOutcome::Refused(failure),
+        None => super::ExportRunOutcome::Running,
+    }
 }
 
 /// The `ServerSideEncryption` Amazon S3 names for a modelled `s3SseAlgorithm` value.
@@ -799,6 +829,76 @@ mod tests {
                     "case {case:?}: the failure message states {fragment:?}, got {:?}",
                     failure.message
                 );
+            }
+        }
+    }
+
+    /// RULE: what a refused write RECORDS against the caller's export is an answer only when
+    /// the object store named a code in it — that answer is the export's failure — while a
+    /// refusal naming no code establishes nothing about the write, so nothing is recorded
+    /// and the run stands unanswered, which is the state that owes the export no terminal
+    /// status at all.
+    ///
+    /// The rows span the same ground the reading above does: each class of code the store
+    /// answers a write with, a code holding nothing the modelled member admits, and no code
+    /// at all.
+    #[test]
+    fn only_an_answered_refusal_is_recorded_against_the_export() {
+        use super::super::ExportRunOutcome;
+
+        let rows: &[(&str, Answered, Option<&str>)] = &[
+            (
+                "the store holds no such bucket",
+                Answered::with_code("NoSuchBucket", Some("The specified bucket does not exist")),
+                Some("NoSuchBucket"),
+            ),
+            (
+                "the write is not permitted",
+                Answered::with_code("AccessDenied", Some("Access Denied")),
+                Some("AccessDenied"),
+            ),
+            (
+                "the store relays a refusal raised inside the key service",
+                Answered::with_code("KMS.NotFoundException", Some("Invalid keyId 1234abcd")),
+                Some("KMSNotFoundException"),
+            ),
+            (
+                "a code about the object's own address",
+                Answered::with_code("KeyTooLongError", Some("Your key is too long")),
+                Some("KeyTooLongError"),
+            ),
+            (
+                "a code holding nothing the modelled member admits",
+                Answered::with_code("...", Some("nothing nameable")),
+                Some(REFUSED_FAILURE_CODE),
+            ),
+            (
+                "nothing answered the write at all",
+                Answered::unanswered(),
+                None,
+            ),
+        ];
+        for (case, answer, recorded) in rows {
+            let actual = refusal_outcome(answer, REFUSED_BUCKET, REFUSED_KEY);
+            match recorded {
+                Some(code) => {
+                    let ExportRunOutcome::Refused(failure) = &actual else {
+                        panic!("case {case:?}: expected the refusal {code:?}, got {actual:?}");
+                    };
+                    assert_eq!(
+                        failure.code, *code,
+                        "case {case:?}: expected the failure code {code:?}, got {:?}",
+                        failure.code
+                    );
+                }
+                // Nothing recorded: the run stands where it stood, which is the outcome
+                // that leaves the export its non-terminal status.
+                None => assert_eq!(
+                    actual,
+                    ExportRunOutcome::Running,
+                    "case {case:?}: a refusal establishing nothing about the write records \
+                     nothing, got {actual:?}"
+                ),
             }
         }
     }

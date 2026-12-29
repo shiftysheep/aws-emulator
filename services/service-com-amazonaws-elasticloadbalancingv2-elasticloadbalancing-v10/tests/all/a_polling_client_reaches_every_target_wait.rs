@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Every wait a client polling a target group is held at TERMINATES inside a span this emulator
-//! chooses, whatever the configuration the group carries — driven over the wire exactly as a
+//! Every wait a client polling a target group is held at is the wait that client's OWN
+//! configuration asks for, and a wait it configured nothing for terminates inside a span this
+//! emulator chooses — driven over the wire exactly as a
 //! client drives it (`CreateTargetGroup`, `CreateListener`, `RegisterTargets`,
 //! `ModifyTargetGroupAttributes`, `DeregisterTargets`, `DescribeTargetHealth`).
 //!
-//! RULE: **a wait this emulator holds a client's own poll at is owed a span of this emulator's
-//! own, never the many minutes the real service takes.** Two such waits belong to a target group,
+//! RULE: **a wait a caller CONFIGURED is the wait it observes, and a wait this emulator holds a
+//! client's own poll at without being asked for one is owed a span of this emulator's own, never
+//! the many minutes the real service takes.** Two such waits belong to a target group,
 //! and this suite tables both:
 //!
 //! * the VERDICT of a registration's health checks. The run is the group's own threshold —
@@ -14,11 +16,13 @@
 //!   before considering a target unhealthy" and `HealthyThresholdCount` the successes its
 //!   counterpart takes — and the checks of that run come one spacing apart, that spacing being
 //!   the cadence the caller asked for (`HealthCheckIntervalSeconds`, "the approximate amount of
-//!   time, in seconds, between health checks of an individual target") held so the whole run
-//!   falls inside the span this emulator holds a poll at (`elb::MAX_VERDICT_RUN`). A cadence
-//!   whose run already fits is kept exactly; one whose run would not is shortened, so
-//!   `DescribeTargetHealth` — the only signal a client has for whether the load balancer will
-//!   route to a target — always reaches a settled verdict;
+//!   time, in seconds, between health checks of an individual target") at exactly the value the
+//!   create carries. A group that asked for NO cadence is waiting on no such number — the figure
+//!   its create materialised is a default a READ answers — so its checks come at the span this
+//!   emulator owes a transition of its own in, held so the whole run falls inside one such span
+//!   (`elb::MAX_VERDICT_RUN`), and `DescribeTargetHealth` reaches a settled verdict inside one
+//!   poll loop. A group that asked for a cadence is reported in the transient `initial` until
+//!   the run its own configuration asks for is in;
 //! * the DRAIN a deregistration waits out. A caller that WROTE
 //!   `deregistration_delay.timeout_seconds` is waiting out exactly the value it wrote, down to
 //!   the zero the attribute admits; a group no caller wrote it on is waiting on no span of its
@@ -35,13 +39,15 @@
 //! reached.
 //!
 //! The rows differ along what the rule generalises over: for the verdict, the cadence the group
-//! carries (one inside the ceiling, the documented default, the longest the member admits, and
+//! carries (the shortest the member admits, the documented default, the longest it admits, and
 //! none at all) crossed with the run its thresholds count (the fewest either admits, the run a
 //! client that wants three strikes writes, and the most the member admits); for the drain, the
 //! delay the group carries (none written at all, the documented default written by hand, a
 //! minute, and the zero the attribute admits). Nothing here asserts on elapsed time: each leg
 //! polls for its CONDITION under a deadline that is only there so a wait nothing will satisfy is
-//! a reported failure rather than a hang.
+//! a reported failure rather than a hang — and a row whose own configuration puts its run beyond
+//! that deadline is held to the transient state instead, which is the same rule read from the
+//! other end.
 
 use std::time::{Duration, Instant};
 
@@ -96,7 +102,8 @@ struct Verdict {
 /// thresholds count.
 const VERDICTS: [Verdict; 5] = [
     Verdict {
-        // A cadence whose run already falls inside the ceiling: kept exactly as written.
+        // A cadence a client that wants a fast verdict writes: its whole run is a handful of
+        // seconds.
         case: "a five-second cadence at the fewest checks either threshold admits",
         slug: "short",
         interval: Some("5"),
@@ -137,24 +144,32 @@ const VERDICTS: [Verdict; 5] = [
 
 impl Verdict {
     /// How many checks the LONGEST run either of this row's thresholds counts takes, which is the
-    /// run the ceiling on the spacing is shared out over.
+    /// run this row's cadence is walked through.
     fn longest_run(&self) -> u32 {
         let count = |text: &str| text.parse::<u32>().expect("the row states a threshold");
         count(self.thresholds.0).max(count(self.thresholds.1)).max(1)
     }
 
-    /// The spacing this row's checks really come at: the cadence it asked for, held to the
-    /// crate's own ceiling on the whole run ([`elb::spacing_ceiling`], read from the crate rather
-    /// than re-derived, so a row states its CONFIGURATION and the rule's arithmetic stays the
-    /// rule's). A row that asked for no cadence is checked at the span this emulator owes a
-    /// transition of its own in.
+    /// The spacing this row's checks really come at: the cadence it asked for, at the value its
+    /// create carries, since nothing shortens a duration the caller configured. A row that asked
+    /// for no cadence is checked at the span this emulator owes a transition of its own in, held
+    /// to the crate's own ceiling on the whole run ([`elb::spacing_ceiling`], read from the crate
+    /// rather than re-derived, so a row states its CONFIGURATION and the rule's arithmetic stays
+    /// the rule's).
     fn spacing(&self) -> Duration {
         let count = |text: &str| text.parse::<i32>().expect("the row states a threshold");
         let ceiling = elb::spacing_ceiling(count(self.thresholds.0), count(self.thresholds.1));
-        self.interval.map_or(elb::SETTLE_AFTER, |interval| {
-            Duration::from_secs(interval.parse::<u64>().expect("the row states a cadence"))
-                .min(ceiling)
-        })
+        self.interval
+            .map_or(elb::SETTLE_AFTER.min(ceiling), |interval| {
+                Duration::from_secs(interval.parse::<u64>().expect("the row states a cadence"))
+            })
+    }
+
+    /// Whether the whole run this row's own configuration asks for is owed well inside
+    /// [`DEADLINE`], which is what decides whether the verdict is polled for or the transient
+    /// state it is still in is asserted instead.
+    fn verdict_is_waited_for(&self) -> bool {
+        self.spacing() * self.longest_run() * 3 <= DEADLINE
     }
 }
 
@@ -321,9 +336,10 @@ async fn reported_cadence(router: &MultiServiceRouter, case: &str, group: &str) 
         .unwrap_or_else(|| panic!("case {case:?}: no cadence in {}", reply.body))
 }
 
-/// RULE: a client polling `DescribeTargetHealth` reaches the verdict its group's checks decide,
-/// whatever cadence that group carries — the run is the threshold's and the spacing is the
-/// cadence, held so the whole run falls inside the span this emulator holds a poll at.
+/// RULE: a client polling `DescribeTargetHealth` reaches the verdict its group's checks decide on
+/// the schedule that group carries — the run is the threshold's and the spacing is the cadence the
+/// create asked for, at exactly the value it carries — while a group that asked for no cadence at
+/// all reaches its verdict inside a span of this emulator's own.
 ///
 /// WHICH verdict that run decides is not this suite's subject and is not asserted: only this
 /// service is mounted, so what a check of an address can observe is what the suites of the
@@ -374,6 +390,22 @@ async fn a_polling_client_reaches_the_verdict_of_every_cadence() {
             );
         }
 
+        // A row whose own cadence puts its run beyond the deadline is held to the OTHER end of
+        // the rule: short of the run its configuration asks for, the load balancer has not
+        // determined these registrations' health, and the model's own word for that is `initial`.
+        if !row.verdict_is_waited_for() {
+            let found = reported(&router, case, group).await;
+            assert!(
+                found.len() == ADDRESSES.len()
+                    && found.iter().all(|(_, state)| state == INITIAL),
+                "case {case:?}: expected both registrations in {INITIAL} until the run of {:?} \
+                 spacings of {:?} its own cadence asks for is in, got {found:?}",
+                row.longest_run(),
+                row.spacing()
+            );
+            continue;
+        }
+
         // THE CONDITION: the verdict the run of checks decides. Polled for — nothing
         // here asserts how long it took, only that a poll reaches it.
         let deadline = Instant::now() + DEADLINE;
@@ -400,8 +432,8 @@ async fn a_polling_client_reaches_the_verdict_of_every_cadence() {
             );
             assert!(
                 Instant::now() < deadline,
-                "case {case:?}: expected a poll to reach the verdict inside the span this \
-                 emulator holds one at (a run of {:?} spacings of {:?}), got {found:?}",
+                "case {case:?}: expected a poll to reach the verdict its own configuration asks \
+                 for (a run of {:?} spacings of {:?}), got {found:?}",
                 row.longest_run(),
                 row.spacing()
             );

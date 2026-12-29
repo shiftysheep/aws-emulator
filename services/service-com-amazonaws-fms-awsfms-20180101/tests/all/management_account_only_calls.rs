@@ -109,6 +109,13 @@ mod put_admin_account_organization_membership;
 #[path = "management_account_only_calls/booted_emulator_gate.rs"]
 mod booted_emulator_gate;
 
+// The membership decision itself — that every member documented to name an
+// account of the caller's organization is decided by ONE predicate, whichever
+// operation carries it — is the child suite below, declared here for the reason
+// stated above and pointed at by a `#[path]` of its own.
+#[path = "management_account_only_calls/organization_membership_one_predicate.rs"]
+mod organization_membership_one_predicate;
+
 /// A second Region, to assert the refusal does not depend on which Region the
 /// request is signed for.
 ///

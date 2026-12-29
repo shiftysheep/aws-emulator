@@ -246,18 +246,32 @@ async fn a_subscriptions_retry_policy_is_held_to_its_published_bounds() {
         );
 
         // And one past each published bound it is refused, with the bound in the
-        // sentence and nothing written.
-        let mut past: Vec<(i64, String)> = vec![(
+        // sentence and nothing written — the sentence as the call that carried the
+        // attribute words it, so the write made BY NAME states the bound alone while the
+        // one carried in an `Attributes` map is told that member too.
+        let mut past: Vec<(i64, String, String)> = vec![(
             minimum - 1,
             refusal(SUBSCRIPTION_PATH, member, "greater than or equal to", *minimum),
+            refusal_through_the_map(
+                SUBSCRIPTION_PATH,
+                member,
+                "greater than or equal to",
+                *minimum,
+            ),
         )];
         if let Some(maximum) = maximum {
             past.push((
                 maximum + 1,
                 refusal(SUBSCRIPTION_PATH, member, "less than or equal to", *maximum),
+                refusal_through_the_map(
+                    SUBSCRIPTION_PATH,
+                    member,
+                    "less than or equal to",
+                    *maximum,
+                ),
             ));
         }
-        for (value, expected) in past {
+        for (value, expected, through_the_map) in past {
             let case = format!("{member} at {value}");
             let document = subscription_document(member, value);
             let (status, code, message) =
@@ -310,8 +324,9 @@ async fn a_subscriptions_retry_policy_is_held_to_its_published_bounds() {
             );
             assert_eq!(
                 answer.element("Message").unwrap_or_default(),
-                expected,
-                "case {case:?}: Subscribe must state the same sentence, got {}",
+                through_the_map,
+                "case {case:?}: Subscribe must state the same bound under the member it \
+                 carried the attribute in, got {}",
                 answer.body
             );
             let listed = sns

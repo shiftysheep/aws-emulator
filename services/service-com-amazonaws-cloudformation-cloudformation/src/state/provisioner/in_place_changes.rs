@@ -604,6 +604,50 @@ impl Provisioner {
             Self::GlueCrawler => update_glue_crawler(ctx, region, resource, declared)
                 .await
                 .map(Some),
+            // The AWS Glue resources whose owning service publishes a call that changes one in
+            // place, each taking the declaration this deployment states against the handle the
+            // resource is held under. The five that have no such call — a connection type
+            // registration, a schema version, a version's metadata pair, a custom entity type
+            // and a security configuration — fall through to `Ok(None)` and are REPLACED by a
+            // changed declaration instead.
+            Self::GlueClassifier => update_glue_classifier(ctx, region, resource, declared)
+                .await
+                .map(Some),
+            Self::GlueConnection => update_glue_connection(ctx, region, resource, declared)
+                .await
+                .map(Some),
+            Self::GluePartition => update_glue_partition(ctx, region, declared)
+                .await
+                .map(Some),
+            Self::GlueRegistry => update_glue_registry(ctx, region, resource, declared)
+                .await
+                .map(Some),
+            Self::GlueSchema => update_glue_schema(ctx, region, resource, declared)
+                .await
+                .map(Some),
+            Self::GlueUserDefinedFunction => {
+                update_glue_user_defined_function(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
+            Self::GlueDataQualityRuleset => {
+                update_glue_data_quality_ruleset(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
+            Self::GlueDataCatalogEncryptionSettings => {
+                update_glue_data_catalog_encryption_settings(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
+            Self::GlueIntegrationResourceProperty => {
+                update_glue_integration_resource_property(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
+            Self::GlueWorkflow => update_glue_workflow(ctx, region, resource, declared)
+                .await
+                .map(Some),
             // EventBridge Scheduler's `UpdateSchedule` "uses all values, including empty
             // values, specified in the request and overrides the existing schedule", which
             // is exactly what a declaration states about a schedule — so the document that
@@ -719,6 +763,18 @@ impl Provisioner {
             }
             Self::BedrockFlowAlias => {
                 Box::pin(update_bedrock_flow_alias(ctx, region, resource, declared)).await
+            }
+            // `UpdateRetrievalInstruction` takes the instruction's id together with the content
+            // it is to serve and the description applied with it, so a changed declaration of
+            // either reaches the instruction in place; its identity is the id Amazon Bedrock
+            // Agent minted, which an update leaves alone. Boxed for the reason the arms above
+            // are.
+            Self::BedrockRetrievalInstruction => {
+                Box::pin(update_bedrock_retrieval_instruction(
+                    ctx, region, resource, declared,
+                ))
+                .await
+                .map(Some)
             }
             // `UpdateSession` takes a session's identifier together with the metadata it is to
             // carry, so a changed declaration is applied to the session the stack created
@@ -1930,6 +1986,18 @@ impl Provisioner {
             )
             .await
             .map(Some),
+            // `UpdateAcmeDomainValidation` takes the ARN ACM minted together with the one
+            // property this type's provider applies to a live validation — its prevalidation
+            // configuration — so a changed declaration of it is applied to the validation the
+            // stack created rather than replacing it. The endpoint it authorizes and the domain
+            // it validates are create-only, which is why a declaration restating either replaces
+            // the resource ([`super::template::replacement_properties`]); its tags travel
+            // separately ([`Self::retag`]).
+            Self::AcmAcmeDomainValidation => acm_resources::update_acme_domain_validation(
+                ctx, region, resource, declared,
+            )
+            .await
+            .map(Some),
             Self::AcmCertificate => acm_resources::update_acm_certificate(
                 ctx, region, resource, declared,
             )
@@ -2048,6 +2116,18 @@ impl Provisioner {
                     resource,
                     declared,
                     propagated,
+                ))
+                .await
+            }
+            // A retrieval instruction's tags are Amazon Bedrock Agent's own
+            // `TagResource`/`UntagResource`: `CreateRetrievalInstruction`'s `tags` map applies
+            // to the instruction that call creates and to none that already exists, and
+            // `UpdateRetrievalInstruction` carries no tag member at all — so this is where the
+            // set the instruction is to end up carrying is reconciled, and a key a later
+            // deployment no longer declares comes off the live instruction.
+            Self::BedrockRetrievalInstruction => {
+                Box::pin(retag_bedrock_retrieval_instruction(
+                    ctx, region, resource, declared, propagated,
                 ))
                 .await
             }
@@ -2564,14 +2644,15 @@ impl Provisioner {
                 )
                 .await
             }
-            // An ACME endpoint's and an external account binding's tags are ACM's own
-            // `TagResource`/`UntagResource`, and a certificate's that service's
+            // An ACME endpoint's, a domain validation's and an external account binding's tags
+            // are ACM's own `TagResource`/`UntagResource`, and a certificate's that service's
             // `AddTagsToCertificate`/`RemoveTagsFromCertificate`: each create's `Tags` list
             // applies to the resource that call makes and to no resource that already exists,
-            // and no call that reconfigures one of the three carries a tag at all — so this is
+            // and no call that reconfigures one of the four carries a tag at all — so this is
             // where the set each of them is to end up carrying is reconciled
             // ([`acm_resources`]), by the ARN ACM minted, which is the resource's physical id.
-            Self::AcmAcmeEndpoint | Self::AcmAcmeExternalAccountBinding => {
+            Self::AcmAcmeEndpoint | Self::AcmAcmeExternalAccountBinding
+            | Self::AcmAcmeDomainValidation => {
                 acm_resources::retag_acme_resource(ctx, region, resource, declared, propagated)
                     .await
             }

@@ -70,13 +70,6 @@ const NON_TERMINAL_STATES_QUERY: &str =
 /// it states the condition, so it is the same sentence whatever state the run is in.
 const NOT_CANCELLABLE: &str = "Job run is not in a cancellable state";
 
-/// The `ValidationException` sentence a cancel that names a wait outside the window this
-/// service accepts answers with. Written out here rather than read from `crate::state`, so a
-/// wrong window or sentence in `src/` cannot make this suite pass: fixed text stating both
-/// bounds, with no part of the request in it.
-const SHUTDOWN_GRACE_PERIOD_OUT_OF_RANGE: &str =
-    "Shutdown grace period must be between 15 seconds and 1800 seconds.";
-
 /// The `ResourceNotFoundException` phrase for the part of a dashboard request that can fail
 /// to resolve once the run itself has: an ATTEMPT the run never made.
 const JOB_RUN_ATTEMPT_NOT_FOUND: &str = "Job Run with given attempt doesn't exist";
@@ -513,42 +506,68 @@ async fn cancel_job_run_is_idempotent_on_a_cancelled_run_and_refuses_another_ter
     }
 }
 
-/// A `shutdownGracePeriodInSeconds` INSIDE the window this service accepts is honoured: the
-/// run stays `CANCELLING` for the wait the CALLER asked for, which is longer than the span
-/// the emulator applies when the member is absent.
+/// How the wait a row asked for shows up once the cancel has been accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GraceWait {
+    /// A wait no longer than the span the emulator applies when the member is absent:
+    /// accepted, with nothing claimed about the instant it settles on.
+    Short,
+    /// A wait that outlasts that span: the run is still `CANCELLING` straight after the
+    /// cancel.
+    Outlasting,
+    /// A wait of MINUTES: still `CANCELLING` straight after the cancel, and still cancelling
+    /// once a cancel that named no wait at all has settled — which is a comparison between two
+    /// runs rather than a wait on the clock, so it holds however slowly the host runs.
+    OutlastingByMinutes,
+}
+
+/// `shutdownGracePeriodInSeconds` is a wait the CALLER asked for, so the wait that applies
+/// is the one the request named — for every value inside the window this service admits for
+/// it, either bound included.
 ///
-/// The member carries no modelled range
-/// (`smithy_query(query="operation",operation="CancelJobRun")`), so the window is the
-/// service's own. The rows sit on each bound of that window and on the absent member, and
-/// the wait is judged by POLLING the run cancelled with no grace until it settles and then
-/// reading the others — never by waiting out a span.
+/// Source for the rows: the member targets a plain `integer` with no `@range`
+/// (`smithy_query(query="operation",operation="CancelJobRun")`) and the service refuses a
+/// value outside 15..1800 seconds itself (`SHUTDOWN_GRACE_PERIOD_OUT_OF_RANGE_MESSAGE`, the
+/// sibling test below), so these rows span that window — the member absent, both of its
+/// bounds and a value inside it. The wait is judged by POLLING the run cancelled with the
+/// emulator's own span until it settles and then reading the others — never by waiting out a
+/// span.
 #[tokio::test]
-async fn cancel_job_run_honours_a_shutdown_grace_period_the_service_admits() {
+async fn cancel_job_run_takes_the_wait_the_request_names() {
     let router = emulator();
     let application_id = started_application(&router, "tok-grace").await;
 
-    // (case, the query, whether the wait the row asked for outlasts the emulator's own)
-    let cases: [(&str, &str, bool); 3] = [
-        ("no grace period", "", false),
+    let cases: Vec<(&str, String, GraceWait)> = vec![
+        ("no grace period", String::new(), GraceWait::Short),
         (
             "the shortest wait the window admits",
-            "?shutdownGracePeriodInSeconds=15",
-            true,
+            "15".to_string(),
+            GraceWait::Outlasting,
+        ),
+        (
+            "a wait inside the window",
+            "600".to_string(),
+            GraceWait::OutlastingByMinutes,
         ),
         (
             "the longest wait the window admits",
-            "?shutdownGracePeriodInSeconds=1800",
-            true,
+            "1800".to_string(),
+            GraceWait::OutlastingByMinutes,
         ),
     ];
 
-    // One run per row, all cancelled before anything is read, so every row is in flight at
-    // the same instant and the comparison below is between the WAITS and nothing else.
-    let mut runs: Vec<(&str, String, bool)> = Vec::new();
-    for (index, (case, query, outlasts)) in cases.into_iter().enumerate() {
+    // One run per row, all cancelled before the comparison below is made, so every row is in
+    // flight at the same instant and what separates them is the WAIT and nothing else.
+    let mut runs: Vec<(&str, String, GraceWait)> = Vec::new();
+    for (index, (case, seconds, wait)) in cases.into_iter().enumerate() {
+        let query = if seconds.is_empty() {
+            String::new()
+        } else {
+            format!("?shutdownGracePeriodInSeconds={seconds}")
+        };
         let job_run_id =
             submitted_job_run(&router, &application_id, &format!("job-grace-{index}")).await;
-        let cancelled = cancel_job_run(&router, &application_id, &job_run_id, query).await;
+        let cancelled = cancel_job_run(&router, &application_id, &job_run_id, &query).await;
         assert_eq!(
             cancelled.status, 200,
             "case {case:?}: CancelJobRun expected 200, got {} with {:?}",
@@ -560,21 +579,26 @@ async fn cancel_job_run_honours_a_shutdown_grace_period_the_service_admits() {
             "case {case:?}: the output must echo both ids, got {:?}",
             cancelled.body
         );
-        // The cancel is a wait, not an instant stop: the run reports `CANCELLING` the
-        // moment it is accepted, whatever wait it was given.
-        let immediately = get_job_run(&router, &application_id, &job_run_id)
-            .await
-            .at("/jobRun/state");
-        assert_eq!(
-            immediately,
-            json!("CANCELLING"),
-            "case {case:?}: expected CANCELLING straight after the cancel, got {immediately:?}"
-        );
-        runs.push((case, job_run_id, outlasts));
+        match wait {
+            // Asked for a wait, so the cancel is a wait and not an instant stop.
+            GraceWait::Outlasting | GraceWait::OutlastingByMinutes => {
+                let state = get_job_run(&router, &application_id, &job_run_id)
+                    .await
+                    .at("/jobRun/state");
+                assert_eq!(
+                    state,
+                    json!("CANCELLING"),
+                    "case {case:?}: expected CANCELLING straight after a cancel that asked \
+                     for a wait, got {state:?}"
+                );
+            }
+            GraceWait::Short => {}
+        }
+        runs.push((case, job_run_id, wait));
     }
 
-    // Wait on the CONDITION: the run cancelled with no grace settles after the emulator's
-    // own span, looked for again until it has or a generous deadline passes.
+    // Wait on the CONDITION: the run cancelled with no grace period named settles after the
+    // emulator's own span, looked for again until it has or a generous deadline passes.
     let (no_grace_case, no_grace_run, _) = runs[0].clone();
     let deadline = Instant::now() + JOB_RUN_REST_DEADLINE;
     loop {
@@ -592,10 +616,12 @@ async fn cancel_job_run_honours_a_shutdown_grace_period_the_service_admits() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    // And by then the runs whose callers asked for a LONGER wait are still cancelling: the
-    // wait that applies is the one the request named.
-    for (case, job_run_id, outlasts) in &runs {
-        if !outlasts {
+    // And by then the runs whose callers asked for a wait of MINUTES are still cancelling:
+    // the wait that applies is the one the request named. Only those rows are read here — a
+    // wait of seconds can fall due while a loaded host is answering the poll above, which
+    // would make this a race with the clock rather than a comparison between two runs.
+    for (case, job_run_id, wait) in &runs {
+        if *wait != GraceWait::OutlastingByMinutes {
             continue;
         }
         let state = get_job_run(&router, &application_id, job_run_id)
@@ -605,73 +631,205 @@ async fn cancel_job_run_honours_a_shutdown_grace_period_the_service_admits() {
             state,
             json!("CANCELLING"),
             "case {case:?}: a wait longer than the emulator's own must still be in flight \
-             once a cancel with no grace has settled, got {state:?}"
+             once a cancel with no grace period has settled, got {state:?}"
         );
     }
 }
 
-/// The other side of that window: a wait outside it is refused as CLIENT INPUT, stating both
-/// of the window's bounds as fixed text, and the run is left as the submit made it.
+/// The wait a cancel asks for decides nothing about WHICH run the route names: a cancel
+/// asking for a wait the window admits is still answered by the route's own refusals — an
+/// identifier of no form this service's ids take as client input (HTTP 400, echoing the
+/// identifier), and a well-formed identifier naming no run as the run that is not there
+/// (HTTP 404, naming only the resource class).
 ///
-/// The rows sit one past each bound of the window and on the extremes the member's
-/// `integer` type can carry, so nothing outside the window is accepted and nothing inside it
-/// is refused by width alone.
+/// The rows cross those two refusals with the waits a client asks for, so no value of the
+/// member can short-circuit the checks that decide the answer.
 #[tokio::test]
-async fn cancel_job_run_refuses_a_shutdown_grace_period_outside_the_window() {
+async fn a_cancel_is_refused_on_the_run_it_names_whatever_wait_it_asks_for() {
     let router = emulator();
-    let application_id = started_application(&router, "tok-grace-refused").await;
-    let job_run_id = submitted_job_run(&router, &application_id, "job-grace-refused").await;
+    let application_id = started_application(&router, "tok-grace-routes").await;
 
-    let refused = [
-        ("one second short of the shortest wait", "14".to_string()),
-        ("one second past the longest wait", "1801".to_string()),
-        ("a zero wait", "0".to_string()),
-        ("a negative wait", "-1".to_string()),
+    // Source for the two classes: `jobRunId` is `@length(1..64)` `@pattern(^[0-9a-z]+$)`
+    // (`smithy_query(query="operation",operation="CancelJobRun")`), so a modelled value of
+    // another width than the ids this service mints is of no id form, while one of that
+    // width simply names no run.
+    let identifiers = [
         (
-            "the largest value the member's type can carry",
-            i32::MAX.to_string(),
+            "an identifier of no id form",
+            "doesnotexist",
+            400u16,
+            "Invalid ID: doesnotexist",
+        ),
+        (
+            "a well formed identifier naming no run",
+            "0000000000000099",
+            404u16,
+            "Job Run with given ID doesn't exist",
         ),
     ];
+    // Both bounds of the window the member admits, so what the rows differ along is the
+    // identifier and not the wait.
+    let waits = ["15", "1800"];
 
-    for (case, seconds) in refused {
-        let answer = cancel_job_run(
-            &router,
-            &application_id,
-            &job_run_id,
-            &format!("?shutdownGracePeriodInSeconds={seconds}"),
-        )
-        .await;
-        assert_eq!(
-            answer.status, 400,
-            "case {case:?}: expected 400, got {} with {:?}",
-            answer.status, answer.body
-        );
-        assert_eq!(
-            answer.error_code(),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {:?}",
-            answer.body
-        );
-        let message = answer
-            .at("/message")
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        assert_eq!(
-            message, SHUTDOWN_GRACE_PERIOD_OUT_OF_RANGE,
-            "case {case:?}: expected the fixed sentence \
-             {SHUTDOWN_GRACE_PERIOD_OUT_OF_RANGE:?}, got {message:?}"
-        );
+    for (class, identifier, expected_status, expected_message) in identifiers {
+        for seconds in waits {
+            let case = format!("{class} with a {seconds} second wait");
+            let answer = cancel_job_run(
+                &router,
+                &application_id,
+                identifier,
+                &format!("?shutdownGracePeriodInSeconds={seconds}"),
+            )
+            .await;
+            assert_eq!(
+                answer.status, expected_status,
+                "case {case:?}: expected {expected_status}, got {} with {:?}",
+                answer.status, answer.body
+            );
+            let message = answer
+                .at("/message")
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert_eq!(
+                message, expected_message,
+                "case {case:?}: expected {expected_message:?}, got {message:?}"
+            );
+        }
+    }
 
-        // A refused cancel writes nothing: the run carries none of the states a cancel
-        // moves it to.
-        let state = get_job_run(&router, &application_id, &job_run_id)
-            .await
-            .at("/jobRun/state");
-        assert!(
-            state != json!("CANCELLING") && state != json!("CANCELLED"),
-            "case {case:?}: a refused cancel must not move the run, got {state:?}"
-        );
+    // The run that IS there is cancelled with the same wait, so the refusals above are the
+    // identifiers and not the member. It is submitted HERE rather than before the rows: a run
+    // finishes on its own, and a cancel of a finished run is a different refusal — reading
+    // that one instead would make this row a race with the clock rather than a statement about
+    // the identifier.
+    let job_run_id = submitted_job_run(&router, &application_id, "job-grace-routes").await;
+    let accepted = cancel_job_run(
+        &router,
+        &application_id,
+        &job_run_id,
+        "?shutdownGracePeriodInSeconds=15",
+    )
+    .await;
+    assert_eq!(
+        accepted.status, 200,
+        "the run's own id expected 200, got {} with {:?}",
+        accepted.status, accepted.body
+    );
+}
+
+/// The sentence a `shutdownGracePeriodInSeconds` outside the window this service admits is
+/// refused with: fixed text naming the two bounds and nothing of the value that was sent.
+/// Spelled out here rather than read from `crate::state` so a wrong sentence in `src/`
+/// cannot make this test pass.
+const GRACE_PERIOD_OUT_OF_RANGE: &str =
+    "Shutdown grace period must be between 15 seconds and 1800 seconds.";
+
+/// RULE: a VALUE the request states for one of its own members is judged before anything the
+/// request NAMES is resolved — so a `shutdownGracePeriodInSeconds` outside the window the
+/// service admits for it is refused HTTP 400 with the service's own sentence whether the
+/// route names the caller's own run, an identifier of no id form, or a well-formed
+/// identifier naming no run at all, and nothing is cancelled by such a call.
+///
+/// The rows span what the window generalises over: either side of each bound, both bounds
+/// themselves (which are admitted), zero, a negative wait and both extremes the member's
+/// modelled type can carry, crossed with the three classes of identifier the route can
+/// carry.
+#[tokio::test]
+async fn a_wait_outside_the_admitted_window_is_refused_before_the_run_is_resolved() {
+    let router = emulator();
+    let application_id = started_application(&router, "tok-grace-window").await;
+    let job_run_id = submitted_job_run(&router, &application_id, "job-grace-window").await;
+
+    // (case, the value the request sends, whether the window admits it)
+    let waits: Vec<(&str, String, bool)> = vec![
+        ("the smallest value the member's type can carry", i32::MIN.to_string(), false),
+        ("a negative wait", "-1".to_string(), false),
+        ("no wait at all", "0".to_string(), false),
+        ("one second", "1".to_string(), false),
+        ("one second below the shortest wait admitted", "14".to_string(), false),
+        ("the shortest wait admitted", "15".to_string(), true),
+        ("the longest wait admitted", "1800".to_string(), true),
+        ("one second past the longest wait admitted", "1801".to_string(), false),
+        ("the largest value the member's type can carry", i32::MAX.to_string(), false),
+    ];
+
+    // (case, the identifier the route carries, the answer an ADMITTED wait earns there)
+    let identifiers: Vec<(&str, String, u16)> = vec![
+        ("an identifier of no id form", "doesnotexist".to_string(), 400),
+        (
+            "a well formed identifier naming no run",
+            "0000000000000099".to_string(),
+            404,
+        ),
+        ("the caller's own run", job_run_id.clone(), 200),
+    ];
+
+    for (wait_case, seconds, admitted) in &waits {
+        if *admitted {
+            continue;
+        }
+        for (identifier_case, identifier, _) in &identifiers {
+            let case = format!("{wait_case} on {identifier_case}");
+            let answer = cancel_job_run(
+                &router,
+                &application_id,
+                identifier,
+                &format!("?shutdownGracePeriodInSeconds={seconds}"),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 400,
+                "case {case:?}: expected 400, got {} with {:?}",
+                answer.status, answer.body
+            );
+            let message = answer
+                .at("/message")
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert_eq!(
+                message, GRACE_PERIOD_OUT_OF_RANGE,
+                "case {case:?}: expected {GRACE_PERIOD_OUT_OF_RANGE:?}, got {message:?}"
+            );
+        }
+    }
+
+    // None of those refusals cancelled the caller's own run: a refused call writes nothing,
+    // so the run has not been moved towards `CANCELLED` by any of them.
+    let state = get_job_run(&router, &application_id, &job_run_id)
+        .await
+        .at("/jobRun/state");
+    assert!(
+        state != json!("CANCELLING") && state != json!("CANCELLED"),
+        "a refused cancel must cancel nothing, got {state:?}"
+    );
+
+    // And a wait the window DOES admit reaches the route's own answer for each identifier.
+    for (wait_case, seconds, admitted) in &waits {
+        if !*admitted {
+            continue;
+        }
+        for (identifier_case, identifier, expected) in &identifiers {
+            if *expected == 200 {
+                // The run can be cancelled once; the 200 is the row of the sibling test
+                // above, which asserts it with the same waits.
+                continue;
+            }
+            let case = format!("{wait_case} on {identifier_case}");
+            let answer = cancel_job_run(
+                &router,
+                &application_id,
+                identifier,
+                &format!("?shutdownGracePeriodInSeconds={seconds}"),
+            )
+            .await;
+            assert_eq!(
+                answer.status, *expected,
+                "case {case:?}: expected {expected}, got {} with {:?}",
+                answer.status, answer.body
+            );
+        }
     }
 }
 

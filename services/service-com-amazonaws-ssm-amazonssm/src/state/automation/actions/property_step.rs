@@ -26,7 +26,7 @@
 //! that call is reported as the refusal it is, and a wait that has not been satisfied reports
 //! no outcome at all.
 
-use ::serde_json::{Map, Value};
+use ::serde_json::Value;
 
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::aws_api::{
     Answer, AwsAccess,
@@ -87,14 +87,9 @@ pub async fn run(
         ));
     };
     // Everything the step declared besides the action's own inputs IS the API's own input
-    // document, exactly as it is for the step that calls one API.
-    let mut parameters = Map::new();
-    for (member, value) in &claimed.inputs {
-        if !ACTION_INPUTS.contains(&member.as_str()) {
-            parameters.insert(member.clone(), value.clone());
-        }
-    }
-    let body = Value::Object(parameters).to_string();
+    // document, exactly as it is for the step that calls one API — each member stated as that
+    // API's own model declares it ([`super::called_api_document`]).
+    let body = super::called_api_document(&claimed.inputs, ACTION_INPUTS, &service, &api);
     let within_span = super::within(claimed, ACTION_CEILING);
     match access
         .call_within(&service, &api, &claimed.region, &body, within_span)

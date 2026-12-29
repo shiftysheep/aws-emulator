@@ -888,7 +888,9 @@ async fn each_narrowing_selects_exactly_the_matching_prices() {
             // is documented in, which every entry's timestamp also holds.
             (0..4_i64)
                 .map(|step| {
-                    iso(change_point_at(now_seconds()) - step * SECONDS_PER_PRICE_PERIOD)
+                    super::ec2_query::reported_instant(::aws_smithy_types::DateTime::from_secs(
+                        change_point_at(now_seconds()) - step * SECONDS_PER_PRICE_PERIOD,
+                    ))
                 })
                 .collect()
         };

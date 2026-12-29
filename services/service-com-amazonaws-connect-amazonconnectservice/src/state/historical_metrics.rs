@@ -671,21 +671,48 @@ impl ContactFacts {
     }
 
     /// Whether this contact arrived inside `window`.
-    fn arrived_in(&self, window: MetricWindow) -> bool {
+    pub(super) fn arrived_in(&self, window: MetricWindow) -> bool {
         window.holds(self.arrived_at)
     }
 
     /// Whether this contact was disconnected inside `window` by the time `now` — a contact
     /// whose window the clock has not closed yet, and one nothing has ended at all, has not
     /// been disconnected.
-    fn disconnected_in(&self, window: MetricWindow, now: SystemTime) -> bool {
+    pub(super) fn disconnected_in(&self, window: MetricWindow, now: SystemTime) -> bool {
         self.disconnected_at
             .is_some_and(|at| at <= now && window.holds(at))
     }
 
+    /// The identifier of the queue this contact is waiting in, or `None` for a contact whose
+    /// instance holds no queue it could be waiting in. The dimension vocabulary of the newer
+    /// metric endpoint ([`super::metric_data_v2`]) reports a queue by its identifier, so it is
+    /// read from here rather than from a second walk of the store.
+    pub(super) fn queue_id(&self) -> Option<&str> {
+        self.queue.as_ref().map(|queue| queue.id.as_str())
+    }
+
+    /// Whether `named` names the queue this contact is waiting in, in either of the two forms a
+    /// filter may name a queue by (its identifier or its ARN).
+    pub(super) fn is_queue_named(&self, named: &str) -> bool {
+        self.queue
+            .as_ref()
+            .is_some_and(|queue| queue.is_named(named))
+    }
+
+    /// The channel this contact was started on.
+    pub(super) fn channel(&self) -> &'static str {
+        self.channel
+    }
+
+    /// The channel subtype this contact's segment attributes name, or `None` for a contact
+    /// started without one.
+    pub(super) fn subtype(&self) -> Option<&str> {
+        self.subtype.as_deref()
+    }
+
     /// How long this contact waited before it was disconnected, in seconds. Zero for one that
     /// has not disconnected, since no wait of it has ended.
-    fn waited(&self) -> f64 {
+    pub(super) fn waited(&self) -> f64 {
         self.disconnected_at
             .and_then(|at| at.duration_since(self.arrived_at).ok())
             .unwrap_or_default()
@@ -1028,18 +1055,7 @@ impl InstanceRecord {
         {
             return Vec::new();
         }
-        // The queue a flow routes to is resolved once per flow rather than once per contact, so
-        // an instance holding many contacts of one flow reads that flow once.
-        let mut routed: BTreeMap<String, Option<QueueFacts>> = BTreeMap::new();
-        let mut contacts: Vec<ContactFacts> = Vec::new();
-        for record in self.chat_contacts.values() {
-            let queue = self.routed_queue(record.contact_flow_id.as_deref(), &mut routed);
-            contacts.push(ContactFacts::of_chat(record, queue));
-        }
-        for record in self.task_contacts.values() {
-            let queue = self.routed_queue(Some(&record.contact_flow_id), &mut routed);
-            contacts.push(ContactFacts::of_task(record, queue));
-        }
+        let mut contacts = self.metric_contacts();
         contacts.retain(|contact| {
             SUPPORTED_METRIC_CHANNELS.contains(&contact.channel)
                 && filters.queues.as_ref().is_none_or(|queues| {
@@ -1059,6 +1075,31 @@ impl InstanceRecord {
                             .any(|named| Some(named.as_str()) == contact.subtype.as_deref())
                 })
         });
+        contacts
+    }
+
+    /// EVERY contact this instance holds, as any metric report counts it: the chats
+    /// `StartChatContact` started and the tasks `StartTaskContact` started, each on the channel
+    /// its own start reached the contact center on and under the queue the flow it was started
+    /// through routes it to ([`InstanceRecord::routing_queue`]).
+    ///
+    /// The narrowing a request's own filter asks for is applied by the endpoint that reads them —
+    /// [`InstanceRecord::contacts_in_filter`] for the v1 filter, [`super::metric_data_v2`] for the
+    /// filter list the newer endpoint carries — so the two read ONE set of facts off one set of
+    /// records rather than each walking the store its own way.
+    pub(super) fn metric_contacts(&self) -> Vec<ContactFacts> {
+        // The queue a flow routes to is resolved once per flow rather than once per contact, so
+        // an instance holding many contacts of one flow reads that flow once.
+        let mut routed: BTreeMap<String, Option<QueueFacts>> = BTreeMap::new();
+        let mut contacts: Vec<ContactFacts> = Vec::new();
+        for record in self.chat_contacts.values() {
+            let queue = self.routed_queue(record.contact_flow_id.as_deref(), &mut routed);
+            contacts.push(ContactFacts::of_chat(record, queue));
+        }
+        for record in self.task_contacts.values() {
+            let queue = self.routed_queue(Some(&record.contact_flow_id), &mut routed);
+            contacts.push(ContactFacts::of_task(record, queue));
+        }
         contacts
     }
 

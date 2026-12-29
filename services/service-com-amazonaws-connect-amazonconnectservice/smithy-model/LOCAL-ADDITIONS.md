@@ -76,6 +76,19 @@ and leave the re-export of the local one in its place, then restate in
 `local-additions.json` whatever members the refreshed snapshot added, which is what the
 overlay test above asks for.
 
+Two more edits of that same file a refresh takes back with it, for the same reason — the
+generator renders `shared_types.rs` from the model and nothing else:
+
+- the rendered `GranularAccessControlConfiguration`, which shadows the one
+  `src/ops/types/granular_access_control_wire.rs` declares for the member the service reports
+  and the snapshot does not declare. Drop the rendered declaration as above, or the crate
+  carries two types of that name.
+- `skip_validation = ["Queues", "RoutingProfiles"]` on the rendered `Filters`. Those two
+  members' `@length` is judged by the v1 metric handlers, which state the limit in Amazon
+  Connect's own sentence (`src/state/metric_requests.rs`); rendered without it, the request
+  boundary refuses the same requests first, in its member-path envelope under another error
+  shape. `tests/all/metric_filter_resource_bounds.rs` decides that one on the wire.
+
 A refresh also renders a declaration of the hand-written module into the `@generated`
 `types/mod.rs` itself (`mod local;` beside `pub use local::*;`). That is the same module
 `src/service.rs` declares, so the files below it are loaded under two module paths and

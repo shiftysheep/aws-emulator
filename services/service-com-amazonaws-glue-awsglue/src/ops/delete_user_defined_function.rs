@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteUserDefinedFunction
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteUserDefinedFunction`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteUserDefinedFunction::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! "Deletes an existing function definition from the Data Catalog": the record leaves
+//! [`crate::state::DatabaseEntry::functions`], so `GetUserDefinedFunction` in a later request
+//! answers `EntityNotFoundException` for the name. A catalog this endpoint does not serve, a
+//! database it does not hold and a name that database holds no function under are each that
+//! same refusal — the delete is not idempotent, AWS Glue answering a miss rather than a
+//! success for a function it no longer holds.
 //!
 //! ## Shape of an operation
 //!
@@ -85,9 +85,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // here — hence the `DeleteUserDefinedFunctionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#DeleteUserDefinedFunction")]
+// `AccessDeniedException` is carried as an EXTRA error, for the reason the catalog's other
+// write paths carry it (`update_partition`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.glue#DeleteUserDefinedFunction",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum DeleteUserDefinedFunctionErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     EntityNotFoundException(EntityNotFoundException),
     InternalServiceException(InternalServiceException),
     InvalidInputException(InvalidInputException),
@@ -145,18 +151,95 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteUserDefinedFunction` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteUserDefinedFunctionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteUserDefinedFunction"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteUserDefinedFunctionErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue Data Catalog store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
+        // The CATALOG the request addresses is resolved and judged BEFORE the database inside it
+        // is looked up (`crate::state::catalog_refusal`).
+        if let Some(refusal) =
+            crate::state::catalog_refusal(&state.lock(), &catalog_id, &region, Self::NAME)
+        {
+            return Err(catalog_refused(refusal));
+        }
+        // Whether IAM lets the CALLER write this database's functions is decided on the database
+        // they belong to, before anything is looked up or removed
+        // (`crate::state::identity_authorization`).
+        if let Some(message) = crate::state::identity_refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::database_arn(&region, &catalog_id, &input.database_name),
+        ) {
+            return Err(DeleteUserDefinedFunctionErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
+        else {
+            return Err(not_found(crate::state::messages::database_not_found(
+                &input.database_name,
+            )));
+        };
+        if database.functions.remove(&input.function_name).is_none() {
+            return Err(not_found(crate::state::messages::function_not_found(
+                &input.function_name,
+            )));
+        }
+
+        ::tracing::info!(
+            operation = "DeleteUserDefinedFunction",
+            catalog_id = %catalog_id,
+            database = %input.database_name,
+            function = %input.function_name,
+            "deleted a Data Catalog user-defined function"
+        );
+        Ok(DeleteUserDefinedFunctionOutput {})
     }
+}
+
+/// This operation's modelled refusal for an address that names nothing this endpoint holds.
+fn not_found(message: String) -> DeleteUserDefinedFunctionError {
+    DeleteUserDefinedFunctionErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// The catalog's own refusal, raised as the modelled exception its kind names.
+fn catalog_refused(refusal: crate::state::CatalogRefusal) -> DeleteUserDefinedFunctionError {
+    match refusal {
+        crate::state::CatalogRefusal::Invalid(message) => {
+            DeleteUserDefinedFunctionErrorModeled::InvalidInputException(InvalidInputException {
+                message: Some(message),
+                from_federation_source: None,
+            })
+        }
+        crate::state::CatalogRefusal::NotFound(message) => {
+            DeleteUserDefinedFunctionErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+        }
+        crate::state::CatalogRefusal::NotAuthorized(message) => {
+            DeleteUserDefinedFunctionErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: Some(message),
+            })
+        }
+    }
+    .into()
 }

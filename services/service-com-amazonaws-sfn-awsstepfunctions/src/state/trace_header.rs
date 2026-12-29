@@ -141,22 +141,26 @@ pub fn associated_trace_header(
 /// has no value for it to carry, so the member is absent rather than naming a trace no
 /// segment belongs to. A run HAS one when the configuration it ran under records it at
 /// X-Ray (`recorded`, [`super::reported_tracing_configuration`]) — the state machine then
-/// tracing the runs it is asked about ([`super::xray_tracing`]) — or when the start
-/// SUPPLIED a tracing context, the caller's own chain travelling with the run it was
-/// handed to whatever the state machine is configured for. A start that supplied nothing,
-/// or supplied the empty value the modelled `TraceHeader` (len 0..256) admits, named no
-/// context, so a run of a state machine that is not tracing is correlated by nothing.
+/// tracing the runs it is asked about ([`super::xray_tracing`]) — or when the start was
+/// GIVEN a tracing context, the caller's own chain travelling with the run it was handed
+/// to whatever the state machine is configured for. Only a start that was given NO value
+/// for the member, in neither source it may arrive through, was given no context: the
+/// modelled `TraceHeader` admits every string of 0..256 ASCII characters, the empty one
+/// included, so a start that supplies one has supplied a value whatever its length, and
+/// the run it starts is correlated by a trace exactly as one given text that names no
+/// chain is.
 ///
 /// The value itself, for a run that has one, is the chain the run belongs to
-/// ([`associated_trace_header`]).
+/// ([`associated_trace_header`]), which is never empty — so a value naming no chain, of
+/// whatever length, is reported as the chain started for the run rather than echoed into
+/// a member a reader can take no trace out of.
 pub fn recorded_trace_header(
     parts: &::http::request::Parts,
     from_body: Option<String>,
     recorded: bool,
     started: std::time::SystemTime,
 ) -> Option<String> {
-    let supplied = effective_trace_header(parts, from_body.clone())
-        .is_some_and(|supplied| !supplied.is_empty());
+    let supplied = effective_trace_header(parts, from_body.clone()).is_some();
     (recorded || supplied)
         .then(|| associated_trace_header(parts, from_body, recorded, started))
 }

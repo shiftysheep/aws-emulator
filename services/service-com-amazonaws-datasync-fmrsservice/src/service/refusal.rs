@@ -50,10 +50,11 @@
 //!   (`service_common::validation_message::in_pattern_first_order`), because the expression a
 //!   value must match is the shape of that value and every other requirement is a bound on
 //!   it; and
-//! * that expression is quoted as the model DECLARES it, the `^`/`$` pair it wraps around the
-//!   expression to demand a whole-value match included, so a caller can re-validate its own
-//!   value with the expression the message carries against the whole of it. The CHECK runs the
-//!   same expression, as it always did.
+//! * that expression is quoted as this service PUBLISHES it, without the `^`/`$` pair the model
+//!   wraps around it to turn a find into a whole-value match
+//!   (`service_common::validation::unanchored`, the tree's one home for that rendering) — the
+//!   pair is how Smithy states a full match rather than part of the expression the service
+//!   advertises. The CHECK runs the model's expression as written, as it always did.
 //!
 //! # Why a per-operation wrapper
 //!
@@ -80,7 +81,7 @@ use aws_smithy_schema::{Schema, ShapeType};
 use aws_smithy_schema_server::constraints::path;
 use aws_smithy_schema_server::ProtocolError;
 use service_common::validation::{
-    refusing_violations_with_mapped_echoes_and_leaves, SubmittedEcho,
+    refusing_violations_with_mapped_echoes_and_leaves, unanchored, SubmittedEcho,
 };
 use service_common::validation_message::{
     envelope_over, in_hashed_enum_order, in_pattern_first_order, quoting_the_submitted_collection,
@@ -247,15 +248,32 @@ pub fn stated_violations(refusal: &Refusal) -> Option<Refused> {
 ///
 /// The expression a value must match is the SHAPE of that value and every other requirement
 /// is a bound on it, so a request that breaks two requirements of one member is refused with
-/// the expression first — which is the one thing about the report this service owns beside
-/// the sentences above. Only the ORDER changes: each clause is the framework's own
-/// ([`Violation::message`]) over the model's own expression, as this service states it, and
-/// the order itself is the tree's one home for it ([`in_pattern_first_order`]).
+/// the expression first. Only the ORDER and the RENDERING of that expression are this
+/// service's: each clause is the framework's own ([`Violation::message`]) over the model's own
+/// expression as this service publishes it ([`as_published`]), and the order itself is the
+/// tree's one home for it ([`in_pattern_first_order`]).
 fn clauses_in_stated_order(stated: &[Violation]) -> Vec<String> {
     in_pattern_first_order(stated)
         .into_iter()
-        .map(Violation::message)
+        .map(|violation| as_published(violation).message())
         .collect()
+}
+
+/// `violation` with a `@pattern` requirement quoted as this service PUBLISHES the expression:
+/// without the `^`/`$` pair the model wraps around it, which is how Smithy turns a find into a
+/// whole-value match rather than part of the expression the service advertises
+/// ([`unanchored`], the tree's one home for that rendering).
+///
+/// Every other class is handed on untouched, and the CHECK is unaffected: the model's
+/// expression as written is what the validating walk ran.
+fn as_published(violation: &Violation) -> Violation {
+    match &violation.kind {
+        ViolationKind::Pattern(pattern) => Violation {
+            kind: ViolationKind::Pattern(unanchored(pattern)),
+            ..violation.clone()
+        },
+        _ => violation.clone(),
+    }
 }
 
 /// The modelled client error a value that is not a well-formed ARN of one of this service's
@@ -338,11 +356,11 @@ fn absent_configuration(input_schema: &Schema, violations: &[Violation]) -> Opti
     })
 }
 
-/// `refusing` as the validation layer's own report, with the four halves this service
+/// `refusing` as the validation layer's own report, with the halves this service
 /// states differently: the sentence an absent configuration structure is named by, an
 /// enumerated type's value set in this service's order, a clause about a collection
 /// quoting the collection the request carried, and a member's requirements ordered with its
-/// expression first.
+/// expression first and that expression quoted as this service publishes it.
 ///
 /// Every other clause is the framework's own sentence over the violation as stated, and the
 /// envelope over them is the framework's own, so nothing else about the report moves — the

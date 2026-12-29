@@ -170,13 +170,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(internal_error());
         };
 
-        // The LOGO locator this answer publishes is a URL a browser then fetches
-        // from the process holding the uploaded bytes, so it names the endpoint
-        // of this emulator this request reached
+        // The locators this answer publishes are URLs a browser then fetches
+        // from the process holding the uploaded logo and the stored style sheet,
+        // so both name the endpoint of this emulator this request reached
         // (`crate::state::reached_endpoint_authority`), which is where this
-        // service serves them. The style-sheet locator beside it is the pool's
-        // own published address and is rooted at the pool's hosted UI asset
-        // distribution instead
+        // service serves them
         // ([`crate::state::UserPool::to_ui_customization_type`]). Read before the
         // store is locked.
         let reached_endpoint =
@@ -253,25 +251,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(internal_error)?;
 
         // Stored first, then rendered from the STORED record, so the response
-        // is exactly what a later `GetUICustomization` of this level reads back.
-        //
-        // The `CSSUrl` this WRITE publishes is a TEMPLATE: it states where the
-        // level's stylesheet is published and leaves the literal
-        // `crate::state::HOSTED_CSS_VERSION_SEGMENT` token where the version
-        // goes, for a caller to substitute the `CSSVersion` in force — the one a
-        // later read of this level reports — so a client that keeps the locator
-        // keeps fetching the document in force rather than this write's revision.
+        // is exactly what a later `GetUICustomization` of this level reads back —
+        // the `CSSUrl` included, which locates the revision this write just
+        // stored under the `CSSVersion` the same answer reports.
         pool.apply_ui_customization(&client_id, input.css, input.image_file, now);
         let stored = pool
             .ui_customizations
             .get(&client_id)
             .ok_or_else(internal_error)?;
         Ok(SetUICustomizationOutput {
-            ui_customization: pool.to_ui_customization_type(
-                stored,
-                reached_endpoint.as_deref(),
-                crate::state::CssLocator::Templated,
-            ),
+            ui_customization: pool.to_ui_customization_type(stored, reached_endpoint.as_deref()),
         })
     }
 }

@@ -11,8 +11,7 @@
 //! clause widens what the member ACCEPTS: that spelling is outside the member's enum and is
 //! refused like any other value of no enum, whichever of the five surfaces carried it and
 //! whichever form that surface states its clause in
-//! (`legacy_conditional_operator_refusals.rs` reads the forms back).
-//!
+//! (`legacy_conditional_operator_refusals.rs` reads the forms back).//!
 //! That is NOT the shape of the service's other self-checked enumerated member — a single-item
 //! write's report member, whose clause names the values the model declares in an order of its
 //! own — so the two are pinned apart rather than derived from one another: what a
@@ -54,14 +53,14 @@ fn requirement(set: &str) -> String {
     format!("Member must satisfy enum value set: {set}")
 }
 
-/// The set the clause of `operation` publishes: the keyed UPDATE, the keyed DELETE and the
-/// KEYED read name the member path and the rejected value, and the table WALK and the
-/// single-item PUT state the requirement alone
+/// The set the clause of `operation` publishes: every single-item write and the
+/// KEYED read name the member path and the rejected value, and the table WALK states the
+/// requirement alone
 /// (`legacy_conditional_operator_refusals.rs` reads those forms back whole).
 fn stated_set(operation: &str) -> &'static str {
     match operation {
-        "DeleteItem" | "UpdateItem" | "Query" => NAMED_VALUE_SET,
-        _ => REQUIREMENT_ALONE_SET,
+        "Scan" => REQUIREMENT_ALONE_SET,
+        _ => NAMED_VALUE_SET,
     }
 }
 

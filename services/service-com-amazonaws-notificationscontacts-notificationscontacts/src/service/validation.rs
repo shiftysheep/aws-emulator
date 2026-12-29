@@ -69,17 +69,24 @@
 //! That collector carries the violations the walk can FIND, and a modelled `@pattern` the
 //! walk does not apply as the model reads it — one its engine cannot compile, or one over a
 //! member it never visits, or one it compiles and reads more LOOSELY than the model — is
-//! not found there, or not for every value the model excludes: those expressions are applied
-//! by this service itself (`crate::state::satisfies_tag_key_pattern` and its siblings), per
-//! operation, over that operation's own input. A request breaking one constraint of each
-//! kind carries violations of both, and it is ONE request: this front therefore collects
-//! both before it words anything and states them TOGETHER
-//! ([`service_common::unapplied_patterns::stated_together`] merges them, placing each clause
-//! where its member sits among the members the input shape declares), so the count word, the
-//! clauses and the blamed fields are about every violation the REQUEST carries rather than
-//! about the half one applier happened to see. Nothing else about the answer changes: the
-//! two sets of violations are worded by the one renderer below, so which applier found a
-//! violation cannot be read off the refusal.
+//! not found there, or not for every value the model excludes. Which VALUES such an
+//! expression admits is this service's own statement
+//! (`crate::service::applied_patterns::admitted_values`, over
+//! `crate::state::satisfies_tag_key_pattern` and its siblings); WHERE a request carries one
+//! is read off the operation's own input schema by the workspace's one walk for that gap
+//! ([`service_common::unapplied_patterns::violations_outside_the_applied_class`]). The one
+//! position that walk cannot reach is a map KEY, which the validating walk captures as a path
+//! segment rather than as a leaf of its own, so the operation that accepts a tag MAP still
+//! judges its keys over the built input (the judge below).
+//!
+//! A request breaking one constraint of each kind carries violations of both, and it is ONE
+//! request: this front therefore collects them all before it words anything and states them
+//! TOGETHER ([`service_common::unapplied_patterns::stated_together`] merges them, placing each
+//! clause where its member sits among the members the input shape declares), so the count
+//! word, the clauses and the blamed fields are about every violation the REQUEST carries
+//! rather than about the share one applier happened to see. Nothing else about the answer
+//! changes: every set of violations is worded by the one renderer below, so which applier
+//! found a violation cannot be read off the refusal.
 
 use std::collections::HashMap;
 
@@ -218,10 +225,12 @@ fn blamed_field(violation: &Violation) -> ValidationExceptionField {
 /// request's input constraints are a shape fact: which operation a refused request happened
 /// to name changes nothing about how the refusal is stated.
 ///
-/// An operation whose input declares a `@pattern` this service has to apply ITSELF is
-/// registered WITH the judge its own module states for its input, so the front states that
-/// operation's hand-applied violations beside the walk's. `None` is an operation with none
-/// to state — every constraint of its input is one the walk applies.
+/// An operation whose input carries a modelled `@pattern` on a MAP KEY — the one position the
+/// shared walk cannot reach — is registered WITH the judge its own module states for its
+/// input, so the front states that operation's map-key violations beside the walk's. `None` is
+/// an operation with no such position: every other constraint of its input is judged either by
+/// the framework's walk or by the shared walk over the input schema
+/// (`crate::service::applied_patterns`), neither of which needs a judge named per operation.
 pub(crate) fn boundary_front<Eng: Send + Sync + 'static>(
 ) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
     let mut front: HashMap<&'static str, Box<dyn ErasedOperation>> = HashMap::new();
@@ -239,10 +248,7 @@ pub(crate) fn boundary_front<Eng: Send + Sync + 'static>(
         &mut front,
         Some(crate::ops::tag_resource::hand_applied_pattern_violations),
     );
-    register::<crate::ops::untag_resource::UntagResource<Eng>>(
-        &mut front,
-        Some(crate::ops::untag_resource::hand_applied_pattern_violations),
-    );
+    register::<crate::ops::untag_resource::UntagResource<Eng>>(&mut front, None);
     front
 }
 
@@ -255,13 +261,16 @@ fn register<Op: Operation>(
     front.insert(Op::NAME, Box::new(ModelledValidation::<Op>(hand_applied)));
 }
 
-/// How one operation judges its own input against the modelled `@pattern`s the walk behind
-/// this front does not apply as the model reads them: the violations of ONE built input, as
-/// that operation's module states them
+/// How one operation judges its own input against the modelled `@pattern` of a position the
+/// shared walk cannot reach — a map KEY: the violations of ONE built input, as that
+/// operation's module states them
 /// (`crate::ops::<operation>::hand_applied_pattern_violations`).
 ///
 /// A function of the INPUT alone — no engine, no store, no request — because a `@pattern` is
-/// a rule about the request and about nothing this service holds.
+/// a rule about the request and about nothing this service holds. Every position the input
+/// SCHEMA can name is judged by the shared walk instead
+/// (`crate::service::applied_patterns::violations_outside`), so no member reachable off that
+/// schema is named by hand here.
 type HandAppliedPatterns<Op> = fn(&<Op as Operation>::Input) -> Vec<crate::state::PatternViolation>;
 
 /// One modelled operation, served so that a request refused BEFORE its handler runs is
@@ -283,9 +292,10 @@ type HandAppliedPatterns<Op> = fn(&<Op as Operation>::Input) -> Vec<crate::state
 pub(crate) struct ModelledValidation<Op: Operation>(Option<HandAppliedPatterns<Op>>);
 
 impl<Op: Operation> ModelledValidation<Op> {
-    /// The violations of `req` this service's own appliers find and the walk did NOT —
-    /// empty for an operation that registered no judge, and empty when every value is
-    /// inside the expression its member declares.
+    /// The violations of `req` this operation's own judge finds and the walk did NOT — the
+    /// map-KEY positions the shared walk cannot reach — empty for an operation that
+    /// registered no judge, and empty when every key is inside the expression its member
+    /// declares.
     ///
     /// The input is read the way the framework reads one, through the protocol the request
     /// is served in, and the judge is handed the BUILT input, so a hand-applied expression
@@ -358,11 +368,17 @@ impl<Op: Operation> ErasedOperation for ModelledValidation<Op> {
                 // Both appliers judge the request before any of it is worded, and the
                 // answer states what they found TOGETHER: one request is one refusal,
                 // whichever of its constraints the walk could apply itself.
-                let hand_applied = self.hand_applied_violations(protocol, req, &walked);
+                let mut unapplied = self.hand_applied_violations(protocol, req, &walked);
+                // The positions the input SCHEMA can name, judged by the workspace's one walk
+                // for this gap: a value outside the class this service holds its member's
+                // declared expression to is a clause the boundary's own walk never states.
+                unapplied.extend(super::applied_patterns::violations_outside::<Op>(
+                    protocol, req,
+                ));
                 let violations = service_common::unapplied_patterns::stated_together(
                     Op::INPUT_SCHEMA,
                     walked,
-                    hand_applied,
+                    unapplied,
                 );
                 match boundary_exception(&violations) {
                     Some(exception) => match protocol.serialize_error(

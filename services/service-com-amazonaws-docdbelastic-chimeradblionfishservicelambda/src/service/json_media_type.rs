@@ -67,22 +67,37 @@ pub const JSON_MEDIA_TYPE: &str = "application/x-amz-json-1.1";
 /// payload with, and what a request carrying a JSON payload usually names.
 pub const GENERIC_JSON_MEDIA_TYPE: &str = "application/json";
 
-/// The path the ARN-addressed tagging operations are bound under, with the `/` that
-/// separates it from the `@httpLabel` carrying the ARN: all three of them are
-/// `/tags/{resourceArn}` and nothing else of this service is bound under `/tags`
-/// (`smithy_query(query="digest")`).
-const TAGGING_PATH_PREFIX: &str = "/tags/";
+/// The one literal segment the ARN-addressed tagging operations are bound under: all three
+/// of them are `/tags/{resourceArn}` and nothing else of this service is bound under
+/// `/tags` (`smithy_query(query="digest")`).
+const TAGGING_PATH_SEGMENT: &str = "tags";
+
+/// The segments of `path`, the way the framework's REST router splits a request path before
+/// matching it against a modelled URI: the separators bounding the path are not segments, so
+/// `/tags/abc` and `/tags/abc/` carry the same two, and the root carries none.
+fn path_segments(path: &str) -> impl Iterator<Item = &str> {
+    let trimmed = path.trim_matches('/');
+    trimmed
+        .split('/')
+        .filter(move |_| !trimmed.is_empty())
+}
 
 /// Whether `req` addresses the ARN-addressed tagging surface — the route all three tagging
 /// operations share, read off the request rather than off the operation that serves it, so
 /// a response no operation produced (a refusal raised before dispatch) is announced the
 /// same way as one an operation answered.
 ///
-/// The literal segment is compared exactly, as the framework's REST router compares the
-/// literal segments of a modelled URI: a path the router does not resolve to a tagging
-/// operation is not this surface, so the two cannot disagree about one request.
+/// The route is matched as the framework's REST router matches it: the literal segment
+/// exactly, and the `@httpLabel` carrying the ARN as exactly ONE segment, since the modelled
+/// label is not greedy. A path the router does not resolve to a tagging operation — one
+/// carrying no label, or more segments than the route has — is therefore not this surface,
+/// so the two cannot disagree about one request.
 fn addresses_tagging_surface(req: &RtRequest) -> bool {
-    ::service_common::request_path(req.uri()).starts_with(TAGGING_PATH_PREFIX)
+    let path = ::service_common::request_path(req.uri());
+    let mut segments = path_segments(path);
+    segments.next() == Some(TAGGING_PATH_SEGMENT)
+        && segments.next().is_some()
+        && segments.next().is_none()
 }
 
 /// The media type `named` states, without the parameters that follow it (a `charset`,
@@ -234,6 +249,14 @@ mod tests {
             ("a media type that is not JSON", TAGGING_ROUTE, Some("application/xml")),
             ("a query string beside the label", "/tags/abc?tagKeys=Project", None),
             ("an absolute request URI", absolute.as_str(), None),
+            // The router trims the separators bounding a path before it counts segments,
+            // so a label followed by one still resolves to a tagging operation.
+            ("a separator after the label", "/tags/abc/", None),
+            (
+                "a separator after the label and a query string",
+                "/tags/abc/?tagKeys=Project",
+                None,
+            ),
         ] {
             let actual = announced_media_type(&addressed(uri, named));
             assert_eq!(
@@ -246,6 +269,11 @@ mod tests {
     /// The scope of that one: a route outside the tagging surface keeps negotiating, so
     /// the surface is told apart by the route the model binds and not by a prefix match
     /// that catches the rest of the service.
+    ///
+    /// A path the framework's REST router resolves to NO operation is outside it too —
+    /// `/tags/{resourceArn}` is one literal segment and one non-greedy label, so a path
+    /// carrying no label, or more segments than that, resolves to nothing and its refusal
+    /// is announced exactly like the same refusal on any other unroutable path.
     #[test]
     fn a_route_outside_the_tagging_surface_still_negotiates() {
         for (case, uri) in [
@@ -254,9 +282,24 @@ mod tests {
             ("a snapshot listing", "/cluster-snapshots"),
             ("the root", "/"),
             // `/tags` alone binds no operation of this service: only `/tags/{resourceArn}`
-            // does, so the prefix includes the separator.
+            // does, so a path carrying no label is not this surface.
             ("the tagging path with no label", "/tags"),
+            ("the tagging path with an empty label", "/tags/"),
             ("a route that merely starts with the same letters", "/tagsets/abc"),
+            // One segment more than the route binds: the label is not greedy, so these
+            // resolve to no operation at all.
+            ("the tagging path with one extra segment", "/tags/a/b"),
+            ("the tagging path with several extra segments", "/tags/a/b/c/d"),
+            ("an extra segment beside a query string", "/tags/a/b?tagKeys=Project"),
+            (
+                "an ARN whose separators were not encoded into the label",
+                "/tags/arn:aws:docdb-elastic:eu-west-2:000000000000:cluster/abc",
+            ),
+            (
+                "an absolute request URI with an extra segment",
+                "https://docdb-elastic.eu-west-2.amazonaws.com/tags/a/b",
+            ),
+            ("an empty segment inside the path", "/tags//abc"),
         ] {
             let actual = announced_media_type(&addressed(uri, None));
             assert_eq!(

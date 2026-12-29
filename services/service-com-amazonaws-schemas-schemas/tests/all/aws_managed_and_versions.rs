@@ -567,7 +567,7 @@ async fn a_caller_cannot_write_into_an_aws_managed_registry() {
     );
     assert_eq!(
         described.str_at("SchemaVersion"),
-        "1",
+        entry.version_count.to_string(),
         "a refused write must not mint a version"
     );
     assert!(

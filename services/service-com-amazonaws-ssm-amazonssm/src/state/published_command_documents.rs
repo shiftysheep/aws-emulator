@@ -525,6 +525,18 @@ pub const RUN_INSPEC_CHECKS: &str = r#"{
   ]
 }"#;
 
+/// The expression the PORT parameter of every session document that forwards a port states
+/// for the value it takes (`allowedPattern`): a TCP port is a 16-bit number, so the
+/// expression admits 0 through 65535 and nothing past it, and a start carrying a value
+/// outside it is refused for that parameter
+/// ([`super::commands::ParameterMismatch::NotMatchingPattern`]).
+///
+/// Held here beside the bodies that state it so one reader can check they agree: a body is
+/// published TEXT, so each document writes the expression out in its own JSON rather than
+/// composing it, and nothing else of this crate reads it.
+pub const PORT_NUMBER_PATTERN: &str =
+    "^([0-9]|[1-9][0-9]{1,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$";
+
 /// The session document Session Manager opens an SSH session with. A session document
 /// declares no step, so it restricts the document to no platform.
 pub const START_SSH_SESSION: &str = r#"{
@@ -545,6 +557,10 @@ pub const START_SSH_SESSION: &str = r#"{
 }"#;
 
 /// The session document Session Manager forwards a port on the node with.
+///
+/// Each port parameter states the expression a TCP port number has to match
+/// ([`PORT_NUMBER_PATTERN`]), exactly as the SSH session document above states it: a port is a
+/// 16-bit number, so a value past 65535 is no port this document could forward.
 pub const START_PORT_FORWARDING_SESSION: &str = r#"{
   "schemaVersion": "1.0",
   "description": "Forward a port on a managed node to the local machine through Session Manager.",
@@ -553,12 +569,14 @@ pub const START_PORT_FORWARDING_SESSION: &str = r#"{
     "portNumber": {
       "type": "String",
       "description": "(Optional) The port on the managed node that traffic is forwarded to.",
-      "default": "80"
+      "default": "80",
+      "allowedPattern": "^([0-9]|[1-9][0-9]{1,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
     },
     "localPortNumber": {
       "type": "String",
       "description": "(Optional) The local port traffic is forwarded from. 0 picks an unused port.",
-      "default": "0"
+      "default": "0",
+      "allowedPattern": "^([0-9]|[1-9][0-9]{1,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
     }
   },
   "properties": {
@@ -569,6 +587,9 @@ pub const START_PORT_FORWARDING_SESSION: &str = r#"{
 
 /// The session document Session Manager forwards a port on a host REACHED FROM the node
 /// with.
+///
+/// Its port parameters state the same expression a TCP port number has to match
+/// ([`PORT_NUMBER_PATTERN`]) as the document above.
 pub const START_PORT_FORWARDING_SESSION_TO_REMOTE_HOST: &str = r#"{
   "schemaVersion": "1.0",
   "description": "Forward a port on a remote host reachable from a managed node through Session Manager.",
@@ -581,12 +602,14 @@ pub const START_PORT_FORWARDING_SESSION_TO_REMOTE_HOST: &str = r#"{
     "portNumber": {
       "type": "String",
       "description": "(Optional) The port on the remote host that traffic is forwarded to.",
-      "default": "80"
+      "default": "80",
+      "allowedPattern": "^([0-9]|[1-9][0-9]{1,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
     },
     "localPortNumber": {
       "type": "String",
       "description": "(Optional) The local port traffic is forwarded from. 0 picks an unused port.",
-      "default": "0"
+      "default": "0",
+      "allowedPattern": "^([0-9]|[1-9][0-9]{1,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
     }
   },
   "properties": {
@@ -627,3 +650,81 @@ pub const START_NON_INTERACTIVE_COMMAND: &str = r#"{
     "commands": "{{ command }}"
   }
 }"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every published session document that forwards a port, and the parameters of it that
+    /// take a port number — the values a start of that document supplies a port in.
+    const PORT_PARAMETERS: &[(&str, &str, &[&str])] = &[
+        (
+            "the SSH session document",
+            START_SSH_SESSION,
+            &["portNumber"],
+        ),
+        (
+            "the port-forwarding session document",
+            START_PORT_FORWARDING_SESSION,
+            &["portNumber", "localPortNumber"],
+        ),
+        (
+            "the port-forwarding-to-a-remote-host session document",
+            START_PORT_FORWARDING_SESSION_TO_REMOTE_HOST,
+            &["portNumber", "localPortNumber"],
+        ),
+    ];
+
+    /// RULE: every port parameter of a published port-forwarding document declares the
+    /// expression a TCP port number has to match ([`PORT_NUMBER_PATTERN`]), so a start
+    /// supplying a value outside it is refused for that parameter rather than opening a
+    /// session for a port no machine has.
+    #[test]
+    fn every_port_parameter_declares_the_port_expression() {
+        for (case, body, parameters) in PORT_PARAMETERS {
+            let parsed: ::serde_json::Value = ::serde_json::from_str(body)
+                .unwrap_or_else(|why| {
+                    panic!("case {case:?}: the published body must be JSON, got {why}")
+                });
+            for parameter in *parameters {
+                let declared = parsed["parameters"][*parameter]["allowedPattern"].as_str();
+                assert_eq!(
+                    declared,
+                    Some(PORT_NUMBER_PATTERN),
+                    "case {case:?}: expected {parameter} to declare the port expression, got \
+                     {declared:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the expression admits every TCP port and nothing past the last one — the bounds
+    /// the 16-bit port space publishes, and one past the top of it.
+    #[test]
+    fn the_port_expression_admits_the_port_space_and_nothing_past_it() {
+        let expression = super::super::parameter_pattern(PORT_NUMBER_PATTERN)
+            .expect("the port expression is a pattern this service reads");
+        let rows: &[(&str, bool)] = &[
+            ("0", true),
+            ("1", true),
+            ("22", true),
+            ("80", true),
+            ("443", true),
+            ("8080", true),
+            ("65535", true),
+            ("65536", false),
+            ("70000", false),
+            ("-1", false),
+            ("", false),
+            ("http", false),
+            ("80 ", false),
+        ];
+        for (value, admitted) in rows {
+            assert_eq!(
+                expression.is_match(value),
+                *admitted,
+                "case {value:?}: expected the port expression to admit it: {admitted}"
+            );
+        }
+    }
+}

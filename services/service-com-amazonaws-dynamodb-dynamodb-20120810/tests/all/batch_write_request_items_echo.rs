@@ -4,16 +4,18 @@
 //! of that member and over the datatypes its write requests can carry.
 //!
 //! ONE RULE, driven over tables of inputs rather than one recorded request: every clause this
-//! service states about that member's own value QUOTES the map the request
+//! service states about that member's own KEYS QUOTES the map the request
 //! submitted in the OBJECT
 //! rendering of its write requests — `{<key>=[WriteRequest(putRequest=PutRequest(item={<attribute>=
 //! AttributeValue(<frame>)}, workloadProfileName=null), deleteRequest=null), …]}`, the entries in
 //! name order and each entry's requests in the order the request listed them — at the lowerCamel
 //! member path the request validator builds for it, `requestItems`. The rendering is a fact of
-//! the MEMBER rather than of the constraint, so the form its KEYS must take (`Map keys must
-//! satisfy constraint: [ … ]`) and the BOUND declared on its VALUES (`Map value
-//! must satisfy constraint: [ … ]`), at either end of that bound, quote one and the same
-//! rendering of one submitted map. The batched
+//! the MEMBER rather than of the key that broke the form, so whichever rule of the table-name
+//! form a key breaks (`Map keys must satisfy constraint: [ … ]`) one and the same rendering of
+//! one submitted map is quoted. The BOUND declared on the map's VALUES is not stated there at
+//! all: it is a fact of the LIST one entry carried, so it names the path down to that entry's
+//! collection and echoes nothing — a collection is the offending value
+//! (`tests/all/map_value_bound_clause.rs` drives both ends of it). The batched
 //! READ's
 //! map of the same name carries a different value shape and is echoed as the JSON the request
 //! carried, which is the contrast the last test reads back side by side.
@@ -56,22 +58,23 @@ const MOST_REQUESTS: usize = 25;
 const SHORTEST_KEY: usize = 3;
 const LONGEST_KEY: usize = 255;
 
-/// Which constraint of the member a row breaks, and so which sentence its clause states.
+/// Which constraint of the member a row breaks, and so which clause it states.
 #[derive(Clone, Copy, Debug)]
 enum Broken {
     /// The form the map's KEYS must take.
     KeyForm,
-    /// The bound declared on the map's VALUES, which a list carrying no write at all and a
-    /// list past the most it may carry break at either end.
-    ValueBound,
+    /// The bound declared on the LIST one entry carried, which a list carrying no write at all
+    /// and a list past the most it may carry break at either end (`true` for the maximum).
+    ValueBound(bool),
 }
 
 impl Broken {
-    /// The WHOLE message a map that broke this constraint earns, quoting `rendered`.
+    /// The WHOLE message a map that broke this constraint earns, quoting `rendered` where the
+    /// clause quotes the map at all.
     fn message(self, rendered: &str) -> String {
         match self {
             Self::KeyForm => map_key_refusal(rendered),
-            Self::ValueBound => map_value_refusal(rendered),
+            Self::ValueBound(past_the_maximum) => map_value_refusal(TABLE, past_the_maximum),
         }
     }
 }
@@ -87,14 +90,18 @@ fn map_key_refusal(rendered: &str) -> String {
     )
 }
 
-/// The whole message a value outside the declared bound earns: the clause at the same member,
-/// quoting the same rendering, stating the value shape's whole set, maximum first.
-fn map_value_refusal(rendered: &str) -> String {
+/// The whole message a value outside the declared bound earns: the clause at the path down to
+/// the ENTRY that carried the list, stating the one end of the bound it left and echoing
+/// nothing.
+fn map_value_refusal(table: &str, past_the_maximum: bool) -> String {
+    let requirement = if past_the_maximum {
+        format!("Member must have length less than or equal to {MOST_REQUESTS}")
+    } else {
+        format!("Member must have length greater than or equal to {LEAST_REQUESTS}")
+    };
     format!(
-        "1 validation error detected: Value '{rendered}' at '{MEMBER}' failed to satisfy \
-         constraint: Map value must satisfy constraint: [Member must have length less than or \
-         equal to {MOST_REQUESTS}, Member must have length greater than or equal to \
-         {LEAST_REQUESTS}]"
+        "1 validation error detected: Value at 'RequestItems.{table}.member' failed to satisfy \
+         constraint: {requirement}"
     )
 }
 
@@ -294,7 +301,7 @@ async fn a_refused_request_map_key_quotes_the_map_in_the_object_rendering() {
 }
 
 #[tokio::test]
-async fn both_constraints_of_the_member_quote_one_rendering_of_the_submitted_map() {
+async fn each_constraint_of_the_member_states_its_clause_where_it_belongs() {
     let router = emulator();
     active_table(&router, TABLE).await;
 
@@ -304,19 +311,19 @@ async fn both_constraints_of_the_member_quote_one_rendering_of_the_submitted_map
         (
             "one entry one request past the maximum, its items of three datatypes",
             json!({TABLE: puts_past_the_bound(MOST_REQUESTS + 1)}),
-            Broken::ValueBound,
+            Broken::ValueBound(true),
         ),
         (
             "one entry past the maximum with deletes addressing numeric keys",
             json!({TABLE: (0..MOST_REQUESTS + 1)
                 .map(|at| delete(json!({"pk": {"N": at.to_string()}})))
                 .collect::<Vec<Value>>()}),
-            Broken::ValueBound,
+            Broken::ValueBound(true),
         ),
         (
             "one entry carrying no write at all",
             json!({TABLE: Vec::<Value>::new()}),
-            Broken::ValueBound,
+            Broken::ValueBound(false),
         ),
         (
             "a key that names no table, its one item of three datatypes",
@@ -384,7 +391,7 @@ async fn the_batched_read_echoes_json_where_the_write_echoes_its_requests_and_ne
     // value bound addresses the real table, so its writes would have landed had it been served.
     let past_the_bound = json!({TABLE: puts_past_the_bound(MOST_REQUESTS + 1)});
     let stated = refused(&router, "a batch past the value bound", &past_the_bound).await;
-    let bound_expected = map_value_refusal(&rendered_request_items(&past_the_bound));
+    let bound_expected = map_value_refusal(TABLE, true);
     assert_eq!(
         stated, bound_expected,
         "case a batch past the value bound: expected {bound_expected:?}, got {stated:?}"

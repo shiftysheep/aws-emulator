@@ -365,7 +365,7 @@ async fn the_regions_the_configuration_names_are_exactly_the_checkers_that_repor
             &router,
             &format!("status-regions-{}", row.regions.len()),
             &format!(
-                "<Type>HTTP</Type><IPAddress>192.0.2.80</IPAddress><Port>80</Port>\
+                "<Type>HTTP</Type><IPAddress>8.8.8.80</IPAddress><Port>80</Port>\
                  <Regions>{regions}</Regions>"
             ),
         )
@@ -492,7 +492,7 @@ async fn the_checked_time_is_an_instant_inside_the_health_check_s_lifetime() {
     let created = create_health_check(
         &router,
         "status-checked-time",
-        "<Type>TCP</Type><IPAddress>192.0.2.90</IPAddress><Port>443</Port>\
+        "<Type>TCP</Type><IPAddress>8.8.8.90</IPAddress><Port>443</Port>\
          <RequestInterval>30</RequestInterval>",
     )
     .await;
@@ -531,7 +531,7 @@ async fn an_id_that_names_no_health_check_is_refused() {
     let created = create_health_check(
         &router,
         "status-refusal",
-        "<Type>HTTP</Type><IPAddress>192.0.2.81</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.81</IPAddress><Port>80</Port>",
     )
     .await;
     let known = health_check_id(&created, "status-refusal");
@@ -540,7 +540,7 @@ async fn an_id_that_names_no_health_check_is_refused() {
     let elsewhere = create_health_check(
         &other_store,
         "status-refusal-elsewhere",
-        "<Type>HTTP</Type><IPAddress>192.0.2.82</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.82</IPAddress><Port>80</Port>",
     )
     .await;
     let on_another_store = health_check_id(&elsewhere, "status-refusal-elsewhere");

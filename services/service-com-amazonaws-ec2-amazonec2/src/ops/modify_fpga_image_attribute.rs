@@ -405,11 +405,11 @@ impl AttributeChange {
             }
             if let Some(group) = permission.group.as_deref() {
                 if !PERMISSION_GROUP_VALUES.contains(&group) {
-                    return Err(Scaffolded::invalid_parameter_value(format!(
-                        "Value ({}) for parameter group is invalid. Valid values are {}",
-                        crate::state::echoed_resource_id(group),
-                        PERMISSION_GROUP_VALUES.join(", ")
-                    )));
+                    return Err(crate::state::unpublished_value_refusal(
+                        crate::state::PERMISSION_GROUP_MEMBER,
+                        PERMISSION_GROUP_VALUES,
+                        group,
+                    ));
                 }
             }
         }

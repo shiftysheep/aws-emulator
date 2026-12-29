@@ -26,9 +26,10 @@ tracing = { workspace = true }
 # modelled `@pattern` — rather than a second copy of either in this crate.
 service-common = { path = "../common" }
 # `state::evidence`: the checksum an evidence read reports is the SHA-256 digest of the
-# document the upload carried, written as lowercase hexadecimal.
+# document the upload carried...
 sha2 = { workspace = true }
-hex = { workspace = true }
+# ...rendered in the standard, padded base64 alphabet a read reports it in.
+base64 = "0.22"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -38,6 +39,9 @@ automod = { workspace = true }
 # `aws-smithy-cbor`: reads an ANSWERED `rpcv2Cbor` error envelope back as a CBOR map, so a
 # suite asserts on the WHOLE message a refusal states rather than on a substring of the body.
 aws-smithy-cbor = "0.62.2"
+# `hex`: renders the digest bytes a reported checksum decodes to as the hexadecimal the
+# model's own example publishes the same digest in.
+hex = { workspace = true }
 
 [lints]
 workspace = true

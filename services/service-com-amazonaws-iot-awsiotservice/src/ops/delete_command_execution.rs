@@ -18,26 +18,21 @@
 //! own plane sees the same.
 //!
 //! WHICH device `targetArn` names is read off the ARN
-//! ([`crate::state::command_execution_target`]): a value
-//! that is no ARN at all is refused 400 `ValidationException` naming the member, and an ARN
-//! that can name no device of this account — another account's, another resource type's or
-//! another service's — is refused 403 with the
-//! access-denied error code and the capitalised `Message` member the layer in front of the
-//! service frames that answer with, before anything is read or deleted. A removal is
-//! authorized against the DEVICE it deletes from, so this operation — unlike the report of
-//! one execution, which answers from the execution store whatever the account otherwise
-//! holds — also refuses that way an ARN of this account's own form naming a device the
-//! account holds nothing of ([`crate::state::command_execution_device`]): neither a thing of
-//! that name in the registry nor an execution a start addressed to it. The registry alone is
-//! no part of that reading, so an execution a start left for a target the registry does not
-//! hold is removable like any other. Whether that device
-//! HOLDS the execution is this store's question.
-//! This operation models NO
-//! not-found error (`smithy_query(query="operation",operation="DeleteCommandExecution")`:
+//! ([`crate::state::command_execution_target`]): a value that is no ARN at all carries no
+//! account to read it in, so it is a malformed MEMBER — the modelled `ValidationException`
+//! (HTTP 400) naming it — and that is the only way this member is refused.
+//!
+//! This operation models exactly four errors
+//! (`smithy_query(query="operation",operation="DeleteCommandExecution")`:
 //! `ConflictException`, `InternalServerException`, `ThrottlingException`,
-//! `ValidationException`), so a delete of an execution the device does not hold removes
-//! nothing and answers 200 — the delete is idempotent rather than reporting an error the
-//! model does not declare.
+//! `ValidationException`), so no answer of it is an access-denied one and none is a
+//! not-found: an ARN that names no device this account holds anything of
+//! ([`crate::state::command_execution_device`]) holds no execution either, and an id the
+//! named device holds nothing under names no execution of it, so EITHER leaves nothing to
+//! delete and the delete is the idempotent success — HTTP 200 with the empty body the model
+//! declares — rather than an error the model does not declare. The registry alone is no part
+//! of that reading, so an execution a start left for a target the registry does not hold is
+//! removable like any other.
 //!
 //! ## Shape of an operation
 //!
@@ -113,26 +108,12 @@ fn invalid_request(message: String) -> DeleteCommandExecutionError {
     .into()
 }
 
-/// How a `targetArn` this operation will not delete from is answered: a value that is no
-/// ARN is a malformed member (the modelled 400), and an ARN that names no device of the
-/// caller's own account is the authorization refusal (403) the layer in front of the
-/// service answers — the two classes
-/// ([`crate::state::CommandExecutionTargetRefusal`]) the reader of one execution answers
-/// with too, over the wider resolution a removal is authorized against
-/// ([`crate::state::command_execution_device`]).
-fn refused_target(
-    refusal: crate::state::CommandExecutionTargetRefusal,
-) -> DeleteCommandExecutionError {
-    match refusal {
-        crate::state::CommandExecutionTargetRefusal::Malformed => invalid_request(
-            crate::state::INVALID_COMMAND_EXECUTION_TARGET_MESSAGE.to_string(),
-        ),
-        crate::state::CommandExecutionTargetRefusal::NotInAccount => {
-            crate::scaffolded::Scaffolded::access_denied(
-                crate::state::TARGET_NOT_IN_ACCOUNT_MESSAGE,
-            )
-        }
-    }
+/// A refusal of this request as the modelled `ValidationException` (HTTP 400) for a
+/// `targetArn` that is no ARN at all, which is the one way this member is refused: the value
+/// names no device, and a malformed member is what the validation class states
+/// ([`crate::state::INVALID_COMMAND_EXECUTION_TARGET_MESSAGE`]).
+fn malformed_target() -> DeleteCommandExecutionError {
+    invalid_request(crate::state::INVALID_COMMAND_EXECUTION_TARGET_MESSAGE.to_string())
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -225,13 +206,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which you want to delete command executions": WHICH device it names is read off
         // the ARN and what this account HOLDS of that device
         // ([`crate::state::command_execution_device`]).
-        // A value that is no ARN at all is the modelled 400; an ARN that can name no device
-        // of this account is refused 403 before anything is read or deleted, so a caller
-        // naming a target outside the account neither changes this account's state nor
-        // learns what it holds. Whether the named device holds the named execution is the
-        // execution store's answer below.
-        let thing_name = crate::state::command_execution_device(&*self.engine, &input.target_arn)
-            .map_err(refused_target)?;
+        // A value that is no ARN at all is the modelled 400 naming the member; an ARN that
+        // names no device this account holds anything of names no execution of it either, and
+        // this operation models no error for a resource it does not find, so there is nothing
+        // to delete and the empty success is the answer. Whether the named device holds the
+        // named execution is the execution store's answer below, answered the same way.
+        let thing_name =
+            match crate::state::command_execution_device(&*self.engine, &input.target_arn) {
+                Ok(thing_name) => thing_name,
+                Err(crate::state::CommandExecutionTargetRefusal::Malformed) => {
+                    return Err(malformed_target());
+                }
+                Err(crate::state::CommandExecutionTargetRefusal::NotInAccount) => {
+                    return Ok(DeleteCommandExecutionOutput {});
+                }
+            };
 
         let now = ::service_common::iot_job_executions::now_epoch_seconds();
 

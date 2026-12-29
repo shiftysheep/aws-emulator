@@ -86,6 +86,10 @@ pub mod tag_target_arns;
 /// names, and whether the scaled resource is registered with it.
 pub mod predictive_target_groups;
 
+/// The order a refusal of a value outside an enumerated type lists that type's admissible
+/// values in, which is the order the validator's own table of them is walked.
+pub mod enum_value_sets;
+
 /// The natural AWS identity of a scalable target, and the prefix of a scaling policy's
 /// and a scheduled action's identity.
 ///
@@ -1945,6 +1949,10 @@ pub const SCALABLE_TARGET_NOT_FOUND_MESSAGE: &str = "Scalable Target not found";
 /// `Ok` when `value` is one of `allowed`, else the `ValidationException` message naming
 /// the member, the offending value and the permitted set — the shape AWS's own
 /// constraint refusals take.
+///
+/// The permitted set is listed in the order a clause lists an enumerated type's values
+/// ([`enum_value_sets`]), whatever order `allowed` carries them in, so a refusal a HANDLER
+/// words cannot list one type differently from a refusal reached before the handler runs.
 pub fn check_enum(member: &str, value: &str, allowed: &[&str]) -> Result<(), String> {
     if allowed.contains(&value) {
         return Ok(());
@@ -1952,7 +1960,7 @@ pub fn check_enum(member: &str, value: &str, allowed: &[&str]) -> Result<(), Str
     Err(format!(
         "Value '{value}' at '{member}' failed to satisfy constraint: \
          Member must satisfy enum value set: [{}]",
-        allowed.join(", ")
+        enum_value_sets::listed(allowed)
     ))
 }
 

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateCrossAccountAttachment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateCrossAccountAttachment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateCrossAccountAttachment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints and PERSISTS a cross-account attachment in [`crate::state`]: a new
+//! `AttachmentArn`, the principals and resources the request listed, and the instant the
+//! record was created. Repeating the call with the same `IdempotencyToken` returns the
+//! attachment that token already minted.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +167,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateCrossAccountAttachment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateCrossAccountAttachmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateCrossAccountAttachment"))
+        // `ctx` carries request metadata only; an attachment announces no address, so
+        // this operation needs none of it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                CreateCrossAccountAttachmentErrorModeled::InternalServiceErrorException(
+                    InternalServiceErrorException {
+                        message: Some("the Global Accelerator store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The name, the principals and the resources are held to the model's own
+        // constraints before this handler runs, so what reaches here is inside every one
+        // of them.
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        let token_key = crate::state::attachment_idempotency_key(&input.idempotency_token);
+        // A replay returns the attachment the token already minted. SIMPLIFICATION: the
+        // replayed request's other members are not compared with the stored record, the
+        // same reading `CreateAccelerator` is in.
+        if let Some(minted) = store.idempotency.get(&token_key) {
+            if let Some(existing) = store.cross_account_attachments.get(minted) {
+                return Ok(CreateCrossAccountAttachmentOutput {
+                    cross_account_attachment: Some(existing.to_wire()),
+                });
+            }
+        }
+
+        // The resident bound on this map, applied before anything is written; stale
+        // idempotency records (whose resource was deleted) are released first, so the
+        // token map stays bounded by the number of live resources too.
+        store.prune_idempotency();
+        if store.cross_account_attachments.len()
+            >= crate::state::MAX_CROSS_ACCOUNT_ATTACHMENTS_PER_ACCOUNT
+        {
+            return Err(
+                CreateCrossAccountAttachmentErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(crate::state::attachment_quota_exceeded_message()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let uuid = store.mint_uuid();
+        let arn = crate::state::mint_attachment_arn(&uuid);
+        let record = crate::state::StoredAttachment {
+            arn: arn.clone(),
+            name: input.name,
+            principals: input.principals.unwrap_or_default(),
+            resources: input
+                .resources
+                .unwrap_or_default()
+                .iter()
+                .map(crate::state::StoredAttachmentResource::from_wire)
+                .collect(),
+            created_time: now,
+            last_modified_time: now,
+            tags: crate::state::tags_to_pairs(input.tags),
+        };
+        let attachment = record.to_wire();
+
+        store.idempotency.insert(token_key, arn.clone());
+        store.cross_account_attachments.insert(arn, record);
+
+        Ok(CreateCrossAccountAttachmentOutput {
+            cross_account_attachment: Some(attachment),
+        })
     }
 }

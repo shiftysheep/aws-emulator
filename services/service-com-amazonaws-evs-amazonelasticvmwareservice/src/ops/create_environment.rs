@@ -15,6 +15,18 @@
 //! HCX VLAN of a request that names `initialVlans.hcxNetworkAclId`, with the network
 //! access control list that VLAN uses, so EC2 reports that list governing the subnet.
 //!
+//! The VCF CREDENTIAL SECRETS are created the same way, in the account's own Amazon Web
+//! Services Secrets Manager store: "During environment creation, the Amazon EVS control
+//! plane uses Amazon Web Services Secrets Manager to create, encrypt, validate, and store
+//! secrets" (`Secret` doc), so one managed secret per VCF management appliance is created
+//! there through that service's own writer
+//! ([`crate::state::vcf_credential_secrets::create_environment_secrets`]) and the
+//! environment reports the ARNs Secrets Manager allocated as `Environment$credentials` —
+//! encrypted under the `kmsKeyId` the environment holds, and deleted again with the
+//! environment by `DeleteEnvironment`. `SELF_DEPLOYED` creates none, for the reason it adds
+//! no host: that mode performs no VCF installation, so there are no installation
+//! credentials to create.
+//!
 //! The `hosts` the request carries are MATERIALISED the same way, not merely recorded:
 //! they are "The ESX hosts to add to the environment" (`hosts` doc) and "When you
 //! specify any other VCF version, Amazon EVS installs and configures VCF for you" (this
@@ -1017,6 +1029,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.service_access_security_groups,
             );
 
+        // "By default, Amazon EVS use the Amazon Web Services Secrets Manager managed key
+        // `aws/secretsmanager`" (`Environment$kmsKeyId`): a request that names no key leaves
+        // the VCF credential secrets encrypted under that managed key, resolved ONCE here so
+        // the secrets created below and every `Environment` projection of the record name
+        // the key the service actually used
+        // ([`crate::state::secret_resources::resolved_kms_key_id`]).
+        let kms_key_id = crate::state::secret_resources::resolved_kms_key_id(input.kms_key_id);
+        // "During environment creation, the Amazon EVS control plane uses Amazon Web
+        // Services Secrets Manager to create, encrypt, validate, and store secrets"
+        // (`Secret` doc): the VCF credentials needed to install vCenter Server, NSX and SDDC
+        // Manager are created as Amazon EVS managed secrets of the account, in Secrets
+        // Manager's own store, and the environment reports the ARNs that service allocated
+        // as `credentials`
+        // ([`crate::state::vcf_credential_secrets::create_environment_secrets`]). Created
+        // only where Amazon EVS INSTALLS VCF, the same mode gate the installation's other
+        // facts are derived behind: a mode in which "no VCF installation is performed"
+        // installs no appliance, so no credentials for installing one are created. That
+        // store is written while this service's lock is held, the same order the EC2 writes
+        // above take the two locks in.
+        let credential_secret_arns = if installs_vcf {
+            crate::state::vcf_credential_secrets::create_environment_secrets(
+                &*self.engine,
+                ctx.credential_store(),
+                &crate::state::vcf_credential_secrets::EnvironmentSecrets {
+                    region: &region,
+                    environment_id: &environment_id,
+                    kms_key_id: &kms_key_id,
+                },
+            )
+        } else {
+            Vec::new()
+        };
+
         let environment = crate::state::StoredEnvironment {
             environment_arn: crate::state::environment_arn(&region, &environment_id),
             environment_id: environment_id.clone(),
@@ -1032,13 +1077,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             service_access_subnet_id: input.service_access_subnet_id,
             vcf_version: input.vcf_version,
             terms_accepted: input.terms_accepted,
-            // "By default, Amazon EVS use the Amazon Web Services Secrets Manager managed
-            // key `aws/secretsmanager`" (`Environment$kmsKeyId`): a request that names no
-            // key leaves the VCF credential secrets encrypted under that managed key,
-            // resolved ONCE here so every `Environment` projection of the record below
-            // reports the key the service actually used
-            // ([`crate::state::secret_resources::resolved_kms_key_id`]).
-            kms_key_id: crate::state::secret_resources::resolved_kms_key_id(input.kms_key_id),
+            // The key the VCF credential secrets above are encrypted under, resolved once
+            // before they were created (see `kms_key_id`).
+            kms_key_id,
             site_id: input.site_id,
             license_info: input.license_info.unwrap_or_default(),
             connectivity_info: input.connectivity_info,
@@ -1061,6 +1102,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::STATE_CREATED,
                 crate::state::STATE_CREATED,
             )),
+            // The Amazon EVS managed VCF credential secrets created for this environment
+            // just above, by the ARNs Secrets Manager allocated for them.
+            credential_secret_arns,
             // No Custom Addon depot token has been issued for this environment yet:
             // `GetDepotUrl` is the action that issues one and the action that rotates it.
             depot_token: None,
@@ -1074,8 +1118,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if state.environments.contains_key(&environment_id) {
             // Nothing of this environment is stored, so the subnets provisioned for
             // it are released rather than left in the account's EC2 store with no
-            // environment to delete them.
+            // environment to delete them — and so are the credential secrets created for
+            // it, which no deletion of an unstored environment would ever remove.
             release(&*self.engine, &provisioned);
+            crate::state::vcf_credential_secrets::release_environment_secrets(
+                &*self.engine,
+                &environment.region,
+                &environment.credential_secret_arns,
+            );
             return Err(CreateEnvironmentErrorModeled::InternalServerException(
                 InternalServerException {
                     message: format!("The environment id {environment_id} is already in use."),

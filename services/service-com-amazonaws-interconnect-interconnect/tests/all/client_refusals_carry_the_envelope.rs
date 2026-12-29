@@ -15,7 +15,8 @@
 //! The rule is asserted twice over, in both directions:
 //!
 //! * over the WIRE, as a table whose rows differ along what the rule generalises over:
-//!   the operation (a create, an update, each of the three listings, a read), the kind
+//!   the operation (a create, an update, each paginated listing of the service, a read),
+//!   the kind
 //!   of fault (an input value the resource it names does not offer, an idempotency
 //!   token reused differently, a page cursor the operation never issued, an identifier
 //!   that resolves to nothing), the modelled error shape it travels in, and the value
@@ -44,8 +45,7 @@ use service_com_amazonaws_interconnect_interconnect::state::{
     environment_not_found_message, environment_unavailable_message, not_a_connection_arn_message,
     not_a_gateway_identifier_message, parse_connection_arn, proposal_already_accepted_message,
     proposal_not_acceptable_message, proposal_not_retrievable_message, reserved_tag_key_violation,
-    tag_write_violation, ATTACH_POINT_CURSOR_TAG, CONNECTION_CURSOR_TAG,
-    ENVIRONMENT_CURSOR_TAG, REFUSAL_ENVELOPE, TAG_KEY_LENGTH, UNAVAILABLE_ENVIRONMENT_STATE,
+    tag_write_violation, REFUSAL_ENVELOPE, TAG_KEY_LENGTH, UNAVAILABLE_ENVIRONMENT_STATE,
 };
 
 use crate::emulator::{
@@ -83,7 +83,7 @@ const UNALLOCATED_IDS: [&str; 2] = ["mcc-00000000", "lmcc-zzzzzzzz"];
 /// would be a cursor it did issue. `ListEnvironments` also gets a well-formed cursor of
 /// its own tag naming an Environment no Region's catalog holds, which is not a cursor it
 /// handed out either.
-const FOREIGN_CURSORS: [(&str, [&str; 3]); 3] = [
+const FOREIGN_CURSORS: [(&str, [&str; 3]); 4] = [
     (
         "ListConnections",
         [
@@ -103,6 +103,14 @@ const FOREIGN_CURSORS: [(&str, [&str; 3]); 3] = [
     (
         "ListAttachPoints",
         ["not-a-token", "conn:mcc-00000000", "env:mce-aws-nobody-xxx"],
+    ),
+    (
+        "ListPartnerAvailabilitySearches",
+        [
+            "not-a-token",
+            "conn:mcc-00000000",
+            "ap:00000000-0000-0000-0000-000000000000",
+        ],
     ),
 ];
 
@@ -255,8 +263,8 @@ async fn every_client_fault_refusal_opens_with_the_service_envelope() {
         });
     }
 
-    // A page cursor the listing never issued, for each of the three paginated
-    // operations.
+    // A page cursor the listing never issued, for each paginated operation of the
+    // service.
     for (operation, tokens) in FOREIGN_CURSORS {
         for token in tokens {
             let mut body = Map::new();
@@ -537,14 +545,15 @@ const NEXT_TOKEN_LENGTH: (usize, usize) = (1, 1024);
 /// `lastMileProvider` both target an `@length(max: 32)` string).
 const PROVIDER_NAME_MAX_LENGTH: usize = 32;
 
-/// The three paginated operations of this service, each with the output member it pages
+/// Every paginated operation of this service, each with the output member it pages
 /// and the public tag it stamps on the cursors it mints — not a secret, which is what
 /// lets a row send a value shaped like one of that listing's own cursors.
-const LISTINGS: [(&str, &str, &str); 3] = [
-    ("ListConnections", "connections", CONNECTION_CURSOR_TAG),
-    ("ListEnvironments", "environments", ENVIRONMENT_CURSOR_TAG),
-    ("ListAttachPoints", "attachPoints", ATTACH_POINT_CURSOR_TAG),
-];
+///
+/// The crate's OWN census of them, rather than a copy of it kept here: a listing cannot drop
+/// out of the rows below while still reaching the shared cursor judgement, and
+/// `tests/all/paginated_listing_census.rs` ties that census to the operations the model marks
+/// `@paginated`.
+use service_com_amazonaws_interconnect_interconnect::state::PAGINATED_LISTINGS as LISTINGS;
 
 /// The sentence a listing refuses a `nextToken` it never issued with, spelled out: the
 /// envelope, the clause, and the operation whose cursors the token would have had to be
@@ -605,12 +614,13 @@ fn tokens_no_listing_issued(tag: &str) -> Vec<(String, String)> {
 /// handle carries — cannot come back in two message shapes, whichever modelled error they
 /// travel in.
 ///
-/// The rows differ along what the rule generalises over: the paginated operation (all
-/// three), the form of the value no listing issued (no cursor shape, each published length
-/// bound, that listing's own public tag over a foreign key, an issued cursor's hex
+/// The rows differ along what the rule generalises over: the paginated operation (every one
+/// of the census), the form of the value no listing issued (no cursor shape, each published
+/// length bound, that listing's own public tag over a foreign key, an issued cursor's hex
 /// rendering over bytes no store minted), and — per operation — the KIND of fault compared
 /// against it (a union member value its model cannot hold, a resource handle that resolves
-/// to nothing) together with the modelled error shape that fault travels in. Every
+/// to nothing) together with the modelled error shape that fault travels in, for every
+/// listing that reads a member besides the page window at all. Every
 /// sentence is spelled out here rather than taken from the helper the handler words it
 /// with, so a re-spelled message fails this suite instead of following the helper.
 #[tokio::test]
@@ -674,11 +684,14 @@ async fn one_operation_words_its_cursor_refusal_like_its_other_refusals() {
         }
     }
 
-    // The OTHER fault of each of those same three operations, so what is compared is two
-    // message shapes of one operation. The two readers of `Provider` are refused on a
-    // member value its model cannot hold — a different member and a different length each
-    // — and the attach-point listing, which reads no `Provider`, on a handle that resolves
-    // to no Environment: a client fault in another modelled error shape altogether.
+    // The OTHER fault of each listing that reads a member besides the page window, so what
+    // is compared is two message shapes of one operation. The two readers of `Provider` are
+    // refused on a member value its model cannot hold — a different member and a different
+    // length each — and the attach-point listing, which reads no `Provider`, on a handle that
+    // resolves to no Environment: a client fault in another modelled error shape altogether.
+    // `ListPartnerAvailabilitySearches` reads nothing but the page window (`maxResults` and
+    // `nextToken`, per its modelled input), so the cursor refusal is the only fault this
+    // service words for it and its rows are compared on the envelope alone.
     let over_long = "P".repeat(PROVIDER_NAME_MAX_LENGTH + 1);
     rows.push(Refusal {
         case: "ListEnvironments filtered by a cloudServiceProvider past its ceiling".to_string(),
@@ -764,20 +777,28 @@ async fn one_operation_words_its_cursor_refusal_like_its_other_refusals() {
             .push((case.clone(), reported));
     }
 
-    // The rule itself, per operation: the sentences it answered differ — two faults really
-    // were driven through each one — and every one of them opens with the same envelope,
-    // so a client that strips or matches that prefix sees ONE message shape from the
-    // operation rather than one per failure mode.
+    // The rule itself, per operation: every sentence it answered opens with the same
+    // envelope, so a client that strips or matches that prefix sees ONE message shape from
+    // the operation rather than one per failure mode — and where the operation reads a member
+    // besides the page window, the sentences it answered differ, so two faults really were
+    // driven through it rather than one twice.
+    let sibling_faults: BTreeSet<&str> = rows
+        .iter()
+        .filter(|row| row.message != cursor_sentence(row.operation))
+        .map(|row| row.operation)
+        .collect();
     for (operation, reported) in &answers {
         let distinct: BTreeSet<&str> = reported
             .iter()
             .map(|(_, sentence)| sentence.as_str())
             .collect();
-        assert!(
-            distinct.len() >= 2,
-            "case {operation:?}: expected two different faults of one operation to be compared, \
-             got {distinct:?}"
-        );
+        if sibling_faults.contains(operation) {
+            assert!(
+                distinct.len() >= 2,
+                "case {operation:?}: expected two different faults of one operation to be \
+                 compared, got {distinct:?}"
+            );
+        }
         for (case, sentence) in reported {
             assert!(
                 sentence.starts_with(ENVELOPE_TEXT),
@@ -793,8 +814,13 @@ async fn one_operation_words_its_cursor_refusal_like_its_other_refusals() {
     assert_eq!(
         answers.len(),
         LISTINGS.len(),
-        "case \"the per-operation table\": expected every paginated operation to contribute two \
-         faults, got {:?}",
+        "case \"the per-operation table\": expected every paginated operation of this service to \
+         contribute its refusals, got {:?}",
         answers.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        sibling_faults.len() >= LISTINGS.len() - 1,
+        "case \"the per-operation table\": expected every listing that reads a member besides \
+         the page window to contribute a second fault, got {sibling_faults:?}"
     );
 }

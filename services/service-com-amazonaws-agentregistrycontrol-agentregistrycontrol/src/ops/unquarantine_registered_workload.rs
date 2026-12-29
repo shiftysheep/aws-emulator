@@ -2,7 +2,8 @@
 
 //! @op UnquarantineRegisteredWorkload
 //! IMPLEMENTED: lifts the quarantine a stored registry record's workload is under,
-//! asynchronously, and refuses a workload that has no settled quarantine to lift.
+//! asynchronously, and refuses a workload that has no settled quarantine to lift or whose
+//! registry has not reached `READY`.
 //!
 //! ## Shape of an operation
 //!
@@ -197,6 +198,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service holds was created through its own control plane rather than auto-detected
         // from a workload, so a record's quarantine is addressed through the registry that
         // holds the record.
+        // Read off before the record is borrowed out of the registry, so the registry's own
+        // precondition below still has the status of the registry holding the record.
+        let registry_status = registry.status.clone();
         let Some(record) = registry.records.get_mut(record_id) else {
             return Err(
                 UnquarantineRegisteredWorkloadErrorModeled::ResourceNotFoundException(
@@ -210,6 +214,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let registry_arn = record.registry_arn.clone();
         let record_arn = record.record_arn.clone();
         let answered_record_id = record.record_id.clone();
+
+        // A registry is usable once it reaches READY, so a quarantine on one of its records
+        // is not lifted while the registry is still being created, is being deleted, or is
+        // carrying out an update — the same rule every other write of this service holds
+        // itself to.
+        if !crate::state::registry_accepts_writes(&registry_status) {
+            return Err(UnquarantineRegisteredWorkloadErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::registry_not_ready_message(
+                        registry_id,
+                        &registry_status,
+                        "a record's workload quarantine can be lifted",
+                    )),
+                },
+            )
+            .into());
+        }
 
         // There is a quarantine to lift only for a record that carries one, and only once
         // this service has applied it: a quarantine or a lift still in flight conflicts with

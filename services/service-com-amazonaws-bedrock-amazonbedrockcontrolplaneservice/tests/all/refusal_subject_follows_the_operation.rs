@@ -92,9 +92,10 @@ fn policy_arn() -> String {
 /// max: 2048)`).
 const POLICY_ARN_MAX_LENGTH: usize = 2048;
 
-/// A policy ARN of this endpoint `length` characters long, its POLICY ID padded: an ARN this
-/// service reads as naming a policy, outside the member's expression whatever the length, and
-/// outside its `@length` only past the bound.
+/// A policy ARN of this endpoint `length` characters long, its RESOURCE FIELD padded: a value
+/// whose resource field holds far more than a policy id with a cut version's version behind it,
+/// so it names no policy revision at any endpoint — which this service reads ahead of the
+/// member's own expression and its `@length` alike.
 fn padded_policy_arn(length: usize) -> String {
     let prefix = format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:automated-reasoning-policy/");
     let padding = length.saturating_sub(prefix.len());
@@ -469,17 +470,18 @@ async fn an_operation_outside_the_catalogue_quotes_what_it_refused() {
 }
 
 /// RULE: a value submitted to a member whose modelled form admits NOTHING BUT an Automated
-/// Reasoning policy's ARN is read as that ARN ahead of the member's own modelled constraints
-/// — a value this service does not read as the ARN of a policy, and a value outside the
-/// member's own `@length` whatever it spells, draw this service's own fixed sentence, while
-/// an ARN that DOES name a policy and is inside that length keeps the clause the model's own
+/// Reasoning policy's ARN is read as the ARN of one policy REVISION ahead of the member's own
+/// modelled constraints — a value this service does not read as one (an ARN of another family,
+/// one naming the policy's type with nothing or with more than a policy id and a version behind
+/// it) and a value outside the member's own `@length` whatever it spells draw this service's own
+/// fixed sentence, while an ARN that DOES name a revision keeps the clause the model's own
 /// constraint words for whatever its policy id or the version behind it then fails.
 ///
 /// The rows span the operations reaching that shape and the forms of the value: a filler
 /// string, a bare policy id, an ARN of another service, an ARN of another resource of this
 /// service, an ARN naming the policy type with no id behind it, policy ARNs whose id and
-/// whose version suffix are outside the member's form, and one padded past the member's
-/// length.
+/// whose version suffix are outside the member's form, and one padded to the member's length
+/// and past it.
 #[tokio::test]
 async fn a_policy_arn_is_read_as_an_arn_before_the_members_own_constraints() {
     let emulator: Emulator = emulator();
@@ -528,19 +530,16 @@ async fn a_policy_arn_is_read_as_an_arn_before_the_members_own_constraints() {
             ),
         ),
         (
-            // The same ARN with its policy id padded to the member's `@length` bound: still
-            // an ARN this service reads as naming a policy, so still the modelled clause.
-            "a policy ARN whose policy id is padded to the member's length bound",
+            // The same ARN with its resource field padded to the member's `@length` bound: a
+            // field no policy id and version could fill, so the value names no policy revision
+            // and this service's own sentence stands in for the member's clause.
+            "a policy ARN whose resource field is padded to the member's length bound",
             padded_policy_arn(POLICY_ARN_MAX_LENGTH),
-            format!(
-                "1 validation error detected: Value at 'policyArn' failed to satisfy \
-                 constraint: {}",
-                pattern(POLICY_ARN_EXPRESSION)
-            ),
+            PROVIDED_ARN_INVALID.to_string(),
         ),
         (
-            // One character past it: a value no policy ARN could be, which this service reads
-            // ahead of the member's own bound.
+            // One character past it: the same answer, reached through the member's own bound as
+            // well, which this service reads ahead of.
             "a policy ARN padded one character past the member's length bound",
             padded_policy_arn(POLICY_ARN_MAX_LENGTH + 1),
             PROVIDED_ARN_INVALID.to_string(),

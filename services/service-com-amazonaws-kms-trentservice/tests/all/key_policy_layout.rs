@@ -13,10 +13,15 @@
 //! accepted, while CONTENT past the quota is refused with `LimitExceededException` and
 //! persists nothing.
 //!
+//! What SIZE the content is counted at — the policy the document states rather than the
+//! text it was written in — is the rule of the suite beside this one
+//! (`key_policy_counted_size`); here every row states one policy and varies its layout.
+//!
 //! Asserted on the three operations that accept a key policy — `CreateKey`,
 //! `PutKeyPolicy` and `ReplicateKey` — since the quota is one rule for all of them.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_kms_trentservice::state::measured_key_policy_characters;
 
 use super::harness::{call, create_key, error_code, error_message, ok, refused, router, text, REGION};
 
@@ -245,20 +250,27 @@ async fn content_past_the_quota_is_refused_whatever_the_layout() {
     );
 }
 
-/// A valid key policy document whose CONTENT is exactly `len` characters, grown by
+/// A valid key policy document whose COUNTED size is exactly `len` characters, grown by
 /// padding its statement id with content rather than with layout.
+///
+/// The padding is measured the way the quota counts a document — the policy it states,
+/// which writes the statement's account principal as the account it names rather than as
+/// the root ARN this document spells it with (`measured_key_policy_characters`, whose own
+/// rule is unit-tested in the crate) — so what this suite asserts is the accept/refuse
+/// boundary, not the counting.
 fn policy_of_content_len(len: usize) -> String {
     let empty = document("");
+    let wrapper = measured_key_policy_characters(&empty);
     assert!(
-        len >= empty.len(),
-        "a policy of {len} characters is shorter than the smallest document this builds ({})",
-        empty.len()
+        len >= wrapper,
+        "a policy counting {len} characters is shorter than the smallest document this \
+         builds ({wrapper})"
     );
-    let grown = document(&"A".repeat(len - empty.len()));
+    let grown = document(&"A".repeat(len - wrapper));
+    let counted = measured_key_policy_characters(&grown);
     assert_eq!(
-        grown.len(),
-        len,
-        "the grown key policy must be exactly {len} characters"
+        counted, len,
+        "the grown key policy must count exactly {len} characters, got {counted}"
     );
     grown
 }

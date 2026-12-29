@@ -12,7 +12,8 @@
 //! path carries. Anything else is no address this endpoint serves — a path naming another
 //! account's id or no account id at all, a lone value shaped like no queue name — and is
 //! refused `InvalidAddress` (HTTP 404, legacy code `InvalidAddress`) reading "The address
-//! <where the value points> is not valid for this endpoint." A url naming an ENDPOINT with no
+//! <where the value points, written as AWS publishes that endpoint> is not valid for this
+//! endpoint." A url naming an ENDPOINT with no
 //! queue path under it at all is the one form whose class is decided by what the call DOES
 //! with the path: a SEND, which delivers to the queue that path names, was handed no queue to
 //! deliver to, and an operation answering about a queue's own configuration was handed an
@@ -140,9 +141,9 @@ fn rows(live_arn: &str) -> Vec<Row> {
             fault: Fault::NotAnAddress(root.clone()),
         },
         Row {
-            case: "another account's url on another endpoint this emulator answers on",
+            case: "another account's url on another address this emulator answers on",
             value: format!("http://127.0.0.1:40193/{OTHER_ACCOUNT}/{LIVE_QUEUE_NAME}"),
-            fault: Fault::NotAnAddress("http://127.0.0.1:40193/".to_string()),
+            fault: Fault::NotAnAddress(root.clone()),
         },
         Row {
             case: "another account's path with no endpoint before it",

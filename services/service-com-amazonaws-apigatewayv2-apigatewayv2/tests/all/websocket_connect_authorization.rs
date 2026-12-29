@@ -41,10 +41,13 @@
 //!
 //! The rows span what the rule generalises over: which request part the identity source
 //! names (a header, a query-string parameter, a stage variable, a context parameter), the
-//! number of entries (none, one, two), the spelling of the expression (`route.request.…`
-//! and the `$request.…` form the same member documents), the case of the name, its
+//! number of entries (none, one, two), the case of the name, its
 //! percent-encoding, a value that is present but empty or whitespace, and the route's
-//! `AuthorizationType`.
+//! `AuthorizationType`. Every expression is spelled the way an api of THIS protocol spells
+//! one (`route.request.…`): the `$`-prefixed form belongs to an api whose authorizers read
+//! each request through a selection expression, and an authorizer of this protocol carrying
+//! one — or naming a request part no identity source may name at all — is refused before it
+//! is stored (`crate::websocket_identity_source_grammar`).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -420,22 +423,6 @@ const ROWS: &[Row] = &[
         expected: UNAUTHORIZED,
     },
     Row {
-        case: "the $-prefixed spellings the same member documents, satisfied",
-        identity_sources: &["$request.header.Auth", "$request.querystring.token"],
-        stage_variables: &[],
-        query: "token=t0ken",
-        headers: &[("auth", "t0ken")],
-        expected: LET_THROUGH,
-    },
-    Row {
-        case: "the $-prefixed spelling of a header the handshake does not carry",
-        identity_sources: &["$request.header.Auth"],
-        stage_variables: &[],
-        query: "",
-        headers: &[],
-        expected: UNAUTHORIZED,
-    },
-    Row {
         case: "a query parameter whose name the handshake percent-encoded, which is the \
                same parameter decoded",
         identity_sources: &["route.request.querystring.my token"],
@@ -452,15 +439,6 @@ const ROWS: &[Row] = &[
         query: "",
         headers: &[],
         expected: LET_THROUGH,
-    },
-    Row {
-        case: "an expression naming a request part this data plane cannot read, which is \
-               no parameter it can find present",
-        identity_sources: &["route.request.body.action"],
-        stage_variables: &[],
-        query: "",
-        headers: &[],
-        expected: UNAUTHORIZED,
     },
 ];
 

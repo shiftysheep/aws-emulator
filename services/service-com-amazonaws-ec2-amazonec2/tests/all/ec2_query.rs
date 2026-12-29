@@ -370,6 +370,37 @@ pub fn as_timestamp(value: &str) -> Option<f64> {
         .map(|at| at.as_secs_f64())
 }
 
+/// The TEXT a timestamp member of a response carries the instant `at`: ISO 8601 UTC with
+/// exactly three fractional-second digits and a `Z` zone, the form EC2 writes every timestamp
+/// member in.
+///
+/// Written here rather than per suite, because every suite that asserts a reported instant
+/// asserts the same form. The digits are built from the instant's own milliseconds, so this
+/// states the form independently of the service's own renderer rather than agreeing with it by
+/// construction.
+pub fn reported_instant(at: ::aws_smithy_types::DateTime) -> String {
+    let whole = ::aws_smithy_types::DateTime::from_secs(at.secs())
+        .fmt(::aws_smithy_types::date_time::Format::DateTime)
+        .expect("a representable instant");
+    format!(
+        "{}.{:03}Z",
+        whole.strip_suffix('Z').unwrap_or(whole.as_str()),
+        at.subsec_nanos() / 1_000_000
+    )
+}
+
+/// The same text for an instant held as a [`std::time::SystemTime`], which is how this
+/// service's own store holds one.
+pub fn reported_system_instant(at: std::time::SystemTime) -> String {
+    let since_epoch = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("an instant after the Unix epoch");
+    reported_instant(::aws_smithy_types::DateTime::from_secs_and_nanos(
+        i64::try_from(since_epoch.as_secs()).expect("an instant inside the modelled calendar"),
+        since_epoch.subsec_nanos(),
+    ))
+}
+
 /// The `<Code>` of a failure body — EC2's error envelope is
 /// `<Response><Errors><Error><Code/><Message/></Error></Errors></Response>`.
 pub fn error_code(xml: &str) -> String {
@@ -790,6 +821,29 @@ pub fn core_counts_in_domains_of(cores: i64, domain_cores: i64) -> Vec<i64> {
         .filter(|count| *count <= domain_cores || count % domain_cores == 0)
         .collect()
 }
+
+/// The core counts a size whose memory domain hands ITS cores out in PAIRS publishes
+/// (`VCpuInfo$ValidCores`): the even counts of one domain from [`PAIRED_DOMAIN_MINIMUM_CORES`]
+/// up, and above that the multiples of a whole domain, up to the size's own `cores`.
+///
+/// The ladder of a width whose domain is wide enough for its cores to be configured a pair at a
+/// time, which is what the widest sizes of a host publish beside the plain ladder above.
+pub fn paired_core_counts_in_domains_of(cores: i64, domain_cores: i64) -> Vec<i64> {
+    (1..=cores)
+        .filter(|count| {
+            *count >= PAIRED_DOMAIN_MINIMUM_CORES
+                && ((*count <= domain_cores && count % PAIRED_DOMAIN_CORE_STEP == 0)
+                    || count % domain_cores == 0)
+        })
+        .collect()
+}
+
+/// The step the published counts INSIDE such a domain go up in: its cores are configured a PAIR
+/// at a time.
+const PAIRED_DOMAIN_CORE_STEP: i64 = 2;
+
+/// And the smallest count such a width publishes, inside a domain as well as above it.
+const PAIRED_DOMAIN_MINIMUM_CORES: i64 = 4;
 
 /// The one reported instance type of a parsed body: the element that carries an
 /// `<instanceType>` of its own, so a member is never read out of a shape that merely shares

@@ -226,7 +226,9 @@ struct Row {
     stated: &'static [(&'static str, &'static str)],
     /// The authority every relay URI of the answer must name, with `{port}` standing for the
     /// port bound here: the address the CALLER stated it reached this emulator at where this
-    /// process answers on its host, else the bound socket's own address.
+    /// process answers on its host, else the bound socket's own address — in the spelling an ICE
+    /// agent can present, so the loopback interface is NAMED rather than written as one of its
+    /// address literals.
     announced: &'static str,
     /// The channel the call asks about: its name and region are part of no answer, so they
     /// differ with the rows.
@@ -241,7 +243,7 @@ const ROWS: &[Row] = &[
         case: "a client that dialled this socket by address",
         host: None,
         stated: &[],
-        announced: "127.0.0.1:{port}",
+        announced: "localhost:{port}",
         arn: "arn:aws:kinesisvideo:us-west-2:123456789012:channel/bound-socket-address/1700000000",
     },
     Row {
@@ -255,35 +257,35 @@ const ROWS: &[Row] = &[
         case: "a client stating the IPv6 loopback literal",
         host: Some("[::1]:{port}"),
         stated: &[],
-        announced: "[::1]:{port}",
+        announced: "localhost:{port}",
         arn: "arn:aws:kinesisvideo:eu-north-1:123456789012:channel/bound-socket-ipv6/1700000004",
     },
     Row {
         case: "a client stating a port of this host that nothing here binds",
         host: Some("127.0.0.1:9463"),
         stated: &[],
-        announced: "127.0.0.1:9463",
+        announced: "localhost:9463",
         arn: "arn:aws:kinesisvideo:ap-southeast-2:999999999999:channel/bound-socket-port/17",
     },
     Row {
         case: "a caller that resolves AWS's own endpoint hosts",
         host: Some("kinesisvideo.eu-central-1.amazonaws.com"),
         stated: &[],
-        announced: "127.0.0.1:{port}",
+        announced: "localhost:{port}",
         arn: "arn:aws:kinesisvideo:eu-central-1:123456789012:channel/bound-socket-aws/1700000002",
     },
     Row {
         case: "one of AWS's own endpoint hosts carrying the front-door port this caller dialled",
         host: Some("kinesisvideo.eu-central-1.amazonaws.com:{port}"),
         stated: &[],
-        announced: "127.0.0.1:{port}",
+        announced: "localhost:{port}",
         arn: "arn:aws:kinesisvideo:eu-central-1:123456789012:channel/bound-socket-dialled/17",
     },
     Row {
         case: "a front end re-addressing the call, stating another address as its client's",
         host: None,
         stated: &[("x-forwarded-host", "127.0.0.1:9463")],
-        announced: "127.0.0.1:9463",
+        announced: "localhost:9463",
         arn: "arn:aws:kinesisvideo:sa-east-1:123456789012:channel/bound-socket-front/1700000003",
     },
     Row {

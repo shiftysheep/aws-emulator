@@ -153,7 +153,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // execution still in flight is materialised before this record is read, so the
         // status reported is the one that operation really reached
         // (`crate::state::settle_service_action_executions`).
-        crate::state::settle_service_action_executions(ctx, &state, now).await;
+        crate::state::settle_service_action_executions(ctx, &state).await;
         // A pure read: this operation reports what one request operation did and writes
         // nothing, so a later caller sees exactly what this one saw. The store's lock is
         // released before the stack behind the launch is read, so no lock is held across an

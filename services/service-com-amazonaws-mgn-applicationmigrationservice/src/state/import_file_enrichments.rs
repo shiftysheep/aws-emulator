@@ -89,7 +89,11 @@ const fn enrichment_status(wanted: &str) -> &str {
 /// second reading of the same two constraints.
 pub const ENRICHED_FILE_CHECKSUM_ALGORITHM: &str = MAPPER_SEGMENT_CHECKSUM_ALGORITHM;
 
-/// The `Hash` of the enriched file bytes `stored`, in the model's `Hash` form.
+/// The `Hash` of the enriched file bytes `stored`: the WHOLE digest of what the object store
+/// took, as a segment artifact's is ([`mapper_segment_artifact_hash`], whose header says why
+/// it is wider than the model's `Hash` length states) — the same value that store reports for
+/// those bytes, so a client that downloads the enriched file and hashes it compares two equal
+/// strings.
 pub fn enriched_file_hash(stored: &[u8]) -> String {
     mapper_segment_artifact_hash(stored)
 }

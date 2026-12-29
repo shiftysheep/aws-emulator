@@ -679,35 +679,58 @@ fn unusable(key: &kms_store::Cmk) -> Relay {
 /// The relay for a reference this endpoint holds no key for, worded by KMS for the form the
 /// reference took.
 ///
-/// One form is worded by the relay itself: a KEY ARN whose key-id segment names no key id KMS
-/// ever issued ([`unusable_key_id`]). Recorded behaviour of this surface is that S3 reports
-/// that id — the segment, alone, with nothing of the ARN around it
+/// One form is worded by the relay itself: a KEY ARN OF THIS ENDPOINT whose key-id segment
+/// names no key id KMS ever issued ([`unusable_key_id`]). Recorded behaviour of this surface is
+/// that S3 reports that id — the segment, alone, with nothing of the ARN around it
 /// ([`invalid_key_id_message`]); a segment that IS a key id names a key this endpoint could
 /// have held, so there the refusal is KMS's own sentence naming the key ARN it would have had
 /// ([`kms_store::key_not_found_message`], which also words every reference that is no key ARN).
+///
+/// WHICH endpoint the reference addresses is settled BEFORE what its resource segment carries,
+/// which is the order KMS reads an ARN's own fields in: a reference pinned to another endpoint
+/// names no key here whatever its key-id segment says, so the refusal names that FIELD and the
+/// segment is never read ([`unusable_key_id`] answers nothing for such a reference, leaving the
+/// wording to KMS's own, which states the field).
 fn not_found(region: &str, reference: &str) -> Relay {
     Relay {
         code: KMS_NOT_FOUND_CODE,
         status: KMS_NOT_FOUND_STATUS,
-        message: match unusable_key_id(reference) {
+        message: match unusable_key_id(region, reference) {
             Some(key_id) => invalid_key_id_message(key_id),
             None => kms_store::key_not_found_message(region, reference),
         },
     }
 }
 
-/// The key-id segment of `reference` when `reference` is a KEY ARN carrying a segment that is
-/// no key id KMS ever issued, and `None` for every other reference.
+/// The key-id segment of `reference` when `reference` is a KEY ARN OF THE ENDPOINT SERVING THE
+/// CALL carrying a segment that is no key id KMS ever issued, and `None` for every other
+/// reference.
 ///
 /// A key ARN addresses one key by the id after its `key/` resource prefix
 /// ([`kms_store::names_a_key_arn`] is what reads a reference as one), and the FORM of an issued
 /// id is the tree's one statement of it ([`::service_common::kms_key::names_a_key_id`]) — so a
-/// segment outside that form names no key KMS ever held, whatever endpoint it is asked of. That
-/// is what tells the two sentences of a failed lookup apart ([`not_found`]), and the segment is
-/// read off the ARN through the tree's one ARN parse ([`::service_common::arn::parse`]), so
-/// this reading cannot disagree with any other about which field of an ARN carries the
-/// resource.
-fn unusable_key_id(reference: &str) -> Option<&str> {
+/// segment outside that form names no key KMS ever held at this endpoint. That is what tells
+/// the two sentences of a failed lookup apart ([`not_found`]), and the segment is read off the
+/// ARN through the tree's one ARN parse ([`::service_common::arn::parse`]), so this reading
+/// cannot disagree with any other about which field of an ARN carries the resource.
+///
+/// Asked only of a reference THIS endpoint could have held the key for. An ARN's own fields are
+/// read before its resource is — its partition, its service namespace, then its Region — because
+/// an ARN naming any of them other than this endpoint's addresses a key no endpoint here serves,
+/// whatever its resource segment carries: there is no key id of this endpoint to report, so the
+/// refusal names the field instead ([`kms_store::not_a_key_arn_message`] through
+/// [`kms_store::key_not_found_message`], which reads the fields in that order) and this answers
+/// nothing. The Region is asked here through KMS's own reading of it
+/// ([`kms_store::names_another_region`]), so the two cannot disagree about which Region an ARN
+/// pins a lookup to; the partition is refused one step earlier still ([`another_partition`]), and
+/// an ARN of another service's namespace is no key ARN at all.
+///
+/// `region` is the Region the request was made against — the endpoint whose keys are being
+/// resolved — and NOT the Region the message names, which is always the ARN's own field.
+fn unusable_key_id<'a>(region: &str, reference: &'a str) -> Option<&'a str> {
+    if kms_store::names_another_region(region, reference) {
+        return None;
+    }
     if !kms_store::names_a_key_arn(reference) {
         return None;
     }

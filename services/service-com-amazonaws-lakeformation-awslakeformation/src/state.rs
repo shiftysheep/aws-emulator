@@ -63,6 +63,8 @@ mod reported_grants;
 /// One revoke, from the request that asks for it to the records it trims: the path
 /// `RevokePermissions` and `BatchRevokePermissions` share.
 mod revoke_requests;
+/// The COLUMNS a data cells filter's ROW PREDICATE addresses, read by parsing it.
+mod row_filter_columns;
 pub use access_analysis::*;
 pub use blank_members::*;
 pub use catalog_columns::*;
@@ -77,6 +79,7 @@ pub use principals::*;
 pub use refusals::*;
 pub use reported_grants::*;
 pub use revoke_requests::*;
+pub use row_filter_columns::*;
 
 /// One registered data-lake location: the resource ARN Lake Formation manages, the IAM
 /// role it uses to reach it, and the registration flags the caller set.

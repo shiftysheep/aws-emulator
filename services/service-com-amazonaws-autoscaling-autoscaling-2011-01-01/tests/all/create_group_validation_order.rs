@@ -52,10 +52,11 @@ const TEMPLATE_NAME: &str = "asg-validation-order-template";
 /// The instance type an override of a mixed instances policy overrides.
 const INSTANCE_TYPE: &str = "t3.micro";
 
-/// An id of the published form (`lt-` and 17 hex digits) that Amazon EC2's mint never issued,
-/// a template name nothing creates, and a launch configuration name nothing creates: each
+/// An id of the published form (`lt-` and 17 hex digits) that Amazon EC2's mint never issued —
+/// an identifier above the whole run that mint allots out of — a template name nothing creates,
+/// and a launch configuration name nothing creates: each
 /// names a launch source that resolves to nothing.
-const ABSENT_TEMPLATE_ID: &str = "lt-00000000000000999";
+const ABSENT_TEMPLATE_ID: &str = "lt-00099999000000000";
 const ABSENT_TEMPLATE_NAME: &str = "asg-validation-order-template-never-created";
 const ABSENT_LAUNCH_CONFIGURATION: &str = "asg-validation-order-lc-never-created";
 

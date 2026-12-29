@@ -20,8 +20,9 @@
 //!   and each of the two needs BOTH an instance family that provides it and an engine
 //!   release that has it — AWS documents encryption at rest from 5.1 and node-to-node
 //!   encryption from 6.0 — so a release older than the later of the two reports the pair
-//!   unsupported whatever the family, and fine-grained access control, which needs them,
-//!   is never reported where they are not;
+//!   unsupported whatever the family, while fine-grained access control, the ENGINE's own
+//!   capability, is reported off the release that introduced it for every type that
+//!   release offers;
 //! * `InstanceTypeDetails$InstanceRole` is the set of node roles an instance of the
 //!   entry's FAMILY can be provisioned in, so a family the service publishes for the data
 //!   tier alone reports the data role and nothing else — and the limit catalog, which
@@ -36,7 +37,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::RESERV
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::RESERVED_INSTANCE_TERMS;
 
 use super::domain_lifecycle::Emulator;
-use super::instance_type_capability_flags::has_engine_feature;
+use super::instance_type_capability_flags::{has_engine_feature, ADVANCED_SECURITY_RELEASE};
 use super::instance_type_catalog::{
     family, flag, instance_types, list_type, narrowed, roles, whole_listing, ENCRYPTION_RELEASE,
     UNENCRYPTED_FAMILIES,
@@ -137,13 +138,15 @@ async fn the_encryption_member_follows_the_family_and_the_engine_release() {
                  the release ({expected}), got {reported}"
             );
 
-            // Fine-grained access control needs both encryption features, so it is never
-            // reported where the pair is not.
+            // Fine-grained access control is the engine's capability, so it is reported
+            // off the release alone — including for a type whose family offers neither
+            // encryption feature.
             let advanced = flag(entry, "AdvancedSecurityEnabled", &case);
-            assert!(
-                !advanced || reported,
-                "case {case}: fine-grained access control is never reported without \
-                 encryption, got {entry:?}"
+            assert_eq!(
+                advanced,
+                has_engine_feature(release, ADVANCED_SECURITY_RELEASE),
+                "case {case}: expected fine-grained access control to follow the release, \
+                 got {entry:?}"
             );
 
             cases += 1;

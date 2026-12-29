@@ -46,6 +46,7 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+pub mod portal_preview;
 pub mod resource_owner_scope;
 pub mod submitted_values;
 pub mod unapplied_query_collection_bounds;
@@ -74,6 +75,10 @@ const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The route that answers at the preview address a portal reports
+    /// ([`portal_preview`]), built from the SAME shared engine, so the page it renders is
+    /// the stored portal every modelled operation reads.
+    portal_preview: portal_preview::PortalPreviewRoute<Eng>,
     /// The same modelled operations the generated table holds, each served so that a
     /// constraint clause that states a value states the one the request carried
     /// ([`submitted_values`]). Keyed by the routing key the protocol resolves — the key the
@@ -89,6 +94,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             submitted_values: submitted_values::operations(&engine),
+            portal_preview: portal_preview::PortalPreviewRoute::new(Arc::clone(&engine)),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -111,6 +117,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
+        // The preview a portal reports (`preview.previewUrl`) is addressed by its PATH: the
+        // path this service itself minted, under the plane segment that is this service's
+        // alone, on whatever host the client reached this emulator at. A request for it may
+        // resolve no routing key of its own — a client holding a URL addresses it by
+        // address, which names no service — so this claim is what decides that this
+        // service's model, protocol and envelope answer it. It opens no surface:
+        // `can_handle` only selects the service, and the router then authenticates the
+        // request against the schemes the operation it resolves declares, which for this
+        // path is the preview route's own SigV4
+        // ([`portal_preview::PortalPreviewRoute::auth_schemes`]).
+        if portal_preview::claimed(parts) {
+            return true;
+        }
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
@@ -131,6 +150,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the caller submitted rather than the validating walk's count summary or elision
         // of it. A key the model does not name resolves to `None` here exactly as it does
         // in the generated table, so the router's routing-error path is unchanged.
+        // The preview a portal reports addresses a path this service minted and no modelled
+        // operation names, so it is served by the route in [`portal_preview`] — through this
+        // seam rather than the routing-error one, because the router authenticates the
+        // operation it resolved here before running it, which is what puts the stored portal
+        // that page renders behind the emulator's own front door.
+        if portal_preview::addressed(req) {
+            return Some(&self.portal_preview);
+        }
         let key = self.entry.protocol().routing_key(req).ok()?;
         self.submitted_values.get(key)
     }

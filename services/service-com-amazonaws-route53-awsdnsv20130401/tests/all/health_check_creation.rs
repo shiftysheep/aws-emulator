@@ -141,7 +141,7 @@ struct RepeatRow {
 }
 
 /// An HTTP endpoint check, as the rows below spell it out.
-const HTTP_ENDPOINT: &str = "<Type>HTTP</Type><IPAddress>192.0.2.10</IPAddress><Port>80</Port>";
+const HTTP_ENDPOINT: &str = "<Type>HTTP</Type><IPAddress>8.8.8.10</IPAddress><Port>80</Port>";
 
 /// A CloudWatch-alarm check: a type the service fills no member in for, so two
 /// requests for it are the same exactly when they spell out the same members.
@@ -158,7 +158,7 @@ async fn a_repeat_is_decided_on_the_configuration_the_service_would_store() {
     let rows = [
         RepeatRow {
             case: "a repeat that leaves out the interval the first request sent as its default",
-            first: "<Type>HTTP</Type><IPAddress>192.0.2.10</IPAddress><Port>80</Port>\
+            first: "<Type>HTTP</Type><IPAddress>8.8.8.10</IPAddress><Port>80</Port>\
                     <RequestInterval>30</RequestInterval>",
             repeat: HTTP_ENDPOINT,
             same_configuration: true,
@@ -166,21 +166,21 @@ async fn a_repeat_is_decided_on_the_configuration_the_service_would_store() {
         RepeatRow {
             case: "a repeat that spells out the interval the first request left out",
             first: HTTP_ENDPOINT,
-            repeat: "<Type>HTTP</Type><IPAddress>192.0.2.10</IPAddress><Port>80</Port>\
+            repeat: "<Type>HTTP</Type><IPAddress>8.8.8.10</IPAddress><Port>80</Port>\
                      <RequestInterval>30</RequestInterval>",
             same_configuration: true,
         },
         RepeatRow {
             case: "a repeat that spells out the failure threshold the first request left out",
             first: HTTP_ENDPOINT,
-            repeat: "<Type>HTTP</Type><IPAddress>192.0.2.10</IPAddress><Port>80</Port>\
+            repeat: "<Type>HTTP</Type><IPAddress>8.8.8.10</IPAddress><Port>80</Port>\
                      <FailureThreshold>3</FailureThreshold>",
             same_configuration: true,
         },
         RepeatRow {
             case: "a repeat that spells out both members the service fills in",
             first: HTTP_ENDPOINT,
-            repeat: "<Type>HTTP</Type><IPAddress>192.0.2.10</IPAddress><Port>80</Port>\
+            repeat: "<Type>HTTP</Type><IPAddress>8.8.8.10</IPAddress><Port>80</Port>\
                      <RequestInterval>30</RequestInterval>\
                      <FailureThreshold>3</FailureThreshold>",
             same_configuration: true,
@@ -194,13 +194,13 @@ async fn a_repeat_is_decided_on_the_configuration_the_service_would_store() {
         RepeatRow {
             case: "a repeat that asks for an interval of its own",
             first: HTTP_ENDPOINT,
-            repeat: "<Type>HTTP</Type><IPAddress>192.0.2.10</IPAddress><Port>80</Port>\
+            repeat: "<Type>HTTP</Type><IPAddress>8.8.8.10</IPAddress><Port>80</Port>\
                      <RequestInterval>10</RequestInterval>",
             same_configuration: false,
         },
         RepeatRow {
             case: "a repeat that leaves out an interval the first request chose",
-            first: "<Type>HTTP</Type><IPAddress>192.0.2.10</IPAddress><Port>80</Port>\
+            first: "<Type>HTTP</Type><IPAddress>8.8.8.10</IPAddress><Port>80</Port>\
                     <RequestInterval>10</RequestInterval>",
             repeat: HTTP_ENDPOINT,
             same_configuration: false,
@@ -208,7 +208,7 @@ async fn a_repeat_is_decided_on_the_configuration_the_service_would_store() {
         RepeatRow {
             case: "a repeat that moves the check to another endpoint",
             first: HTTP_ENDPOINT,
-            repeat: "<Type>HTTP</Type><IPAddress>192.0.2.11</IPAddress><Port>80</Port>",
+            repeat: "<Type>HTTP</Type><IPAddress>8.8.8.11</IPAddress><Port>80</Port>",
             same_configuration: false,
         },
         RepeatRow {
@@ -224,7 +224,7 @@ async fn a_repeat_is_decided_on_the_configuration_the_service_would_store() {
         RepeatRow {
             case: "a repeat that adds a resource path the first request had none of",
             first: HTTP_ENDPOINT,
-            repeat: "<Type>HTTP</Type><IPAddress>192.0.2.10</IPAddress><Port>80</Port>\
+            repeat: "<Type>HTTP</Type><IPAddress>8.8.8.10</IPAddress><Port>80</Port>\
                      <ResourcePath>/healthz</ResourcePath>",
             same_configuration: false,
         },
@@ -329,7 +329,7 @@ async fn each_create_mints_its_own_health_check_and_is_answered_from_the_store()
     let rows = [
         CreateRow {
             case: "an HTTP check on an IPv4 address",
-            config: "<Type>HTTP</Type><IPAddress>192.0.2.20</IPAddress><Port>80</Port>\
+            config: "<Type>HTTP</Type><IPAddress>8.8.8.20</IPAddress><Port>80</Port>\
                      <ResourcePath>/status</ResourcePath>",
             distinguishing: ("HealthCheckConfig/ResourcePath", "/status"),
         },
@@ -343,13 +343,13 @@ async fn each_create_mints_its_own_health_check_and_is_answered_from_the_store()
         CreateRow {
             case: "a string-matching check on an IPv6 address",
             config: "<Type>HTTPS_STR_MATCH</Type>\
-                     <IPAddress>2001:db8::1</IPAddress><Port>443</Port>\
+                     <IPAddress>2600:1f14::1</IPAddress><Port>443</Port>\
                      <SearchString>SERVING</SearchString>",
             distinguishing: ("HealthCheckConfig/SearchString", "SERVING"),
         },
         CreateRow {
             case: "a TCP check with an interval and threshold of its own",
-            config: "<Type>TCP</Type><IPAddress>192.0.2.21</IPAddress><Port>22</Port>\
+            config: "<Type>TCP</Type><IPAddress>8.8.8.21</IPAddress><Port>22</Port>\
                      <RequestInterval>10</RequestInterval>\
                      <FailureThreshold>7</FailureThreshold>",
             distinguishing: ("HealthCheckConfig/FailureThreshold", "7"),
@@ -562,7 +562,7 @@ async fn the_caller_reference_is_taken_inside_its_published_length_and_refused_o
         let created = create_health_check(
             &router,
             &caller_reference,
-            "<Type>TCP</Type><IPAddress>192.0.2.30</IPAddress><Port>443</Port>",
+            "<Type>TCP</Type><IPAddress>8.8.8.30</IPAddress><Port>443</Port>",
         )
         .await;
         if row.accepted {

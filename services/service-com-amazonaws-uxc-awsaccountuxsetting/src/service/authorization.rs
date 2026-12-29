@@ -198,7 +198,9 @@ pub fn authorize<Eng: Send + Sync + 'static>(
 /// The sentence itself is the shared one every gate in this tree words this refusal with
 /// ([`iam::not_authorized_by_identity_policy`]). An action that addresses no resource of its
 /// own is judged against [`ANY_RESOURCE`], and then there is no resource to name: that form
-/// states the principal, the action and the reason alone.
+/// states the principal, the action and the reason alone — which is the shared sentence
+/// without the resource clause ([`iam::not_authorized_to_perform_action`]), so neither form
+/// is spelled out here.
 fn not_authorized(
     principal: &str,
     action: &str,
@@ -206,7 +208,10 @@ fn not_authorized(
     reason: &str,
 ) -> AccessDeniedException {
     let message = if resource == ANY_RESOURCE {
-        format!("User: {principal} is not authorized to perform: {action} {reason}")
+        format!(
+            "{} {reason}",
+            iam::not_authorized_to_perform_action(principal, action)
+        )
     } else {
         iam::not_authorized_by_identity_policy(principal, action, resource, reason)
     };
@@ -382,6 +387,83 @@ mod tests {
             "case \"another service\": expected the service-wide allow to grant nothing outside \
              this service, got {outside:?}"
         );
+    }
+
+    /// RULE: the WORDING of this refusal is the shared gate module's for every operation of
+    /// this service, whichever of IAM's rules refused it: the sentence that names the
+    /// resource for a call addressing one, and the same sentence without the resource clause
+    /// for a call addressing none — so this crate states neither form itself and a restating
+    /// of either in that module restates it here too.
+    #[test]
+    fn every_operations_refusal_is_worded_by_the_shared_gate_module() {
+        let principal = format!(
+            "arn:aws:iam::{}:user/console-reader",
+            ::engine::emulator_account_id()
+        );
+        let singleton = ::engine::emulator_arn("uxc", "", "account-customizations");
+        // (case, the operation, the resource it addresses) — every operation of this
+        // service, so both forms of the sentence are driven through an operation that takes
+        // it (`smithy_query(query="digest")` for the operations bound to this service).
+        let addressed: &[(&str, &str, &str)] = &[
+            (
+                "the account singleton's read",
+                "GetAccountCustomizations",
+                &singleton,
+            ),
+            (
+                "the account singleton's update",
+                "UpdateAccountCustomizations",
+                &singleton,
+            ),
+            (
+                "an action that addresses no resource",
+                "ListServices",
+                ANY_RESOURCE,
+            ),
+        ];
+        for (case, operation, resource) in addressed {
+            let action = format!("uxc:{operation}");
+            // Every reason clause the decision above can rest on.
+            let reasons = [
+                iam::IDENTITY_POLICY_EXPLICIT_DENY.to_string(),
+                iam::no_identity_policy_allows(&action),
+                iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
+                iam::no_permissions_boundary_allows(&action),
+            ];
+            for reason in &reasons {
+                let case = format!("{case} refused {reason:?}");
+                let refusal = not_authorized(&principal, &action, resource, reason);
+                let shared = if *resource == ANY_RESOURCE {
+                    format!(
+                        "{} {reason}",
+                        iam::not_authorized_to_perform_action(&principal, &action)
+                    )
+                } else {
+                    iam::not_authorized_by_identity_policy(&principal, &action, resource, reason)
+                };
+                assert_eq!(
+                    refusal.message, shared,
+                    "case {case:?}: expected the shared module's sentence, got {:?}",
+                    refusal.message
+                );
+                // The resourceless form is that same sentence with nothing in place of the
+                // resource clause, and it names no resource at all.
+                if *resource == ANY_RESOURCE {
+                    assert!(
+                        !refusal.message.contains("on resource:"),
+                        "case {case:?}: an action addressing no resource must name none, got {:?}",
+                        refusal.message
+                    );
+                } else {
+                    assert!(
+                        refusal.message.contains(resource),
+                        "case {case:?}: expected the addressed resource {resource:?} to be named, \
+                         got {:?}",
+                        refusal.message
+                    );
+                }
+            }
+        }
     }
 
     /// RULE: the refusal names the principal, the action, the resource the operation

@@ -20,9 +20,11 @@
 //! 2. **a filter pattern has to be one** — `Filter$Pattern` is "a filter pattern", so text
 //!    that is not one is refused by both calls that state `FilterCriteria`, and a mapping
 //!    whose criteria were refused is left exactly as it was: the next, valid update of the
-//!    same mapping is accepted. Criteria carrying no filter at all are no criteria — "to
-//!    delete the filter criteria, specify an empty FilterCriteria object" — so a mapping
-//!    stated with them, or updated to them, carries none and reports the member not at all.
+//!    same mapping is accepted. The EMPTY criteria object — the one stating no `Filters` at
+//!    all — is what DELETES a mapping's criteria ("to delete the filter criteria, specify an
+//!    empty FilterCriteria object"), so a mapping stated with it, or updated to it, carries
+//!    none and reports the member not at all; criteria stating a list of filters are stored
+//!    and reported as stated, whatever that list holds.
 //! 3. **a listing's filters are filters** — `ListEventSourceMappings` output
 //!    `EventSourceMappings` is "a list of event source mappings", and a `FunctionName` or
 //!    `EventSourceArn` that matches none of the stored mappings selects none of them: the
@@ -617,24 +619,34 @@ async fn a_refused_filter_update_leaves_the_mapping_open_to_a_valid_one() {
     );
 }
 
-/// RULE: `FilterCriteria` carrying no filter at all are NO criteria — "to delete the filter
-/// criteria, specify an empty FilterCriteria object" — so a create stating them stores none
-/// and an update stating them deletes the criteria the mapping carried, and every reader then
-/// reports the member not at all.
+/// RULE: the EMPTY `FilterCriteria` object — the one stating no `Filters` at all — is what
+/// DELETES a mapping's criteria: "to delete the filter criteria, specify an empty
+/// FilterCriteria object", so a create stating it stores none and an update stating it deletes
+/// the criteria the mapping carried, and every reader then reports the member not at all.
+/// Criteria stating a LIST of filters are criteria the mapping carries, whatever that list
+/// holds, so they are stored and reported as stated.
 #[tokio::test]
-async fn criteria_carrying_no_filter_are_no_criteria() {
+async fn only_the_empty_criteria_object_deletes_the_criteria() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
-    // (case, the criteria carrying no filter)
-    let rows: Vec<(&str, Value)> = vec![
-        ("an empty criteria object", json!({})),
-        ("an empty list of filters", json!({ "Filters": [] })),
-        ("one filter carrying no pattern", json!({ "Filters": [{}] })),
+    // (case, the criteria stated, what the mapping then reports for the member)
+    let rows: Vec<(&str, Value, Option<Value>)> = vec![
+        ("an empty criteria object", json!({}), None),
+        (
+            "an empty list of filters",
+            json!({ "Filters": [] }),
+            Some(json!({ "Filters": [] })),
+        ),
+        (
+            "one filter carrying no pattern",
+            json!({ "Filters": [{}] }),
+            Some(json!({ "Filters": [{}] })),
+        ),
     ];
 
-    for (index, (case, empty)) in rows.iter().enumerate() {
-        // A create stating them stores no criteria at all.
+    for (index, (case, stated, reported)) in rows.iter().enumerate() {
+        // A create stating them stores exactly what the rule says it does.
         let created_with = format!("esm-empty-criteria-{index}");
         create_function(&router, &created_with).await;
         let created = create_mapping(
@@ -642,19 +654,19 @@ async fn criteria_carrying_no_filter_are_no_criteria() {
             &create_request(
                 &created_with,
                 Some(QUEUE_SOURCE),
-                &json!({ "FilterCriteria": empty }),
+                &json!({ "FilterCriteria": stated }),
             ),
         )
         .await;
         assert_eq!(
             (created.status, created.json().get("FilterCriteria").cloned()),
-            (202, None),
-            "case {case:?}: criteria that carry no filter are no criteria, got {} {}",
+            (202, reported.clone()),
+            "case {case:?}: expected the create to report {reported:?}, got {} {}",
             created.status,
             created.text()
         );
 
-        // And an update stating them deletes the criteria the mapping carried.
+        // And an update stating them replaces the criteria the mapping carried.
         let function = format!("esm-delete-criteria-{index}");
         create_function(&router, &function).await;
         let stored = json!({ "Filters": [{ "Pattern": r#"{"eventName":["INSERT"]}"# }] });
@@ -675,19 +687,19 @@ async fn criteria_carrying_no_filter_are_no_criteria() {
             "case {case:?}: the mapping must carry the criteria it was created with, got {}",
             carried.text()
         );
-        let cleared = update_mapping(&router, &uuid, &json!({ "FilterCriteria": empty })).await;
+        let cleared = update_mapping(&router, &uuid, &json!({ "FilterCriteria": stated })).await;
         assert_eq!(
             (cleared.status, cleared.json().get("FilterCriteria").cloned()),
-            (202, None),
-            "case {case:?}: the update must delete the criteria, got {} {}",
+            (202, reported.clone()),
+            "case {case:?}: expected the update to report {reported:?}, got {} {}",
             cleared.status,
             cleared.text()
         );
         let read = get_mapping(&router, &uuid).await;
         assert_eq!(
             (read.status, read.json().get("FilterCriteria").cloned()),
-            (200, None),
-            "case {case:?}: the deleted criteria must be gone from the store, got {} {}",
+            (200, reported.clone()),
+            "case {case:?}: expected the store to hold {reported:?}, got {} {}",
             read.status,
             read.text()
         );

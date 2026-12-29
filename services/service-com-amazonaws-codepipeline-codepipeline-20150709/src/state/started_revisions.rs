@@ -77,20 +77,46 @@ pub fn started_source_revisions(
         .collect()
 }
 
+/// The revision ONE artifact carries from the execution's start, as the provider that
+/// holds it describes it.
+///
+/// Both facts travel together because both are reported: `ArtifactRevision$revisionId` is
+/// "the revision ID of the artifact" and `ArtifactRevision$revisionSummary` is "summary
+/// information about the most recent revision of the artifact … for Amazon S3 buckets or
+/// actions, the user-provided content of a `codepipeline-artifact-revision-summary` key
+/// specified in the object metadata" — the same summary the start already read off the
+/// source ([`StartedSourceRevision::revision_summary`]), so a reader is told what the
+/// revision IS whether it asks before or after the action that produces the artifact ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedArtifactRevision {
+    /// The revision itself: an S3 object version, a commit id, an image digest.
+    pub revision_id: String,
+    /// What the provider says this revision is, when it says anything.
+    pub revision_summary: Option<String>,
+}
+
 /// Which ARTIFACT each revision the start resolved belongs to, keyed by
 /// `OutputArtifact$name`.
 ///
 /// That is what lets the execution report the revision it is running before the action
 /// that produces the artifact from it has run.
-pub fn started_artifact_revisions(started: &[StartedSourceRevision]) -> BTreeMap<String, String> {
+pub fn started_artifact_revisions(
+    started: &[StartedSourceRevision],
+) -> BTreeMap<String, StartedArtifactRevision> {
     started
         .iter()
         .flat_map(|resolved| {
-            let revision_id = resolved.revision_id.clone();
+            let revision = resolved
+                .revision_id
+                .clone()
+                .map(|revision_id| StartedArtifactRevision {
+                    revision_id,
+                    revision_summary: resolved.revision_summary.clone(),
+                });
             resolved
                 .artifact_names
                 .iter()
-                .filter_map(move |name| Some((name.clone(), revision_id.clone()?)))
+                .filter_map(move |name| Some((name.clone(), revision.clone()?)))
         })
         .collect()
 }

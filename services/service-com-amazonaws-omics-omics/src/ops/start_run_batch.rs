@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartRunBatch
-//! Starts a batch of workflow runs and PERSISTS the batch. The shared configuration's
+//! Starts a batch of workflow runs and PERSISTS the batch. The modelled constraints of the
+//! request's own members are enforced FIRST — including those the `batchRunSettings` union
+//! carries, which the centralized walk cannot reach
+//! (`crate::service::union_member_constraints`) — so a request outside one of them is
+//! `ValidationException` (HTTP 400) whatever its identifiers name. Then the shared
+//! configuration's
 //! `workflowId` is resolved against the workflow store (an unknown one answers
 //! `ResourceNotFoundException`, HTTP 404), the batch gets a fresh numeric id, ARN and UUID,
 //! and `requestId` is this operation's `@idempotencyToken`: it is "a client token used to
@@ -197,10 +202,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // `requestId`, `defaultRunSetting` and `batchRunSettings` are `@required`, every
-        // string length and pattern is modelled, `priority` and `storageCapacity` carry
-        // their 0..100000 ranges and `inlineSettings` its own 1..100 length, so the
-        // centralized walk refused anything outside them before this body ran. The `tags`
-        // maps carry NO modelled length, so their bound is here.
+        // string length and pattern of the request's own members is modelled and `priority`
+        // and `storageCapacity` carry their 0..100000 ranges, so the centralized walk refused
+        // anything outside them before this body ran. The `tags` maps carry NO modelled
+        // length, so their bound is here.
+        //
+        // The constraints `batchRunSettings` carries are a different matter: they sit on the
+        // members of a UNION, whose schema carries no trait map, so that walk reaches none of
+        // them (`crate::service::union_member_constraints`). An input constraint is a property
+        // of the request alone, so a request breaking one is invalid whatever its identifiers
+        // name and whatever this service holds: it is refused as invalid input HERE, ahead of
+        // the workflow, cache and run-group resolutions below, rather than reported as a
+        // resource this account does not have.
+        if let Some(message) = crate::service::union_member_constraints::batch_run_settings_refusal(
+            "batchRunSettings",
+            &input.batch_run_settings,
+        ) {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(
+                StartRunBatchErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::state::audit(
                 Self::NAME,

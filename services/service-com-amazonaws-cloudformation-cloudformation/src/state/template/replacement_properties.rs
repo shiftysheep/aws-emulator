@@ -613,6 +613,13 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             BEDROCK_PROMPT_ROUTER_NAME_PROPERTY,
             "RoutingCriteria",
         ],
+        // An Amazon Bedrock RETRIEVAL INSTRUCTION keeps the customer managed key its content is
+        // encrypted at rest with: `UpdateRetrievalInstruction` takes the instruction's id, its
+        // new content and its description and nothing else, so a declaration restating the key
+        // asks for an instruction this stack can only make by creating it. (Its NAME is in that
+        // position too, and is read from the declaration by the name convention —
+        // [`name_is_create_only`] — rather than catalogued here.)
+        BEDROCK_RETRIEVAL_INSTRUCTION => &[BEDROCK_RETRIEVAL_INSTRUCTION_KEY_PROPERTY],
         // A RESOURCE POLICY is the document ON one resource, and that resource is its whole
         // identity: a declaration naming another resource is a policy on a different resource,
         // while the DOCUMENT itself is what `PutResourcePolicy` replaces in place.
@@ -2315,6 +2322,17 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // certificate authority reach the endpoint in place through that call, and its own
         // `Tags` are reconciled through that service's tagging calls.)
         ACM_ACME_ENDPOINT => &["AuthorizationBehavior", "CertificateTags"],
+        // A DOMAIN VALIDATION of such an endpoint keeps the ENDPOINT it authorizes and the
+        // DOMAIN NAME it validates, `UpdateAcmeDomainValidation` carrying a member for neither
+        // ([`crate::state::provisioner::acm_resources::ACME_DOMAIN_VALIDATION_REPLACEMENT_PROPERTIES`],
+        // read here rather than copied, so the replacement decision and that arm's own reading
+        // of a change it cannot apply cannot disagree). Its prevalidation configuration reaches
+        // the validation in place through that call, under the condition
+        // [`crate::state::template::conditionally_replacing_paths`] records, and its own `Tags`
+        // are reconciled through that service's tagging calls.
+        crate::state::provisioner::acm_resources::ACM_ACME_DOMAIN_VALIDATION => {
+            crate::state::provisioner::acm_resources::ACME_DOMAIN_VALIDATION_REPLACEMENT_PROPERTIES
+        }
         // An EXTERNAL ACCOUNT BINDING keeps every property but its tags, ACM publishing no
         // update of a binding at all
         // ([`crate::state::provisioner::acm_resources::ACME_EXTERNAL_ACCOUNT_BINDING_REPLACEMENT_PROPERTIES`],

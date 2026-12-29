@@ -80,7 +80,7 @@ const VERSIONS: [&str; 12] = [
 /// sizes AWS publishes normalization factors for — `nano` is a quarter of a `small`,
 /// a `large` four of them, and each `Nxlarge` N times an `xlarge` — which is the order
 /// a family's types are published in.
-const SIZES_SMALLEST_FIRST: [&str; 17] = [
+const SIZES_SMALLEST_FIRST: [&str; 18] = [
     "nano",
     "micro",
     "small",
@@ -98,6 +98,7 @@ const SIZES_SMALLEST_FIRST: [&str; 17] = [
     "16xlarge",
     "18xlarge",
     "24xlarge",
+    "32xlarge",
 ];
 
 /// The family that serves the warm tier, which the catalog publishes apart from the
@@ -137,7 +138,7 @@ const DATA_ONLY_FAMILIES: [&str; 7] = ["i7i", "i8g", "i8ge", "oi2", "om2", "or1"
 /// on, whatever the version.
 ///
 /// Shared with the sibling suites that state the same rule about one entry.
-pub(crate) const UNENCRYPTED_FAMILIES: [&str; 2] = ["m3", "t2"];
+pub(crate) const UNENCRYPTED_FAMILIES: [&str; 4] = ["m3", "r3", "i2", "t2"];
 
 /// The Elasticsearch release the features `InstanceTypeDetails$EncryptionEnabled`
 /// reports are offered from: the member is documented "whether encryption at rest and
@@ -157,7 +158,7 @@ const BURSTABLE_FAMILIES: [&str; 3] = ["t2", "t3", "t4g"];
 /// documentation ("whether the instance acts as a data node, a dedicated master node,
 /// or an UltraWarm node") plus the dedicated-coordinator role a family that can run one
 /// reports.
-const PUBLISHED_ROLES: [&str; 4] = ["data", "master", "coordinator", "ultrawarm"];
+const PUBLISHED_ROLES: [&str; 4] = ["data", "master", "coordinator", "ultra_warm"];
 
 /// `ListInstanceTypeDetails`:
 /// `GET /2021-01-01/opensearch/instanceTypeDetails/{EngineVersion}`, with `query` as
@@ -743,25 +744,24 @@ async fn roles_and_features_follow_the_family_and_the_engine_release() {
                  {app_logs}"
             );
 
-            // Fine-grained access control requires both encryption features, so it is
-            // available only where they are.
+            // Fine-grained access control is the ENGINE's capability, so it follows the
+            // release that introduced it and is reported for every type that release
+            // offers — including a type whose family offers neither encryption feature.
             let advanced = flag(&entry, "AdvancedSecurityEnabled", &case);
             assert_eq!(
                 advanced,
-                encryption && since_elasticsearch(version, (6, 7)),
-                "case {case}: expected fine-grained access control to require encryption \
-                 and the release, got {advanced}"
-            );
-            assert!(
-                !advanced || encryption,
-                "case {case}: fine-grained access control is never reported without \
-                 encryption"
+                since_elasticsearch(version, (6, 7)),
+                "case {case}: expected fine-grained access control to follow the release, \
+                 got {advanced}"
             );
 
+            // The warm tier is attached to a cluster whose hot tier runs on the type, so
+            // the member is off for the burstable families, which it cannot be attached to,
+            // and for the warm tier's own hardware, which is no hot tier.
             let warm = flag(&entry, "WarmEnabled", &case);
             assert_eq!(
                 warm,
-                !BURSTABLE_FAMILIES.contains(&family),
+                !BURSTABLE_FAMILIES.contains(&family) && family != WARM_FAMILY,
                 "case {case}: expected UltraWarm support to follow the family, got {warm}"
             );
 
@@ -790,12 +790,12 @@ async fn roles_and_features_follow_the_family_and_the_engine_release() {
             if family == WARM_FAMILY {
                 assert_eq!(
                     reported,
-                    vec!["ultrawarm".to_string()],
+                    vec!["ultra_warm".to_string()],
                     "case {case}: expected the warm tier's one role, got {reported:?}"
                 );
             } else {
                 assert!(
-                    has("data") && !has("ultrawarm"),
+                    has("data") && !has("ultra_warm"),
                     "case {case}: expected a hot-tier family to hold data and not serve \
                      the warm tier, got {reported:?}"
                 );
@@ -856,7 +856,7 @@ async fn roles_and_features_follow_the_family_and_the_engine_release() {
         ("c4", vec!["data", "master"]),
         ("t3", vec!["data", "master"]),
         ("or1", vec!["data"]),
-        ("ultrawarm1", vec!["ultrawarm"]),
+        ("ultrawarm1", vec!["ultra_warm"]),
     ] {
         let (_, reported) = roles_by_family
             .get(family)
@@ -1027,8 +1027,36 @@ async fn anchored_entries_are_reported_exactly() {
                 "CognitoEnabled": true,
                 "AppLogsEnabled": true,
                 "AdvancedSecurityEnabled": true,
+                "WarmEnabled": false,
+                "InstanceRole": ["ultra_warm"],
+            }),
+        ),
+        // The previous generation the two encryption features are unavailable on, on a
+        // release well past the one fine-grained access control arrived in: the member that
+        // reports the ENGINE's capability is on, the one that reports the hardware's is off,
+        // and the warm tier the instance does provide is still reported.
+        (
+            "OpenSearch_2.11",
+            json!({
+                "InstanceType": "r3.8xlarge.search",
+                "EncryptionEnabled": false,
+                "CognitoEnabled": true,
+                "AppLogsEnabled": true,
+                "AdvancedSecurityEnabled": true,
                 "WarmEnabled": true,
-                "InstanceRole": ["ultrawarm"],
+                "InstanceRole": ["data", "master"],
+            }),
+        ),
+        (
+            "Elasticsearch_7.10",
+            json!({
+                "InstanceType": "i2.xlarge.search",
+                "EncryptionEnabled": false,
+                "CognitoEnabled": true,
+                "AppLogsEnabled": true,
+                "AdvancedSecurityEnabled": true,
+                "WarmEnabled": true,
+                "InstanceRole": ["data", "master"],
             }),
         ),
         (
@@ -1105,7 +1133,7 @@ async fn anchored_entries_are_reported_exactly() {
                 "EncryptionEnabled": false,
                 "CognitoEnabled": true,
                 "AppLogsEnabled": true,
-                "AdvancedSecurityEnabled": false,
+                "AdvancedSecurityEnabled": true,
                 "WarmEnabled": false,
                 "InstanceRole": ["data", "master"],
             }),

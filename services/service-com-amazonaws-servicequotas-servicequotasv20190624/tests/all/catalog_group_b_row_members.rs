@@ -133,7 +133,7 @@ fn rows() -> Vec<PublishedRow> {
             1.0,
         )
         .describe(
-            "The maximum number of CreateManagedEndpoint API requests that can be processed per \
+            "The maximum number of CreateManagedEndpoint API requests can be processed per \
              second in this account in the current Region.",
         )
         .metered(call_count(EMR_CONTAINERS_USAGE, "CreateManagedEndpoint")),

@@ -315,14 +315,13 @@ fn submittable_record<'a>(
 
     // A registry is usable once it reaches READY, so a record cannot enter the
     // approval workflow of one that is still being created or is being deleted.
-    if registry.status != crate::state::REGISTRY_READY {
+    if !crate::state::registry_accepts_writes(&registry.status) {
         return Err(SubmitRegistryRecordForApprovalErrorModeled::ConflictException(
             ConflictException {
-                message: Some(format!(
-                    "registry {registry_id} is in status {}; records can be submitted for \
-                     approval once it is {}",
-                    registry.status,
-                    crate::state::REGISTRY_READY
+                message: Some(crate::state::registry_not_ready_message(
+                    registry_id,
+                    &registry.status,
+                    "records can be submitted for approval",
                 )),
             },
         )

@@ -52,6 +52,11 @@ fn is_word_character(character: char) -> bool {
 ///
 /// A value of whitespace alone carries no content, so it is as empty as the empty string —
 /// the shape admits neither.
+///
+/// The question it answers — whether a value carries content — is asked of a STORED value too,
+/// where this service decides whether such a value names a resource at all
+/// (`crate::state::voice_events`). That reading is not this shape's form: a member targeting
+/// another shape is held to no form on the way in.
 pub fn is_non_empty_string(value: &str) -> bool {
     !value.trim().is_empty()
 }

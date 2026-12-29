@@ -201,6 +201,40 @@ impl AuthorizerCache {
     }
 }
 
+/// The sentence a writer of an authorizer that switches caching on without naming anything
+/// to key the cache by is refused with: the message for the operation's
+/// `BadRequestException`, 400.
+///
+/// The whole sentence is FIXED text. It states the requirement in the two members' own terms
+/// and interpolates nothing from the request: not the TTL that was asked for, and not the
+/// authorizer or the api the request addressed. Shared by every writer of an authorizer, so
+/// the create, the patch and the import cannot word one requirement three ways.
+pub const IDENTITY_SOURCE_REQUIRED_FOR_CACHING_MESSAGE: &str =
+    "Identity source must be set if authorizer caching is enabled (TTL is greater than 0)";
+
+/// Whether this configuration asks for a cache with no key at all.
+///
+/// Caching is what a TTL greater than zero switches on — "If it is greater than 0, API
+/// Gateway caches authorizer responses" (`Authorizer$AuthorizerResultTtlInSeconds`) — and
+/// what an entry is held under is what the authorizer READS of the request: "identity sources
+/// are also used as the cache key when caching is enabled" (`Authorizer$IdentitySource`). So
+/// an authorizer that enables caching while naming no identity source asks this service to
+/// hold a decision under no key, which is a configuration nothing could ever serve a second
+/// request from.
+///
+/// An entry carried EMPTY names no request parameter, so a list of such entries names no
+/// identity source either — the same reading [`super::jwt_identity_source`] gives an empty
+/// entry.
+pub fn caches_under_no_key(
+    authorizer_result_ttl_in_seconds: Option<i32>,
+    identity_source: &[String],
+) -> bool {
+    authorizer_result_ttl_in_seconds.is_some_and(|seconds| seconds > 0)
+        && identity_source
+            .iter()
+            .all(|source| source.trim().is_empty())
+}
+
 /// The TTL an authorizer caches a decision for, from its own
 /// `AuthorizerResultTtlInSeconds` — the documented default when it declares none, and no
 /// time at all for a value that is zero or negative, which caches nothing.
@@ -365,6 +399,73 @@ mod tests {
                 actual,
                 Duration::from_secs(expected),
                 "case {case:?}: expected {expected}s, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: an authorizer that switches result caching on has to name an identity source,
+    /// because the identity sources are what the cached decision is keyed by.
+    #[test]
+    fn caching_is_only_configurable_with_something_to_key_the_cache_by() {
+        // Rows differ along the two members the rule reads: the TTL (absent, zero, the
+        // bottom and the top of the member's own range) and what the identity source names
+        // (nothing at all, entries naming nothing, one entry, several).
+        let cases: [(&str, Option<i32>, &[&str], bool); 10] = [
+            ("no TTL and no identity source", None, &[], false),
+            ("caching off and no identity source", Some(0), &[], false),
+            ("caching on and no identity source", Some(1), &[], true),
+            (
+                "caching on for an hour and no identity source",
+                Some(3600),
+                &[],
+                true,
+            ),
+            (
+                "caching on and an entry with nothing in it",
+                Some(1),
+                &[""],
+                true,
+            ),
+            (
+                "caching on and an entry of whitespace alone",
+                Some(300),
+                &["  "],
+                true,
+            ),
+            (
+                "caching on and one request header",
+                Some(1),
+                &["$request.header.Authorization"],
+                false,
+            ),
+            (
+                "caching on and several request parameters",
+                Some(3600),
+                &["$request.header.Authorization", "$request.querystring.token"],
+                false,
+            ),
+            (
+                "caching off and one request header",
+                Some(0),
+                &["$request.header.Authorization"],
+                false,
+            ),
+            (
+                "no TTL and one request header",
+                None,
+                &["$request.header.Authorization"],
+                false,
+            ),
+        ];
+        for (case, ttl, identity_source, expected) in cases {
+            let identity_source: Vec<String> = identity_source
+                .iter()
+                .map(|entry| (*entry).to_string())
+                .collect();
+            let actual = caches_under_no_key(ttl, &identity_source);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected a cache with no key: {expected}, got {actual}"
             );
         }
     }

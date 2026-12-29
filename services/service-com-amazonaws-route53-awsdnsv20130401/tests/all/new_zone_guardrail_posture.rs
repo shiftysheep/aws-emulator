@@ -1,27 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end coverage of ONE rule: the Change Guardrails a hosted zone is CREATED with are
-//! the ones Route 53 arms itself — the checks over the delegation data it is authoritative
-//! for — restricted to the guardrails that apply to a zone of that KIND, with the create's
-//! own list applied over them; every other published guardrail starts off, and every
-//! single-zone projection reports that per-zone posture rather than a reader's default.
+//! the ones Route 53 arms itself — NONE of the published set — with the create's own list
+//! applied over them; every published guardrail starts off, and every single-zone projection
+//! reports that per-zone posture rather than a reader's default.
 //!
 //! `CreateHostedZone$ChangeGuardrails` is "the optional Change Guardrails to turn on for the
 //! hosted zone", and closes with "Route 53 turns on the guardrails that the tier of the
-//! hosted zone includes, so you don't need to specify them" — so the posture of a zone whose
-//! create named nothing is the service's own, not an empty set. Which guardrails Route 53
-//! arms is not in the model: the ones it does are the checks whose subject is its OWN
-//! name-server namespace rather than how the zone's records are used — the format check
-//! "rejects an NS record whose value looks like a Route 53 name server but isn't one" and
-//! the delegation-authority check "rejects an NS record that delegates a subdomain to Route
-//! 53 name servers that don't host it" (`ChangeGuardrail$Name`) — while the guardrails that
-//! reject a change because of what else still relies on a record are the caller's to turn
-//! on. The delegation-authority check "applies only to public hosted zones" by the same
-//! documentation, so a private zone neither reports an entry for it nor is armed with it.
+//! hosted zone includes, so you don't need to specify them" — which names no guardrail, so
+//! which guardrails a new zone starts with is read off what Route 53 answers a newly created
+//! zone's projection with: every published guardrail OFF. The two checks over the delegation
+//! data Route 53 is authoritative for are no exception — they are not the zone's to configure
+//! and the zone reports them off like the rest — while every guardrail that rejects a change
+//! because of what else relies on a record is the caller's to turn on. The
+//! delegation-authority check "applies only to public hosted zones" by the same
+//! documentation, so a private zone reports no entry for it at all.
 //!
 //! One zone created by one request is ONE row of that class, so the table below spans it:
 //! the two kinds of zone, a create that names no guardrail at all, one that turns a further
-//! guardrail on, and one that turns a guardrail Route 53 armed back off — each read back
+//! guardrail on, and one that names a guardrail Route 53 manages — each read back
 //! through the create's own answer and through `GetHostedZone`, twice, because the posture is
 //! the zone's state rather than one answer's.
 //!
@@ -76,7 +73,7 @@ fn posture_rows() -> [PostureRow; 5] {
             private: false,
             requested: &[],
             created: 201,
-            on: &["NS_DELEGATION_AUTHORITY_CHECK", "NS_FORMAT_CHECK"],
+            on: &[],
         },
         PostureRow {
             case: "a private zone created with no guardrail list",
@@ -84,7 +81,7 @@ fn posture_rows() -> [PostureRow; 5] {
             private: true,
             requested: &[],
             created: 201,
-            on: &["NS_FORMAT_CHECK"],
+            on: &[],
         },
         PostureRow {
             case: "a public zone whose create turns a further guardrail on",
@@ -92,11 +89,7 @@ fn posture_rows() -> [PostureRow; 5] {
             private: false,
             requested: &[("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED)],
             created: 201,
-            on: &[
-                "NS_OCCLUSION_CHECK",
-                "NS_DELEGATION_AUTHORITY_CHECK",
-                "NS_FORMAT_CHECK",
-            ],
+            on: &["NS_OCCLUSION_CHECK"],
         },
         PostureRow {
             case: "a public zone whose create names a guardrail Route 53 manages",
@@ -112,7 +105,7 @@ fn posture_rows() -> [PostureRow; 5] {
             private: true,
             requested: &[("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED)],
             created: 201,
-            on: &["NS_OCCLUSION_CHECK", "NS_FORMAT_CHECK"],
+            on: &["NS_OCCLUSION_CHECK"],
         },
     ]
 }
@@ -160,7 +153,7 @@ async fn a_new_zone_is_armed_with_the_guardrails_route53_turns_on_for_a_zone_of_
             "case {:?}: expected {} from CreateHostedZone, got {} with body {}",
             row.case, row.created, created.status, created.body
         );
-        if row.on.is_empty() {
+        if row.created != 201 {
             continue;
         }
         assert_set(row.case, "CreateHostedZone", &created, row.private, row.on);
@@ -180,20 +173,24 @@ async fn a_new_zone_is_armed_with_the_guardrails_route53_turns_on_for_a_zone_of_
         assert_set(row.case, "GetHostedZone, read again", &again, row.private, row.on);
 
         // The guardrail the entry tier does not carry is one no create of these rows arms:
-        // what Route 53 turns on itself is the delegation-data checks, not every guardrail.
-        let reported = reported_set(&again);
-        let advanced = reported
-            .iter()
-            .find(|(name, _)| *name == ADVANCED_TIER_GUARDRAIL)
-            .map(|(_, status)| *status);
-        assert_eq!(
-            advanced,
-            Some(CHANGE_GUARDRAIL_DISABLED),
-            "case {:?}: {ADVANCED_TIER_GUARDRAIL} is an opt-in check no create named, so the \
-             zone must report it {CHANGE_GUARDRAIL_DISABLED}, got {advanced:?} with body {}",
-            row.case,
-            again.body
-        );
+        // what a create leaves on is its own list and nothing else. A private zone reports
+        // no entry for a guardrail nothing turned on for it, so the check is read off the
+        // public rows, where every published guardrail has an entry.
+        if !row.private {
+            let reported = reported_set(&again);
+            let advanced = reported
+                .iter()
+                .find(|(name, _)| *name == ADVANCED_TIER_GUARDRAIL)
+                .map(|(_, status)| *status);
+            assert_eq!(
+                advanced,
+                Some(CHANGE_GUARDRAIL_DISABLED),
+                "case {:?}: {ADVANCED_TIER_GUARDRAIL} is an opt-in check no create named, so the \
+                 zone must report it {CHANGE_GUARDRAIL_DISABLED}, got {advanced:?} with body {}",
+                row.case,
+                again.body
+            );
+        }
     }
 }
 
@@ -249,11 +246,7 @@ async fn a_features_update_moves_the_posture_a_new_zone_was_armed_with() {
         "GetHostedZone",
         &get_zone(&router, &zone_id).await,
         false,
-        &[
-            "NS_OCCLUSION_CHECK",
-            "NS_DELEGATION_AUTHORITY_CHECK",
-            "NS_FORMAT_CHECK",
-        ],
+        &["NS_OCCLUSION_CHECK"],
     );
     assert_set(
         "the zone beside the updated one",

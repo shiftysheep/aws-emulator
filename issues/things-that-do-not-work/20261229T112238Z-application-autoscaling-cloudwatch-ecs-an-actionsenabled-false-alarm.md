@@ -1,0 +1,62 @@
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: application-autoscaling__cloudwatch__ecs.alarm-with-actions-disabled-withholds-the-step-scaling-until-enabled
+Issue-Key: application-autoscaling__cloudwatch__ecs.alarm-with-actions-disabled-withholds-the-step-scaling-until-enabled|_seen_over#22|Timeout|return seen
+Issue-Finder-Service: com.amazonaws.cloudwatch#GraniteServiceVersion20100801
+Issue-Trace-Services: com.amazonaws.applicationautoscaling#AnyScaleFrontendService com.amazonaws.cloudwatch#GraniteServiceVersion20100801 com.amazonaws.ecs#AmazonEC2ContainerServiceV20141113
+Issue-Commit: e74cb5fb3f80ea9a49bf82428f113a7742df6d4e
+
+# application-autoscaling__cloudwatch__ecs: an ActionsEnabled=false alarm never converges — neither the muted alarm's ALARM transition nor the post-EnableAlarmActions step-scaling execution ever becomes observable (check killed at its budget)
+
+> _Note: this issue was identified against the code base at commit `e74cb5fb3f80ea9a49bf82428f113a7742df6d4e`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+EnableAlarmActions
+
+## Description
+One root cause, grounded in the single failing behavioral check listed under '### application-autoscaling__cloudwatch__ecs' that the suite marks neither ALREADY FILED nor OWNED. Every other failing check in this run is already marked OWNED by an open issue.
+
+Cause 1 of 1: the DisableAlarmActions/EnableAlarmActions suppression lifecycle of alarm-driven Application Auto Scaling never reaches an observable end state, so a client polling for it polls forever. Failing check id for this cause: application-autoscaling__cloudwatch__ecs.alarm-with-actions-disabled-withholds-the-step-scaling-until-enabled.
+
+AWS:      a CloudWatch metric alarm created by PutMetricAlarm with ActionsEnabled=false still EVALUATES normally — once the configured datapoints breach the threshold its StateValue transitions to ALARM and DescribeAlarms(AlarmNames=[<alarm>], AlarmTypes=['MetricAlarm']) reports StateValue 'ALARM' with ActionsEnabled false — while NO alarm action runs, so DescribeAlarmHistory(HistoryItemType='Action') returns an empty AlarmHistoryItems list and the scaled resource is untouched. Smithy (com.amazonaws.cloudwatch#GraniteServiceVersion20100801): EnableAlarmActions.AlarmNames @required, list @length 0-100, output Unit, no modelled errors; SetAlarmState.AlarmName/@length 1-255, StateValue (enum) and StateReason (@length 0-1023) all @required, errors InvalidFormatFault (InvalidFormat, 400) and ResourceNotFound (404); DescribeAlarmHistory takes HistoryItemType (enum) and ScanBy (enum) and returns AlarmHistoryItems (paginated on NextToken/MaxRecords @range 1-100). After EnableAlarmActions(AlarmNames=[<alarm>]) DescribeAlarms reports ActionsEnabled true, and the NEXT transition into ALARM (here forced with SetAlarmState to 'OK' followed by a fresh breaching PutMetricData) executes the alarm's AlarmActions. For an AlarmAction that is an Application Auto Scaling StepScaling PolicyARN on ServiceNamespace 'ecs' / ScalableDimension 'ecs:service:DesiredCount' (Smithy com.amazonaws.applicationautoscaling#AnyScaleFrontendService: DescribeScalingActivities with ServiceNamespace @required, ResourceId @length 1-1600, ScalableDimension enum, paginated on NextToken/ScalingActivities), that execution produces exactly ONE new activity with StatusCode 'Successful' whose Description is the fixed text 'Setting desired count to ' + <the new desired count> + '.', drives ECS UpdateService so DescribeServices reports the new desiredCount, and appends exactly ONE DescribeAlarmHistory item of HistoryItemType 'Action' whose HistorySummary is the fixed text 'Successfully executed action ' + <the policy ARN>. In both messages only the count and the ARN are values taken from the request/state; the surrounding wording is fixed. References cited by the check: API_DisableAlarmActions and the CloudWatch alarm-actions guide.
+
+Emulator: the check never completes — the replay verdict is, verbatim, 'Error: Check timed out after 60.0s'. The scenario is a sequence of bounded polls (up to 360 s for the muted alarm entering ALARM, a 30 s quiet window, up to 360 s for the step-scaling activity, then up to 120 s for the Action history item) and the emulator produced none of the awaited observations before the process was killed, so at least one of them never becomes true. Hypothesis (stated by neither the model nor a recording): either the emulator does not evaluate an alarm whose ActionsEnabled is false at all, so it never reaches ALARM and the first wait hangs; or it does not re-arm and execute the AlarmActions after EnableAlarmActions + SetAlarmState; or it never records an 'Action' AlarmHistoryItem for the execution. The verdict does not say which of the four waits expired, so a fixer must re-replay the check id to localize it.
+
+Related open issues that the suite did NOT treat as covering this failure: '20261229T043825Z-application-autoscaling-cloudwatch-ecs-an-alarm-created-with-aa129f.md' and '20261228T214121Z-application-autoscaling-cloudwatch-ecs-an-alarm-created-with.md' describe this same check from earlier runs and are still unfixed, but their replay keys (Issue-Key '...|_wait_for#16|Timeout|time.sleep(2)') no longer match this run's key, so the suite reported the failure as net-new; they should be closed together with this one. '20261229T101039Z-application-autoscaling-cloudwatch-ecs-an-alarm-whose-alarmaction.md' covers the un-muted happy path of the same machinery, and '20261226T104344Z-application-autoscaling-ecs-a-step-scaling-activity-is.md' covers an activity reported Successful too early. Broader alarm-evaluation/action-delivery issues naming the same machinery for other services: '20261229T101039Z-cloudwatch-the-disablealarmactions-enablealarmactions-suppression-lifecycle-never-reaches.md' and '20261228T223451Z-cloudwatch-sns-sqs-cloudwatch-setalarmstate-s-forced-state-is-never-written.md'.
+
+Why:      a client that mutes an alarm for a maintenance window and later calls EnableAlarmActions is left with scaling that never resumes: the muted alarm never shows ALARM, the service's desiredCount is never adjusted, and DescribeAlarmHistory never shows the action. The documented way to suppress alarm actions without deleting the alarm is therefore unusable, and tooling that waits on any of these observations (console, CDK smoke test, autoscaling runbook) blocks indefinitely rather than failing fast.
+
+Fix:      the CloudWatch crate's alarm evaluation and action-execution component — alarm state evaluation must run independently of ActionsEnabled, EnableAlarmActions must make the next transition into ALARM execute the alarm's AlarmActions, and executing one must append an AlarmHistoryItem of HistoryItemType 'Action' with the 'Successfully executed action <policy ARN>' summary — together with the Application Auto Scaling policy-execution path such an action invokes (record the scaling activity with its Description/StatusCode and call ECS UpdateService to move desiredCount).
+
+Traces:   application-autoscaling__cloudwatch__ecs.alarm-with-actions-disabled-withholds-the-step-scaling-until-enabled.
+
+## Evidence
+Failing check application-autoscaling__cloudwatch__ecs.alarm-with-actions-disabled-withholds-the-step-scaling-until-enabled — verdict [mismatch].
+
+Detail verbatim:
+  Error: Check timed out after 60.0s
+
+Scenario shape (from the replayed check source): an ECS service with desiredCount 1 on a cluster with no container instances; RegisterScalableTarget(ServiceNamespace='ecs', ResourceId='service/<cluster>/<service>', ScalableDimension='ecs:service:DesiredCount', MinCapacity=0, MaxCapacity=1); PutScalingPolicy(PolicyType='StepScaling', StepScalingPolicyConfiguration={AdjustmentType:'ChangeInCapacity', Cooldown:0, MetricAggregationType:'Maximum', StepAdjustments:[{MetricIntervalLowerBound:0.0, ScalingAdjustment:-1}]}); PutMetricAlarm(Namespace='Sim2Real/StepScaling', MetricName='IdleSignal', Dimensions=[{Name:'Service', Value:<service>}], Statistic='Maximum', Period=60, EvaluationPeriods=1, Threshold=1.0, ComparisonOperator='GreaterThanOrEqualToThreshold', TreatMissingData='ignore', ActionsEnabled=False, AlarmActions=[<PolicyARN>]).
+
+Expected (AWS), in order:
+  1. after PutMetricData publishes a breaching datapoint, DescribeAlarms(AlarmNames=[<alarm>], AlarmTypes=['MetricAlarm']) reports StateValue 'ALARM' (polled up to 360 s);
+  2. over the following 30 s no new DescribeScalingActivities activity appears, DescribeAlarmHistory(AlarmName=<alarm>, HistoryItemType='Action') is an empty list, and DescribeServices still reports desiredCount 1;
+  3. after EnableAlarmActions(AlarmNames=[<alarm>]), DescribeAlarms reports ActionsEnabled true;
+  4. after SetAlarmState(StateValue='OK', StateReason='rearm after enabling actions') and a fresh breaching PutMetricData, DescribeScalingActivities shows exactly one new activity with StatusCode 'Successful' and Description 'Setting desired count to 0.' (polled up to 360 s), DescribeServices reports desiredCount 0, and DescribeAlarmHistory(HistoryItemType='Action') holds exactly one item with HistorySummary 'Successfully executed action <PolicyARN>' (polled up to 120 s).
+
+Message shape: in 'Setting desired count to 0.' the fixed text is 'Setting desired count to ' + '.' and the 0 is the new desiredCount computed from the request/state; in 'Successfully executed action <PolicyARN>' the fixed text is 'Successfully executed action ' and the ARN is the policy ARN returned by PutScalingPolicy. The 0 and the ARN in this recording are that run's values, not part of the template.
+
+Actual (emulator): none of the post-publish observations arrived — the check's process outlived its 60 s budget while polling and was killed, i.e. the emulator leaves the sequence permanently unresolved rather than answering with a wrong value. No HTTP status or error code diverges here; the divergence is a never-reached state.
+
+## Steps to Reproduce
+1. git_clone this checkout and boot the emulator.
+2. ecs.CreateCluster (no container instances), ecs.RegisterTaskDefinition (EC2/bridge), ecs.CreateService(desiredCount=1, launchType='EC2').
+3. application-autoscaling.RegisterScalableTarget(ServiceNamespace='ecs', ResourceId='service/<cluster>/<service>', ScalableDimension='ecs:service:DesiredCount', MinCapacity=0, MaxCapacity=1).
+4. application-autoscaling.PutScalingPolicy(PolicyName=<policy>, PolicyType='StepScaling', StepScalingPolicyConfiguration={AdjustmentType:'ChangeInCapacity', Cooldown:0, MetricAggregationType:'Maximum', StepAdjustments:[{MetricIntervalLowerBound:0.0, ScalingAdjustment:-1}]}); keep the returned PolicyARN.
+5. cloudwatch.PutMetricAlarm(Namespace='Sim2Real/StepScaling', MetricName='IdleSignal', Dimensions=[{Name:'Service', Value:<service>}], Statistic='Maximum', Period=60, EvaluationPeriods=1, Threshold=1.0, ComparisonOperator='GreaterThanOrEqualToThreshold', TreatMissingData='ignore', ActionsEnabled=False, AlarmActions=[<PolicyARN>]).
+6. cloudwatch.PutMetricData(Namespace='Sim2Real/StepScaling', MetricData=[{MetricName:'IdleSignal', Dimensions:[{Name:'Service', Value:<service>}], Value:5.0, Unit:'Count'}]), then poll cloudwatch.DescribeAlarms(AlarmNames=[<alarm>], AlarmTypes=['MetricAlarm']) for StateValue 'ALARM' — observe whether the muted alarm ever transitions.
+7. Confirm that over the next 30 s no new DescribeScalingActivities activity appeared, DescribeAlarmHistory(HistoryItemType='Action') is empty, and desiredCount is still 1.
+8. cloudwatch.EnableAlarmActions(AlarmNames=[<alarm>]); confirm DescribeAlarms reports ActionsEnabled true; cloudwatch.SetAlarmState(AlarmName=<alarm>, StateValue='OK', StateReason='rearm after enabling actions'); PutMetricData a breaching value again.
+9. Poll application-autoscaling.DescribeScalingActivities(ServiceNamespace='ecs', ResourceId=<resource id>, ScalableDimension='ecs:service:DesiredCount') for a new Successful activity with Description 'Setting desired count to 0.', ecs.DescribeServices for desiredCount 0, and cloudwatch.DescribeAlarmHistory(AlarmName=<alarm>, HistoryItemType='Action') for one item 'Successfully executed action <PolicyARN>' — observe that none of them arrive.
+10. Re-replay the check id in trace_ids (it currently exhausts its budget while polling).

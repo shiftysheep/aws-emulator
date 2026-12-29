@@ -200,7 +200,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolution below — which asks this emulator's own IAM over its in-process
         // callback — runs with no store lock held; both checks are made again under the
         // guard that writes, because a crawler can have started running in between.
-        {
+        //
+        // What the stored crawler carries of the three members the Lake Formation decision
+        // below is about travels out of the guard with it, because that decision is about the
+        // crawler this update would LEAVE BEHIND: each member is the one the request carries,
+        // and otherwise the stored one.
+        let stored = {
             let mut store = state.lock();
             // Everything the clock already owed the stored crawlers is materialised first,
             // so a crawl the clock has already finished does not refuse this write.
@@ -211,7 +216,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if entry.state != crate::state::CRAWLER_STATE_READY {
                 return Err(crawler_running(&input.name));
             }
-        }
+            (
+                entry.role.clone(),
+                entry.targets.clone(),
+                entry.lake_formation_configuration.clone(),
+                entry.catalog_id.clone(),
+            )
+        };
 
         // Every check below is on the crawler this update would LEAVE BEHIND, so each
         // one looks at the member the request carries and ignores the ones it omits.
@@ -318,6 +329,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => None,
         };
+
+        // A crawler told to read with Lake Formation's credentials instead of its role's
+        // reaches its data only where Lake Formation grants that role access to the location,
+        // so a write that would LEAVE the crawler in that configuration is held to the same
+        // precondition the create is — over the configuration, the role and the targets this
+        // update leaves behind, each the member the request carries and otherwise the stored
+        // one. Only what Lake Formation ANSWERED refuses. Awaited before the store is locked
+        // again, since Lake Formation reads this same Data Catalog.
+        let (stored_role, stored_targets, stored_configuration, stored_catalog) = stored;
+        let configuration = input
+            .lake_formation_configuration
+            .as_ref()
+            .or(stored_configuration.as_ref());
+        if crate::state::crawl_uses_lake_formation_credentials(configuration) {
+            let role = input.role.as_deref().unwrap_or(&stored_role);
+            let targets = input.targets.as_ref().unwrap_or(&stored_targets);
+            let region = crate::state::request_region(ctx.parts());
+            let catalog = catalog_id.clone().unwrap_or(stored_catalog);
+            if let Some(message) = crate::state::crawl_data_location_refusal(
+                ctx, &region, &catalog, role, targets,
+            )
+            .await
+            {
+                return Err(invalid_input(message));
+            }
+        }
 
         // A request that names no member to change asks for no change: nothing is
         // written, so the crawler's `Version` and `LastUpdated` are left where the last

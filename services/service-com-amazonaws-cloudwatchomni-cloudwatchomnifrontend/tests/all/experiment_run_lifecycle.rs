@@ -1248,3 +1248,212 @@ async fn a_turn_carries_a_trace_id_unless_it_is_a_trailing_turn_of_an_unfinished
         }
     }
 }
+
+/// The whole text a report made under the id of a run that was DELETED is refused with, written
+/// out here rather than read off the service so the suite pins the wording and not the constant.
+const RUN_ID_DELETED_MESSAGE: &str =
+    "RUN_ID_DELETED: a deleted run had this run id, and run ids are never reused. Use a new runId";
+
+/// The whole text the call that would CREATE a run, carrying no `run` block, is refused with —
+/// written out here for the same reason.
+const RUN_INFO_REQUIRED_MESSAGE: &str =
+    "RUN_INFO_REQUIRED: run is required on the PutExperimentRunResults call that creates the run";
+
+/// A `runId` of `length` characters the `ExperimentRunId` pattern `^[a-zA-Z0-9_.-]+$` admits,
+/// built from `leaf` and padded with a character of that pattern's own set.
+fn run_id_of(leaf: &str, length: usize) -> String {
+    let mut id: String = leaf.chars().take(length).collect();
+    while id.len() < length {
+        id.push('a');
+    }
+    id
+}
+
+/// A report under the id of a run that was deleted is refused with the modelled
+/// `ConflictException` stating the WHOLE deleted-id text, which is fixed for the error class:
+/// every such refusal reads the same way, whatever the request carried.
+///
+/// The rows differ along what the rule generalises over — the form and length of the runId
+/// (the shortest the model admits, the longest, and one using every character class of its
+/// pattern), how the run reached its terminal status before it was deleted, whether the
+/// refused call repeats the `run` block or omits it, and how many cases the batch carries.
+#[tokio::test]
+async fn a_report_under_a_deleted_runs_id_states_the_whole_deleted_id_conflict() {
+    let omni = Omni::new();
+    let group = log_group("deleted-ids");
+    let (created, payload) = omni
+        .logs("CreateLogGroup", &json!({ "logGroupName": group }))
+        .await;
+    assert_eq!(
+        created, 200,
+        "expected the results log group to be created, got {created} with {payload}"
+    );
+    let experiment_id = omni.experiment(&group).await;
+
+    // `ExperimentRunId` is @length 1..128 @pattern ^[a-zA-Z0-9_.-]+$
+    // (smithy_query operation=PutExperimentRunResults, input member runId).
+    let rows: Vec<(&str, String, bool, bool, usize)> = vec![
+        ("the shortest runId the model admits", run_id_of("d", 1), false, true, 1),
+        ("the longest runId the model admits", run_id_of("deleted-", 128), true, false, 2),
+        (
+            "a runId using every character class of its pattern",
+            "Deleted_run.9-X".to_string(),
+            false,
+            false,
+            3,
+        ),
+    ];
+    for (label, run_id, stopped, repeats_run_block, batch) in rows {
+        let run_id = run_id.as_str();
+        omni.put(&put_input(
+            &experiment_id,
+            run_id,
+            Some(run_info(3, true)),
+            vec![case("met", "COMPLETED", Some(0.9), None)],
+        ))
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {label:?}: expected the report to be accepted, got {error:?}")
+        });
+        if stopped {
+            omni.stop(&experiment_id, run_id, Some("the release was pulled"))
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {label:?}: expected the stop to be accepted, got {error:?}")
+                });
+        } else {
+            omni.complete(&experiment_id, run_id)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {label:?}: expected the completion to be accepted, got {error:?}")
+                });
+        }
+        omni.delete(&experiment_id, run_id)
+            .await
+            .unwrap_or_else(|error| {
+                panic!("case {label:?}: expected the delete to be accepted, got {error:?}")
+            });
+
+        let results: Vec<ExperimentCaseResult> = (0..batch)
+            .map(|index| case(&format!("again-{index}"), "COMPLETED", Some(0.9), None))
+            .collect();
+        let reused = omni
+            .put(&put_input(
+                &experiment_id,
+                run_id,
+                repeats_run_block.then(|| run_info(3, true)),
+                results,
+            ))
+            .await;
+        let error = expect_modelled_error(label, reused, 409, "ConflictException");
+        let message = put_message(label, &error);
+        assert_eq!(
+            message, RUN_ID_DELETED_MESSAGE,
+            "case {label:?}: expected {RUN_ID_DELETED_MESSAGE:?}, got {message:?}"
+        );
+
+        // The refusal writes nothing: the id still resolves to no run.
+        let missing = omni.get(&experiment_id, run_id).await;
+        let miss = expect_modelled_error(label, missing, 404, "ResourceNotFoundException");
+        let reported = get_message(label, &miss);
+        let expected_miss = format!("Experiment run not found: {run_id}");
+        assert_eq!(
+            reported, expected_miss,
+            "case {label:?}: expected {expected_miss:?}, got {reported:?}"
+        );
+    }
+}
+
+/// The call that would CREATE a run and carries no `run` block is refused with the modelled
+/// `ValidationException` stating the WHOLE run-required text — fixed for the error class, and
+/// naming the input member and the operation whose creating call needs it — while a later call
+/// into a run that exists may omit the same member.
+///
+/// The rows differ along what the rule generalises over — the form and length of the runId,
+/// how many cases the omitting call carries, and whether the experiment already holds another
+/// run — none of which the refusal reads anything from.
+#[tokio::test]
+async fn a_creating_report_without_the_run_member_states_the_whole_run_required_refusal() {
+    let omni = Omni::new();
+    let group = log_group("run-required");
+    let experiment_id = omni.experiment(&group).await;
+
+    // A run of this experiment that DOES exist, so the refusal below is about the call, not
+    // about an empty experiment.
+    omni.put(&put_input(
+        &experiment_id,
+        "already-held",
+        Some(run_info(3, true)),
+        vec![case("met", "COMPLETED", Some(0.9), None)],
+    ))
+    .await
+    .expect("the experiment's first run is created");
+
+    let rows: Vec<(&str, String, usize)> = vec![
+        ("the shortest runId the model admits", run_id_of("n", 1), 1),
+        ("the longest runId the model admits", run_id_of("new-run-", 128), 2),
+        (
+            "a runId using every character class of its pattern",
+            "New_run.9-X".to_string(),
+            3,
+        ),
+    ];
+    for (label, run_id, batch) in rows {
+        let run_id = run_id.as_str();
+        let results: Vec<ExperimentCaseResult> = (0..batch)
+            .map(|index| case(&format!("case-{index}"), "COMPLETED", Some(0.9), None))
+            .collect();
+        let refused = omni
+            .put(&put_input(&experiment_id, run_id, None, results.clone()))
+            .await;
+        let error = expect_modelled_error(label, refused, 400, "ValidationException");
+        let message = put_message(label, &error);
+        assert_eq!(
+            message, RUN_INFO_REQUIRED_MESSAGE,
+            "case {label:?}: expected {RUN_INFO_REQUIRED_MESSAGE:?}, got {message:?}"
+        );
+
+        // "nothing is written": the run that call would have created does not exist.
+        let missing = omni.get(&experiment_id, run_id).await;
+        let miss = expect_modelled_error(label, missing, 404, "ResourceNotFoundException");
+        let reported = get_message(label, &miss);
+        let expected_miss = format!("Experiment run not found: {run_id}");
+        assert_eq!(
+            reported, expected_miss,
+            "case {label:?}: expected {expected_miss:?}, got {reported:?}"
+        );
+
+        // "Required on the call that creates the run; optional afterwards": the same batch,
+        // carrying the run block, creates the run, and a later call may omit the member.
+        let accepted = omni
+            .put(&put_input(
+                &experiment_id,
+                run_id,
+                Some(run_info(3, true)),
+                results,
+            ))
+            .await
+            .unwrap_or_else(|error| {
+                panic!("case {label:?}: expected the creating report to be accepted, got {error:?}")
+            });
+        assert!(
+            accepted.run_created,
+            "case {label:?}: the report carrying the run block creates the run, got {accepted:?}"
+        );
+        let later = omni
+            .put(&put_input(
+                &experiment_id,
+                run_id,
+                None,
+                vec![case("later", "COMPLETED", Some(0.9), None)],
+            ))
+            .await
+            .unwrap_or_else(|error| {
+                panic!("case {label:?}: expected the later report to be accepted, got {error:?}")
+            });
+        assert!(
+            !later.run_created,
+            "case {label:?}: a later report into the run creates nothing, got {later:?}"
+        );
+    }
+}

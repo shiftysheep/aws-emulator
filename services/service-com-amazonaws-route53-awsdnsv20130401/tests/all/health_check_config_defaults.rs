@@ -42,7 +42,7 @@ async fn child_health_check(router: &MultiServiceRouter, caller_reference: &str)
     let created = create_health_check(
         router,
         caller_reference,
-        "<Type>TCP</Type><IPAddress>192.0.2.200</IPAddress><Port>443</Port>",
+        "<Type>TCP</Type><IPAddress>8.8.8.200</IPAddress><Port>443</Port>",
     )
     .await;
     health_check_id(&created, caller_reference)
@@ -83,7 +83,7 @@ const ROWS: &[TypeRow] = &[
     TypeRow {
         case: "an HTTP probe",
         kind: "HTTP",
-        members: "<IPAddress>192.0.2.100</IPAddress><Port>80</Port>",
+        members: "<IPAddress>8.8.8.100</IPAddress><Port>80</Port>",
         materialised: &[
             ("HealthCheckConfig/MeasureLatency", "false"),
             ("HealthCheckConfig/Inverted", "false"),
@@ -112,7 +112,7 @@ const ROWS: &[TypeRow] = &[
     TypeRow {
         case: "an HTTP string-matching probe",
         kind: "HTTP_STR_MATCH",
-        members: "<IPAddress>192.0.2.101</IPAddress><Port>8080</Port>\
+        members: "<IPAddress>8.8.8.101</IPAddress><Port>8080</Port>\
                   <SearchString>healthy</SearchString>",
         materialised: &[
             ("HealthCheckConfig/MeasureLatency", "false"),
@@ -140,7 +140,7 @@ const ROWS: &[TypeRow] = &[
     TypeRow {
         case: "a TCP probe",
         kind: "TCP",
-        members: "<IPAddress>2001:db8:85a3::abcd:1:2345</IPAddress><Port>22</Port>",
+        members: "<IPAddress>2600:1f14:85a3::abcd:1:2345</IPAddress><Port>22</Port>",
         materialised: &[
             ("HealthCheckConfig/MeasureLatency", "false"),
             ("HealthCheckConfig/Inverted", "false"),
@@ -343,19 +343,19 @@ struct GivenRow {
 const GIVEN: &[GivenRow] = &[
     GivenRow {
         case: "an inverted probe",
-        config: "<Type>HTTP</Type><IPAddress>192.0.2.110</IPAddress><Port>80</Port>\
+        config: "<Type>HTTP</Type><IPAddress>8.8.8.110</IPAddress><Port>80</Port>\
                  <Inverted>true</Inverted>",
         member: ("HealthCheckConfig/Inverted", "true"),
     },
     GivenRow {
         case: "a probe created stopped",
-        config: "<Type>HTTP</Type><IPAddress>192.0.2.111</IPAddress><Port>80</Port>\
+        config: "<Type>HTTP</Type><IPAddress>8.8.8.111</IPAddress><Port>80</Port>\
                  <Disabled>true</Disabled>",
         member: ("HealthCheckConfig/Disabled", "true"),
     },
     GivenRow {
         case: "a probe measuring latency",
-        config: "<Type>TCP</Type><IPAddress>192.0.2.112</IPAddress><Port>22</Port>\
+        config: "<Type>TCP</Type><IPAddress>8.8.8.112</IPAddress><Port>22</Port>\
                  <MeasureLatency>true</MeasureLatency>",
         member: ("HealthCheckConfig/MeasureLatency", "true"),
     },
@@ -382,7 +382,7 @@ const GIVEN: &[GivenRow] = &[
     },
     GivenRow {
         case: "a probe that spells out the value the service would have decided",
-        config: "<Type>HTTP</Type><IPAddress>192.0.2.114</IPAddress><Port>80</Port>\
+        config: "<Type>HTTP</Type><IPAddress>8.8.8.114</IPAddress><Port>80</Port>\
                  <Inverted>false</Inverted>",
         member: ("HealthCheckConfig/Inverted", "false"),
     },

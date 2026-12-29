@@ -15,10 +15,11 @@
 //! A review already against the lens's latest version has nothing to move, so the upgrade
 //! writes nothing at all — no milestone, no re-pin — and still answers its empty success; a
 //! lens this emulator holds no content for has no version to move a review to. The
-//! `MilestoneName` such a request names is recorded under nothing, so it takes no name: the
-//! uniqueness milestone names carry within a workload is metered where a milestone is
-//! RECORDED, which is why an upgrade with nothing to move succeeds under a name the workload
-//! already holds a milestone under.
+//! `MilestoneName` such a request names is recorded under nothing, so it takes no name: THIS
+//! operation's recorded behaviour is that a milestone name the workload already holds is
+//! served rather than refused, so the uniqueness is metered where a milestone is RECORDED
+//! (unlike `UpgradeProfileVersion`, whose recorded behaviour is to meter the name its request
+//! carries whether or not it has a version to move).
 //!
 //! A lens review exists exactly while the lens is associated with the workload, so a lens
 //! the workload does not review is a modelled 404 as much as a `WorkloadId` nothing is
@@ -308,15 +309,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // for having nothing left to move.
         //
         // That is also why the `MilestoneName` such a request carries is not metered for
-        // uniqueness: "Milestone names must be unique within a workload"
-        // (`smithy_query(query="shape", shape="MilestoneName")`) is a property of the
-        // milestones a workload HOLDS, so a name is taken only by a milestone recorded under
-        // it, and a request that records none takes none. The uniqueness is therefore decided
-        // exactly where a milestone comes into existence (`crate::state::record_milestone`,
-        // which meters it through the one place that comparison lives,
-        // `crate::state::milestone_name_available`, the same comparison `CreateMilestone`
-        // meters a name by) and before anything is written, so a refused request upgrades
-        // nothing.
+        // uniqueness HERE: "Milestone names must be unique within a workload"
+        // (`smithy_query(query="shape", shape="MilestoneName")`) is metered by this operation
+        // where a milestone is RECORDED — its recorded behaviour is to serve an upgrade with
+        // nothing to move under a name the workload already holds — so the uniqueness is
+        // decided exactly where a milestone comes into existence
+        // (`crate::state::record_milestone`, which meters it through the one place that
+        // comparison lives, `crate::state::milestone_name_available`, the same comparison
+        // `CreateMilestone` meters a name by) and before anything is written, so a refused
+        // request upgrades nothing.
         if upgrades_review {
             // "The name of the milestone in a workload" is `@required` here, so an upgrade
             // that moves the review always keeps it as it stood: the milestone is recorded

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RegisterInstancesWithLoadBalancer
-//! IMPLEMENTED: adds the requested instance IDs to the stored load balancer and answers
+//! IMPLEMENTED: adds the requested instance IDs to the stored load balancer — each one an
+//! instance Amazon EC2 holds, in the VPC the load balancer is placed in — and answers
 //! the full registered set read back from state. This is the ONLY file to touch for this
 //! operation.
 //!
@@ -200,17 +201,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::region_from_request(ctx.parts());
         // The load balancer is this service's OWN resource, so it is resolved first: a
         // request naming none of this region's load balancers is answered about that
-        // before anything is asked of EC2 about the instances it named.
-        {
+        // before anything is asked of EC2 about the instances it named. The VPC it is
+        // placed in is read with it — that is the network its backends have to be on, and
+        // it is read here rather than under the lock the registration takes, so no lock of
+        // this service is held across the reads of EC2 below.
+        let load_balancer_vpc = {
             let guard = state.lock();
-            if guard
+            let Some(record) = guard
                 .load_balancers_in(&region)
                 .and_then(|records| records.get(&input.load_balancer_name))
-                .is_none()
-            {
+            else {
                 return Err(load_balancer_not_found(&input.load_balancer_name));
-            }
-        }
+            };
+            record.vpc_id.clone()
+        };
 
         // An instance is EC2's resource, so whether the account holds one under each id
         // this request names is EC2's to say ([`crate::state::resolve_instances`]): an id
@@ -228,6 +232,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+
+        // A load balancer placed in a VPC reaches its backends over THAT network, so an
+        // instance of another VPC is an endpoint it can never reach: the whole batch is
+        // judged before any of it is stored, and the refusal names the first such instance
+        // in the order the request named them — the one the caller has to correct. Which
+        // VPC an instance is in is EC2's to say, and a load balancer EC2 reported no VPC
+        // for, or an instance it reported none for, is compared against nothing.
+        if let Some(vpc_id) = load_balancer_vpc {
+            let placed = crate::state::instance_vpcs(ctx, &region, &requested).await;
+            if let Some(elsewhere) = requested
+                .iter()
+                .find(|instance_id| placed.get(*instance_id).is_some_and(|held| held != &vpc_id))
+            {
+                return Err(
+                    RegisterInstancesWithLoadBalancerErrorModeled::InvalidEndPointException(
+                        InvalidEndPointException {
+                            message: Some(
+                                crate::state::instance_outside_load_balancer_vpc_message(
+                                    elsewhere,
+                                ),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
         }
 
         let mut guard = state.lock();

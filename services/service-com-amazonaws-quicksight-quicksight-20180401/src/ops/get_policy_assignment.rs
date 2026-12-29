@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetPolicyAssignment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetPolicyAssignment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the policy of one type a principal holds, answering from the assignment
+//! [`crate::state::PolicyAssignmentRecord`] the writes of this resource persisted.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetPolicyAssignment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A principal that holds no policy of the requested type is not a miss: the model
+//! documents the response as containing no policy details, so every member is absent and
+//! the call still succeeds. `PolicyName` is the display name of the policy the assignment
+//! names, read from the policy's own record — absent when this store holds none, which is
+//! the "can't be retrieved" case the model documents. The read changes nothing a later
+//! caller sees.
 //!
 //! ## Shape of an operation
 //!
@@ -165,18 +165,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetPolicyAssignment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetPolicyAssignmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetPolicyAssignment"))
+        let request_id = crate::state::next_request_id();
+        let _ = ctx;
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetPolicyAssignmentErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the QuickSight store is unavailable".to_string()),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        let store = state.lock();
+        // A principal holding no policy of the requested type is reported as no policy
+        // details rather than as a missing resource.
+        let Some(record) =
+            store.policy_assignment(&input.account_id, &input.principal_arn, &input.policy_type)
+        else {
+            return Ok(GetPolicyAssignmentOutput::default());
+        };
+
+        Ok(GetPolicyAssignmentOutput {
+            policy_arn: Some(record.policy_arn.clone()),
+            policy_name: store.policy_display_name(&record.policy_arn),
+            updated_at: Some(crate::state::now_timestamp(record.updated_at)),
+            revision: Some(record.revision),
+        })
     }
 }

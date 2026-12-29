@@ -7,7 +7,7 @@
 //!
 //! The document is judged by `crate::state::judge_key_policy` — the criteria the
 //! `Policy` member states, shared with `CreateKey` and `ReplicateKey` — and bounded by
-//! KMS's key policy quota (`crate::state::MAX_KEY_POLICY_BYTES`). That judgement
+//! KMS's key policy quota (`crate::state::MAX_KEY_POLICY_CHARACTERS`). That judgement
 //! includes the POLICY LOCKOUT SAFETY CHECK: a document leaving the calling principal no
 //! path to a subsequent `PutKeyPolicy` on this key is refused unless
 //! `BypassPolicyLockoutSafetyCheck` is set, the member's own documented default — and the
@@ -343,8 +343,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The document is judged LAST, and nothing is written until it passes, so a
-        // refusal leaves the key with exactly the policy it had. The quota measures the
-        // document's content rather than the layout the `Policy` member's pattern admits
+        // refusal leaves the key with exactly the policy it had. The quota counts the
+        // policy the document states rather than the text it was written in
         // (`crate::state::key_policy_quota_refusal`).
         if let Some(message) = crate::state::key_policy_quota_refusal(&input.policy) {
             return Err(PutKeyPolicyErrorModeled::LimitExceededException(LimitExceededException {

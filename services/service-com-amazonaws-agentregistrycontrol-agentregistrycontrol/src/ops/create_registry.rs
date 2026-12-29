@@ -134,6 +134,11 @@ impl From<CreateRegistryErrorModeled> for CreateRegistryError {
     }
 }
 
+/// The input member this operation carries the registry's discovery settings at, as the model
+/// names it (`smithy_query(query="operation", operation="CreateRegistry")`): the first segment
+/// of the member path a clause refusing a value under those settings names.
+const DISCOVERY_CONFIGURATION_MEMBER: &str = "discoveryConfiguration";
+
 /// The `CreateRegistry` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -170,6 +175,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The discovery configuration the request names is held to the constraints the model
+        // declares for the members it sets — the `@length` bounds and the expressions the
+        // value a custom claim is matched against and a self-managed private endpoint's
+        // resource configuration carry — before any state is read or written, because a value
+        // outside one is a fact about the REQUEST. The framework's own walk applies none of
+        // them: each sits inside a union, whose generated member schema carries no constraint
+        // traits at all (see [`crate::service::union_member_constraints`]).
+        if let Some(message) = input.discovery_configuration.as_ref().and_then(
+            |configuration| {
+                crate::service::union_member_constraints::discovery_configuration_refusal(
+                    Self::INPUT_SCHEMA,
+                    DISCOVERY_CONFIGURATION_MEMBER,
+                    configuration,
+                )
+            },
+        ) {
+            return Err(CreateRegistryErrorModeled::ValidationException(
+                ValidationException {
+                    message,
+                    reason: crate::state::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                },
+            )
+            .into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateRegistryErrorModeled::InternalServerException(
                 InternalServerException {

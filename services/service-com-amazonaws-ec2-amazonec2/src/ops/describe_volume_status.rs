@@ -649,11 +649,11 @@ fn filter_values<'a>(item: &'a VolumeStatusItem, name: &str) -> Vec<::std::borro
             .collect(),
         "event.not-after" => events()
             .filter_map(|event| event.not_after)
-            .map(|not_after| Cow::Owned(not_after.to_string()))
+            .flat_map(|not_after| crate::state::filter_timestamp_values(Some(not_after)))
             .collect(),
         "event.not-before" => events()
             .filter_map(|event| event.not_before)
-            .map(|not_before| Cow::Owned(not_before.to_string()))
+            .flat_map(|not_before| crate::state::filter_timestamp_values(Some(not_before)))
             .collect(),
         "volume-status.details-name" => details()
             .filter_map(|detail| detail.name.as_deref().map(Cow::Borrowed))

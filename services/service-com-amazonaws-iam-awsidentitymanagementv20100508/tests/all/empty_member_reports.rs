@@ -70,7 +70,7 @@ fn tag_sets() -> Vec<(&'static str, Vec<(String, String)>)> {
     ]
 }
 
-/// The seven entity kinds a `Tags` member is modelled on, as this suite addresses them.
+/// The eight entity kinds a `Tags` member is modelled on, as this suite addresses them.
 /// Each is created and then read back through ITS OWN reader, which is the operation IAM
 /// documents as the one that reports the entity's tags.
 const TAGGED_ENTITIES: &[&str] = &[
@@ -82,6 +82,7 @@ const TAGGED_ENTITIES: &[&str] = &[
     "SAML provider",
     "server certificate",
     "virtual MFA device",
+    "workload identity provider",
 ];
 
 /// Create the entity of `kind` carrying `held`, then answer the body of the response that
@@ -173,6 +174,32 @@ async fn report_of(
                  got {status}: {body}"
             );
             body
+        }
+        "workload identity provider" => {
+            // A provider whose scheme "renders the path alone" claims no trust domain, which is
+            // the cheapest provider to create and says nothing about the tag rule.
+            let params = with_tag_params(
+                vec![
+                    param("ProviderName", &format!("wip-{suffix}")),
+                    param("Scheme", "NONE"),
+                ],
+                held,
+            );
+            let (status, created) =
+                call(router, "CreateWorkloadIdentityProvider", &borrowed(&params)).await;
+            assert_eq!(
+                status, 200,
+                "case {kind:?}/{suffix:?}: the fixture CreateWorkloadIdentityProvider must \
+                 succeed, got {status}: {created}"
+            );
+            let arn = element(&created, "Arn");
+            read(
+                router,
+                "GetWorkloadIdentityProvider",
+                &[("WorkloadIdentityProviderArn", arn.as_str())],
+                kind,
+            )
+            .await
         }
         other => panic!("the table names no reader for {other:?}"),
     }

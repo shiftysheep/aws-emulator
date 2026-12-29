@@ -201,7 +201,11 @@ pub const REPORTED_ITEMS_COUNT: i64 = 100;
 /// clock has already settled.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ExportRunOutcome {
-    /// The run has not answered yet: the export is still being processed.
+    /// The run has not answered: the export is still being processed.
+    ///
+    /// This is the state a run whose write NOTHING answered stays in as well — an answer
+    /// that establishes nothing about the object store is not an answer about the write
+    /// ([`domain_export_run::run_export`]) — so no terminal status is owed for it either.
     #[default]
     Running,
     /// The data is in the bucket the export was pointed at.
@@ -780,6 +784,9 @@ impl ComAmazonawsSimpledbv2Simpledbv2State {
     /// nothing can turn a recorded refusal into a completion or the other way round, and
     /// the status the clock settled off that answer stays the record's own. This is the
     /// same guard its sibling [`Self::count_export_moves_from`] applies to the schedule.
+    ///
+    /// [`ExportRunOutcome::Running`] is the absence of an answer, so recording it records
+    /// nothing: a run that has not answered leaves the record exactly where it stood.
     pub fn record_export_run_outcome(&mut self, export_arn: &str, outcome: ExportRunOutcome) {
         let Some(export) = self.exports.get_mut(export_arn) else {
             return;

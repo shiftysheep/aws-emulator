@@ -843,18 +843,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::neuron_device_compatibility_violation`]). Weighed over the whole
         // list, before any revision is allocated.
         if let Some(message) =
-            crate::state::neuron_device_container_violation(&input.container_definitions).or_else(
-                || {
+            crate::state::neuron_device_container_violation(&input.container_definitions)
+                .map(str::to_string)
+                .or_else(|| {
                     crate::state::neuron_device_compatibility_violation(
                         &input.container_definitions,
                         input.requires_compatibilities.as_deref().unwrap_or_default(),
                     )
-                },
-            )
+                })
         {
             return Err(RegisterTaskDefinitionErrorModeled::ClientException(
                 ClientException {
-                    message: Some(message.to_string()),
+                    message: Some(message),
                 },
             )
             .into());

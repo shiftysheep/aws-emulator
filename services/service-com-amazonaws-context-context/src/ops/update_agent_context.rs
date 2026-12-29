@@ -217,7 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A connection whose cleanup the clock has already finished is gone, so a
         // mapping naming it is a reference to a connection this account no longer
         // holds rather than one that is still being deleted.
-        store.purge_deleted_connections(now);
+        store.advance_connections(now);
 
         // The resource the request ADDRESSES is resolved first: an update naming an
         // agent context this account does not hold is that miss, whatever else the

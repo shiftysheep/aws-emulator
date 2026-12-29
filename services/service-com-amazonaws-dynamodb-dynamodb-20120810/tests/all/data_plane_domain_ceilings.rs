@@ -52,9 +52,10 @@ const NESTING: &str = "Nesting Levels have exceeded supported limits: Attributes
                       have nested levels beyond supported limit";
 
 /// AWS's refusal of a resume token this service cannot place in the schema being paged: the
-/// invalid-token sentence, which is the whole message for a token that is no key of that
-/// schema.
-const START_KEY_NOT_THE_SCHEMA: &str = "The provided starting key is invalid";
+/// invalid-token lead-in over the key schema's own mismatch clause, which is the whole message
+/// for a token that is no key of that schema.
+const START_KEY_NOT_THE_SCHEMA: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The documented ceilings this suite drives, each read from the Developer Guide's
 /// "Service, Account, and Table Quotas" and held by `state` under the same name.
@@ -1380,32 +1381,30 @@ async fn a_batched_write_states_its_modelled_bounds_and_absorbs_a_full_batch() {
     // Smithy models `BatchWriteItemInput$RequestItems` with `@length{min:1,max:25}` over
     // the write requests it carries (`smithy_query(query="operation",
     // operation="BatchWriteItem")`), and a list outside that bound — at either end of it — is
-    // stated at the MAP MEMBER, because the bound is declared on the map's value shape: the
-    // lowerCamel path the validator builds, carrying the value
-    // shape's whole set. The rows are both ends of it. A
+    // stated AT THE ENTRY that carried it, echoing nothing: the path the validator builds down
+    // to that entry's collection, and the one end of the bound the list left. The rows are both
+    // ends of it. A
     // map with no entry at all is not among them: this operation requires the parameter of
     // its own accord and words that absence itself
     // (`tests/all/batch_write_table_key_forms.rs` pins the sentence).
-    let value_set = "Map value must satisfy constraint: [Member must have length less than or \
-                     equal to 25, Member must have length greater than or equal to 1]";
     for (case, body, member, requirement) in [
         (
             "a batched write whose only table was given no request",
             json!({"RequestItems": {BATCH: []}}),
-            "requestItems".to_string(),
-            value_set.to_string(),
+            format!("RequestItems.{BATCH}.member"),
+            "Member must have length greater than or equal to 1".to_string(),
         ),
         (
             "a batched write one request past the 25-request bound",
             json!({"RequestItems": {BATCH: write_requests(26)}}),
-            "requestItems".to_string(),
-            value_set.to_string(),
+            format!("RequestItems.{BATCH}.member"),
+            "Member must have length less than or equal to 25".to_string(),
         ),
     ] {
         let stated = refused(&router, case, "BatchWriteItem", body).await;
         assert!(
             stated.starts_with(ENVELOPE)
-                && stated.contains(&format!("at '{member}' failed to satisfy constraint: "))
+                && stated.contains(&format!("Value at '{member}' failed to satisfy constraint: "))
                 && stated.ends_with(&requirement),
             "case {case:?}: expected the counted envelope over a clause naming {member:?} \
              and ending in {requirement:?}, got {stated:?}"

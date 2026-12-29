@@ -17,10 +17,10 @@
 //! `ResourceNotFoundException`, never a success.
 //!
 //! Beside the registry the store holds the channels' live WebSocket data plane: the socket
-//! every channel is reached at ([`wss_endpoint`]) and, per channel, the peers attached to
-//! it ([`session`]).
+//! every channel is reached at for each side of a channel ([`wss_endpoint`]) and, per
+//! channel, the peers attached to it ([`session`]).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
 
 /// The member a master peer's SDP answer to an Alexa offer is reported in.
@@ -38,7 +38,7 @@ pub use alexa_answer::{reportable_answer, MAX_ANSWER_LEN};
 pub use authorization::authorization_refusal;
 pub use relay_address::{relay_authority, relay_uris, turn_uris, OFFERED_RELAYS};
 pub use session::{Attachment, ChannelSession, PeerConnection};
-pub use wss_endpoint::{ensure_wss_endpoint, SignalingEndpoint, WSS_SCHEME};
+pub use wss_endpoint::{ensure_wss_endpoint, AnnouncedRole, SignalingEndpoint, WSS_SCHEME};
 
 /// Lower bound of the modelled `@range` on `IceServer$Ttl`
 /// (`smithy_query(query="shape", shape="IceServer")`: range 30..86400).
@@ -111,10 +111,11 @@ pub const DEFAULT_MESSAGE_TTL_SECS: i32 = 60;
 pub struct ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState {
     /// Every signaling channel this emulator knows, keyed by its ARN.
     pub channels: HashMap<String, SignalingChannel>,
-    /// The socket every channel's WebSocket data plane is served on, opened on the first
-    /// `WSS` endpoint resolution ([`ensure_wss_endpoint`]) and held for the life of the
-    /// store, so an announced address never moves under a client.
-    pub wss_endpoint: Option<SignalingEndpoint>,
+    /// The socket every channel's WebSocket data plane is served on for one side of a
+    /// channel, keyed by the [`AnnouncedRole`] the control plane resolved it for: opened on
+    /// the first `WSS` endpoint resolution for that role ([`ensure_wss_endpoint`]) and held
+    /// for the life of the store, so an announced address never moves under a client.
+    pub wss_endpoints: BTreeMap<AnnouncedRole, SignalingEndpoint>,
 }
 
 /// Why a channel ARN in a request did not resolve to a channel record.

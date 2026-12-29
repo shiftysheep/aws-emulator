@@ -89,6 +89,12 @@ mod customer_members_of_a_record;
 #[path = "metering_loop/entitled_customers_of_a_publication.rs"]
 mod entitled_customers_of_a_publication;
 
+/// The ONE spelling of the de-duplication key both metering operations' writes and the
+/// eviction walk's lookups go through. A `#[path]` child of this suite for the same reason
+/// as the module above.
+#[path = "metering_loop/shared_de_duplication_key_spelling.rs"]
+mod shared_de_duplication_key_spelling;
+
 /// The seller's published product every happy-path call in this suite meters against.
 const PRODUCT: &str = "7xkh1qv0ab2cd3ef4gh5ij6kl";
 /// A second published product, used to show a decision keys on the product rather

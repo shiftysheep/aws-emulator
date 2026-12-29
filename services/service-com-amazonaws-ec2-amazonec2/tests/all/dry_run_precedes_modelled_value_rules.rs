@@ -56,6 +56,10 @@ const UNHELD_VPC: &str = "vpc-0123456789abcdef0";
 /// A subnet id of the same kind, for the endpoint create below.
 const UNHELD_SUBNET: &str = "subnet-0123456789abcdef0";
 
+/// A well-formed AMI id for the launch rows: `RunInstances` only has to accept the id for a
+/// probe, and the rows below are about the VALUES the launch states beside it.
+const LAUNCH_AMI: &str = "ami-0123456789abcdef0";
+
 /// What the SAME request answers when it carries no flag at all.
 #[derive(Debug, Clone, Copy)]
 enum WithoutTheFlag {
@@ -388,6 +392,35 @@ async fn a_probe_is_answered_before_the_values_it_states_are_held_to_the_models_
                 param("PeerRegion", "eu-west-1"),
                 param("Options.AllowMultipathResilience", "true"),
                 param("Options.MultipathResilienceMode", "sometimes-on"),
+            ],
+            without_the_flag: WithoutTheFlag::Refused(MODEL_RULE_CODE),
+        },
+        // The LAUNCH is no exception to the rule: its own checks (the members it reads
+        // against each other, the catalogs this service publishes) stand in front of the
+        // verdict — `dry_run_probe_against_request_validation` tables those — and a rule the
+        // MODEL declares over a value still stands behind it. `HostnameType` publishes
+        // `ip-name` and `resource-name` (`smithy_query(query="shape",shape="HostnameType")`).
+        Row {
+            case: "a catalog member on a launch's private-DNS options",
+            action: "RunInstances",
+            params: vec![
+                param("ImageId", LAUNCH_AMI),
+                param("MinCount", "1"),
+                param("MaxCount", "1"),
+                param("PrivateDnsNameOptions.HostnameType", "instance-name"),
+            ],
+            without_the_flag: WithoutTheFlag::Refused(MODEL_RULE_CODE),
+        },
+        // The same catalog spelled in another ASCII case, which the API does not read as the
+        // member it publishes either.
+        Row {
+            case: "a launch's hostname type spelled in another case",
+            action: "RunInstances",
+            params: vec![
+                param("ImageId", LAUNCH_AMI),
+                param("MinCount", "1"),
+                param("MaxCount", "1"),
+                param("PrivateDnsNameOptions.HostnameType", "IP-Name"),
             ],
             without_the_flag: WithoutTheFlag::Refused(MODEL_RULE_CODE),
         },

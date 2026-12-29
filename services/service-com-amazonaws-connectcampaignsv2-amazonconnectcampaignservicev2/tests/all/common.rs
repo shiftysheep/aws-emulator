@@ -239,6 +239,20 @@ pub async fn call_with_headers(
     (status, headers, parsed)
 }
 
+/// The media type a reply ANNOUNCES — the `content-type` of `headers` — or a marker when it
+/// carries none.
+///
+/// The one place this crate's suites read that header, beside [`call_with_headers`], which
+/// is what hands it to them: a suite about which announcer answered and a suite about what
+/// each layer announces cannot then disagree about how the value is read.
+pub fn announced(headers: &http::HeaderMap) -> String {
+    headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("<no content-type>")
+        .to_string()
+}
+
 /// The error code a failure response carries (restJson1 puts it in `__type`).
 pub fn error_code(response: &Value) -> &str {
     response
@@ -257,6 +271,34 @@ pub fn error_code(response: &Value) -> &str {
 pub fn error_shape(response: &Value) -> &str {
     let code = error_code(response);
     code.split('#').next_back().unwrap_or(code)
+}
+
+/// The wire error code a reply carries, read the way a CLIENT reads it: the
+/// `x-amzn-errortype` header it branches on before parsing anything, falling back to the
+/// `__type` of the JSON envelope, with the Smithy namespace either of them may qualify the
+/// code with dropped — and the empty text for a reply that is no refusal.
+///
+/// Here beside [`error_code`] and [`error_shape`], which read the envelope alone: a refusal
+/// the layer that READS a request answered carries its code in the header and no envelope at
+/// all, so a suite that spans both layers reads the code through this one accessor rather
+/// than a third of its own.
+pub fn wire_error_code(headers: &http::HeaderMap, response: &Value) -> String {
+    let qualified = headers
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| {
+            response
+                .get("__type")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    qualified
+        .split('#')
+        .next_back()
+        .unwrap_or(&qualified)
+        .to_string()
 }
 
 /// The error message a failure response carries (restJson1 puts it in `message`).
@@ -390,6 +432,36 @@ pub async fn create_campaign_with(
         .as_str()
         .expect("a minted campaign id")
         .to_string()
+}
+
+/// [`create_campaign_with`] carrying `tags`, answering the minted campaign's id AND the ARN
+/// it was minted with — the ARN this service's tag operations address it by, read back
+/// through [`describe_campaign`] so it is the one the store holds rather than one a suite
+/// built.
+///
+/// Here rather than in a suite of its own because a suite about the TAG plane needs both
+/// halves: `/v2/tags/{arn}` is addressed by ARN while every other reader is addressed by id.
+pub async fn a_tagged_campaign(
+    router: &Harness,
+    region: &str,
+    instance: &str,
+    name: &str,
+    tags: Value,
+) -> (String, String) {
+    let id = create_campaign_with(
+        router,
+        region,
+        instance,
+        name,
+        serde_json::json!({ "tags": tags }),
+    )
+    .await;
+    let campaign = describe_campaign(router, region, &id, name).await;
+    let arn = campaign["arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("campaign {name:?} carries its minted arn: {campaign}"))
+        .to_string();
+    (id, arn)
 }
 
 /// What a campaign record holds once `config` has been written to one of its optional

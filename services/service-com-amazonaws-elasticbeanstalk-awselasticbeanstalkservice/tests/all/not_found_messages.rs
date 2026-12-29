@@ -9,17 +9,19 @@
 //! given another operation's template. Elastic Beanstalk uses more than one, and
 //! which one an operation answers in is what the recorded transcripts settle:
 //!
-//! * most environment lookups: `No Environment found for <Member> = '<value>'.`,
-//!   naming the member the caller used and the value it carried
-//!   (`RestartAppServer`, `RebuildEnvironment`, `AbortEnvironmentUpdate`, the two
-//!   operations-role calls, `ApplyEnvironmentManagedAction` and the two health
-//!   reads);
-//! * the operations that act on an environment's own LIFECYCLE —
-//!   `UpdateEnvironment`, `TerminateEnvironment` and `SwapEnvironmentCNAMEs`:
-//!   `Environment not found with <Id|Name>: <value> in account '<account>'`,
-//!   naming the KIND of identifier, its value and the account the lookup was
-//!   made in — and, for the swap, leading with the role the request gave that
-//!   environment (`source` / `destination`) instead of `Environment`;
+//! * every lookup of ONE environment: `No Environment found for <Member> =
+//!   '<value>'.`, naming the member the caller used and the value it carried —
+//!   the reads, the calls that act on a running environment (`RestartAppServer`,
+//!   `RebuildEnvironment`, `AbortEnvironmentUpdate`, the two operations-role
+//!   calls, `ApplyEnvironmentManagedAction` and the two health reads) and the
+//!   two that act on the environment's own LIFECYCLE (`UpdateEnvironment` and
+//!   `TerminateEnvironment`) alike;
+//! * `SwapEnvironmentCNAMEs`, the one operation whose request names TWO
+//!   environments: `<role> environment not found with <Id|Name>: <value> in
+//!   account '<account>'`, leading with the role the request gave the missing
+//!   environment (`source` / `destination`) so a caller can tell which of its two
+//!   inputs was bad, and naming the KIND of identifier, its value and the account
+//!   the lookup was made in;
 //! * `DescribePlatformVersion`: `Platform '<PlatformArn>' does not exist.`
 //! * every configuration-template lookup: `No Configuration Template named
 //!   '<ApplicationName>/<TemplateName>' found.`, naming the template by the PAIR
@@ -51,16 +53,12 @@ fn no_environment_found(member: &str, value: &str) -> String {
     format!("No Environment found for {member} = '{value}'.")
 }
 
-/// The template the environment-lifecycle pair words the same refusal with.
-/// `role` is the part the request gave that environment when it named more than
-/// one, and `kind` is `Id` or `Name` — whichever member the request used.
-fn missing_environment_in_account(role: Option<&str>, kind: &str, value: &str) -> String {
-    let subject = match role {
-        Some(role) => format!("{role} environment"),
-        None => "Environment".to_string(),
-    };
+/// The template the one operation that names TWO environments words the same
+/// refusal with. `role` is the part the request gave the missing environment,
+/// and `kind` is `Id` or `Name` — whichever member the request used.
+fn missing_environment_in_account(role: &str, kind: &str, value: &str) -> String {
     format!(
-        "{subject} not found with {kind}: {value} in account '{}'",
+        "{role} environment not found with {kind}: {value} in account '{}'",
         account()
     )
 }
@@ -287,7 +285,7 @@ async fn an_environment_lookup_names_the_member_and_the_value_the_request_used()
 }
 
 #[tokio::test]
-async fn terminate_environment_names_the_identifier_and_the_account() {
+async fn terminate_environment_names_the_member_and_the_value_the_request_used() {
     let emulator = Emulator::new();
     fixture(&emulator, "terminate-wording", "live-env").await;
 
@@ -297,28 +295,28 @@ async fn terminate_environment_names_the_identifier_and_the_account() {
             case: "TerminateEnvironment by a name nothing carries",
             action: "TerminateEnvironment",
             params: vec![("EnvironmentName", "ghost-env".to_string())],
-            member: "Name",
+            member: "EnvironmentName",
             value: "ghost-env".to_string(),
         },
         EnvironmentCase {
             case: "TerminateEnvironment by a name at the modelled maximum length",
             action: "TerminateEnvironment",
             params: vec![("EnvironmentName", longest_name.clone())],
-            member: "Name",
+            member: "EnvironmentName",
             value: longest_name.clone(),
         },
         EnvironmentCase {
             case: "TerminateEnvironment by an id the service never issued",
             action: "TerminateEnvironment",
             params: vec![("EnvironmentId", "e-0123456789abc".to_string())],
-            member: "Id",
+            member: "EnvironmentId",
             value: "e-0123456789abc".to_string(),
         },
         EnvironmentCase {
             case: "TerminateEnvironment by an id that is not id-shaped at all",
             action: "TerminateEnvironment",
             params: vec![("EnvironmentId", "not-an-id".to_string())],
-            member: "Id",
+            member: "EnvironmentId",
             value: "not-an-id".to_string(),
         },
         EnvironmentCase {
@@ -330,7 +328,7 @@ async fn terminate_environment_names_the_identifier_and_the_account() {
                 ("EnvironmentId", "e-0000000000000".to_string()),
                 ("EnvironmentName", "live-env".to_string()),
             ],
-            member: "Id",
+            member: "EnvironmentId",
             value: "e-0000000000000".to_string(),
         },
         EnvironmentCase {
@@ -343,13 +341,13 @@ async fn terminate_environment_names_the_identifier_and_the_account() {
                 ("ForceTerminate", "true".to_string()),
                 ("TerminateResources", "false".to_string()),
             ],
-            member: "Name",
+            member: "EnvironmentName",
             value: "ghost-env".to_string(),
         },
     ];
 
     assert_refusals(&emulator, &cases, |row| {
-        missing_environment_in_account(None, row.member, &row.value)
+        no_environment_found(row.member, &row.value)
     })
     .await;
 }
@@ -454,7 +452,7 @@ async fn a_swap_names_the_side_of_the_missing_environment_and_the_account() {
             "case {case:?}: expected InvalidParameterValue, got body {}",
             refused.body
         );
-        let expected = missing_environment_in_account(Some(role), kind, value);
+        let expected = missing_environment_in_account(role, kind, value);
         assert_eq!(
             refused.error_message(),
             expected,
@@ -742,7 +740,7 @@ async fn every_configuration_template_lookup_names_the_application_and_the_templ
 }
 
 #[tokio::test]
-async fn update_environment_names_the_identifier_and_the_account() {
+async fn update_environment_names_the_member_and_the_value_the_request_used() {
     let emulator = Emulator::new();
     fixture(&emulator, "update-wording", "live-env").await;
 
@@ -761,35 +759,35 @@ async fn update_environment_names_the_identifier_and_the_account() {
                 ("EnvironmentName", "ghost-env".to_string()),
                 ("Description", "changed".to_string()),
             ],
-            member: "Name",
+            member: "EnvironmentName",
             value: "ghost-env".to_string(),
         },
         EnvironmentCase {
             case: "UpdateEnvironment by a name at the modelled minimum length",
             action: "UpdateEnvironment",
             params: vec![("EnvironmentName", shortest_name.clone())],
-            member: "Name",
+            member: "EnvironmentName",
             value: shortest_name.clone(),
         },
         EnvironmentCase {
             case: "UpdateEnvironment by a name at the modelled maximum length",
             action: "UpdateEnvironment",
             params: vec![("EnvironmentName", longest_name.clone())],
-            member: "Name",
+            member: "EnvironmentName",
             value: longest_name.clone(),
         },
         EnvironmentCase {
             case: "UpdateEnvironment by an id the service never issued",
             action: "UpdateEnvironment",
             params: vec![("EnvironmentId", "e-0123456789abc".to_string())],
-            member: "Id",
+            member: "EnvironmentId",
             value: "e-0123456789abc".to_string(),
         },
         EnvironmentCase {
             case: "UpdateEnvironment by an id that is not id-shaped at all",
             action: "UpdateEnvironment",
             params: vec![("EnvironmentId", "not-an-id".to_string())],
-            member: "Id",
+            member: "EnvironmentId",
             value: "not-an-id".to_string(),
         },
         EnvironmentCase {
@@ -801,7 +799,7 @@ async fn update_environment_names_the_identifier_and_the_account() {
                 ("EnvironmentId", "e-0000000000000".to_string()),
                 ("EnvironmentName", "live-env".to_string()),
             ],
-            member: "Id",
+            member: "EnvironmentId",
             value: "e-0000000000000".to_string(),
         },
         EnvironmentCase {
@@ -814,7 +812,7 @@ async fn update_environment_names_the_identifier_and_the_account() {
                 ("ApplicationName", "update-wording".to_string()),
                 ("EnvironmentName", "ghost-env".to_string()),
             ],
-            member: "Name",
+            member: "EnvironmentName",
             value: "ghost-env".to_string(),
         },
         EnvironmentCase {
@@ -831,13 +829,13 @@ async fn update_environment_names_the_identifier_and_the_account() {
                 ("OptionSettings.member.1.OptionName", "MaxSize".to_string()),
                 ("OptionSettings.member.1.Value", "4".to_string()),
             ],
-            member: "Name",
+            member: "EnvironmentName",
             value: "ghost-env".to_string(),
         },
     ];
 
     assert_refusals(&emulator, &cases, |row| {
-        missing_environment_in_account(None, row.member, &row.value)
+        no_environment_found(row.member, &row.value)
     })
     .await;
 }

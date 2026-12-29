@@ -309,7 +309,7 @@ pub mod calendar_fields;
 /// beside them, and is re-exported here for the same reason as [`capacity_provider`]: the
 /// mapping record carrying those criteria stays in this module.
 pub mod event_source_filter;
-pub use event_source_filter::criteria_carry_no_filter;
+pub use event_source_filter::criteria_state_no_filters;
 
 /// Which records of a batch the function it was handed to reported it did not process — the
 /// ONE reading of a partial batch response, which both pollers above decide what to consume
@@ -630,7 +630,7 @@ pub use durable_steps::{ChainedInvokeOrigin, DurableStepJournal};
 pub mod durable_checkpoint;
 pub use durable_checkpoint::{
     checkpoint_token_has_minted_form, mint_checkpoint_token, AnsweredCheckpoint,
-    INVALID_CHECKPOINT_TOKEN_MESSAGE,
+    CHECKPOINT_TOKEN_PATTERN, INVALID_CHECKPOINT_TOKEN_MESSAGE,
 };
 
 /// The PAUSE, the RESUME and the DELETION a caller asks of one durable execution live in

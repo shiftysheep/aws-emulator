@@ -75,16 +75,14 @@
 //! ## Output
 //!
 //! * `publicIdentifier` (PublicIdentifier, len 1..512, pattern
-//!   ^urn:air:([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}(:[a-z0-9._-]+)*:[a-zA-Z0-9._/-]+([#;+$@][a-z][a-
-//!   …) **required** — Server-generated public identifier. This is a URN, NOT an ARN: the
-//!   public identifier is a public-facing, provider-neutral name (a Record may be hosted
-//!   outside AWS), so it deliberately does not use the arn: scheme. Layout:
-//!   `urn:air:[.]::[;]` - authority `[.]` — the publisher FQDN, with the optional subdomain
-//!   folded in as a leading label (e.g. `agents.acme.com`; without a subdomain, just
-//!   `acme.com`). - `` — the association's category values concatenated with `:`
-//!   (zero-or-more segments; absent when no categories were supplied). - `` — the Record
-//!   name: letters, digits, `.`, `_`, `/` and `-`, as Vestry allows. - `` — the artifact kind
-//!   from the Record's `recordType` (ai-catalog issue 59): `MCP` …
+//!   ^[uU][rR][nN]:[aA][iI][rR]:([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}:(…
+//!   …) **required** — The public identifier assigned to the registry record. It has the
+//!   form `urn:air:authority:[category/...]name[:kind]`: - `authority` - The publisher's
+//!   domain, prefixed by the subdomain if you specified one, in lowercase. - `category` -
+//!   The categories that you specified, in order, each followed by `/`. Absent if you
+//!   specified none. - `name` - The registry record's name. - `kind` - A suffix derived from
+//!   the record type: `mcp` for `MCP`, `agent` for `AGENT` and `CUSTOM`, `skill` for
+//!   `SKILL`, and `webbot` for `WEB_BOT`. Gateway records have no suffix. …
 //! * `publisher` (PublisherIdentifierArn, len 1..2048, pattern
 //!   ^arn:(aws|aws-cn|aws-us-gov):[a-z0-9-]+::[0-9]{12}:[a-zA-Z0-9._/-]+$) **required** — ARN
 //!   for an Identifier resource. Global (region-less) resource, so the region field is empty;

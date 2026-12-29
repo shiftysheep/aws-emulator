@@ -471,8 +471,8 @@ async fn an_attached_file_round_trips_from_upload_to_download() {
         );
         assert_eq!(
             gone.body["Message"].as_str(),
-            Some(format!("Attached file not found: {file_id}").as_str()),
-            "case {case:?}: the refusal names the file that is gone, got {}",
+            Some(RESOURCE_NOT_FOUND),
+            "case {case:?}: the refusal is the service's fixed sentence, got {}",
             gone.body
         );
         let after = connect.follow("GET", &download_url, &[], Vec::new()).await;
@@ -663,7 +663,6 @@ async fn an_upload_that_addresses_nothing_is_refused() {
         ),
     ];
     for (case, instance, associated, file, status) in rows {
-        let names_the_instance = instance == instance_id;
         for (operation, answer) in [
             (
                 "GetAttachedFile",
@@ -690,18 +689,13 @@ async fn an_upload_that_addresses_nothing_is_refused() {
                 answer.error_code,
                 answer.body
             );
-            // The file is the resource these calls ADDRESS, so a resource holding none under
-            // that identifier is named; an instance this account does not hold is the
-            // container, which keeps the service's fixed sentence.
-            let expected = if names_the_instance {
-                format!("Attached file not found: {file}")
-            } else {
-                RESOURCE_NOT_FOUND.to_string()
-            };
+            // Whichever of the two resources these calls could not resolve — the file they
+            // address or the instance that would contain it — the refusal is this service's one
+            // fixed not-found sentence, which takes nothing from the request.
             assert_eq!(
                 answer.body["Message"].as_str(),
-                Some(expected.as_str()),
-                "case {case:?} ({operation}): expected {expected:?}, got {}",
+                Some(RESOURCE_NOT_FOUND),
+                "case {case:?} ({operation}): expected {RESOURCE_NOT_FOUND:?}, got {}",
                 answer.body
             );
         }
@@ -1122,7 +1116,7 @@ async fn the_batch_read_answers_for_every_identifier_it_was_given() {
             error["ErrorMessage"].as_str(),
             Some(
                 format!(
-                    "Attached file not found: {}",
+                    "Failed to find resource for fileId: {}",
                     error["FileId"].as_str().unwrap_or_default()
                 )
                 .as_str()
@@ -1149,4 +1143,137 @@ async fn the_batch_read_answers_for_every_identifier_it_was_given() {
         orphan.error_code,
         orphan.body
     );
+}
+
+/// RULE: the batch metadata read answers per identifier rather than refusing the call, so the
+/// reason it reports for an identifier the associated resource resolves no file for is the
+/// batch's OWN fixed sentence (`Failed to find resource for fileId: ` plus that identifier as
+/// the request spelled it, under status code `404`) — the same reason for every way an
+/// identifier can resolve to nothing, and a different sentence from the one the single read of
+/// such a file is refused with.
+///
+/// The rows span the ways an identifier resolves to nothing: never issued at all, issued for
+/// another resource of the same instance, issued for this resource and then removed by a
+/// delete, and a spelling no identifier this service mints ever takes.
+#[tokio::test]
+async fn the_batch_read_words_its_own_reason_for_every_unresolvable_identifier() {
+    let connect = Connect::new();
+    let (instance_id, _) = live_instance(&connect, "attachedreason").await;
+    let other_case = "arn:aws:cases:us-east-1:000000000000:domain/d1/case/c9";
+
+    let file_of_another_resource = {
+        let started = connect
+            .start_attached_file_upload(
+                &instance_id,
+                other_case,
+                upload_body("elsewhere.txt", 4, &json!({})),
+            )
+            .await;
+        member("setup: another resource's file", &started, "FileId")
+    };
+    let deleted = {
+        let started = connect
+            .start_attached_file_upload(
+                &instance_id,
+                CASE_ARN,
+                upload_body("withdrawn.txt", 4, &json!({})),
+            )
+            .await;
+        let file_id = member("setup: the file a delete removes", &started, "FileId");
+        let removed = connect
+            .delete_attached_file(&instance_id, &file_id, CASE_ARN)
+            .await;
+        assert_eq!(
+            removed.status, 200,
+            "setup: DeleteAttachedFile got {} {} {}",
+            removed.status, removed.error_code, removed.body
+        );
+        file_id
+    };
+
+    // (case, the identifier the request names)
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "an identifier this instance never issued",
+            "9f1c6b4e-7a2d-4c31-9e58-6b0d3f27a841".to_string(),
+        ),
+        (
+            "a file of another resource of the same instance",
+            file_of_another_resource,
+        ),
+        ("a file a delete has removed", deleted),
+        (
+            // `FileId` is modelled as a string of 1..256 characters with no pattern, so an
+            // identifier reaches the handler spelled however the caller wrote it and the
+            // sentence's variable part is that spelling verbatim.
+            "a spelling no minted identifier takes",
+            "not-a-file-id".to_string(),
+        ),
+    ];
+
+    for (case, file_id) in rows {
+        let batch = connect
+            .batch_get_attached_file_metadata(
+                &instance_id,
+                CASE_ARN,
+                std::slice::from_ref(&file_id),
+            )
+            .await;
+        assert_eq!(
+            batch.status, 200,
+            "case {case:?}: BatchGetAttachedFileMetadata got {} {} {}",
+            batch.status, batch.error_code, batch.body
+        );
+        let files = batch.body["Files"].as_array().cloned().unwrap_or_default();
+        assert!(
+            files.is_empty(),
+            "case {case:?}: expected no file reported, got {}",
+            batch.body
+        );
+        let errors = batch.body["Errors"].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            errors.len(),
+            1,
+            "case {case:?}: expected one error entry, got {}",
+            batch.body
+        );
+        assert_eq!(
+            errors[0]["FileId"].as_str(),
+            Some(file_id.as_str()),
+            "case {case:?}: expected the requested identifier echoed, got {}",
+            batch.body
+        );
+        assert_eq!(
+            errors[0]["ErrorCode"].as_str(),
+            Some("404"),
+            "case {case:?}: expected ErrorCode \"404\", got {}",
+            batch.body
+        );
+        assert_eq!(
+            errors[0]["ErrorMessage"].as_str(),
+            Some(format!("Failed to find resource for fileId: {file_id}").as_str()),
+            "case {case:?}: expected the batch's own reason, got {}",
+            batch.body
+        );
+
+        // The single read of the same identifier is refused as the call's own error, in the
+        // sentence that refusal words — the two are not the same text.
+        let single = connect
+            .get_attached_file(&instance_id, &file_id, CASE_ARN, &[])
+            .await;
+        assert_eq!(
+            (single.status, single.error_code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: GetAttachedFile got {} {} {}",
+            single.status,
+            single.error_code,
+            single.body
+        );
+        assert_eq!(
+            single.body["Message"].as_str(),
+            Some(RESOURCE_NOT_FOUND),
+            "case {case:?}: the single read keeps the service's fixed sentence, got {}",
+            single.body
+        );
+    }
 }

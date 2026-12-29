@@ -22,9 +22,10 @@
 //! (`RegisterApplication`, `UpdateApplicationSettings`, `StopApplication`,
 //! `StartConfigurationChecks`, `PutResourcePermission`), the FORM the stored member takes
 //! (a scalar input member, a member of a structure, a member of a structure carried in a
-//! list, an entry of a list of enum values), the size of the catalogue behind it (one,
-//! two, three and eight values), and the form of the offending value — the same forms the
-//! sibling suite spans, read from it rather than restated here.
+//! list, an entry of a list of enum values), the size of the catalogue behind it (the sizes
+//! [`CATALOGUE_SIZES_SPANNED`] names, read off the rows themselves and held against them by
+//! [`the_rows_span_the_catalogue_sizes_this_suite_claims`]), and the form of the offending
+//! value — the same forms the sibling suite spans, read from it rather than restated here.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -63,7 +64,9 @@ use smithy_server_runtime::{Operation, OperationError};
 use crate::application_lifecycle::{
     hana_component_id, valid_registration, Emulator, Reply, REGION,
 };
-use crate::persisted_enum_catalogues::{expected_refusal, refused_values};
+use crate::persisted_enum_catalogues::{
+    assert_catalogue_sizes_spanned, expected_refusal, refused_values,
+};
 use crate::resource_tags::database_arn;
 use crate::validation_message_rendering::VALIDATION_EXCEPTION;
 
@@ -262,6 +265,31 @@ fn rows() -> Vec<Row> {
             drive: drive_action_type,
         },
     ]
+}
+
+/// The distinct catalogue SIZES the rows span, smallest first: the census this suite makes
+/// of the catalogue-size dimension of the rule, stated once and in code so a catalogue that
+/// changes size fails [`the_rows_span_the_catalogue_sizes_this_suite_claims`] instead of
+/// leaving a count beside the rows that no row drives.
+const CATALOGUE_SIZES_SPANNED: &[usize] = &[1, 2, 3];
+
+/// RULE: the census this suite makes of the catalogue sizes its rows span is the span the
+/// rows really drive — every row is driven over a catalogue of a size the census names, and
+/// every size it names is a size some row drives, so a catalogue narrowed or widened where
+/// it is defined fails this suite rather than leaving the census advertising coverage no
+/// row reaches.
+#[test]
+fn the_rows_span_the_catalogue_sizes_this_suite_claims() {
+    let rows = rows();
+    let named: Vec<(String, &[&str])> = rows
+        .iter()
+        .map(|row| (format!("{} {}", row.operation, row.member), row.catalogue))
+        .collect();
+    let census: Vec<(&str, &[&str])> = named
+        .iter()
+        .map(|(case, catalogue)| (case.as_str(), *catalogue))
+        .collect();
+    assert_catalogue_sizes_spanned(CATALOGUE_SIZES_SPANNED, &census);
 }
 
 /// A HANA registration whose every member but the ones named carries a value the service

@@ -10,7 +10,8 @@
 //! at, and never an address at all for an entry the catalogue publishes no document for.
 //! The page names inside a publisher's guide follow no one template (one application entry
 //! of the Launch Wizard user guide is documented at
-//! `launch-wizard-active-directory-landing.html`, another at `launch-wizard-sap.html`, one
+//! `launch-wizard-active-directory-landing.html`, another in the guide Launch Wizard
+//! publishes for that application at `lw-sap-what-is.html`, one
 //! solution at the `solution-overview`
 //! page of its own implementation guide and another at that guide's own address), so a
 //! document derived from an entry's name addresses a page the publisher does not serve.

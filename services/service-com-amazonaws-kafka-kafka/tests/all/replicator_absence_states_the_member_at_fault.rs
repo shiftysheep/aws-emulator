@@ -5,13 +5,11 @@
 //! `kafka_harness`).
 //!
 //! RULE: a well-formed reference this endpoint resolves no replicator for is HTTP 404
-//! `NotFoundException` that names the input member which carried it
-//! (`NotFoundException$InvalidParameter`, "The parameter that caused the error") AND
-//! states that member in front of the service's fixed not-found sentence, in the
-//! `Invalid parameter <member>: ` framing the replicator surface puts in front of every
-//! refusal it makes about a parameter of its own. The cluster-keyed families of this
-//! service report the same condition in that sentence ALONE, so the framing is what tells
-//! a replicator miss from a cluster, topic, channel or VPC-connection miss. No part of
+//! `NotFoundException` that names the input member which carried it in
+//! `NotFoundException$InvalidParameter` ("The parameter that caused the error") and
+//! states the service's fixed not-found sentence as the WHOLE message — the member name
+//! is reported in that attribution and nowhere else, on the replicator surface exactly as
+//! on every cluster-keyed family of this service. No part of
 //! the request's own value — the ARN, the replicator's name, the identifier, the Region
 //! or the account — reaches either field.
 //!
@@ -19,8 +17,8 @@
 //! replicator on its own path and the HTTP method that carries it, the NAME and IDENTIFIER
 //! segments the ARN spells, the Region and the ACCOUNT it names, whether the request also
 //! quotes a `currentVersion`, and HOW this endpoint comes to hold no replicator under the
-//! ARN — one it never minted, and one it minted here and released. The second test is the
-//! rule's edge: the cluster-keyed families, read beside a replicator row in one run.
+//! ARN — one it never minted, and one it minted here and released. The second test spans
+//! the families: the cluster-keyed ones, read beside a replicator row in one run.
 //!
 //! Every expected string is written out here rather than imported from the service, so an
 //! assertion cannot agree with a constant that is wrong (the apostrophe is U+2019, the
@@ -76,12 +74,6 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
     kafka_arn(region, account, &format!("replicator/{name}/{identifier}"))
 }
 
-/// The whole message the replicator surface states this condition with: the member at
-/// fault in front of the service's sentence about the resource, in this surface's
-/// framing, with that same member travelling in `invalidParameter`.
-fn framed_absence(member: &str) -> String {
-    format!("Invalid parameter {member}: {ABSENT_SENTENCE}")
-}
 
 /// Assert `reply` is the refusal the rule calls for: the status and class, `expected` as
 /// the WHOLE message, `member` in `invalidParameter`, and nothing of `reference` — the ARN,
@@ -100,10 +92,11 @@ fn assert_absent(reply: &Reply, case: &str, member: &str, reference: &str, expec
         "case {case:?}: expected the refusal to name {member:?} at fault, got {}",
         reply.body
     );
-    for leaked in [reference, REGION, ACCOUNT, OTHER_REGION, OTHER_ACCOUNT] {
+    for leaked in [reference, REGION, ACCOUNT, OTHER_REGION, OTHER_ACCOUNT, member] {
         assert!(
             !reply.error_message().contains(leaked),
-            "case {case:?}: the message carries no part of the request ({leaked:?}), got {:?}",
+            "case {case:?}: the message carries neither a part of the request nor the member \
+             name ({leaked:?}), got {:?}",
             reply.error_message()
         );
     }
@@ -158,13 +151,13 @@ fn replicator_body(name: &str, source: &str, target: &str) -> Value {
     })
 }
 
-/// RULE: every replicator operation that resolves its target by ARN states the member at
-/// fault both in `invalidParameter` and in front of the service's sentence, whatever the
+/// RULE: every replicator operation that resolves its target by ARN names the member at
+/// fault in `invalidParameter` and states the service's sentence whole, whatever the
 /// ARN spells, whichever Region and account it names, whether or not a version is quoted
 /// beside it, and whether the endpoint never minted the replicator or minted and released
 /// it.
 #[tokio::test]
-async fn a_replicator_reference_that_resolves_to_nothing_frames_the_member_at_fault() {
+async fn a_replicator_reference_that_resolves_to_nothing_states_the_one_sentence() {
     let emulator = Emulator::new();
 
     // Every way a well-formed replicator ARN can name no replicator of the endpoint
@@ -255,7 +248,7 @@ async fn a_replicator_reference_that_resolves_to_nothing_frames_the_member_at_fa
         REGION,
     ));
 
-    let expected = framed_absence(REPLICATOR_ARN_MEMBER);
+    let expected = ABSENT_SENTENCE.to_string();
     for (reference_case, reference, region) in &references {
         for (operation, method, uri) in replicator_reads(reference) {
             let reply = emulator.call_in(region, method, &uri, None).await;
@@ -270,11 +263,11 @@ async fn a_replicator_reference_that_resolves_to_nothing_frames_the_member_at_fa
     }
 }
 
-/// The EDGE of the rule, read in ONE run: the cluster-keyed families report the same
-/// condition in the service's sentence ALONE, naming their own member at fault — so the
-/// framing belongs to the replicator surface and the sentence belongs to the condition.
+/// The BREADTH of the rule, read in ONE run: every family of this service reports the
+/// same condition in the service's sentence ALONE, naming its own member at fault in the
+/// attribution — the sentence belongs to the condition, the member to `invalidParameter`.
 #[tokio::test]
-async fn the_cluster_keyed_families_state_the_same_sentence_bare() {
+async fn every_family_states_the_same_sentence_bare() {
     let emulator = Emulator::new();
     let cluster = kafka_arn(
         REGION,
@@ -337,18 +330,19 @@ async fn the_cluster_keyed_families_state_the_same_sentence_bare() {
             format!("/replication/v1/replicators/{}", pct(&replicator)),
             REPLICATOR_ARN_MEMBER,
             &replicator,
-            framed_absence(REPLICATOR_ARN_MEMBER),
+            ABSENT_SENTENCE.to_string(),
         ),
     ];
 
     for (case, method, uri, member, reference, expected) in &rows {
         let reply = emulator.call(method, uri, None).await;
         assert_absent(&reply, case, member, reference, expected);
-        // Whichever surface answered, the sentence it states about the resource is the
-        // service's own: the message ends with it.
-        assert!(
-            reply.error_message().ends_with(ABSENT_SENTENCE),
-            "case {case:?}: expected the message to state {ABSENT_SENTENCE:?}, got {:?}",
+        // Whichever surface answered, what it states about the resource is the service's
+        // one sentence and nothing else.
+        assert_eq!(
+            reply.error_message(),
+            ABSENT_SENTENCE,
+            "case {case:?}: expected the message to be {ABSENT_SENTENCE:?}, got {:?}",
             reply.error_message()
         );
     }

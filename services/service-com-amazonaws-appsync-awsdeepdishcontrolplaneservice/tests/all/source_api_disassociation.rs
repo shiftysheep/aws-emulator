@@ -21,28 +21,31 @@
 //!    names no API this account holds a 404 `NotFoundException`, and an `associationId`
 //!    of the shape the service issues that names no association OF the Merged API
 //!    addressed a 404 (how a reference the service could NOT have issued is refused is
-//!    the `disassociation_reference_refusals` suite's rule).
+//!    the `disassociation_reference_refusals` suite's rule); and none of those refused
+//!    calls touches the association, which afterwards still reports the very record it
+//!    reported before them.
+//!
+//! Every transition this suite observes is one the CLOCK owes, so each is waited for by
+//! LOOKING AGAIN until it holds (`await_terminal_merge`, `await_association_gone`) under a
+//! deadline generous enough for a machine far slower than this one: no assertion here
+//! turns on how fast the host runs.
 //!
 //! The harness (`router`, `call`, `create_api`, `create_pair`, `get_path`) is the one
 //! the association suites already carry, so this suite drives the same router the
 //! production emulator mounts: routing, restJson1 (de)serialization, the handlers and
 //! the shared engine together.
 
-use std::time::Duration;
-
-use serde_json::{json, Value};
+use serde_json::json;
 use service_com_amazonaws_appsync_awsdeepdishcontrolplaneservice::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::source_api_association::{
-    associate_path as source_side_path, call, create_api, create_pair, get_path, router, Api,
-    PAST_THE_MERGE,
+    associate_path as source_side_path, await_association_gone, await_terminal_merge, call,
+    create_api, create_pair, get_path, read_association, router, Api,
 };
 
-/// How long a row that must observe the far side of the scheduled deletion waits: the
-/// service's own span plus slack. Only the TEST waits — the handler stores the due
-/// instant.
-const PAST_THE_DELETION: Duration = Duration::from_millis(250);
+/// The label the refusal fixture's APIs and assertion messages carry.
+const REFUSAL_FIXTURE: &str = "disassociate-refuse";
 
 /// `AssociateSourceGraphqlApi`'s path, i.e. the association collection of a Merged API.
 fn merged_side_path(merged_api_identifier: &str) -> String {
@@ -132,6 +135,17 @@ async fn associate(router: &MultiServiceRouter, case: &Case, source: &Api, merge
         "case {:?}: expected the association to be created, got {} {:?}",
         case.label, created.status, created.body
     );
+    // The status the CREATE leaves the association in, asserted on the create's own answer
+    // — the one report of it the clock cannot have moved on yet, since the merge it
+    // schedules comes due a span later.
+    assert_eq!(
+        created.body["sourceApiAssociation"]["sourceApiAssociationStatus"].as_str(),
+        Some(state::MERGE_SCHEDULED),
+        "case {:?}: expected the create to answer status {:?}, got {:?}",
+        case.label,
+        state::MERGE_SCHEDULED,
+        created.body["sourceApiAssociation"]
+    );
     created.body["sourceApiAssociation"]["associationId"]
         .as_str()
         .unwrap_or_default()
@@ -150,7 +164,9 @@ async fn a_disassociate_schedules_the_deletion_the_clock_then_performs() {
         let path = get_path(&merged.id, &association_id);
 
         if case.past_the_merge {
-            tokio::time::sleep(state::MERGE_SPAN + PAST_THE_MERGE).await;
+            // The merge is a transition the CLOCK owes: the association is read again
+            // until it has been performed, never for a fixed span.
+            await_terminal_merge(&router, case.label, &merged.id, &association_id).await;
         }
 
         // Asking for the deletion SCHEDULES it, and asking again while it is still owed
@@ -205,10 +221,9 @@ async fn a_disassociate_schedules_the_deletion_the_clock_then_performs() {
             association["associationId"]
         );
 
-        // Nothing is called in between: the transition below is owed by the clock.
-        tokio::time::sleep(state::DELETION_SPAN + PAST_THE_DELETION).await;
-
-        let gone = call(&router, "GET", &path, None).await;
+        // No MUTATING call is made in between: the transition below is owed by the clock,
+        // and the reads that look for it only observe it.
+        let gone = await_association_gone(&router, case.label, &path).await;
         assert_eq!(
             (gone.status, gone.error_type.as_str()),
             (404, "NotFoundException"),
@@ -316,7 +331,7 @@ async fn a_deletion_the_request_cannot_address_is_refused() {
     let router = router();
     // The fixtures every row is written against: one association, plus a second Merged
     // API that does not hold it.
-    let (source, merged) = create_pair(&router, "disassociate-refuse").await;
+    let (source, merged) = create_pair(&router, REFUSAL_FIXTURE).await;
     let other = create_api(
         &router,
         "disassociate-refuse-other-merged",
@@ -326,7 +341,7 @@ async fn a_deletion_the_request_cannot_address_is_refused() {
     let association_id = associate(
         &router,
         &Case {
-            label: "disassociate-refuse",
+            label: REFUSAL_FIXTURE,
             created_from_the_source_side: false,
             merge_type: None,
             past_the_merge: false,
@@ -336,6 +351,12 @@ async fn a_deletion_the_request_cannot_address_is_refused() {
         &merged,
     )
     .await;
+
+    // The merge the create scheduled is a transition the CLOCK owes, so the fixture is
+    // first read until that merge has been PERFORMED: the record taken here is settled and
+    // terminal, and what the refusals must leave alone therefore stops depending on how
+    // many of them the host got through before the merge came due.
+    let before = await_terminal_merge(&router, REFUSAL_FIXTURE, &merged.id, &association_id).await;
 
     for refusal in refusals() {
         let path = refusal
@@ -367,16 +388,19 @@ async fn a_deletion_the_request_cannot_address_is_refused() {
         }
     }
 
-    // None of the refused calls touched the association: it is still readable, and still
-    // in the status its create left it in.
-    let read: Value = call(&router, "GET", &get_path(&merged.id, &association_id), None)
-        .await
-        .body;
+    // None of the refused calls touched the association: it is still readable, and reports
+    // the very record it reported before them — the same settled merge status, so in
+    // particular no deletion was scheduled on it, and the same identity.
+    let after = read_association(&router, REFUSAL_FIXTURE, &merged.id, &association_id).await;
     assert_eq!(
-        read["sourceApiAssociation"]["sourceApiAssociationStatus"].as_str(),
-        Some(state::MERGE_SCHEDULED),
-        "case refused: expected the untouched association in status {:?}, got {:?}",
-        state::MERGE_SCHEDULED,
-        read["sourceApiAssociation"]
+        after["sourceApiAssociationStatus"].as_str(),
+        before["sourceApiAssociationStatus"].as_str(),
+        "case refused: expected the untouched association still in status {:?}, got {after:?}",
+        before["sourceApiAssociationStatus"]
+    );
+    assert_eq!(
+        after, before,
+        "case refused: expected the refused calls to leave the association exactly as it \
+         stood ({before:?}), got {after:?}"
     );
 }

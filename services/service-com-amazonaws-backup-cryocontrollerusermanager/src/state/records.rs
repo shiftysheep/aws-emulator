@@ -161,6 +161,15 @@ pub struct RecoveryPoint {
     /// for a point that is no member of one.
     pub composite_member_identifier: Option<String>,
     pub tags: BTreeMap<String, String>,
+    /// `SourceBackupVaultArn`: the vault the protected resource was ORIGINALLY backed
+    /// up into, for a point this vault holds because a copy job wrote it here
+    /// (`crate::ops::start_copy_job`). `None` for a point whose own backup was taken
+    /// into this vault, which is what a backup writes — a point that was copied
+    /// nowhere names no vault it came from.
+    ///
+    /// A copy OF A COPY keeps the first vault: the member names where the resource was
+    /// originally backed up in, not the vault the last hop read.
+    pub source_backup_vault_arn: Option<String>,
     /// `IndexStatus`, set only when `StartBackupJob` asked for an index
     /// (`Index: ENABLED`); it settles from `PENDING` to `ACTIVE` alongside the
     /// job that built it.
@@ -277,6 +286,9 @@ pub struct RecoveryPointView {
     /// ([`RecoveryPoint::parent_recovery_point_arn`]).
     pub parent_recovery_point_arn: Option<String>,
     pub composite_member_identifier: Option<String>,
+    /// The vault the resource was originally backed up in, as the point stores it
+    /// ([`RecoveryPoint::source_backup_vault_arn`]).
+    pub source_backup_vault_arn: Option<String>,
     /// The type of the vault holding the point, read off that vault rather than
     /// stored on the point; `None` when the account no longer holds it.
     pub vault_type: Option<String>,

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The security groups a launch-template VERSION declares — the groups every launch made
-//! from that version applies to the instance it creates.
+//! The launch facts a launch-template VERSION declares on its own members or on its PRIMARY
+//! network interface — the security groups and the subnet every launch made from that version
+//! applies to the instance it creates.
 //!
 //! ## The rule
 //!
@@ -17,7 +18,10 @@
 //!
 //! So a version that declares its interfaces declares its groups THERE, and reading only the
 //! version's own two members leaves such a launch naming no group at all — which gives the
-//! instance its VPC's default group instead of the declared ones.
+//! instance its VPC's default group instead of the declared ones. The SUBNET the instance runs
+//! in is declared in that same place and nowhere else — a version carries no subnet member of
+//! its own — so a launch that reads neither places the instance outside the network the
+//! version described.
 //!
 //! Launch templates are this service's, so this is where that reading lives, beside the
 //! instance tags one version declares (`super::launch_template_instance_tags`): a caller's
@@ -76,6 +80,26 @@ pub fn launch_template_security_groups(
                 .map(|group_name| (None, Some(group_name.clone()))),
         )
         .collect()
+}
+
+/// The subnet one launch-template version declares for the instance a launch from it creates.
+///
+/// A version names it on its PRIMARY network interface ([`primary_launch_template_interface`])
+/// and nowhere else: `RequestLaunchTemplateData` carries no subnet member of its own, so "the
+/// ID of the subnet for the network interface"
+/// (`LaunchTemplateInstanceNetworkInterfaceSpecificationRequest$SubnetId`) is the whole of what
+/// a version says about where its instances run. Every launch from a version therefore places
+/// its instance in that subnet unless the launch itself names another — a caller's own
+/// `RunInstances`, whose template overlay reads the same interface, and a fleet pool, whose
+/// override's `SubnetId` is the nearer source.
+///
+/// `None` where the version names none, which is the launch with nothing to place it by: it
+/// lands in the account's default subnet for the zone, exactly as a `RunInstances` naming no
+/// subnet does. A reference with no text names nothing.
+pub fn launch_template_subnet_id(data: &RequestLaunchTemplateData) -> Option<String> {
+    primary_launch_template_interface(data.network_interfaces.as_deref().unwrap_or_default())
+        .and_then(|interface| interface.subnet_id.clone())
+        .filter(|subnet_id| !subnet_id.is_empty())
 }
 
 /// The PRIMARY network interface among the ones a version declares: the entry at device index

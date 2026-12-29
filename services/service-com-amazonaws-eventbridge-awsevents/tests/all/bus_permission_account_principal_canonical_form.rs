@@ -6,8 +6,8 @@
 //!
 //! The RULE asserted here: in a resource-policy statement this service ASSEMBLES from a
 //! grant's own members, a whole account named by its bare id is written under the `AWS`
-//! principal type in the spelling the REQUEST supplied — that bare account id, never
-//! canonicalised to the account's root ARN — while the wildcard,
+//! principal type in the spelling a policy store writes a whole account in — that account's
+//! root ARN, `arn:aws:iam::<account id>:root` — while the wildcard,
 //! which names every principal there is rather than an account, stays the bare string the
 //! policy language writes it as. `PutPermission$Principal` is "The 12-digit Amazon Web
 //! Services account ID that you are permitting to put events to your default event bus.
@@ -22,8 +22,8 @@
 //! that report a bus policy (`DescribeEventBus` and the `ListEventBuses` listing), so the
 //! spelling is a property of the stored statement rather than of one read path.
 //!
-//! The rendering is also asserted as a FIXED POINT: the value a statement states is the value
-//! the grant named, so the
+//! The rendering is also asserted as a FIXED POINT: a root ARN is no account id, so the value
+//! it writes is one it leaves alone, and the
 //! document a client reads back and submits again whole installs the same bytes and a
 //! reconciler comparing `Statement[].Principal.AWS` across reads reports no drift.
 
@@ -53,9 +53,9 @@ fn event_bus_arn(name: &str) -> String {
     format!("arn:aws:events:{REGION}:{}:event-bus/{name}", account())
 }
 
-/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, the OTHER spelling
-/// that stands for a whole account in a policy's `Principal` element; composed here so a row
-/// can assert a statement states the id the grant named rather than this.
+/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, the spelling a policy
+/// store writes a whole account in; composed here so a row can assert a statement states this
+/// for the id the grant named.
 fn account_root_arn(account_id: &str) -> String {
     format!("arn:aws:iam::{account_id}:root")
 }
@@ -75,7 +75,7 @@ fn rows() -> Vec<Row> {
     let named = |case: &'static str, sid: &'static str, principal: String| Row {
         case,
         sid,
-        expected: json!({ "AWS": principal.clone() }),
+        expected: json!({ "AWS": account_root_arn(&principal) }),
         principal,
         condition: None,
     };
@@ -259,14 +259,14 @@ async fn a_granted_account_is_written_as_the_id_the_grant_named() {
                 "case {:?}: {reader} must report the bus ARN as the Resource, got {statement}",
                 row.case
             );
-            // An account is named in that one spelling: the root ARN of the account the grant
-            // carried is not what the document holds.
+            // An account is named in that one spelling: the bare id the grant carried is not
+            // what the document holds.
             if row.principal != WILDCARD {
                 assert_ne!(
                     statement["Principal"],
-                    json!({ "AWS": account_root_arn(&row.principal) }),
-                    "case {:?}: {reader} must state the bare account id rather than the \
-                     account's root ARN, got {statement}",
+                    json!({ "AWS": row.principal.clone() }),
+                    "case {:?}: {reader} must state the account's root ARN rather than the \
+                     bare account id, got {statement}",
                     row.case
                 );
             }
@@ -333,8 +333,8 @@ async fn a_surviving_grant_keeps_the_spelling_after_another_is_revoked() {
         );
         assert_eq!(
             statement_of("after the revocation", &held, "Survivor")["Principal"],
-            json!({ "AWS": "000123456789" }),
-            "case {:?}: {reader} must still report the surviving account's id, got {held:?}",
+            json!({ "AWS": account_root_arn("000123456789") }),
+            "case {:?}: {reader} must still report the surviving account's root ARN, got {held:?}",
             "after the revocation"
         );
         assert_eq!(
@@ -372,8 +372,8 @@ async fn the_reported_account_principal_survives_a_read_modify_write() {
             .collect();
         assert_eq!(
             granted,
-            vec![json!(principal)],
-            "case {case:?}: expected the granted account's id among the \
+            vec![json!(account_root_arn(principal))],
+            "case {case:?}: expected the granted account's root ARN among the \
              policy's principals, got {granted:?}"
         );
 
@@ -407,8 +407,8 @@ async fn the_reported_account_principal_survives_a_read_modify_write() {
         );
         assert_eq!(
             held[0]["Principal"],
-            json!({ "AWS": principal }),
-            "case {case:?}: expected the granted account's id after the re-put, got {:?}",
+            json!({ "AWS": account_root_arn(principal) }),
+            "case {case:?}: expected the granted account's root ARN after the re-put, got {:?}",
             held[0]
         );
     }

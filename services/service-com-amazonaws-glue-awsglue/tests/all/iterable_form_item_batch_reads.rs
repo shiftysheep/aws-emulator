@@ -13,11 +13,15 @@
 //!   catalog indexes as an asset under its own ARN — so an identifier this catalog holds
 //!   nothing under is the modelled `EntityNotFoundException`, worded the one way this surface
 //!   words that miss, and nothing else about the request can turn that into an answer.
-//! * Neither the iterable form name nor an item identifier refuses the call: a BATCH read
-//!   reports what it retrieved in `Items` and what it could not retrieve in `Errors`, so every
-//!   identifier the request names comes back exactly once, in the order the request listed
-//!   them, and both collections are reported present — empty where they carry nothing, the way
-//!   this surface reports every collection of an asset.
+//! * `IterableFormName` is drawn from the set this catalog supports, so a name outside that set
+//!   names no iterable form at all and is refused with the modelled `InvalidInputException`
+//!   naming the set — the one way every operation of this surface answers an unsupported name —
+//!   while a SUPPORTED name the asset carries nothing under is served and retrieves nothing.
+//! * An item identifier refuses nothing: a BATCH read reports what it retrieved in `Items` and
+//!   what it could not retrieve in `Errors`, so every identifier the request names comes back
+//!   exactly once, in the order the request listed them, and both collections are reported
+//!   present — empty where they carry nothing, the way this surface reports every collection of
+//!   an asset.
 //! * An entry in `Errors` is a PER-ITEM outcome, so it carries the HTTP-style status of what
 //!   happened to that one item and the fixed sentence for it, with the echoed `ItemIdentifier`
 //!   as its only variable part — whatever the identifier, however many were asked for.
@@ -27,14 +31,14 @@
 //!   modelled `InvalidInputException` before anything it addresses is resolved.
 //! * `IterableFormName` carries the member's own grammar, so a name past the maximum the model
 //!   publishes is refused with the constraint clause this surface states in the operation's
-//!   modelled error.
+//!   modelled error, before the handler reads the member at all.
 //! * The read changes nothing a later caller sees.
 //!
 //! The rows differ along what the rules generalise over: how many identifiers one request
-//! names, the form and length of an identifier, the spelling of the iterable form name
-//! (including its namespaced form), which asset the read addresses (a stored one, a projected
-//! catalog table, one that was deleted, one never written), and where in the list a repeat
-//! sits.
+//! names, the form and length of an identifier, which supported iterable form the read names,
+//! the spelling of an unsupported one (including its namespaced form and one at the published
+//! length bound), which asset the read addresses (a stored one, a projected catalog table, one
+//! that was deleted, one never written), and where in the list a repeat sits.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -71,8 +75,20 @@ const ITEM_NOT_FOUND_CODE: &str = "404";
 const ITEM_NOT_FOUND_MESSAGE: &str = "Item not found";
 
 /// The iterable form name most rows read from — a plain, unnamespaced name, which
-/// `IterableFormName`'s pattern `^[a-zA-Z][a-zA-Z0-9_]*(::[a-zA-Z][a-zA-Z0-9_]*)?$` admits.
+/// `IterableFormName`'s pattern `^[a-zA-Z][a-zA-Z0-9_]*(::[a-zA-Z][a-zA-Z0-9_]*)?$` admits and
+/// which this catalog HAS an iterable form for ([`SUPPORTED_FORM_NAMES`]).
 const FORM_NAME: &str = "columns";
+
+/// Every iterable form name this catalog supports, as the refusal of a name outside the set
+/// lists them (`crate::state::SUPPORTED_ITERABLE_FORMS`; the sibling suite
+/// `crate::iterable_form_targeting` drives the same set through the attachment surface).
+const SUPPORTED_FORM_NAMES: [&str; 3] = ["columns", "fields", "tags"];
+
+/// The `InvalidInputException$Message` a name outside [`SUPPORTED_FORM_NAMES`] is refused with:
+/// the fixed opening, the name the request asked for, and the set this catalog does support.
+fn unknown_iterable_form_message(name: &str) -> String {
+    format!("Unknown iterable form: {name}. Supported: columns, fields, tags")
+}
 
 /// The longest iterable form name the model accepts: "len 1..256" on `IterableFormName`
 /// (`smithy_query operation=BatchGetIterableForms`).
@@ -184,7 +200,6 @@ async fn every_requested_item_is_reported_exactly_once() {
     let many: Vec<String> = (0..MAX_ITEM_IDENTIFIERS)
         .map(|index| format!("column_{index}"))
         .collect();
-    let longest_form = "f".repeat(MAX_FORM_NAME_LENGTH);
 
     // (case, the iterable form read from, the identifiers the request names)
     let cases: Vec<(&str, &str, Vec<String>)> = vec![
@@ -214,13 +229,13 @@ async fn every_requested_item_is_reported_exactly_once() {
             vec!["c".to_string(), "d".to_string()],
         ),
         (
-            "a namespaced iterable form name",
-            "catalog::columns",
+            "the second supported iterable form",
+            SUPPORTED_FORM_NAMES[1],
             vec!["order_id".to_string()],
         ),
         (
-            "an iterable form name at the modelled length bound",
-            longest_form.as_str(),
+            "the third supported iterable form",
+            SUPPORTED_FORM_NAMES[2],
             vec!["order_id".to_string()],
         ),
         ("the most identifiers one request may name", FORM_NAME, many),
@@ -323,9 +338,9 @@ async fn the_items_of_the_named_form_are_what_the_read_retrieves() {
             },
         );
         record.iterable_forms.insert(
-            "partitions".to_string(),
+            SUPPORTED_FORM_NAMES[2].to_string(),
             AssetIterableForm {
-                form_type_id: Some("PartitionForm".to_string()),
+                form_type_id: Some("TagForm".to_string()),
                 items: BTreeMap::new(),
             },
         );
@@ -380,15 +395,15 @@ async fn the_items_of_the_named_form_are_what_the_read_retrieves() {
 
     // Another form of the SAME asset holds none of those items, so the read of it retrieves
     // nothing: the form name decides what is read.
-    let (status, body) = batch_get(&router, asset, "partitions", &requested).await;
+    let (status, body) = batch_get(&router, asset, SUPPORTED_FORM_NAMES[2], &requested).await;
     assert_eq!(
         status, 200,
         "a read of another form of the asset must answer 200, got {status} with {body}"
     );
     assert_every_identifier_is_accounted_for("another form of the same asset", &body, &requested);
 
-    // A form name the asset carries nothing under reads the same way.
-    let (status, body) = batch_get(&router, asset, "indexes", &requested).await;
+    // A SUPPORTED form name the asset carries nothing under reads the same way.
+    let (status, body) = batch_get(&router, asset, SUPPORTED_FORM_NAMES[1], &requested).await;
     assert_eq!(
         status, 200,
         "a read of a form the asset does not carry must answer 200, got {status} with {body}"
@@ -504,8 +519,8 @@ async fn a_missing_item_is_reported_with_the_same_fixed_text_whatever_the_identi
 ///
 /// The rows differ along the member (the form name, the identifier list), the bound the model
 /// publishes for it, and whether the value is a scalar or a collection. The asset identifier is
-/// NOT a row: how this surface answers an asset identifier outside `AssetId`'s own bounds is
-/// the subject of its own open issue, so no expectation for it is pinned here.
+/// NOT a row: an `AssetId` is RESOLVED by this surface rather than constraint-checked on the
+/// wire, which the suite `crate::asset_identifier_resolution` pins.
 #[tokio::test]
 async fn a_value_outside_a_modelled_constraint_is_refused_in_this_surfaces_own_error() {
     let router = emulator();
@@ -572,31 +587,128 @@ async fn a_value_outside_a_modelled_constraint_is_refused_in_this_surfaces_own_e
         );
     }
 
-    // The control: each of those members AT its published bound is served, so the refusals above
-    // are about the bound and not about the member.
+    // The control: a form name AT its published maximum is read by the handler rather than
+    // refused by the bound — it earns this surface's unsupported-form refusal, which names the
+    // form and not the member — and as many identifiers as a request may name is served. So the
+    // refusals above are about the bound and not about the member.
     let at_bound_form = "f".repeat(MAX_FORM_NAME_LENGTH);
+    let (status, body) = batch_get(
+        &router,
+        asset,
+        &at_bound_form,
+        &["shipment_id".to_string()],
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case a form name at its published maximum: the handler reads the member, got {status} \
+         with {body}"
+    );
+    assert_eq!(
+        error_message(&body),
+        unknown_iterable_form_message(&at_bound_form),
+        "case a form name at its published maximum: expected the unsupported-form refusal and \
+         not a constraint clause, got {body}"
+    );
+
     let at_bound_count: Vec<String> = (0..MAX_ITEM_IDENTIFIERS)
         .map(|index| format!("column_{index}"))
         .collect();
-    for (case, form, identifiers) in [
+    let (status, body) = batch_get(&router, asset, FORM_NAME, &at_bound_count).await;
+    assert_eq!(
+        status, 200,
+        "case as many identifiers as a request may name: a value at its published bound must be \
+         served, got {status} with {body}"
+    );
+    assert_every_identifier_is_accounted_for(
+        "as many identifiers as a request may name",
+        &body,
+        &at_bound_count,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The iterable form the request names
+// ---------------------------------------------------------------------------
+
+/// RULE: `IterableFormName` is drawn from the set this catalog supports, so a name outside that
+/// set names no iterable form at all and makes the REQUEST unservable: it is refused with the
+/// modelled `InvalidInputException` naming the set, in the sentence every operation of this
+/// surface refuses an unsupported name with — while each supported name is served, whatever the
+/// asset carries under it.
+///
+/// The rows differ along what the rule generalises over: the spelling of the unsupported name (a
+/// plain word, a supported name recased, a namespace-qualified name, a one-character name, one at
+/// the published length bound), and, for the control, which supported name is read.
+#[tokio::test]
+async fn an_iterable_form_outside_the_supported_set_is_refused_as_invalid_input() {
+    let router = emulator();
+    let asset = "batch-get-iterable-forms-unsupported";
+    put_asset(&router, asset).await;
+
+    let identifiers = vec!["order_id".to_string()];
+
+    // (case, the form name the request asks for)
+    let unsupported: Vec<(&str, String)> = vec![
+        ("a plain word this catalog has no form for", "partitions".to_string()),
+        ("a supported name under another case", "Columns".to_string()),
+        ("a namespace-qualified name", "catalog::columns".to_string()),
+        ("a one-character name", "c".to_string()),
         (
-            "a form name at its published maximum",
-            at_bound_form.as_str(),
-            vec!["shipment_id".to_string()],
+            "an unsupported name at the published length bound",
+            format!("c{}", "o".repeat(MAX_FORM_NAME_LENGTH - 1)),
         ),
-        (
-            "as many identifiers as a request may name",
-            FORM_NAME,
-            at_bound_count,
-        ),
-    ] {
+    ];
+
+    for (case, form) in &unsupported {
+        let (status, body) = batch_get(&router, asset, form, &identifiers).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: an unsupported form name must be refused, got {status} with {body}"
+        );
+        assert!(
+            error_code(&body).contains("InvalidInputException"),
+            "case {case}: an unsupported form name is a bad request, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            unknown_iterable_form_message(form),
+            "case {case}: expected the unsupported-form refusal naming the set, got {body}"
+        );
+    }
+
+    // The control: every SUPPORTED name is served, so the refusals above are about the set and
+    // not about reading the member.
+    for form in SUPPORTED_FORM_NAMES {
         let (status, body) = batch_get(&router, asset, form, &identifiers).await;
         assert_eq!(
             status, 200,
-            "case {case}: a value at its published bound must be served, got {status} with {body}"
+            "case the supported form {form:?}: must be served, got {status} with {body}"
         );
-        assert_every_identifier_is_accounted_for(case, &body, &identifiers);
+        assert_every_identifier_is_accounted_for(
+            &format!("the supported form {form:?}"),
+            &body,
+            &identifiers,
+        );
     }
+
+    // The ASSET is still what the request addresses: an unsupported form name on an asset this
+    // catalog holds nothing under reports the asset, which is resolved first.
+    let (status, body) = batch_get(
+        &router,
+        "batch-get-iterable-forms-absent-for-forms",
+        "partitions",
+        &identifiers,
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "an absent asset must be refused, got {status} with {body}"
+    );
+    assert!(
+        error_code(&body).contains("EntityNotFoundException"),
+        "the asset is resolved before the form name, got {body}"
+    );
 }
 
 // ---------------------------------------------------------------------------

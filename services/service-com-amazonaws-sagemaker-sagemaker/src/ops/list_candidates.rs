@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListCandidates
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListCandidates`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListCandidates::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the candidates on one leaderboard, a page at a time, filtered and ordered as the
+//! request asks. A pure read: it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -126,6 +120,30 @@ impl From<ListCandidatesErrorModeled> for ListCandidatesError {
     }
 }
 
+/// How many candidates one page carries when the request names no `MaxResults`: "the default
+/// is 20" (`ListCandidates$MaxResults`), the listing's own documented default.
+const DEFAULT_PAGE_SIZE: i32 = 20;
+
+/// The `LeaderboardSortBy` member that orders the candidates by the instant they were added
+/// (`smithy_query(query="shape",shape="LeaderboardSortBy")`).
+const SORT_BY_CREATION_TIME: &str = "CREATION_TIME";
+
+/// See [`SORT_BY_CREATION_TIME`]: the member that orders them by one metric of their most
+/// recent evaluation run, which `SortMetric` names.
+const SORT_BY_METRIC: &str = "METRIC";
+
+/// The `LeaderboardSortOrder` member that orders the candidates from the greatest sort key
+/// down, which is this listing's documented default ("the default is DESCENDING",
+/// `ListCandidates$SortOrder`).
+const SORT_ORDER_DESCENDING: &str = "DESCENDING";
+
+/// Why a request asking for `METRIC` order without naming the metric is refused: `SortMetric`
+/// is "required when SortBy is METRIC" (`ListCandidates$SortMetric`), and the operation models
+/// no error for a bad request, so it goes out through the validation channel.
+const SORT_METRIC_REQUIRED: &str =
+    "SortMetric is required when SortBy is METRIC: name the criterion and the metric to sort \
+     the candidates by.";
+
 /// The `ListCandidates` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -162,18 +180,162 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListCandidates` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListCandidatesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListCandidates"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let sort_by = input.sort_by.as_deref();
+        if let Some(sort_by) = sort_by {
+            if !LEADERBOARD_SORT_BY_VALUES.contains(&sort_by) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "SortBy must be one of {}; got \"{sort_by}\".",
+                    LEADERBOARD_SORT_BY_VALUES.join(", "),
+                )));
+            }
+        }
+        let order = input.sort_order.as_deref().unwrap_or(SORT_ORDER_DESCENDING);
+        if !LEADERBOARD_SORT_ORDER_VALUES.contains(&order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{order}\".",
+                LEADERBOARD_SORT_ORDER_VALUES.join(", "),
+            )));
+        }
+        let descending = order == SORT_ORDER_DESCENDING;
+        // "Required when SortBy is METRIC": an order over a metric nothing names is no order
+        // at all, so the request is refused rather than answered in another one.
+        if sort_by == Some(SORT_BY_METRIC) && input.sort_metric.is_none() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                SORT_METRIC_REQUIRED,
+            ));
+        }
+        // The member is read wherever it arrives, not only where it decides the ORDER: "the
+        // response includes only the candidates whose most recent evaluation run reports this
+        // metric" is what `SortMetric` states about the result set, so a request naming one
+        // under any `SortBy` selects on it rather than having the member silently ignored.
+        let sort_metric = input.sort_metric.as_ref();
+
+        let region = crate::state::request_region(ctx);
+        let store = state.lock();
+        // A candidate is addressed through its LEADERBOARD, so the leaderboard is resolved
+        // first and answers the family's own sentence: there is nothing to list the candidates
+        // of otherwise.
+        let Some(leaderboard_arn) = store
+            .leaderboard(&region, &input.leaderboard_arn)
+            .map(|leaderboard| leaderboard.arn.clone())
+        else {
+            return Err(ListCandidatesErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::leaderboard_not_found(&input.leaderboard_arn)),
+            })
+            .into());
+        };
+
+        // "Filters that return only the candidates that match ALL of the filter values that
+        // you specify": each filter names a member of the candidate's own configuration, so a
+        // candidate whose configuration does not carry that value is left out.
+        let dataset = input
+            .filters
+            .as_ref()
+            .and_then(|filters| filters.dataset_arn.as_deref());
+        let criteria = input
+            .filters
+            .as_ref()
+            .and_then(|filters| filters.eval_criteria_arn.as_deref());
+        let mut listed: Vec<(&crate::state::LeaderboardCandidate, Vec<LeaderboardCandidateEvaluationResult>)> =
+            store
+                .leaderboard_candidates(&leaderboard_arn)
+                .into_iter()
+                .filter(|candidate| {
+                    let model = candidate.config.customer_model_config.as_ref();
+                    dataset.is_none_or(|wanted| {
+                        model.and_then(|model| model.dataset_arn.as_deref()) == Some(wanted)
+                    }) && criteria.is_none_or(|wanted| {
+                        model.is_some_and(|model| model.eval_criteria_arn == wanted)
+                    })
+                })
+                // "For each evaluation criterion, ListCandidates returns the metrics from the
+                // candidate's most recent evaluation run. To get all of a candidate's
+                // evaluation metrics, use GetCandidate."
+                .map(|candidate| (candidate, candidate.latest_results_by_criterion()))
+                .filter(|(_, latest)| {
+                    // "The response includes only the candidates whose most recent evaluation
+                    // run reports this metric" (`ListCandidates$SortMetric`).
+                    sort_metric.is_none_or(|metric| {
+                        crate::state::reported_metric(latest, &metric.criterion_name, &metric.metric_name)
+                            .is_some()
+                    })
+                })
+                .collect();
+
+        // "If you don't specify SortBy, the candidates are sorted by CandidateId"; `SortOrder`
+        // reverses the SORT KEY only, so the id stays the tie-break in both directions and the
+        // order is STABLE across reads — which is what a `NextToken` resolved against a freshly
+        // computed result set needs.
+        listed.sort_by(|(left, left_latest), (right, right_latest)| {
+            let by_key = match sort_by {
+                Some(SORT_BY_CREATION_TIME) => left.creation_time.cmp(&right.creation_time),
+                Some(SORT_BY_METRIC) => match sort_metric {
+                    Some(metric) => {
+                        let left_value = crate::state::reported_metric(
+                            left_latest,
+                            &metric.criterion_name,
+                            &metric.metric_name,
+                        )
+                        .unwrap_or(f64::MIN);
+                        let right_value = crate::state::reported_metric(
+                            right_latest,
+                            &metric.criterion_name,
+                            &metric.metric_name,
+                        )
+                        .unwrap_or(f64::MIN);
+                        left_value.total_cmp(&right_value)
+                    }
+                    // A `METRIC` order naming no metric is refused above, so this arm orders
+                    // nothing; it is here because the comparison must be total.
+                    None => ::std::cmp::Ordering::Equal,
+                },
+                _ => left.candidate_id.cmp(&right.candidate_id),
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.candidate_id.cmp(&right.candidate_id))
+        });
+
+        let ids: Vec<&str> = listed
+            .iter()
+            .map(|(candidate, _)| candidate.candidate_id.as_str())
+            .collect();
+        // The crate's one pagination walk, with this listing's own documented default page
+        // size. A token it cannot resolve against the current result set is refused in the
+        // crate's one wording — which is also what a caller gets for changing the filters or
+        // the order between pages, because the boundary it names is resolved against the set
+        // the new request computes ("use the same Filters, SortBy, SortMetric, and SortOrder as
+        // in the previous request").
+        let (page, next_token) = crate::state::name_page(
+            &ids,
+            input.max_results,
+            input.next_token.as_deref(),
+            DEFAULT_PAGE_SIZE,
+        )
+        .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN))?;
+
+        let items: Vec<LeaderboardCandidateSummary> = page
+            .iter()
+            .filter_map(|id| {
+                listed
+                    .iter()
+                    .find(|(candidate, _)| candidate.candidate_id == *id)
+            })
+            .map(|(candidate, latest)| LeaderboardCandidateSummary {
+                candidate_id: Some(candidate.candidate_id.clone()),
+                display_name: candidate.display_name.clone(),
+                labels: Some(candidate.labels.clone()),
+                candidate_config: Some(candidate.config.clone()),
+                evaluation_results: Some(latest.clone()),
+            })
+            .collect();
+        drop(store);
+
+        Ok(ListCandidatesOutput {
+            items: Some(items),
+            next_token,
+        })
     }
 }

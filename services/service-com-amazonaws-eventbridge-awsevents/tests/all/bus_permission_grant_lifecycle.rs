@@ -6,8 +6,9 @@
 //! once, grant again.
 //!
 //! The RULE asserted here: the statement `PutPermission` assembles from a grant's own members
-//! carries the `Principal` the REQUEST supplied, byte for byte — a 12-digit account id under
-//! the `AWS` principal type and the wildcard as the untyped scalar the policy language writes
+//! carries the `Principal` the REQUEST supplied, in the spelling a policy store writes it in —
+//! a 12-digit account id as that account's root ARN under the `AWS` principal type, and the
+//! wildcard as the untyped scalar the policy language writes
 //! "every principal" as — whatever else happens to the policy around it.
 //! `PutPermission$Principal` is "The 12-digit Amazon Web Services account ID that you are
 //! permitting to put events to your default event bus. Specify \"*\" to permit any account to
@@ -57,12 +58,12 @@ fn event_bus_arn(name: &str) -> String {
 }
 
 /// The `Principal` element a grant of `principal` must install: the wildcard as the bare
-/// string, every account id as itself under the `AWS` principal type.
+/// string, every account id as that account's root ARN under the `AWS` principal type.
 fn expected_principal(principal: &str) -> Value {
     if principal == WILDCARD {
         json!(WILDCARD)
     } else {
-        json!({ "AWS": principal })
+        json!({ "AWS": format!("arn:aws:iam::{principal}:root") })
     }
 }
 

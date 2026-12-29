@@ -207,12 +207,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `DatabaseArn` REPLACES the application's SAP HANA connection, so the value it
-        // carries has to name a SAP HANA database of this Region — the one resolution this
-        // crate does for a database named by ARN
-        // (`crate::state::arn_names_a_database`, which is also the resolution
-        // `crate::state::StoredApplication::databases` derives a connection through and
-        // which the resource-permission calls ask through
-        // `crate::state::RegionState::permission_target`). An ARN naming anything else — a
+        // carries has to be one that CAN name a SAP HANA database of this Region — the
+        // ADMISSION this crate does for a database a request supplies by ARN
+        // (`crate::state::arn_names_a_database`, which is also the admission
+        // `crate::state::StoredApplication::databases` derives that connection through, so
+        // what is admitted here is exactly what the application goes on to derive). It is
+        // WIDER than the lookup the database-scoped calls ask
+        // (`crate::state::RegionState::resolve_database`, which the resource-permission
+        // calls reach through `crate::state::RegionState::permission_target` and which
+        // resolves only a database a registration of this Region already derives): a
+        // connection is what MAKES an ARN this application's database, so an ARN no
+        // registration derives a database under yet is admitted here and resolves there
+        // from the instant this change falls due. An ARN naming anything else — a
         // registered application, a component of one, a resource of another Region — names
         // no database for the application to connect to, so it is an input to correct
         // rather than a connection: were it stored, the application would derive nothing

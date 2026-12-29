@@ -83,11 +83,11 @@ pub(crate) async fn window_on(
         .unwrap_or_else(|| panic!("case {case:?}: the create reports a WindowId, got {created}"))
         .to_string();
 
-    // A run exists to run the window's tasks, so a row that wants one registers a task: a
-    // `RUN_COMMAND` task naming no target at all, so there is nothing to run a command ON and
-    // the dispatch owes no call into another service — these suites are about WHEN a run opens,
-    // not about what a dispatch performs. A window registered with no task opens no run at all,
-    // which is how a row asks for a window the clock has left alone.
+    // A row that wants the run to DISPATCH something registers a task: a `RUN_COMMAND` task
+    // naming no target at all, so there is nothing to run a command ON and the dispatch owes no
+    // call into another service — these suites are about WHEN a run opens, not about what a
+    // dispatch performs. What is registered decides what the run dispatches and not whether it
+    // opens, so a row that registers none still gets the run its occurrence owes.
     if with_task {
         let (status, registered) = call(
             router,
@@ -296,20 +296,18 @@ pub(crate) async fn upcoming(
 
 /// RULE: an occurrence a run has already been opened for is not one the window will run at
 /// again, so what the window reports as its UPCOMING executions — `NextExecutionTime` on a read
-/// and on a listing, and the head of its reported schedule — is the series PAST that occurrence,
-/// while a window the clock has opened no run for still reports the first occurrence ahead of the
-/// clock as its next.
+/// and on a listing, and the head of its reported schedule — is the series PAST that occurrence.
 ///
 /// Both rows are on the same schedule, moved back by the same period and read at the same clock,
-/// so the one thing they differ along is whether a run has been opened: the window carrying a task
-/// opens the run the occurrence that has passed owes, and the window carrying none has nothing to
-/// open a run for.
+/// so the one thing they differ along is what is REGISTERED with the window — which decides what
+/// the run dispatches and not whether it opens: each window opens the run the occurrence that
+/// has passed owes, and each reports the occurrence after it as its next.
 #[tokio::test]
 async fn the_reported_series_skips_an_occurrence_a_run_was_opened_for() {
     // (case, whether the window carries a task)
     let rows: [(&str, bool); 2] = [
         ("a window whose passed occurrence opened a run", true),
-        ("a window with nothing to run, so no run was opened", false),
+        ("a window carrying no task, whose occurrence opened one too", false),
     ];
 
     for (ordinal, (case, with_task)) in rows.into_iter().enumerate() {
@@ -328,40 +326,25 @@ async fn the_reported_series_skips_an_occurrence_a_run_was_opened_for() {
         )
         .await;
 
-        // Read the window's runs first: a read materialises what the clock owes the window —
-        // the run the occurrence that has passed owes when it has a task to run — and a window
-        // with nothing to run opens none.
+        // Read the window's runs first: a read materialises what the clock owes the window — the
+        // run the occurrence that has passed owes, whatever is registered with it.
         let opened = runs(&router, case, &window_id).await;
         assert_eq!(
             opened.len(),
-            usize::from(with_task),
+            1,
             "case {case:?}: expected the runs the window owes, got {opened:?}"
         );
 
-        // The clock is read either side of the window read so a row that happens to straddle an
-        // occurrence of the series admits either reading of it rather than depending on which
-        // side of the instant it fell.
-        let before = ::chrono::Utc::now().timestamp();
         let read = read_window(&router, case, &window_id).await;
-        let after = ::chrono::Utc::now().timestamp();
         let created = read["CreatedDate"]
             .as_f64()
             .unwrap_or_else(|| panic!("case {case:?}: the read reports a CreatedDate, got {read}"))
             as i64;
-        // The window carrying a task has a run of the occurrence of its series the clock has
-        // reached, so the next execution it will actually run at is the one AFTER that
-        // occurrence; the window carrying none has run nothing, so its next execution is the
-        // first occurrence still ahead of the clock.
-        let wanted: Vec<String> = if with_task {
-            vec![whole_minute(
-                next_occurrence_after(created, phase) + EVERY_FIFTH_MINUTE,
-            )]
-        } else {
-            [before, after]
-                .into_iter()
-                .map(|at| whole_minute(next_occurrence_after(created.max(at), phase)))
-                .collect()
-        };
+        // Each window has a run of the occurrence of its series the clock has reached, so the
+        // next execution it will actually run at is the one AFTER that occurrence.
+        let wanted: Vec<String> = vec![whole_minute(
+            next_occurrence_after(created, phase) + EVERY_FIFTH_MINUTE,
+        )];
 
         let reported = read["NextExecutionTime"].as_str().unwrap_or_default();
         assert!(

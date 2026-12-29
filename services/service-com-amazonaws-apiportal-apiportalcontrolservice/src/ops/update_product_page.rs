@@ -167,25 +167,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let not_found = |message: &str| {
+            UpdateProductPageErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: message.to_string(),
+            })
+        };
+
         let now = crate::state::now_millis();
         let mut store = state.lock();
         store.settle(now);
 
-        // A page is reachable only through the product that owns it, so a request naming
-        // a product this store does not hold — or a page that product does not carry —
-        // names no page to update.
+        // A page is reachable only through the product that owns it, so the path is
+        // resolved in order — the parent product, then the page under it — and the
+        // refusal names the first of the two this store cannot resolve.
         let page = store
-            .products
-            .get_mut(&input.product_id)
-            .and_then(|product| product.pages.get_mut(&input.product_page_id));
-        let Some(page) = page else {
-            return Err(UpdateProductPageErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::PRODUCT_PAGE_NOT_FOUND_MESSAGE.to_string(),
-                },
-            )
-            .into());
-        };
+            .product_page_mut(&input.product_id, &input.product_page_id)
+            .map_err(not_found)?;
 
         // "The new title and body of the page. Omit it to keep the current content."
         page.apply_update(input.display_content, now);

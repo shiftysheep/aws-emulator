@@ -86,26 +86,10 @@ struct Row {
 
 /// The HTTP status a refusal in this suite carries: HTTP 400, the client rejection
 /// this service answers an unacceptable request with — for a sub-resource id the
-/// detector does not hold as much as for a `DetectorId` the store does not hold —
-/// except for the two ENTITY-SET families, whose absence this service reports under
-/// the not-found class at that shape's own 404 ([`ENTITY_SET_REFUSED_STATUS`]).
-/// The clock rule is the same whichever family is addressed and whichever status its
-/// refusal carries, which is what this suite asserts.
+/// detector does not hold as much as for a `DetectorId` the store does not hold.
+/// The clock rule is the same whichever family is addressed, which is what this suite
+/// asserts.
 const REFUSED_STATUS: u16 = 400;
-
-/// The status the two entity-set families' absence refusal carries.
-const ENTITY_SET_REFUSED_STATUS: u16 = 404;
-
-/// The status the refusal of `suffix` carries: the entity-set families answer their
-/// absence under the not-found class, every other family under the client-rejection
-/// one.
-fn refused_status(suffix: &str) -> u16 {
-    if suffix.starts_with("trustedentityset/") || suffix.starts_with("threatentityset/") {
-        ENTITY_SET_REFUSED_STATUS
-    } else {
-        REFUSED_STATUS
-    }
-}
 
 
 /// Every detector-scoped mutation that acts on something the request NAMES, refused
@@ -314,7 +298,7 @@ async fn refused_mutations_leave_the_clock_where_the_wall_clock_is() {
         // What this row's refusal answers: a request the service will not perform is
         // refused under this service's client-rejection status, whichever family the
         // id it names belongs to.
-        let expected_status = refused_status(&row.suffix);
+        let expected_status = REFUSED_STATUS;
         for attempt in 0..REFUSALS_PER_BURST {
             let (status, refusal) =
                 call(&router, row.method, &refused_path, row.body.clone()).await;

@@ -107,6 +107,9 @@ mod blocker_declarations;
 mod action_executions;
 /// How each paginated operation words its refusal of a cursor it did not issue.
 mod next_token_refusals;
+/// Which execution an execution-history filter names, and how a refusal that cannot
+/// resolve it states that execution.
+mod execution_history_filter;
 /// What an execution reports about the revisions it was STARTED for, projected the same
 /// way for every call that starts one.
 mod started_revisions;
@@ -115,6 +118,7 @@ mod started_revisions;
 mod variable_references;
 pub use variable_references::validate_variable_references;
 pub use action_executions::*;
+pub use execution_history_filter::*;
 pub use next_token_refusals::*;
 pub use started_revisions::*;
 pub use blocker_declarations::*;
@@ -3006,7 +3010,7 @@ pub struct PipelineExecutionRecord {
     /// report the revision it was running. [`Self::artifacts`] carries the artifacts an
     /// action really PRODUCED, so a produced artifact's own revision is what the execution
     /// then reports for it ([`Self::to_execution`]).
-    pub source_artifact_revisions: BTreeMap<String, String>,
+    pub source_artifact_revisions: BTreeMap<String, started_revisions::StartedArtifactRevision>,
     /// What each SOURCE action's own source held when this execution STARTED, by
     /// `ActionDeclaration$name`: `Some(revision)` for a source that held one, `None` for a
     /// source the start asked and found with none.
@@ -3138,9 +3142,14 @@ impl PipelineExecutionRecord {
                         .filter(|(name, _)| !self.artifacts.contains_key(*name))
                         .map(|(name, revision)| crate::ops::types::ArtifactRevision {
                             name: Some(name.clone()),
-                            revision_id: Some(revision.clone()),
+                            revision_id: Some(revision.revision_id.clone()),
                             revision_change_identifier: None,
-                            revision_summary: None,
+                            // What the provider said this revision IS, read off the source
+                            // by the start that resolved it: the same summary the run
+                            // reports once it has produced the artifact, so a reader is
+                            // told what the revision is whichever side of that run it asks
+                            // on.
+                            revision_summary: revision.revision_summary.clone(),
                             created: None,
                             revision_url: None,
                         }),
@@ -4098,17 +4107,6 @@ pub fn pipeline_name_in_use_message(name: &str) -> String {
     )
 }
 
-/// The execution id slot's content when the id a refusal reports was never resolved to
-/// an execution at all.
-///
-/// An id a request carries in a FILTER is resolved to an execution before the sentence
-/// is formatted, and the sentence is formatted from THAT execution's id: an id that
-/// resolves to nothing leaves the reference unset, so the slot carries the rendering of
-/// an unset reference rather than the value the filter asked for. The id the request
-/// itself addresses (a `pipelineExecutionId` member of the operation) is not resolved
-/// first and is reported as sent.
-pub const UNRESOLVED_EXECUTION_ID: &str = "null";
-
 /// Which role the execution a refusal could not resolve played in the request.
 ///
 /// One modelled error — 400, `PipelineExecutionNotFoundException`, `errorKind=client`
@@ -4119,9 +4117,8 @@ pub const UNRESOLVED_EXECUTION_ID: &str = "null";
 pub enum PipelineExecutionNotFoundWording {
     /// The operations whose request names exactly ONE execution, the one they report on
     /// or act on (`pipelineExecutionId`): `GetPipelineExecution`, `RetryStageExecution`,
-    /// and the execution listings' filter member (whose id slot is
-    /// [`UNRESOLVED_EXECUTION_ID`], since the filter is resolved before the sentence is
-    /// formatted).
+    /// and the execution listings, whose filter states the execution it named through
+    /// the member that carried it ([`execution_history_filter`]).
     Named,
     /// The operations whose request names the execution to go back TO — a `target…`
     /// member beside the execution the call itself mints (`RollbackStage`'s
@@ -4140,6 +4137,11 @@ pub enum PipelineExecutionNotFoundWording {
 /// execution that "cannot be found, or an execution ID does not belong to the specified
 /// pipeline", so the refusal names both halves of that lookup); `wording` adds the
 /// qualifier the request member carries.
+///
+/// `execution_id` is what the member that named the execution states it BY, which is the
+/// id itself for every member that addresses an execution directly and, for the nested
+/// member of an execution-history filter, the unresolved reference recorded behaviour
+/// leaves there instead ([`execution_history_filter`]).
 pub fn pipeline_execution_not_found_message(
     wording: PipelineExecutionNotFoundWording,
     pipeline_name: &str,

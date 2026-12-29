@@ -838,8 +838,9 @@ async fn a_decided_request_takes_no_further_decision_whichever_one_is_asked_for(
         let recorded = read_back(&dz, &catalog.domain, &id).await;
 
         // Both decisions against the decided request: the one it already carries and the
-        // opposite one. Each is refused in its own wording — the accept's is fixed text,
-        // the reject's names the status the request carries NOW.
+        // opposite one. Neither has a decision left to take, so each is refused in its own
+        // wording — the accept's is fixed text, the reject's names the status the request
+        // carries NOW.
         for asked_for in ["accept", "reject"] {
             let answered = dz
                 .call(

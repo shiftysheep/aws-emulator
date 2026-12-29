@@ -23,9 +23,13 @@ use smithy_server_runtime::MultiServiceRouter;
 /// `us-east-1` default, so an ARN assertion proves the region came from the request.
 const REGION: &str = "us-west-2";
 
-/// The access key id every request below is signed with. `Build$initiator` reports the
-/// calling identity, which is this.
+/// The access key id every request below is signed with. The account holds no identity
+/// record for it, so it speaks for the account's own published credential.
 const ACCESS_KEY_ID: &str = "AKIDRETRYBUILDTEST";
+
+/// What `Build$initiator` reports for these requests: "the entity that started the build" is
+/// NAMED, and the identity this credential speaks for is the account's own IAM user.
+const INITIATOR: &str = ::service_common::caller_principal::AMBIENT_USER_NAME;
 
 /// How long a wait for a build to reach its outcome may take before this suite calls it
 /// stalled. Generous on purpose: the wait ends on the CONDITION, and the deadline is only
@@ -484,7 +488,7 @@ async fn a_retry_starts_a_new_linked_build_from_the_retried_builds_settings() {
                 Some("QUEUED"),
                 Some(false),
                 json!(null),
-                Some(ACCESS_KEY_ID),
+                Some(INITIATOR),
             ),
             "case {:?}: a retry starts as a fresh in-progress build, got {retry}",
             case.name

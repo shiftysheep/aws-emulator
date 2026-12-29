@@ -252,11 +252,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+        // A requirement is addressed by the identifier this service issues for it within its
+        // control (`crate::state::issued_requirement_id`), so a request naming one by any of that
+        // identifier's accepted forms reaches the one requirement the control holds. An identifier
+        // naming no requirement of the control is carried through as written, to be reported as
+        // not belonging to it below.
+        let addressed_requirement = input.requirement_id.as_ref().map(|requirement_id| {
+            crate::state::issued_requirement_id(&input.control_id, requirement_id)
+                .unwrap_or_else(|| requirement_id.clone())
+        });
         if let Some(requirement_id) = &input.requirement_id {
+            let addressed = addressed_requirement.as_deref().unwrap_or(requirement_id);
             let belongs = control.requirements.as_ref().is_some_and(|requirements| {
                 requirements
                     .iter()
-                    .any(|requirement| &requirement.id == requirement_id)
+                    .any(|requirement| requirement.id == addressed)
             });
             if !belongs {
                 return Err(refused(decisions::requirement_not_in_control_message(
@@ -302,7 +312,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     declared_at,
                 };
                 let reported = decision.reported();
-                match &input.requirement_id {
+                match &addressed_requirement {
                     Some(requirement_id) => {
                         held.requirements.insert(requirement_id.clone(), decision);
                     }
@@ -315,7 +325,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // in place" — so only the record the request addressed is removed, and the output
             // carries no decision because none now applies.
             None => {
-                match &input.requirement_id {
+                match &addressed_requirement {
                     Some(requirement_id) => {
                         held.requirements.remove(requirement_id);
                     }

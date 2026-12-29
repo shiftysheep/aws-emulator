@@ -161,7 +161,7 @@ async fn started_mapping(mgn: &Mgn, case: &str, definition_id: &str) -> (String,
 
 /// A definition naming `environments` whose one execution has run the mapping stage to
 /// completion: the ids of the definition, that execution and the run.
-async fn mapped_run(
+pub(crate) async fn mapped_run(
     mgn: &Mgn,
     case: &str,
     name: &str,
@@ -194,7 +194,7 @@ async fn list_segments(
 }
 
 /// The `items` of a listing that must succeed.
-async fn segments(
+pub(crate) async fn segments(
     mgn: &Mgn,
     case: &str,
     definition_id: &str,
@@ -213,7 +213,7 @@ async fn segments(
         .clone()
 }
 
-fn member<'a>(case: &str, item: &'a Value, name: &str) -> &'a str {
+pub(crate) fn member<'a>(case: &str, item: &'a Value, name: &str) -> &'a str {
     item[name]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: no {name} in {item:?}"))
@@ -228,25 +228,26 @@ fn is_reported_instant(reported: &Value) -> bool {
 /// What the mapping run translates a definition naming `environments` into: one grouping per
 /// source configuration, of the kind that source environment gives it, named after the
 /// network construct it was translated from — the source export the definition names for it,
-/// joined to the block that construct covers — and with the logical name its 1-based place
-/// among them gives it.
+/// joined to the block that construct covers — and with the logical name that construct's own
+/// name and the segment's place give it.
 fn expected_groupings(environments: &[&str]) -> Vec<(&'static str, String, String, String)> {
     environments
         .iter()
         .enumerate()
         .map(|(index, environment)| {
-            let (segment_type, stem) = if APPLIANCE_ENVIRONMENTS.contains(environment) {
-                (SEGMENT_TYPE_APPLIANCE, "Appliance")
+            let segment_type = if APPLIANCE_ENVIRONMENTS.contains(environment) {
+                SEGMENT_TYPE_APPLIANCE
             } else {
-                (SEGMENT_TYPE_WORKLOAD, "Workload")
+                SEGMENT_TYPE_WORKLOAD
             };
-            let place = index + 1;
             let construct = source_export_name(index);
             (
                 segment_type,
                 format!("{construct}-{INBOUND_CIDR}"),
                 format!("Generated using: {construct}"),
-                format!("{stem}-{place}"),
+                // The construct's own name as one logical name — its words in lower case,
+                // joined by the separator the form admits — closed with the segment's place.
+                format!("source-{index}{}", index + 1),
             )
         })
         .collect()

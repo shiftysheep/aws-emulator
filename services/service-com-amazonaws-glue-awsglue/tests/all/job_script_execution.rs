@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
-    job_run_language_not_runnable, job_run_script_ceiling_reached, JOB_RUN_NO_SCRIPT_LOCATION,
+    job_run_language_not_runnable, job_run_timed_out, JOB_RUN_NO_SCRIPT_LOCATION,
     JOB_RUN_SCRIPT_UNREADABLE_LEAD, JOB_RUN_STATE_FAILED, JOB_RUN_STATE_SUCCEEDED,
     JOB_RUN_STATE_TIMEOUT, MAX_CONCURRENT_JOB_SCRIPT_RUNS,
 };
@@ -378,6 +378,11 @@ time.sleep(600)
 print("this script was not stopped")
 "#;
 
+/// The `Timeout` the rows' jobs state, in minutes: the shortest the model admits (`Timeout`'s
+/// `@range(min: 1)`), so the span one run of a row's script is given is that minute and the row
+/// whose script never finishes spends one minute rather than a longer bound.
+const ROW_TIMEOUT_MINUTES: i32 = 1;
+
 /// The `CreateJob` body for one row.
 ///
 /// A definition whose command NAMES a command has to carry the script that command runs
@@ -399,7 +404,10 @@ fn job_body(row: &Row, location: Option<String>, language: Option<&str>) -> Valu
         "Role": ROLE_ARN,
         "Command": command,
         "MaxCapacity": 0.0625,
-        "Timeout": 5,
+        // The shortest `Timeout` the model admits, which is the span one run of this job's
+        // script is given: the row whose script never finishes is terminated by that bound
+        // rather than running for a longer one.
+        "Timeout": ROW_TIMEOUT_MINUTES,
     });
     if defaults.as_object().is_some_and(|members| !members.is_empty()) {
         body["DefaultArguments"] = defaults;
@@ -525,7 +533,7 @@ async fn a_runs_terminal_state_is_what_its_script_came_to() {
         )
         .failing(
             JOB_RUN_STATE_TIMEOUT,
-            Reason::Exact(job_run_script_ceiling_reached()),
+            Reason::Exact(job_run_timed_out(ROW_TIMEOUT_MINUTES)),
         ),
         Row {
             staged: false,

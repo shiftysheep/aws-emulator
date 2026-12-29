@@ -460,9 +460,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
                 .filter(|zone_id| !zone_id.is_empty()),
         ) {
             (Some(_), Some(_)) => {
-                return Err(Scaffolded::invalid_parameter_combination(
-                    "Either availabilityZone or availabilityZoneId may be specified, not both",
-                ));
+                // The two members name ONE zone two ways, so a request that gave both named
+                // the place twice: refused in the one sentence this crate words that pair's
+                // refusal with ([`crate::state::availability_zone_named_twice`]), which every
+                // operation carrying both members answers.
+                return Err(crate::state::availability_zone_named_twice());
             }
             (None, None) => {
                 return Err(Scaffolded::missing_parameter(

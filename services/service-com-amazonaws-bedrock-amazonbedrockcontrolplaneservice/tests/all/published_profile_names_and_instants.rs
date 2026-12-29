@@ -10,7 +10,9 @@
 //!    `inferenceProfileName` is the geography's label, then the provider's name for a model
 //!    published by a third party (nothing for a model AWS publishes itself), then the
 //!    model's own name — reported WHOLE, qualifier included, such as an instruction-tuned
-//!    variant's `Instruct`. The catalogue's `modelName` is a `BrandedName` (@length 1..20)
+//!    variant's `Instruct`. The provider's name is stated ONCE: a model whose published name
+//!    already opens with its provider's own name is named by that name alone, because that is
+//!    the brand its publisher sells it under. The catalogue's `modelName` is a `BrandedName` (@length 1..20)
 //!    and so carries a long name shortened to fit, while `InferenceProfileName` is @length
 //!    1..64: a profile therefore names its model at least as fully as the catalogue does,
 //!    never more briefly, because the name is what a client looks a profile up and labels
@@ -55,6 +57,26 @@ const MAX_PROFILE_NAME: usize = 64;
 /// provider name.
 const AWS_PROVIDER: &str = "Amazon";
 
+/// The brand a profile over a model published by `provider_name` under `model_name` carries,
+/// as rule 1 states it: the provider's name and the model's name, with the provider's name
+/// stated ONCE — nothing for a model AWS publishes itself, and nothing again for a model whose
+/// own published name already OPENS with its provider's name as its leading word.
+///
+/// Spelled out here rather than read off the crate, so the rule is asserted independently of
+/// the code that produces it.
+fn published_brand(provider_name: &str, model_name: &str) -> String {
+    let opens_with_the_provider = model_name.strip_prefix(provider_name).is_some_and(|rest| {
+        rest.chars()
+            .next()
+            .is_none_or(|next| !next.is_ascii_alphanumeric())
+    });
+    if provider_name == AWS_PROVIDER || opens_with_the_provider {
+        model_name.to_string()
+    } else {
+        format!("{provider_name} {model_name}")
+    }
+}
+
 /// `(case, region)` rows: one region of each geography the catalogue publishes, a second
 /// region of one of them, and a region belonging to none.
 const REGIONS: &[(&str, &str)] = &[
@@ -71,7 +93,11 @@ const REGIONS: &[(&str, &str)] = &[
 /// The rows are the Meta Llama profiles of that listing — the generation the recording
 /// shows naming its model with the `Instruct` qualifier the model id carries, including the
 /// two sizes and the generation the issue did not cite — beside a profile over a model AWS
-/// publishes itself, whose brand carries no provider name at all.
+/// publishes itself, whose brand carries no provider name at all, and the profiles over
+/// models whose own published name already OPENS with its provider's name, whose brand states
+/// that name once: the one the recording pins and three the issue did not cite, two of them
+/// the two halves of ONE provider's catalogue, so the rule is pinned on both sides of the
+/// same provider.
 struct PublishedName {
     model_id: &'static str,
     name: &'static str,
@@ -107,6 +133,36 @@ const PUBLISHED_US_NAMES: &[PublishedName] = &[
         name: "US Meta Llama 3.2 90B Instruct",
         description: "Routes requests to Meta Llama 3.2 90B Instruct in us-east-1 and \
                       us-west-2.",
+    },
+    PublishedName {
+        model_id: "deepseek.r1-v1:0",
+        name: "US DeepSeek-R1",
+        description: "Routes requests to DeepSeek-R1 in us-east-1, us-east-2 and us-west-2.",
+    },
+    PublishedName {
+        model_id: "deepseek.v3.2",
+        name: "US DeepSeek-V3.2",
+        description: "Routes requests to DeepSeek-V3.2 in us-east-1, us-east-2 and \
+                      us-west-2.",
+    },
+    PublishedName {
+        model_id: "minimax.minimax-m2",
+        name: "US MiniMax M2",
+        description: "Routes requests to MiniMax M2 in us-east-1, us-east-2 and us-west-2.",
+    },
+    PublishedName {
+        model_id: "nvidia.nemotron-nano-12b-v2",
+        name: "US NVIDIA Nemotron Nano 12B v2 VL BF16",
+        description: "Routes requests to NVIDIA Nemotron Nano 12B v2 VL BF16 in us-east-1, \
+                      us-east-2 and us-west-2.",
+    },
+    // The other half of that same provider's catalogue: a model whose published name does NOT
+    // open with the provider's name carries it ahead of the name, as every third party's does.
+    PublishedName {
+        model_id: "nvidia.nemotron-nano-3-30b",
+        name: "US NVIDIA Nemotron Nano 3 30B",
+        description: "Routes requests to NVIDIA Nemotron Nano 3 30B in us-east-1, us-east-2 \
+                      and us-west-2.",
     },
 ];
 
@@ -262,11 +318,7 @@ async fn a_published_profile_names_its_model_the_way_its_publisher_publishes_it(
                 "case {case:?}: the catalogue must publish a name and a provider for this \
                  model, got {details:?}"
             );
-            let brand = if provider_name == AWS_PROVIDER {
-                model_name.clone()
-            } else {
-                format!("{provider_name} {model_name}")
-            };
+            let brand = published_brand(&provider_name, &model_name);
             // The geography's label, as the published id spells it ahead of the model id.
             let geography = profile_id
                 .split_once('.')

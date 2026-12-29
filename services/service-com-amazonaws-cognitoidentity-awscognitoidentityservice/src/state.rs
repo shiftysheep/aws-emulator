@@ -712,7 +712,8 @@ impl IdentityPool {
     /// Why the value presented under `provider_name` is a token AMAZON COGNITO issued rather
     /// than a login of that provider, if so.
     ///
-    /// A token this service mints names this service as its issuer ([`OIDC_TOKEN_ISSUER`])
+    /// A token this service mints names an issuer of this service's own
+    /// ([`is_published_token_issuer`])
     /// and stands for an IDENTITY of the pool that minted it: it is the credential the basic
     /// flow hands back, and the one provider name it is redeemed under is this service's own
     /// ([`COGNITO_IDENTITY_LOGIN_PROVIDER`]). Under ANY other provider's name it stands for
@@ -2566,14 +2567,16 @@ pub const MAX_OUTSTANDING_OPEN_ID_TOKENS: usize = 10_000;
 /// (`AssumeRoleWithWebIdentity$RoleArn`: "The trust policies of these roles must accept
 /// the cognito-identity.amazonaws.com service principal").
 ///
-/// It is the name every consumer MATCHES such a token by — the `iss` claim every mint of this
-/// service announces ([`open_id_token`]), the `Logins` entry it is redeemed under, that trust
-/// policy's principal, the condition-key prefix it is written against, and the `Provider` the
-/// Security Token Service reports — so the whole value is fixed text and no part of it comes
-/// from the request, the pool, the Region or the address the mint was reached at. This emulator
-/// SERVES the two documents a verifier dereferences it for under this documented host, and
-/// under any address of this emulator a client dialled as well ([`issuer_addressed_at`]); a
-/// value naming either spelling is read as this service's own
+/// It is the name every consumer MATCHES such a token by — the `Logins` entry it is redeemed
+/// under, that trust policy's principal, the condition-key prefix it is written against, and
+/// the `Provider` the Security Token Service reports — so the whole value is fixed text and no
+/// part of it comes from the request, the pool, the Region or the address the mint was reached
+/// at. What a minted token announces in `iss` is a different thing: the authority its holder
+/// DEREFERENCES to find the signing key, which is an address this emulator answers on
+/// ([`minting_issuer`]), and this documented issuer only where this process is served on no
+/// address at all. This emulator serves the two documents a verifier dereferences an issuer for
+/// under this documented host and under any address of this emulator a client dialled
+/// ([`issuer_addressed_at`]); a value naming either spelling is read as this service's own
 /// ([`is_published_token_issuer`]).
 pub const OIDC_TOKEN_ISSUER: &str = "https://cognito-identity.amazonaws.com";
 
@@ -3862,17 +3865,17 @@ pub fn decode_pagination_token(scope: &str, token: &str) -> Option<String> {
     (minted_for == scope).then(|| cursor.to_string())
 }
 
-/// The OpenID Connect token for `identity_id` in `identity_pool_id`, valid from `issued_at`
-/// until `expiration` and authenticated by `authenticated_by` (the provider names the issuing
-/// call presented), carrying `principal_tags` as the tags claim.
+/// The OpenID Connect token for `identity_id` in `identity_pool_id`, announcing `issuer`, valid
+/// from `issued_at` until `expiration` and authenticated by `authenticated_by` (the provider
+/// names the issuing call presented), carrying `principal_tags` as the tags claim.
 ///
 /// The claims are the OIDC registered ones (RFC 7519 §4.1) an Amazon Cognito Identity token
 /// carries, and the ONE non-registered claim such a token states — the principal tags of its
-/// issue — and NOTHING ELSE: as `iss` the fixed identity of the federated provider this service
-/// is ([`OIDC_TOKEN_ISSUER`], which is why no issuer is passed in: a mint announces that one
-/// name whatever request reached it) — the identity pool as the audience, the identity as the
-/// subject, the `amr` authentication-methods reference ([`authentication_methods`]) and the
-/// validity window (`iat`, `exp`).
+/// issue — and NOTHING ELSE: as `iss` the issuer this mint is dereferenced at
+/// ([`minting_issuer`], an authority this emulator answers on, because a holder of the token
+/// resolves that claim to find the key set its signature is checked against) — the identity
+/// pool as the audience, the identity as the subject, the `amr` authentication-methods
+/// reference ([`authentication_methods`]) and the validity window (`iat`, `exp`).
 ///
 /// The PRINCIPAL TAGS an issue carries are stated under
 /// [`session_tags::PRINCIPAL_TAGS_CLAIM`], as the one
@@ -3897,6 +3900,7 @@ pub fn decode_pagination_token(scope: &str, token: &str) -> Option<String> {
 /// token is either signed or not issued at all and the caller answers its own server error
 /// rather than handing out a value no issuer signed.
 pub fn open_id_token(
+    issuer: &str,
     identity_pool_id: &str,
     identity_id: &str,
     authenticated_by: &[String],
@@ -3909,7 +3913,7 @@ pub fn open_id_token(
         .map(|method| ::serde_json::Value::from(method.as_str()))
         .collect();
     let mut claims = ::serde_json::json!({
-        "iss": OIDC_TOKEN_ISSUER,
+        "iss": issuer,
         "aud": identity_pool_id,
         "sub": identity_id,
         "amr": amr,
@@ -4884,11 +4888,12 @@ pub fn record_issued_web_identity<Eng: Send + Sync + 'static>(
         ::service_common::web_identity_tokens::IssuedWebIdentity {
             // The issuer this record names is the one the REDEEMER resolves a provider for and
             // reports back as the session's `Provider`, and what every account resolves for a
-            // token of an identity pool is this service's own name ([`OIDC_TOKEN_ISSUER`], the
+            // token of an identity pool is this service's own NAME ([`OIDC_TOKEN_ISSUER`], the
             // service principal a role's trust policy grants the assume to and the prefix of
-            // the condition keys it is written against) — the very name the token's own `iss`
-            // announces ([`open_id_token`]), so the record and the token agree on who issued
-            // it.
+            // the condition keys it is written against) — a name rather than an address, so it
+            // is the same value in every environment, however the mint that issued the token
+            // was reached and whatever authority that token's own `iss` points its verifier at
+            // ([`minting_issuer`]).
             issuer: OIDC_TOKEN_ISSUER.to_string(),
             audience: issued.identity_pool_id.clone(),
             subject: issued.identity_id.clone(),

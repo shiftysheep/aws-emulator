@@ -98,6 +98,12 @@ Two things follow from the overlay being a second model file:
   `src/ops/types/anywhere_resource_types.rs` — against the overlay, and the
   duplicate a refresh writes into the generated module is removed, leaving the
   comment that points at this file.
+  `tests/all/type_declarations_against_the_model.rs` and
+  `tests/all/modelled_shape_coverage.rs` pin that: the first reads every
+  declaration out of the crate's source and judges it against the document it
+  names, the second walks each operation's closure in the model and judges the
+  crate's declarations against it, so neither a duplicate nor a shape left
+  undeclared survives a refresh.
 - `smithy_model!` reads the overlay during macro expansion, and a file a proc
   macro reads is invisible to cargo. Both modules therefore
   `include_str!` the overlay as well, so editing it recompiles the declarations —

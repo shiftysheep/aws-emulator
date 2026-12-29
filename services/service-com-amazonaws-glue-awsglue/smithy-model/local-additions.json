@@ -68,6 +68,8 @@
         "Order": { "target": "smithy.api#Integer" },
         "DocumentationUrl": { "target": "com.amazonaws.glue#UrlString" },
         "Validations": { "target": "com.amazonaws.glue#Validations" },
+        "Reference": { "target": "com.amazonaws.glue#PropertyName" },
+        "Updatable": { "target": "com.amazonaws.glue#Bool" },
         "ConditionallyRequired": { "target": "com.amazonaws.glue#PropertyConditions" },
         "__type": { "target": "smithy.api#String" }
       }

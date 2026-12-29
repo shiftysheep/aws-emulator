@@ -143,13 +143,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListJobRunsErrorModeled::InternalServerException(InternalServerException {
                 message: Some("DataBrew is mounted on an engine that holds no state".to_string()),
             })
         })?;
+
+        // The WORK this job's runs already owe is performed first: a run whose end has
+        // fallen due reads its dataset, writes what it produced and records the state that
+        // work settled ([`crate::state::job_execution::perform_work_that_is_due`]) — owed at
+        // this instant whether or not anybody listed the job's runs — so the state this
+        // listing reports and the objects each run wrote never disagree.
+        crate::state::job_execution::perform_work_that_is_due(
+            ctx.callback(),
+            &state,
+            &input.name,
+            ::std::time::SystemTime::now(),
+        )
+        .await;
 
         let now = ::std::time::SystemTime::now();
         let resume_after = crate::state::page_resume_after(input.next_token.as_deref()).map_err(

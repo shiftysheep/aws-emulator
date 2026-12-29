@@ -168,7 +168,7 @@ fn accepted_rows() -> Vec<Row> {
                 "WarmCount": 2,
             }),
             instance_type: "ultrawarm1.medium.search",
-            role: "ultrawarm",
+            role: "ultra_warm",
             reported_at: &["WarmType"],
         },
         Row {

@@ -269,16 +269,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::organization_member_accounts`]). An account NEITHER
         // holds is refused with the modelled `InvalidInputException` rather than
         // answered with an empty page, which a caller cannot tell apart from
-        // "this member account owns nothing of that type". The refusal is worded
-        // where this service words every refusal of a member documented to name
-        // an account of the caller's organization
-        // ([`crate::state::not_an_organization_member`]), so this one and
-        // `AssociateAdminAccount`'s cannot drift apart.
-        if !accounts.contains(account) {
-            return Err(ListDiscoveredResourcesErrorModeled::InvalidInputException(
-                crate::state::not_an_organization_member("MemberAccountIds", account),
-            )
-            .into());
+        // "this member account owns nothing of that type". The decision is the
+        // one predicate this service weighs every member documented to name an
+        // account of the caller's organization with
+        // ([`crate::state::non_member_account_refusal_in`]), so this one and
+        // `AssociateAdminAccount`'s cannot drift apart. The membership it is
+        // handed is the combined one above, which is always KNOWN: what this
+        // service records answers where Organizations records no organization at
+        // all, so there is no unknown membership here for the predicate to pass.
+        if let Some(refusal) = crate::state::non_member_account_refusal_in(
+            Some(&accounts),
+            "MemberAccountIds",
+            account,
+        ) {
+            return Err(ListDiscoveredResourcesErrorModeled::InvalidInputException(refusal).into());
         }
 
         // A token this service did not mint for an inventory page names no page

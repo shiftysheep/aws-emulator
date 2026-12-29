@@ -179,6 +179,16 @@ pub(crate) async fn given_topic_with_a_queue(
     (topic_arn, url)
 }
 
+/// The role the sends below publish their notifications by: a role of this account, which IAM
+/// holds nothing under — a service role is routinely provisioned out of band, so naming one is
+/// not a refusal, and what these rows are about is what reaches the topic.
+fn publishing_role() -> String {
+    format!(
+        "arn:aws:iam::{}:role/SSMRunCommandNotifications",
+        engine::emulator_account_id()
+    )
+}
+
 /// Send `row`'s command to `instance` with the notification configuration it carries, and
 /// answer the command id.
 async fn send_with_notification(
@@ -196,6 +206,11 @@ async fn send_with_notification(
         "InstanceIds": [instance],
         "Parameters": {"commands": [SCRIPT]},
         "NotificationConfig": config,
+        // "ServiceRoleArn: The ARN of the Identity and Access Management (IAM) service role to
+        // use to publish Amazon Simple Notification Service (Amazon SNS) notifications for Run
+        // Command commands" — the role the publishing is done by, which a send asking for
+        // notifications has to name.
+        "ServiceRoleArn": publishing_role(),
     });
     if let Some(bucket) = row.bucket {
         body["OutputS3BucketName"] = json!(bucket);

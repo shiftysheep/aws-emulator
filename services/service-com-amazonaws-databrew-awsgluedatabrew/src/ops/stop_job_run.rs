@@ -153,13 +153,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StopJobRunErrorModeled::InternalServerException(InternalServerException {
                 message: Some("DataBrew is mounted on an engine that holds no state".to_string()),
             })
         })?;
+
+        // The WORK this job's runs already owe is performed first: a run whose end had
+        // fallen due before the stop arrived performs it and records the state that work
+        // settled ([`crate::state::job_execution::perform_work_that_is_due`]), so a stop that
+        // reaches a run which has already finished has nothing to stop — it was owed at that
+        // instant whether or not anybody asked for the run to be stopped.
+        crate::state::job_execution::perform_work_that_is_due(
+            ctx.callback(),
+            &state,
+            &input.name,
+            ::std::time::SystemTime::now(),
+        )
+        .await;
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
@@ -195,7 +208,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             run.advance_to(now);
             // A run that has already finished has nothing to stop: the run keeps the
             // terminal state, the `CompletedOn` and the `ExecutionTime` its own work
-            // reached.
+            // reached. A run stopped before its work fell due never performs it, so a
+            // stopped run leaves nothing behind ([`crate::state::JobRunRecord::request_stop`]).
             if !crate::state::run_state_is_terminal(&run.state) {
                 run.request_stop(now);
             }

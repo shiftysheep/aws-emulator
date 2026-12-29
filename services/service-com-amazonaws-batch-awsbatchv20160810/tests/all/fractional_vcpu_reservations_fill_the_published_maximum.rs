@@ -37,8 +37,9 @@
 //!
 //! What this suite asserts is read off the jobs' OWN recorded windows once they have settled
 //! rather than off how often this test polled: the widest set of children whose
-//! `startedAt`/`stoppedAt` windows overlap is how many the environment held at once, and a row
-//! with more children than that shows at least one child starting only after another stopped.
+//! `startedAt`/`stoppedAt` windows overlap is how many the environment held at once, and the
+//! children that started only once another had stopped are the ones the maximum HELD BACK — of
+//! which a row carrying more children than fit has at least its width minus that number.
 //! Nothing here sleeps outside a poll loop and nothing asserts on elapsed time.
 
 use std::time::{Duration, Instant};
@@ -420,17 +421,34 @@ pub(crate) async fn the_maximum_holds_every_reservation_that_fits(rows: &[Row], 
              {widest} over the windows {windows:?}",
             row.max_vcpus, row.concurrent, row.vcpus
         );
-        // More children than fit, so the maximum really did hold some of them back: at least one
-        // child started only once another had stopped.
-        let earliest_stop = windows.iter().map(|(_, stopped)| *stopped).min();
-        let latest_start = windows.iter().map(|(started, _)| *started).max();
+        // More children than fit, so the maximum HELD THE REST BACK: every child past the first
+        // maximum's worth of them was given its slot by a child that had already stopped, so it
+        // started at or after the earliest stop — a FLOOR on how many of them waited, which holds
+        // however the scheduler pipelined those admissions and which a loaded host can only make
+        // larger. Together with the width the maximum held at once, asserted just above, this is
+        // what says the array really drained in the waves the cap divides it into rather than
+        // running as one.
+        let earliest_stop = windows
+            .iter()
+            .map(|(_, stopped)| *stopped)
+            .min()
+            .unwrap_or_default();
+        let held_back = windows
+            .iter()
+            .filter(|(started, _)| *started >= earliest_stop)
+            .count();
+        let must_wait = usize::try_from(row.size)
+            .unwrap_or_default()
+            .saturating_sub(row.concurrent);
         assert!(
-            latest_start >= earliest_stop,
-            "case {case:?}: {} children of {} vCPU against a maximum of {} do not fit together, \
-             so one of them must start only after another stopped, got {windows:?}",
+            held_back >= must_wait,
+            "case {case:?}: {} children of {} vCPU against a maximum of {} fit {} at a time, so \
+             at least {must_wait} of them start only once another has stopped, got {held_back} \
+             over the windows {windows:?}",
             row.size,
             row.vcpus,
-            row.max_vcpus
+            row.max_vcpus,
+            row.concurrent
         );
     }
 }

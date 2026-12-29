@@ -617,18 +617,21 @@ async fn a_capacity_cap_serialises_two_jobs_a_client_is_watching() {
 /// The budget a client allows the workload it SUBMITTED and then polls, within which it has to
 /// reach every verdict of that workload.
 ///
-/// A minute and a half, which is the order of such a client's patience — and what this suite's
-/// arithmetic is about: the hold is wall clock paid out of it, so a hold of a whole budget leaves
-/// the work serialised behind it ungraded however correct each step of it is.
+/// A MINUTE, which is the order of such a client's patience — the same minute the Amazon ECS
+/// crate's own chain suite holds a submitted chain to — and what this suite's arithmetic is about:
+/// the hold is wall clock paid out of it, so a hold of a whole budget leaves the work serialised
+/// behind it ungraded however correct each step of it is.
 ///
-/// It has to be wider than what the WIDEST workload the rows sweep costs, which is a sum of this
-/// emulator's own spans rather than of anything a client chooses: the hold a long-running program
-/// buys, plus the moves the job plane owes each job and the estate either side of them — four and
-/// six of `state::JOB_PHASE_MILLIS` apiece ([`job_control_plane`], [`estate_control_plane`]) — and
-/// at the 1.35 s that span now carries, three jobs serialised behind a holder cost a little over a
-/// minute between them. A budget narrower than the spans it is asserted against states no fact
-/// about a client's patience at all.
-pub(crate) const POLLING_CLIENT_BUDGET: Duration = Duration::from_secs(90);
+/// It states the CLIENT's patience, so it is never widened to fit a span this emulator chose: the
+/// spans are held UNDER it instead. What the widest workload the rows sweep costs is a sum of those
+/// spans rather than of anything a client chooses — the hold a long-running program buys, plus the
+/// moves the job plane owes each job and the estate either side of them, four and six of
+/// `state::JOB_PHASE_MILLIS` apiece ([`job_control_plane`], [`estate_control_plane`]) — and at the
+/// second that span carries, three jobs serialised behind a holder cost under this budget between
+/// them. The ceiling that leaves on the span is asserted beside those sums
+/// ([`crate::capacity_hold_outlasts_a_polling_clients_discovery`]), so a span raised past it fails
+/// this crate's own tests rather than a release pipeline's.
+pub(crate) const POLLING_CLIENT_BUDGET: Duration = Duration::from_secs(60);
 
 /// The window the client of THIS rule samples the hold over before it judges it: half a dozen
 /// reads a few seconds apart and a call of its own after them, because one read cannot tell a hold

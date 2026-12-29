@@ -5,10 +5,12 @@
 //!
 //! The rules under test:
 //!
-//! 1. Every discovery run call concerns the account's discovery configuration — the
-//!    singleton `PutDiscoveryConfiguration` writes — so while the account holds none each
-//!    of them is refused with the modelled `ResourceNotFoundException` (404) carrying the
-//!    missing-configuration sentence, and each of them answers once a put has created one.
+//! 1. Every discovery run call that NAMES the account's discovery configuration — the
+//!    singleton `PutDiscoveryConfiguration` writes — is refused with the modelled
+//!    `ResourceNotFoundException` (404) carrying the missing-configuration sentence while
+//!    the account holds none, and answers once a put has created one. The statuses
+//!    listing names no resource, so it reports the empty collection instead (see
+//!    `discovery_statuses_empty.rs`).
 //! 2. A `DiscoveryStatus` is "the state of API discovery for one discovery source"
 //!    (`smithy_query(query="doc", shape="DiscoveryStatus")`), and the sources discovery
 //!    reads from are the ones the configuration names
@@ -33,7 +35,7 @@
 
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use service_com_amazonaws_apiportal_apiportalcontrolservice::ops::types::{
     DISCOVERY_SOURCE_VALUES, DISCOVERY_STATUS_VALUE_VALUES,
 };
@@ -42,16 +44,14 @@ use service_com_amazonaws_apiportal_apiportalcontrolservice::state::{
     DISCOVERY_STATUS_STOPPED,
 };
 
-use crate::product_harness::{encode, Answer, Emulator, ACCOUNT_ID, REGION};
+use crate::product_harness::{
+    encode, list_statuses, put_sources, Answer, Emulator, ACCOUNT_ID, MAX_RESULTS_MAX,
+    MAX_RESULTS_MIN, REGION,
+};
 
 /// The `ResourceNotFoundException` message for an account whose discovery configuration
 /// was never written: fixed text, with no id to name because the resource is a singleton.
 const NO_CONFIGURATION: &str = "No discovery configuration exists for account.";
-
-/// `MaxResults`' modelled `@range`, from
-/// `smithy_query(query="operation", operation="ListDiscoveryStatuses")`.
-const MAX_RESULTS_MIN: i64 = 1;
-const MAX_RESULTS_MAX: i64 = 100;
 
 /// How long a case waits for the transition the clock owes before giving up: far above
 /// the emulator's own provisioning span ([`DISCOVERY_PROVISIONING_MILLIS`]), so a loaded
@@ -66,16 +66,6 @@ fn settle_deadline() -> Instant {
 /// (`smithy_query(query="shape", shape="DiscoveryConfigurationArn")`).
 fn configuration_arn() -> String {
     format!("arn:aws:apiportal:{REGION}:{ACCOUNT_ID}:discoveryconfiguration")
-}
-
-/// `PutDiscoveryConfiguration` naming `sources`.
-async fn put_sources(emulator: &Emulator, sources: &[&str]) -> Answer {
-    let request = if sources.is_empty() {
-        json!({})
-    } else {
-        json!({ "discoverySources": sources })
-    };
-    emulator.call("PUT", "/discovery-configuration", &request).await
 }
 
 /// `DeleteDiscoveryConfiguration`.
@@ -105,16 +95,6 @@ async fn stop_discovery(emulator: &Emulator, id: &str) -> Answer {
             &Value::Null,
         )
         .await
-}
-
-/// `ListDiscoveryStatuses` with the query string `query` (already assembled, without `?`).
-async fn list_statuses(emulator: &Emulator, query: &str) -> Answer {
-    let uri = if query.is_empty() {
-        "/discovery/statuses".to_string()
-    } else {
-        format!("/discovery/statuses?{query}")
-    };
-    emulator.call("GET", &uri, &Value::Null).await
 }
 
 /// The `(discoverySource, status)` pairs a listing reported, in the order it reported
@@ -246,7 +226,6 @@ async fn run_calls_are_refused_while_the_account_holds_no_configuration() {
         for (call, answer) in [
             ("StartDiscovery", start_discovery(&emulator, &id).await),
             ("StopDiscovery", stop_discovery(&emulator, &id).await),
-            ("ListDiscoveryStatuses", list_statuses(&emulator, "").await),
         ] {
             assert_refusal(
                 &format!("{call} in {attempt}"),
@@ -256,6 +235,9 @@ async fn run_calls_are_refused_while_the_account_holds_no_configuration() {
                 NO_CONFIGURATION,
             );
         }
+        // The listing takes no resource identifier, so it has nothing to miss: it reports
+        // the empty collection.
+        assert_statuses(&emulator, &format!("ListDiscoveryStatuses in {attempt}"), &[]).await;
     }
 
     let written = put_sources(&emulator, &[DISCOVERY_SOURCE_VALUES[0]]).await;
@@ -288,7 +270,6 @@ async fn run_calls_are_refused_while_the_account_holds_no_configuration() {
     for (call, answer) in [
         ("StartDiscovery", start_discovery(&emulator, &id).await),
         ("StopDiscovery", stop_discovery(&emulator, &id).await),
-        ("ListDiscoveryStatuses", list_statuses(&emulator, "").await),
     ] {
         assert_refusal(
             &format!("{call} after the delete"),
@@ -298,6 +279,7 @@ async fn run_calls_are_refused_while_the_account_holds_no_configuration() {
             NO_CONFIGURATION,
         );
     }
+    assert_statuses(&emulator, "ListDiscoveryStatuses after the delete", &[]).await;
 }
 
 /// A start runs every source the configuration names and a stop halts every one of them,

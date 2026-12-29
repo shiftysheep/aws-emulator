@@ -239,6 +239,22 @@ const REFERER_KEY: &str = crate::state::stated_referer::CONDITION_KEY;
 /// account this emulator serves rather than parsed out of the resource.
 const RESOURCE_ACCOUNT_KEY: &str = "aws:ResourceAccount";
 
+/// The global condition key naming the organization the CALLING principal's account belongs
+/// to: "aws:PrincipalOrgID — the identifier of the organization in AWS Organizations to which
+/// the requesting principal belongs" (same published list), which is what a bucket policy
+/// confining a bucket to one organization is written over.
+const PRINCIPAL_ORG_ID_KEY: &str = "aws:PrincipalOrgID";
+
+/// The global condition key naming the organization the account that OWNS the addressed
+/// resource belongs to: "aws:ResourceOrgID — the identifier of the organization in AWS
+/// Organizations to which the accessed resource belongs", the other operand of that same
+/// perimeter comparison.
+///
+/// This emulator serves ONE account and that account owns every bucket it holds — the fact
+/// [`RESOURCE_ACCOUNT_KEY`] is answered from — so the resource's organization IS the calling
+/// account's and both keys carry one value.
+const RESOURCE_ORG_ID_KEY: &str = "aws:ResourceOrgID";
+
 /// The global condition keys naming the resource a CROSS-SERVICE call was made on behalf of
 /// and the account that resource belongs to: "aws:SourceArn — the ARN of the resource making
 /// a service-to-service request" and "aws:SourceAccount — the account the resource making the
@@ -323,6 +339,8 @@ pub const PUBLISHED_CONDITION_KEYS: &[&str] = &[
     TOKEN_ISSUE_TIME_KEY,
     SOURCE_VPC_KEY,
     VPC_SOURCE_IP_KEY,
+    PRINCIPAL_ORG_ID_KEY,
+    RESOURCE_ORG_ID_KEY,
 ];
 
 /// The keys a decision taken WITHOUT the caller resolved publishes ([`policy_denial`], whose
@@ -386,9 +404,12 @@ pub const OBJECT_WRITE_CONDITION_KEYS: &[&str] = &[
 /// The keys of [`PUBLISHED_CONDITION_KEYS`] that only the FULL gate can answer — who the
 /// caller is, which account it belongs to, its unique id, the class of credential it signed
 /// with, whether that credential was MFA-backed, the Region the request addressed, which that
-/// gate reads off the request itself, and the NETWORK PATH it travelled, which is read off the
-/// credential it presented ([`SOURCE_VPC_KEY`]) — which are the difference between the two lists
-/// above; see `the_two_published_lists_differ_by_the_caller_keys`.
+/// gate reads off the request itself, the NETWORK PATH it travelled, which is read off the
+/// credential it presented ([`SOURCE_VPC_KEY`]), and the ORGANIZATION the calling account
+/// belongs to, which is read out of AWS Organizations' own store and so is reachable only
+/// where the engine is ([`PRINCIPAL_ORG_ID_KEY`], [`RESOURCE_ORG_ID_KEY`]) — which are the
+/// difference between the two lists above; see
+/// `the_two_published_lists_differ_by_the_caller_keys`.
 #[cfg(test)]
 const CALLER_CONDITION_KEYS: &[&str] = &[
     PRINCIPAL_ARN_KEY,
@@ -400,6 +421,8 @@ const CALLER_CONDITION_KEYS: &[&str] = &[
     TOKEN_ISSUE_TIME_KEY,
     SOURCE_VPC_KEY,
     VPC_SOURCE_IP_KEY,
+    PRINCIPAL_ORG_ID_KEY,
+    RESOURCE_ORG_ID_KEY,
 ];
 
 /// The global condition key a gate answers from the account this emulator serves, for EVERY
@@ -417,6 +440,30 @@ pub fn resource_conditions() -> Vec<(String, String)> {
         RESOURCE_ACCOUNT_KEY.to_string(),
         ::engine::emulator_account_id().to_string(),
     )]
+}
+
+/// The condition values the two ORGANIZATION keys carry: the id of the organization the
+/// calling account belongs to, under the key naming the PRINCIPAL's organization and under the
+/// key naming the organization of the account that owns the addressed resource — one value,
+/// because this emulator serves one account and that account owns every bucket it holds
+/// ([`RESOURCE_ORG_ID_KEY`]).
+///
+/// `organization` is what AWS Organizations holds for this account
+/// (`Caller::organization`), so this service and `organizations:DescribeOrganization` answer
+/// one membership. An account that belongs to NO organization contributes no value for either
+/// key, which is what AWS does ("included in the request context only if the principal is a
+/// member of an organization"); both keys stay published ([`PUBLISHED_CONDITION_KEYS`]), so a
+/// clause over one of them is decided from that absence rather than left undecided.
+#[must_use]
+pub fn organization_conditions(organization: Option<&str>) -> Vec<(String, String)> {
+    organization
+        .map(|organization| {
+            vec![
+                (PRINCIPAL_ORG_ID_KEY.to_string(), organization.to_string()),
+                (RESOURCE_ORG_ID_KEY.to_string(), organization.to_string()),
+            ]
+        })
+        .unwrap_or_default()
 }
 
 /// [`resource_conditions`] together with the keys naming the PRINCIPAL that signed the

@@ -786,10 +786,11 @@ async fn suggest_marks_the_sections_of_its_own_text_the_query_named() {
 async fn suggest_reports_requested_features_and_renders_in_the_requested_language() {
     let emulator = Emulator::new();
 
-    // `SuggestAdditionalFeature` values this catalog holds data for, with the
+    // `SuggestAdditionalFeature` values this suite reads the gating on, with the
     // result member each one gates (the model's enum of the same name also carries
     // `Core`, the fields every suggestion reports, and `Phonemes` and
-    // `CrossReferences`, which no catalog record holds).
+    // `CrossReferences`, whose own suite is
+    // [`crate::phoneme_and_cross_reference_features`]).
     let features = [("TimeZone", "TimeZone"), ("Access", "AccessPoints")];
     for (feature, gated) in features {
         let without = emulator

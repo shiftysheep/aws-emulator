@@ -21,7 +21,9 @@
 //! encryption, secondary indexes and stream, beside the auto scaling settings in force on
 //! its capacity, which belong to Application Auto Scaling. The second is Amazon EFS, whose
 //! `DescribeFileSystems` reports the file system's own configuration
-//! ([`super::captured_file_system`]). A type with no arm here, and a
+//! ([`super::captured_file_system`]); the Amazon EC2 pair is read the same way, from that
+//! service's own reads of the volume and of the instance ([`super::ec2_restore`]). A type with no
+//! arm here, and a
 //! hop that answers nothing, capture NOTHING: the recovery point then reports only the pairs
 //! it can answer from its own stored members ([`super::restore_metadata_of`]), rather than a
 //! configuration nobody read.
@@ -91,8 +93,45 @@ pub async fn captured_restore_metadata<Eng: Send + Sync + 'static>(
         Some(super::RESOURCE_TYPE_EFS) => {
             super::captured_file_system(callback, region, resource_arn).await
         }
+        // The volume's and the instance's own configuration, as Amazon EC2 reports each
+        // ([`super::captured_volume`], [`super::captured_instance`]) — which is what the restore
+        // of that recovery point creates the resource with.
+        Some(super::RESOURCE_TYPE_EBS) => super::captured_volume(callback, region, resource_arn).await,
+        Some(super::RESOURCE_TYPE_EC2) => {
+            super::captured_instance(callback, region, resource_arn).await
+        }
         // A type whose owning service this emulator cannot ask for a configuration captures
         // nothing.
+        _ => BTreeMap::new(),
+    }
+}
+
+/// The tags the protected resource `resource_arn` CARRIES, as the service that owns it reports
+/// them, for the recovery point a backup of it is about to store.
+///
+/// A backup includes the tags of the resource it is taken of: they are part of what the backup
+/// captured, so they are what a restore asked to copy the backup's tags puts on the resource it
+/// creates ("tags included in the backup will be copied to the restored resource", the model's
+/// doc for `StartRestoreJob$CopySourceTagsToRestoredResource`). Read at the SAME instant the
+/// rest of the capture is and stored on the point, never read back later from a resource that may
+/// since have been retagged.
+///
+/// One arm per resource type whose owning service this capture can ask, exactly as
+/// [`captured_restore_metadata`] is built; the first is Amazon EC2, which answers for both of the
+/// protected-resource types it owns ([`super::captured_ec2_resource_tags`]). A type with no arm,
+/// and a hop that answers nothing, capture no tags: the recovery point then carries only the tags
+/// the start put on it.
+///
+/// Asked with NO store guard held: it makes at most one in-process call and opens no socket.
+pub async fn captured_resource_tags(
+    callback: &EmbeddedEmulator,
+    region: &str,
+    resource_arn: &str,
+) -> BTreeMap<String, String> {
+    match super::resource_type_of(resource_arn).as_deref() {
+        Some(super::RESOURCE_TYPE_EBS | super::RESOURCE_TYPE_EC2) => {
+            super::captured_ec2_resource_tags(callback, region, resource_arn).await
+        }
         _ => BTreeMap::new(),
     }
 }

@@ -3,21 +3,19 @@
 //! The `Url` a read of an IAM OIDC provider reports is settled by what the create REGISTERED
 //! and by where this emulator ANSWERS, end to end over the awsQuery wire.
 //!
-//! RULE: a provider's reported URL is the registered issuer with its scheme removed and its
-//! path kept, announced at the address this emulator is reached at only where the registered
-//! host is one AWS publishes its OWN endpoints at — the one case where the registered value
-//! names an address this process does not answer on. For every other issuer no part of the
-//! value comes from the call that registered or reported it: a client that configured a trust
-//! relationship against such an issuer must still find that issuer after this emulator has
-//! been restarted on another port. The ARN is derived from the registered text alone, so it
-//! never names a serving address either.
+//! RULE: a provider's reported URL is the registered issuer with its scheme removed and
+//! everything else kept: no part of the value comes from the call that registered or reported
+//! it, whichever host the issuer names. A client that configured a trust relationship against
+//! an issuer must still find that issuer after this emulator has been restarted on another
+//! port. The ARN is derived from the registered text alone, so it never names a serving
+//! address either.
 //!
 //! `tests/all/open_id_connect_published_url.rs` spans the HOSTS an issuer is registered
 //! under, at one fixed serving address. This suite spans the other axis the rule generalises
 //! over: the serving address itself — at create time and, independently, at read time — so a
-//! create that derived any part of the `Url` from its OWN request, or a read that derived it
-//! for an issuer this emulator has no reason to re-announce, is caught whatever that request's
-//! authority happens to be. The rows therefore differ along the serving host and port (two
+//! create or a read that derived any part of the `Url` from its OWN request is caught whatever
+//! that request's authority happens to be. The rows therefore differ along the serving host
+//! and port (two
 //! ports on one host, two hosts on one port, and a base carrying no port at all), along
 //! whether the create and the read are served at the SAME address, and along the issuer's own
 //! form (host alone, one path segment, nested segments, an issuer carrying a port, an issuer
@@ -30,7 +28,7 @@
 
 use smithy_server_runtime::EndpointUrl;
 
-use crate::open_id_connect_announced_issuer_authority::announced_issuer;
+use crate::open_id_connect_announced_issuer_authority::reported_issuer;
 use crate::open_id_connect_providers::expected_arn;
 use crate::open_id_connect_published_url::served_router;
 use crate::user_lifecycle::{call, element, elements};
@@ -43,14 +41,6 @@ fn authority_of(base: &str) -> &str {
         .map(|(_, rest)| rest)
         .unwrap_or(base);
     after_scheme.split('/').next().unwrap_or(after_scheme)
-}
-
-/// What a read served at `read_at` must report for the provider registered as `registered`:
-/// the registered host-and-path, announced at the reading endpoint's authority only where the
-/// registered host is one of AWS's own endpoints
-/// ([`announced_issuer`]).
-fn expected_url(registered: &str, read_at: &str) -> String {
-    announced_issuer(registered, Some(authority_of(read_at)))
 }
 
 /// The addresses this emulator is served at across the suite: a loopback address with the
@@ -113,7 +103,7 @@ async fn the_reported_url_is_the_one_the_create_settled() {
                 // The address this emulator answers on MOVES under the stored record — a
                 // restart on another port is exactly this — and the provider is read again.
                 router.set_url_base(EndpointUrl::parse(read_at).expect("a served endpoint"));
-                let settled = expected_url(registered, read_at);
+                let settled = reported_issuer(registered);
 
                 let (status, read) = call(
                     &router,
@@ -132,21 +122,22 @@ async fn the_reported_url_is_the_one_the_create_settled() {
                     "case {case:?} created at {created_at:?}, read at {read_at:?}: expected \
                      {settled:?}, got {url:?}"
                 );
-                // Nothing of the CREATE's serving address reaches the value: only the
-                // endpoint the READ was served at can, and only for an issuer on one of AWS's
-                // own endpoint hosts.
-                let created_authority = authority_of(created_at);
-                if !settled.contains(created_authority) {
-                    assert!(
-                        !url.contains(created_authority),
-                        "case {case:?} created at {created_at:?}, read at {read_at:?}: \
-                         expected the reported issuer to carry none of the CREATE's serving \
-                         authority {created_authority:?}, got {url:?}"
-                    );
+                // Nothing of either call's serving address reaches the value: the issuer a
+                // read reports is the one the registration named.
+                for (which, serving) in [("CREATE's", created_at), ("READ's", read_at)] {
+                    let serving_authority = authority_of(serving);
+                    if !settled.contains(serving_authority) {
+                        assert!(
+                            !url.contains(serving_authority),
+                            "case {case:?} created at {created_at:?}, read at {read_at:?}: \
+                             expected the reported issuer to carry none of the {which} serving \
+                             authority {serving_authority:?}, got {url:?}"
+                        );
+                    }
                 }
 
                 // The listing reads the SAME record, so the ARN it reports names the issuer
-                // the account registered, whatever a read announces it on.
+                // the account registered, whichever address served the call.
                 let (status, listed) = call(&router, "ListOpenIDConnectProviders", &[]).await;
                 assert_eq!(
                     status, 200,
@@ -189,10 +180,7 @@ async fn the_registered_issuer_collides_whatever_address_serves_the_second_creat
                  same issuer must be refused, got {status}: {refused}"
             );
             let message = element(&refused, "Message");
-            let expected = format!(
-                "An OIDC provider with the URL {registered} already exists. Review the existing \
-                 providers and resolve the duplicate before trying again."
-            );
+            let expected = format!("Provider with url {registered} already exists.");
             assert_eq!(
                 message, expected,
                 "created at {created_at:?}, retried at {retried_at:?}: expected the refusal to \

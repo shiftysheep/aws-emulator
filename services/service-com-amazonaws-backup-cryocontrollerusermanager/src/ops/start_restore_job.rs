@@ -285,14 +285,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A replay performs nothing: the restore its token started is the
             // only one, and the job it stored is what this call answers with.
             Started::Replayed(restore_job_id) => restore_job_id,
-            Started::Stored {
-                restore_job_id,
-                resource_type,
-                source_resource_arn,
-                metadata,
-                source_tags,
-                contents,
-            } => {
+            Started::Stored(stored) => {
+                let StoredRestore {
+                    restore_job_id,
+                    resource_type,
+                    recovery_point_arn,
+                    source_resource_arn,
+                    metadata,
+                    captured_metadata,
+                    source_tags,
+                    contents,
+                } = *stored;
                 // THE RESTORE ITSELF: the resource is created in the service that
                 // owns it, over the emulator's own in-process transport, with no
                 // state lock held across the hop. What comes back is that service's
@@ -312,8 +315,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     callback: ctx.callback().clone(),
                     region,
                     resource_type,
+                    recovery_point_arn,
                     source_resource_arn,
                     metadata,
+                    captured_metadata,
                     source_tags,
                     copy_source_tags: input.copy_source_tags_to_restored_resource,
                     contents,
@@ -343,14 +348,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// its restore needs.
 enum Started {
     Replayed(String),
-    Stored {
-        restore_job_id: String,
-        resource_type: Option<String>,
-        source_resource_arn: String,
-        metadata: ::std::collections::BTreeMap<String, String>,
-        source_tags: ::std::collections::BTreeMap<String, String>,
-        contents: crate::state::CapturedContents,
-    },
+    /// Boxed, so the enum is not the size of the largest restore it can carry: what a stored
+    /// restore needs is a whole record, while a replay is one identifier.
+    Stored(Box<StoredRestore>),
+}
+
+/// What performing the restore this call stored needs, read off the point it resolved.
+struct StoredRestore {
+    restore_job_id: String,
+    resource_type: Option<String>,
+    recovery_point_arn: String,
+    source_resource_arn: String,
+    metadata: ::std::collections::BTreeMap<String, String>,
+    captured_metadata: ::std::collections::BTreeMap<String, String>,
+    source_tags: ::std::collections::BTreeMap<String, String>,
+    contents: crate::state::CapturedContents,
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartRestoreJob<Eng> {
@@ -438,6 +450,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartRestoreJob<E
         // resource it creates: a restore puts the contents of the protected
         // resource back (`crate::state::captured_contents`).
         let contents = point.captured_contents.clone();
+        // And the CONFIGURATION it captured, which is what the restore creates the resource
+        // with where the request's own metadata states no value for a key
+        // (`crate::state::restore_metadata_value`).
+        let captured_metadata = point.captured_restore_metadata.clone();
         // What that backup holds, which is what this restore moves.
         let point_backup_size_in_bytes = point.backup_size_in_bytes;
         // "Starts a job to restore a recovery point for one of the
@@ -485,7 +501,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartRestoreJob<E
         let restore_job_id = store.next_id(now);
         let record = crate::state::RestoreJobRecord {
             restore_job_id: restore_job_id.clone(),
-            recovery_point_arn,
+            recovery_point_arn: recovery_point_arn.clone(),
             source_resource_arn: source_resource_arn.clone(),
             backup_vault_arn,
             recovery_point_creation_date,
@@ -515,6 +531,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartRestoreJob<E
             idempotency_token: input.idempotency_token.clone(),
         };
         let metadata = record.metadata.clone();
+        let stored_recovery_point_arn = record.recovery_point_arn.clone();
         // The job is stored BEFORE the restore is performed, so the id this
         // call answers with addresses a job every read can already resolve
         // and a repeat of the token cannot start a second restore.
@@ -523,14 +540,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartRestoreJob<E
         // recording it announces nothing: it is the status the job's LATER moves
         // are published against (`crate::state::events`).
         store.record_job_state_changes();
-        Ok(Started::Stored {
+        Ok(Started::Stored(Box::new(StoredRestore {
             restore_job_id,
             resource_type,
+            recovery_point_arn: stored_recovery_point_arn,
             source_resource_arn,
             metadata,
+            captured_metadata,
             source_tags,
             contents,
-        })
+        })))
     }
 }
 
@@ -542,8 +561,16 @@ struct Restoring {
     callback: smithy_server_runtime::EmbeddedEmulator,
     region: String,
     resource_type: Option<String>,
+    /// The recovery point the restore reads, which for a type whose point IS a resource of the
+    /// owning service names the artefact the restore is performed from
+    /// (`crate::state::ec2_recovery_point`).
+    recovery_point_arn: String,
     source_resource_arn: String,
     metadata: ::std::collections::BTreeMap<String, String>,
+    /// The configuration the backup captured of the protected resource, which a key the
+    /// request's own metadata leaves unstated is read from
+    /// (`crate::state::restore_metadata_value`).
+    captured_metadata: ::std::collections::BTreeMap<String, String>,
     source_tags: ::std::collections::BTreeMap<String, String>,
     copy_source_tags: bool,
     /// The contents the recovery point captured, which the restore writes into the
@@ -572,8 +599,10 @@ impl Restoring {
             crate::state::RestoreRequest {
                 region: &self.region,
                 resource_type: self.resource_type.as_deref(),
+                recovery_point_arn: &self.recovery_point_arn,
                 source_resource_arn: &self.source_resource_arn,
                 metadata: &self.metadata,
+                captured_metadata: &self.captured_metadata,
                 source_tags: &self.source_tags,
                 copy_source_tags: self.copy_source_tags,
                 contents: &self.contents,

@@ -1168,11 +1168,15 @@ async fn a_schedule_has_to_be_a_cron_or_rate_expression() {
             )),
         ),
         (
-            "a cron expression over a LIST of weekdays, refused for the same reason",
+            "a cron expression over a LIST of weekdays, which names the days it is applied on \
+             and is served",
             "cron(15 10 ? * MON,WED *)",
-            refused(associations::cron_not_accepted_message(
-                "cron(15 10 ? * MON,WED *)",
-            )),
+            None,
+        ),
+        (
+            "a cron expression listing every day of the week, at the length the member admits",
+            "cron(0 10 ? * SUN,MON,TUE,WED,THU,FRI,SAT *)",
+            None,
         ),
         ("a cron expression on one named weekday", "cron(15 10 ? * WED *)", None),
         ("a cron expression on the second Thursday", "cron(0 0 ? * THU#2 *)", None),

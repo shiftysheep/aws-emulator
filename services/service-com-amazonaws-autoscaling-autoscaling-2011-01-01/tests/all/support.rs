@@ -579,6 +579,26 @@ pub async fn ec2_query(
     (status, text)
 }
 
+/// What Amazon EC2 reports one instance's state as, read from a `DescribeInstances` that
+/// named exactly that instance — so the state belongs to it and to no other member.
+///
+/// THE ONE COPY for every suite here that reads a group's member back where the instance
+/// behind it lives: whether a member the group reports in service is an instance Amazon EC2
+/// runs is that service's own answer, asked for one instance at a time.
+pub async fn ec2_instance_state(
+    router: &MultiServiceRouter,
+    case: &str,
+    instance_id: &str,
+) -> String {
+    let (status, body) =
+        ec2_query(router, "DescribeInstances", &[p("InstanceId.1", instance_id)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DescribeInstances({instance_id:?}) expected 200, got {status}: {body}"
+    );
+    tag_value(&tag_value(&body, "instanceState"), "name")
+}
+
 /// POST one awsQuery action to IAM and answer its status and body.
 ///
 /// IAM is a global service, so the request carries no Region in its endpoint host; the

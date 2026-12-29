@@ -434,21 +434,21 @@ fn distinct(values: Vec<String>) -> Vec<String> {
     seen
 }
 
-/// How often the watcher below looks at that inventory, and the most readings it takes before it
-/// gives up on its own — the backstop that stops the task if the body it watches never finishes,
-/// rather than a span anything waits for.
-const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(10);
-const MOST_READINGS: usize = 60_000;
+/// The longest the watcher below keeps looking before it gives up on its own — the backstop that
+/// stops the task if the body it watches never finishes, rather than a span anything waits for, so
+/// it is generous: the watcher normally stops the moment the operation it watches settles.
+const GIVE_UP_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Watch Amazon EC2's interface inventory until `until` is set, and answer the FULLEST reading it
 /// ever took.
 ///
 /// What the rollback has to release only exists while the service holds its tasks, so the reading
-/// that shows it is one taken WHILE the stack operation runs: this looks again every
-/// [`LOOK_AGAIN`] for as long as that operation lasts — a poll for the condition, never a wait
-/// for a span — and keeps the reading holding the most interfaces, which is what the service held
-/// at its fullest. It stops as soon as `expected` of them are in place, so the reading a row
-/// asserts is the one taken while the whole set was there.
+/// that shows it is one taken WHILE the stack operation runs: this looks again for as long as that
+/// operation lasts — yielding between readings rather than sleeping between them, so how long a
+/// loaded host takes to fire a timer cannot decide how many readings land inside the window — and
+/// keeps the reading holding the most interfaces, which is what the service held at its fullest.
+/// It stops as soon as `expected` of them are in place, so the reading a row asserts is the one
+/// taken while the whole set was there.
 async fn widest_inventory(
     router: std::sync::Arc<MultiServiceRouter>,
     case: &'static str,
@@ -456,7 +456,8 @@ async fn widest_inventory(
     until: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Inventory {
     let mut widest = Inventory::default();
-    for _ in 0..MOST_READINGS {
+    let give_up_at = std::time::Instant::now() + GIVE_UP_AFTER;
+    while std::time::Instant::now() < give_up_at {
         if widest.ids.len() >= expected || until.load(std::sync::atomic::Ordering::Relaxed) {
             break;
         }
@@ -464,7 +465,7 @@ async fn widest_inventory(
         if reading.ids.len() > widest.ids.len() {
             widest = reading;
         }
-        tokio::time::sleep(LOOK_AGAIN).await;
+        tokio::task::yield_now().await;
     }
     widest
 }

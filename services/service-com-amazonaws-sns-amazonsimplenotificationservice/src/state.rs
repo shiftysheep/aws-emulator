@@ -47,6 +47,9 @@ pub mod topic_encryption;
 /// The documented bounds of the retry policy a delivery policy document carries, held
 /// against every write of one.
 pub mod retry_policy_bounds;
+/// The documented floor of the delivery RATE a delivery policy document's throttle policy
+/// asks for.
+pub mod throttle_policy_bounds;
 /// What a topic configured with delivery-status feedback roles LOGS about each delivery
 /// it attempted.
 pub mod delivery_status;
@@ -95,6 +98,10 @@ mod stored_delivery_policy;
 /// A mobile push PLATFORM APPLICATION, the device endpoints registered against it, and
 /// the rules their attributes are held to.
 mod mobile_push;
+/// Whether the SUBSCRIPTION an attribute is written on gives that attribute anything to
+/// govern: the records and resources its value names.
+mod subscription_attribute_scope;
+pub use subscription_attribute_scope::*;
 pub use mobile_push::*;
 pub use arn_references::*;
 pub use stored_delivery_policy::*;
@@ -2430,9 +2437,9 @@ pub fn subscription_attribute_refusal(
             ))),
         },
         // The SAME parse the stored, normalized document is computed with, so a
-        // document the read path could not honour is never stored — then each retry
-        // member against its own documented bound, and last the rules those members
-        // hold EACH OTHER to. A value that is not JSON at all never reaches the
+        // document the read path could not honour is never stored — then each bounded
+        // member of the document against its own published bound, and last the rules
+        // those members hold EACH OTHER to. A value that is not JSON at all never reaches the
         // document's own shape: it is the parse failure every attribute's document
         // shares ([`attribute_json_parse_refusal`]).
         DELIVERY_POLICY_ATTRIBUTE => {
@@ -2443,11 +2450,13 @@ pub fn subscription_attribute_refusal(
                 Err(error) => Some(attribute_reason(format!(
                     "{name} - the value must be a delivery policy document: {error}"
                 ))),
-                Ok(_) => retry_policy_bounds::subscription_delivery_policy_bounds_refusal(value)
-                    .or_else(|| {
-                        subscription_delivery_policy_refusal(value)
-                            .map(|reason| attribute_reason(format!("{name} - {reason}")))
-                    }),
+                Ok(_) => retry_policy_bounds::subscription_delivery_policy_bounds_refusal(
+                    value, member,
+                )
+                .or_else(|| {
+                    subscription_delivery_policy_refusal(value)
+                        .map(|reason| attribute_reason(format!("{name} - {reason}")))
+                }),
             }
         }
         REDRIVE_POLICY_ATTRIBUTE => match json_object(value) {
@@ -2651,65 +2660,6 @@ pub fn subscription_required_attribute_refusal(
             "Invalid parameter: Delivery protocol {protocol} can only be subscribed \
              with subscription role arn"
         )
-    })
-}
-
-/// The WHOLE `InvalidParameter` message SNS refuses a subscription attribute with when
-/// the SUBSCRIPTION it is written on gives it nothing to govern, or `None` when the
-/// subscription accepts it.
-///
-/// A `ReplayPolicy` names a window of the topic's message archive to redeliver from
-/// (`SubscribeInput$Attributes` doc), so it can only be set where that archive exists: a
-/// topic with no archive policy archives nothing. A `RedrivePolicy` names the queue the
-/// subscription's undeliverable messages are held in, and a queue takes a message only
-/// of its OWN kind — so the dead-letter queue of a subscription is a FIFO queue exactly
-/// when the SUBSCRIPTION is a FIFO one, which is what its own endpoint says
-/// ([`is_fifo_queue_arn`]) and not what the topic's kind says: a FIFO topic delivers to a
-/// standard queue, and such a subscriber's undeliverable messages are held in a standard
-/// queue like any other standard subscriber's. Recorded evidence: `Subscribe` of a STANDARD
-/// queue to a FIFO topic naming a STANDARD dead-letter queue answers with a subscription ARN.
-/// Shared by every operation that writes a subscription attribute, so the rule does not
-/// depend on which call carried the write.
-///
-/// `endpoint` is the subscription's own endpoint — the one the write lands on, which for a
-/// re-subscribe is the endpoint the request named.
-pub fn subscription_attribute_topic_refusal(
-    name: &str,
-    value: &str,
-    topic: Option<&TopicRecord>,
-    endpoint: Option<&str>,
-    member: AttributeMember,
-) -> Option<String> {
-    if name == REPLAY_POLICY_ATTRIBUTE && topic.is_none_or(|topic| !topic.is_archiving()) {
-        return Some(REPLAY_WITHOUT_ARCHIVE_REFUSAL.to_string());
-    }
-    if name != REDRIVE_POLICY_ATTRIBUTE {
-        return None;
-    }
-    // A subscription of a FIFO queue is a FIFO subscription; every other endpoint — a
-    // standard queue, and an endpoint that is no queue at all — is a standard one.
-    let fifo_subscription = endpoint.is_some_and(is_fifo_queue_arn);
-    let target = json_object(value)
-        .and_then(|members| {
-            members
-                .get(DEAD_LETTER_TARGET_ARN)
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        })
-        .unwrap_or_default();
-    (is_fifo_queue_arn(&target) != fifo_subscription).then(|| {
-        // SNS states the requirement as a sentence of its own — which queue kind the
-        // subscription has to use as its DLQ, and the subscription and topic kind that
-        // require it — with no value of the request in it. Recorded evidence: a standard
-        // queue as the `deadLetterTargetArn` of a FIFO subscription to a FIFO topic
-        // answers `400 InvalidParameter` with exactly the FIFO sentence below.
-        let reason = if fifo_subscription {
-            "must use a FIFO queue as DLQ for a FIFO Subscription to a FIFO Topic."
-        } else {
-            "must use a standard queue as DLQ for a Standard Subscription to a Standard \
-             Topic."
-        };
-        member.refusal(REDRIVE_POLICY_ATTRIBUTE, reason)
     })
 }
 

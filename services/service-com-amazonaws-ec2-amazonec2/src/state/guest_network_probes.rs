@@ -30,8 +30,9 @@
 //! this process: each packet is decided against the store's own records, and what the program
 //! reports — the sizes, the MTU, the statistics and the status it exits with — follows from
 //! that decision. The ROUND-TRIP TIME each reply carries is the time this emulator really took
-//! to decide that packet, measured on the clock of the run it happened in; nothing is reported
-//! for a packet that was not sent.
+//! to decide that packet, measured on the clock of the run it happened in and stated at the
+//! finest resolution the programs' own output carries ([`reported_round_trip`]); nothing is
+//! reported for a packet that was not sent.
 
 use ::std::time::Instant;
 
@@ -225,7 +226,7 @@ impl NetworkProbes {
             match self.answered(asked, path, packet_bytes, sequence) {
                 Answer::Replied => {
                     received = received.saturating_add(1);
-                    let took = sent.elapsed().as_secs_f64() * 1_000.0;
+                    let took = reported_round_trip(sent.elapsed());
                     times.push(took);
                     // "`-q` — quiet output. Nothing is displayed except the summary lines at
                     // startup time and when finished" (`ping(8)`), so the line per reply is the
@@ -378,7 +379,7 @@ impl NetworkProbes {
                 " 1:  {router}{spacing}{took:.3}ms pmtu {path_mtu}",
                 router = path.router.as_deref().unwrap_or(&path.address),
                 spacing = "                                        ",
-                took = sent.elapsed().as_secs_f64() * 1_000.0,
+                took = reported_round_trip(sent.elapsed()),
             ));
         }
         for _ in 0..2 {
@@ -388,7 +389,7 @@ impl NetworkProbes {
                 hop = HOPS_TO_THE_ACCOUNTS_NETWORK,
                 address = path.address,
                 spacing = "                                        ",
-                took = sent.elapsed().as_secs_f64() * 1_000.0,
+                took = reported_round_trip(sent.elapsed()),
             ));
         }
         output.push(format!(
@@ -401,6 +402,25 @@ impl NetworkProbes {
             errors: Vec::new(),
         }
     }
+}
+
+/// The finest round-trip time either program can STATE: both write the time a reply took in
+/// milliseconds to three decimal places (`64 bytes from 10.0.0.1: icmp_seq=1 ttl=64 time=0.214
+/// ms`), so one microsecond is the smallest figure that format carries.
+const FINEST_REPORTED_MILLISECONDS: f64 = 0.001;
+
+/// The round trip a reply that CAME BACK is reported as having taken, in the milliseconds the
+/// programs above write.
+///
+/// `took` is measured on the clock of the run it happened in — the time this process really spent
+/// deciding that packet against the records of the account's own network. Deciding one is faster
+/// than the finest time the output format can state ([`FINEST_REPORTED_MILLISECONDS`]), and a
+/// reply that arrived took a time greater than zero however small it was, so a measurement below
+/// that resolution is stated AT it rather than as no time at all: `ping` writes a round trip for
+/// every reply it got, and a reader of its statistics takes a zero as the reply never having been
+/// timed. Nothing is reported through here for a packet that was not answered.
+fn reported_round_trip(took: ::std::time::Duration) -> f64 {
+    (took.as_secs_f64() * 1_000.0).max(FINEST_REPORTED_MILLISECONDS)
 }
 
 /// The diagnostic `ping` writes for a packet that never left the machine, naming the MTU that
@@ -747,6 +767,34 @@ mod tests {
             "case an unanswered echo: expected every packet lost, got {:?}",
             streams.output
         );
+    }
+
+    /// RULE: a reply that CAME BACK is reported as having taken the time it was measured to take,
+    /// stated in the milliseconds the programs write and never as no time at all — so a reader of
+    /// the statistics can tell a timed reply from a packet that was never answered.
+    ///
+    /// The rows span what the rule generalises over: a measurement below the finest figure the
+    /// output format carries, one exactly at it, and ones above it by three orders of magnitude.
+    #[test]
+    fn a_measured_round_trip_is_reported_at_the_resolution_the_output_carries() {
+        for (case, took, expected) in [
+            ("a decision faster than the output's resolution", 120_u64, FINEST_REPORTED_MILLISECONDS),
+            ("a decision of exactly that resolution", 1_000, FINEST_REPORTED_MILLISECONDS),
+            ("a decision of ten microseconds", 10_000, 0.010),
+            ("a decision of a quarter millisecond", 250_000, 0.250),
+            ("a decision of two milliseconds", 2_000_000, 2.0),
+        ] {
+            let reported = reported_round_trip(::std::time::Duration::from_nanos(took));
+            assert!(
+                (reported - expected).abs() <= expected * 1e-12,
+                "case {case:?}: expected {took} ns to be reported as {expected} ms, got {reported}"
+            );
+            assert!(
+                reported > 0.0 && format!("{reported:.3}") != "0.000",
+                "case {case:?}: a reply that came back is never written as no time at all, got \
+                 {reported:.3}"
+            );
+        }
     }
 
     /// A tree with nothing in it, for a program that touches no file.

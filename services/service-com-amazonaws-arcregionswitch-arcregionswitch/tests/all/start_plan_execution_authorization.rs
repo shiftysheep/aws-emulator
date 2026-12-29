@@ -23,6 +23,7 @@
 //! one `sts:GetCallerIdentity` answers for the key the request signed with.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_arcregionswitch_arcregionswitch::service::authorization::GATED_OPERATIONS;
 
 use crate::switch_support::{
     allow, approval_step, error_code, error_message, given_role_policy, given_session,
@@ -33,6 +34,10 @@ use crate::switch_support::{
 /// The IAM action prefix of this service: its `arnNamespace`
 /// (`smithy_query(query="service_info", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`).
 const ACTION_PREFIX: &str = "arc-region-switch";
+
+/// An execution id of the form this service mints, which no plan below holds. The gate runs
+/// before anything is read, so a request naming one is enough to reach it.
+const UNHELD_EXECUTION_ID: &str = "us-west-2/0123456789abcdef";
 
 /// Which of IAM's two refusals a row expects.
 #[derive(Debug, Clone, Copy)]
@@ -57,9 +62,19 @@ impl Refusal {
 
 /// The sentence IAM refuses a request with: who, which action, on which resource, and
 /// which of its two rules refused.
-fn not_authorized(principal: &str, action: &str, resource: &str, refusal: Refusal) -> String {
+///
+/// `resource` is `None` for an action that addresses no resource of its own: such a request
+/// is judged against every resource, and the sentence names none — there is nothing to name.
+fn not_authorized(
+    principal: &str,
+    action: &str,
+    resource: Option<&str>,
+    refusal: Refusal,
+) -> String {
+    let on_resource = resource.map(|resource| format!(" on resource: {resource}"));
     format!(
-        "User: {principal} is not authorized to perform: {action} on resource: {resource} {}",
+        "User: {principal} is not authorized to perform: {action}{} {}",
+        on_resource.unwrap_or_default(),
         refusal.reason(action)
     )
 }
@@ -190,7 +205,7 @@ async fn authorization_is_decided_before_the_execution_state_precondition() {
                     );
                     assert_eq!(
                         error_message(&body),
-                        not_authorized(&session_arn(), &action, &plan_arn, refusal),
+                        not_authorized(&session_arn(), &action, Some(&plan_arn), refusal),
                         "case {case:?}: expected IAM's refusal wording, got {body}"
                     );
                 }
@@ -264,74 +279,162 @@ async fn a_refused_start_records_no_execution() {
     );
 }
 
-/// One operation under the gate: its name and the request that reaches it.
+/// Which resource an operation's own input ADDRESSES, and so what IAM judges its action
+/// against.
+#[derive(Debug, Clone, Copy)]
+enum Judged {
+    /// The plan the request names.
+    Plan,
+    /// Every resource — what IAM writes for an action that addresses none of its own, which
+    /// is the case for a listing whose input names no single plan.
+    AnyResource,
+}
+
+impl Judged {
+    /// The resource clause a refusal of this row carries.
+    fn resource(self, plan_arn: &str) -> Option<&str> {
+        match self {
+            Self::Plan => Some(plan_arn),
+            Self::AnyResource => None,
+        }
+    }
+}
+
+/// One operation under the gate: its name, the request that reaches it, and the resource
+/// its own input addresses.
 struct Guarded {
     operation: &'static str,
     request: fn(&str) -> Value,
+    judged: Judged,
 }
 
-/// Every implemented operation whose model declares `AccessDeniedException`
-/// (`smithy_query(query="digest", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`),
-/// with a request each would otherwise answer. The gate runs before anything is read, so
-/// an execution id nothing holds is enough.
+/// Every operation whose model declares `AccessDeniedException`
+/// (`smithy_query(query="digest", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`,
+/// the census the crate carries as `GATED_OPERATIONS` and its own test holds to the model),
+/// with a request each would otherwise answer. The gate runs before anything is read, so an
+/// execution id nothing holds is enough; a row states every member its input requires,
+/// because a request missing one would be refused by the request walk before the handler
+/// ever asked the gate.
 const GUARDED: &[Guarded] = &[
     Guarded {
         operation: "ApprovePlanExecutionStep",
         request: |plan| {
             json!({
                 "planArn": plan,
-                "executionId": "us-west-2/0123456789abcdef",
+                "executionId": UNHELD_EXECUTION_ID,
                 "stepName": "Approve",
                 "approval": "approve",
             })
         },
+        judged: Judged::Plan,
+    },
+    Guarded {
+        operation: "CancelPlanExecution",
+        request: |plan| json!({"planArn": plan, "executionId": UNHELD_EXECUTION_ID}),
+        judged: Judged::Plan,
     },
     Guarded {
         operation: "GetPlanEvaluationStatus",
         request: |plan| json!({"planArn": plan}),
+        judged: Judged::Plan,
     },
     Guarded {
         operation: "GetPlanExecution",
-        request: |plan| json!({"planArn": plan, "executionId": "us-west-2/0123456789abcdef"}),
+        request: |plan| json!({"planArn": plan, "executionId": UNHELD_EXECUTION_ID}),
+        judged: Judged::Plan,
     },
     Guarded {
         operation: "GetPlanInRegion",
         request: |plan| json!({"arn": plan}),
+        judged: Judged::Plan,
     },
     Guarded {
         operation: "ListPlanExecutionEvents",
-        request: |plan| json!({"planArn": plan, "executionId": "us-west-2/0123456789abcdef"}),
+        request: |plan| json!({"planArn": plan, "executionId": UNHELD_EXECUTION_ID}),
+        judged: Judged::Plan,
     },
     Guarded {
         operation: "ListPlanExecutions",
         request: |plan| json!({"planArn": plan}),
+        judged: Judged::Plan,
+    },
+    Guarded {
+        // This listing reports the plans available in the Region the request reached, and
+        // its input names no plan at all.
+        operation: "ListPlansInRegion",
+        request: |_plan| json!({}),
+        judged: Judged::AnyResource,
     },
     Guarded {
         operation: "ListRoute53HealthChecks",
         request: |plan| json!({"arn": plan}),
+        judged: Judged::Plan,
     },
     Guarded {
         operation: "ListRoute53HealthChecksInRegion",
         request: |plan| json!({"arn": plan}),
+        judged: Judged::Plan,
+    },
+    Guarded {
+        // `planArns` NARROWS this listing rather than addressing one resource — the model
+        // gives it no single plan — so naming a plan in it does not change the resource the
+        // action is judged against.
+        operation: "ListServiceQuotaWarnings",
+        request: |plan| json!({"planArns": [plan]}),
+        judged: Judged::AnyResource,
     },
     Guarded {
         operation: "StartPlanExecution",
         request: |plan| json!({"planArn": plan, "targetRegion": "us-west-2", "action": "activate"}),
+        judged: Judged::Plan,
     },
     Guarded {
         operation: "UpdatePlanExecution",
         request: |plan| {
             json!({
                 "planArn": plan,
-                "executionId": "us-west-2/0123456789abcdef",
+                "executionId": UNHELD_EXECUTION_ID,
                 "action": "pause",
             })
         },
+        judged: Judged::Plan,
+    },
+    Guarded {
+        operation: "UpdatePlanExecutionStep",
+        request: |plan| {
+            json!({
+                "planArn": plan,
+                "executionId": UNHELD_EXECUTION_ID,
+                "stepName": "Approve",
+                "actionToTake": "skip",
+                "comment": "driven by the operator runbook",
+            })
+        },
+        judged: Judged::Plan,
     },
 ];
 
+/// RULE: the table above SPANS the rule the cases below assert — it carries exactly the
+/// operations the gate bounds, which are the ones whose model declares the refusal.
+///
+/// The set comes from the crate's own census, which that module's test holds to the model,
+/// so an operation that gains or loses the 403 fails here instead of being asserted about by
+/// no case of a suite that claims to cover every such operation.
+#[test]
+fn the_table_carries_every_operation_that_models_the_refusal() {
+    let mut covered: Vec<&str> = GUARDED.iter().map(|guarded| guarded.operation).collect();
+    covered.sort_unstable();
+    let mut gated: Vec<&str> = GATED_OPERATIONS.to_vec();
+    gated.sort_unstable();
+    assert_eq!(
+        covered, gated,
+        "case \"the whole surface\": expected a row for every operation the gate bounds, got \
+         {covered:?} against {gated:?}"
+    );
+}
+
 /// RULE: the gate covers every operation that models the refusal, each judged against its
-/// OWN action name and the plan its own input addresses; and the account's own published
+/// OWN action name and the resource its own input addresses; and the account's own published
 /// credential — which holds no IAM policies — is not bounded by it.
 #[tokio::test]
 async fn every_operation_that_models_the_refusal_takes_the_decision() {
@@ -340,7 +443,12 @@ async fn every_operation_that_models_the_refusal_takes_the_decision() {
     let plan_arn = plan_with_steps(&emulator, "guarded", "guarded", vec![approval_step("Approve")]).await;
     given_role_policy(&emulator.engine, None);
 
-    for Guarded { operation, request } in GUARDED {
+    for Guarded {
+        operation,
+        request,
+        judged,
+    } in GUARDED
+    {
         let body = request(&plan_arn);
         let action = format!("{ACTION_PREFIX}:{operation}");
 
@@ -352,7 +460,12 @@ async fn every_operation_that_models_the_refusal_takes_the_decision() {
         );
         assert_eq!(
             error_message(&refused),
-            not_authorized(&session_arn(), &action, &plan_arn, Refusal::DefaultDeny),
+            not_authorized(
+                &session_arn(),
+                &action,
+                judged.resource(&plan_arn),
+                Refusal::DefaultDeny
+            ),
             "case {operation:?}: expected IAM's refusal naming this operation's action, got \
              {refused}"
         );
@@ -365,6 +478,70 @@ async fn every_operation_that_models_the_refusal_takes_the_decision() {
             (403, "AccessDeniedException"),
             "case {operation:?}: the account's own credential must not be denied, got \
              {status} with {served}"
+        );
+    }
+}
+
+/// RULE: the resource an operation is judged against is the one its OWN input addresses —
+/// the plan a request names, and every resource for an operation whose input addresses no
+/// plan — so a grant scoped to exactly one plan reaches the first and leaves the second to
+/// IAM's default deny, while a grant on every resource reaches both.
+#[tokio::test]
+async fn each_operation_is_judged_against_the_resource_its_own_input_addresses() {
+    let emulator = Emulator::with_identity();
+    given_session(&emulator.engine);
+    let plan_arn = plan_with_steps(&emulator, "judged", "judged", vec![approval_step("Approve")]).await;
+
+    for Guarded {
+        operation,
+        request,
+        judged,
+    } in GUARDED
+    {
+        let body = request(&plan_arn);
+        let action = format!("{ACTION_PREFIX}:{operation}");
+
+        // A grant of exactly this action on exactly this plan: the whole permission an
+        // operation addressing that plan needs, and nothing at all for one judged against
+        // every resource.
+        let case = format!("{operation}, allowed on exactly this plan");
+        given_role_policy(
+            &emulator.engine,
+            Some(&allow(json!(action), json!(plan_arn))),
+        );
+        let (status, answered) = emulator.call_as(SESSION_KEY_ID, operation, &body).await;
+        match judged {
+            Judged::Plan => assert_ne!(
+                (status, error_code(&answered).as_str()),
+                (403, "AccessDeniedException"),
+                "case {case:?}: a grant on the plan the request addresses must not be \
+                 refused, got {status} with {answered}"
+            ),
+            Judged::AnyResource => {
+                assert_eq!(
+                    (status, error_code(&answered).as_str()),
+                    (403, "AccessDeniedException"),
+                    "case {case:?}: an action addressing no plan is judged against every \
+                     resource, so a grant on one plan allows nothing, got {status} with \
+                     {answered}"
+                );
+                assert_eq!(
+                    error_message(&answered),
+                    not_authorized(&session_arn(), &action, None, Refusal::DefaultDeny),
+                    "case {case:?}: expected IAM's refusal naming no resource, got {answered}"
+                );
+            }
+        }
+
+        // A grant of this action on every resource covers both halves of the rule.
+        let case = format!("{operation}, allowed on every resource");
+        given_role_policy(&emulator.engine, Some(&allow(json!(action), json!("*"))));
+        let (status, served) = emulator.call_as(SESSION_KEY_ID, operation, &body).await;
+        assert_ne!(
+            (status, error_code(&served).as_str()),
+            (403, "AccessDeniedException"),
+            "case {case:?}: a grant on every resource must not be refused, got {status} with \
+             {served}"
         );
     }
 }

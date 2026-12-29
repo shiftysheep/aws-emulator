@@ -2,10 +2,10 @@
 
 //! @op ListApplications
 //!
-//! Reports the applications this service's store holds, newest page first by the identity it
-//! minted for each, so a caller reads back exactly what `CreateApplication` recorded. The
-//! record is the only source of every member, so nothing here is computed for the listing
-//! alone.
+//! Reports the applications this service's store holds, in the deterministic order of the
+//! ids this service minted for them, so a caller reads back exactly what
+//! `CreateApplication` recorded. The record is the only source of every member, so nothing
+//! here is computed for the listing alone.
 //!
 //! ## Shape of an operation
 //!
@@ -182,6 +182,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let page_size = crate::state::page_size(input.max_results);
 
+        // The page is the store's ascending walk over the keys it holds the applications
+        // under — the id this service minted for each — so the sequence is the same on
+        // every call and continues across pages. A minted id carries no instant, so this
+        // is NOT an order over when a record was created, and nothing here sorts on a
+        // stored timestamp.
+        //
         // `ApplicationType` is a FILTER on the listing ("the type of application"), so an
         // application of another type is not a result at all and does not fill the page.
         let mut remaining = state

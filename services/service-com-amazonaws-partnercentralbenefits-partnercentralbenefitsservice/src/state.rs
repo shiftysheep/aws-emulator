@@ -1990,6 +1990,25 @@ impl ComAmazonawsPartnercentralbenefitsPartnercentralbenefitsserviceState {
         stored.benefits.get(&id)
     }
 
+    /// The benefit `identifier` names inside `catalog`, or the refusal a request naming one
+    /// this store does not hold is answered with — the rule [`Self::catalog`] states, for
+    /// the benefit resource.
+    ///
+    /// ONE resolution for every operation that binds a benefit identifier, whether it
+    /// reports the record (`GetBenefit`) or applies for it (`CreateBenefitApplication`):
+    /// the lookup ([`Self::benefit`]) and the refusal it fails with are the same step, so no
+    /// operation can pick a different resource kind for the message or quote a different
+    /// identifier than the one the request named.
+    pub fn require_benefit(
+        &self,
+        catalog: &str,
+        region: &str,
+        identifier: &str,
+    ) -> Result<&Benefit, crate::ops::types::ResourceNotFoundException> {
+        self.benefit(catalog, region, identifier)
+            .ok_or_else(|| benefit_not_found(identifier))
+    }
+
     /// The `BenefitRequestSchema` of the benefit the application `identifier` names in
     /// `catalog` is for, CLONED — so an operation can judge the document it would store
     /// while holding that application for writing.
@@ -2027,6 +2046,19 @@ impl ComAmazonawsPartnercentralbenefitsPartnercentralbenefitsserviceState {
         let stored = self.catalogs.get(catalog)?;
         let id = stored.resolve_allocation_id(catalog, region, identifier)?;
         stored.allocations.get(&id)
+    }
+
+    /// The allocation `identifier` names inside `catalog`, or the refusal a request naming
+    /// one this store does not hold is answered with: what [`Self::require_benefit`] is for
+    /// the benefit resource, over the lookup [`Self::allocation`] performs.
+    pub fn require_allocation(
+        &self,
+        catalog: &str,
+        region: &str,
+        identifier: &str,
+    ) -> Result<&BenefitAllocation, crate::ops::types::ResourceNotFoundException> {
+        self.allocation(catalog, region, identifier)
+            .ok_or_else(|| allocation_not_found(identifier))
     }
 
     /// The application `identifier` names, for an operation the spec says mutates it.
@@ -3539,6 +3571,28 @@ pub fn not_found_message(resource: &str, identifier: &str) -> String {
 fn application_not_found(identifier: &str) -> crate::ops::types::ResourceNotFoundException {
     crate::ops::types::ResourceNotFoundException {
         message: not_found_message(APPLICATION_KIND, identifier),
+    }
+}
+
+/// The refusal a benefit lookup fails with: [`BENEFIT_KIND`] paired with the identifier the
+/// REQUEST named it with, through [`not_found_message`].
+///
+/// One construction for every operation that resolves a benefit, reached through
+/// [`ComAmazonawsPartnercentralbenefitsPartnercentralbenefitsserviceState::require_benefit`],
+/// so the kind the sentence names and the identifier it quotes are the same in all of them —
+/// the identifier as written by the request, not the stored id it would have resolved to.
+fn benefit_not_found(identifier: &str) -> crate::ops::types::ResourceNotFoundException {
+    crate::ops::types::ResourceNotFoundException {
+        message: not_found_message(BENEFIT_KIND, identifier),
+    }
+}
+
+/// The refusal an allocation lookup fails with: what [`benefit_not_found`] is for the
+/// benefit resource, worded with [`ALLOCATION_KIND`] and reached through
+/// [`ComAmazonawsPartnercentralbenefitsPartnercentralbenefitsserviceState::require_allocation`].
+fn allocation_not_found(identifier: &str) -> crate::ops::types::ResourceNotFoundException {
+    crate::ops::types::ResourceNotFoundException {
+        message: not_found_message(ALLOCATION_KIND, identifier),
     }
 }
 

@@ -68,6 +68,10 @@ const OPERATION_NOT_PERMITTED: &str = "OperationNotPermitted";
 /// The code EC2 answers for a user id that is no account id at all.
 const INVALID_USER_ID_MALFORMED: &str = "InvalidUserID.Malformed";
 
+/// The code EC2 answers for an item of an attribute whose value it cannot use — the group a
+/// create volume permission names (`crate::state::INVALID_AMI_ATTRIBUTE_ITEM_VALUE`).
+const INVALID_AMI_ATTRIBUTE_ITEM_VALUE: &str = "InvalidAMIAttributeItemValue";
+
 /// A snapshot id of the long form this service mints that no snapshot of the inventory carries.
 const UNKNOWN_SNAPSHOT_ID: &str = "snap-0123456789abcdef0";
 
@@ -824,9 +828,12 @@ async fn a_refused_modification_records_nothing() {
             INVALID_USER_ID_MALFORMED,
         ),
         (
+            // The group a permission names carries EC2's own code for an attribute item it
+            // cannot use, in either form the request may state it
+            // (`crate::state::permission_group_refusal_message`).
             "a group outside the modelled catalog",
             flat(&snapshot_id, "add", &[], &["everyone"]),
-            INVALID_PARAMETER_VALUE,
+            INVALID_AMI_ATTRIBUTE_ITEM_VALUE,
         ),
         (
             "a structured entry naming a grantee that is no account id",

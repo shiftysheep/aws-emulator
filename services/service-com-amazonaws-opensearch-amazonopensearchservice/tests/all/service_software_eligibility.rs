@@ -47,11 +47,15 @@ use super::service_software_update::{seed, start, with_update_available};
 /// The two releases inside the OpenSearch line the rows below pin by name: a current one —
 /// also the release the deployment sequence runs on — and an older one, neither of which the
 /// report that asked for this suite cited.
-const CURRENT_RELEASE: &str = "OpenSearch_2.11";
-const OLDER_RELEASE: &str = "OpenSearch_1.3";
+///
+/// `pub(crate)` because the release a case names is stated ONCE for the crate: a sibling suite
+/// about the scheduled-action listing of such a domain creates its rows on THESE releases
+/// rather than restating them.
+pub(crate) const CURRENT_RELEASE: &str = "OpenSearch_2.11";
+pub(crate) const OLDER_RELEASE: &str = "OpenSearch_1.3";
 
 /// And the legacy Elasticsearch release, whose label carries the build alone.
-const LEGACY_RELEASE: &str = "Elasticsearch_7.10";
+pub(crate) const LEGACY_RELEASE: &str = "Elasticsearch_7.10";
 
 /// The build the service PROVISIONS a domain created on `engine_version` with, read out of
 /// the published catalog rather than restated here. It is also the build the service
@@ -84,7 +88,11 @@ fn build_before(engine_version: &str) -> &'static str {
 
 /// The engine version whose row carries the newest build in the catalog — the newest release
 /// the service publishes.
-fn newest_release() -> &'static str {
+///
+/// `pub(crate)` for the same reason as [`CURRENT_RELEASE`]: the catalogue is read in ONE place,
+/// so a sibling suite that needs the newest release asks this rather than walking the rows
+/// again.
+pub(crate) fn newest_release() -> &'static str {
     SERVICE_SOFTWARE_RELEASES
         .iter()
         .max_by_key(|(_, build)| *build)

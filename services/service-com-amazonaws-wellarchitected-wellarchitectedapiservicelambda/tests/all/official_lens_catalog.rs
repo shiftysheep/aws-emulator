@@ -332,12 +332,15 @@ async fn list_lenses_reports_every_aws_official_lens() {
             // Whichever form the row takes, it describes the lens's own subject: the short
             // form names the subject the `LensName` names, the long form opens with the
             // lens's name, and a row AWS words itself names that subject in AWS's own
-            // casing — so the match is on the subject, not on the name's spelling.
+            // casing and sometimes in AWS's own words (the Healthcare Industry Lens is
+            // published as text about healthcare workloads) — so the match is on the word
+            // the subject leads with, not on the name's spelling.
             let subject = name.strip_suffix(state::LENS_NAME_SUFFIX).unwrap_or(name);
+            let leading = subject.split_whitespace().next().unwrap_or(subject);
             assert!(
-                description.to_lowercase().contains(&subject.to_lowercase()),
-                "case {alias:?}: a lens's description must name the lens's subject \
-                 {subject:?}, got {description:?}"
+                description.to_lowercase().contains(&leading.to_lowercase()),
+                "case {alias:?}: a lens's description must name what the lens is about \
+                 ({leading:?} of {subject:?}), got {description:?}"
             );
         }
 

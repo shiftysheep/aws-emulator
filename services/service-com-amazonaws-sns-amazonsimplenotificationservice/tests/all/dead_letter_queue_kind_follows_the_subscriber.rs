@@ -3,29 +3,32 @@
 //! End-to-end cover for the KIND of queue a subscription's dead-letter queue may be, driven
 //! over the wire through the router the emulator serves in production.
 //!
-//! The RULE asserted here: a queue takes a message only of its own kind, so the dead-letter
-//! queue a subscription's `RedrivePolicy` names is a FIFO queue exactly when the SUBSCRIPTION
-//! is a FIFO one — which its own ENDPOINT says, and not the kind of the topic it is a
-//! subscription of. A FIFO topic delivers to a standard queue, and such a subscriber's
-//! undeliverable messages are held in a standard dead-letter queue like any other standard
-//! subscriber's; a mismatch is refused `InvalidParameter` (HTTP 400,
+//! The RULE asserted here: a FIFO queue takes a message only from a sender that states the
+//! ordering members a FIFO queue requires, so the dead-letter queue a FIFO SUBSCRIPTION's
+//! `RedrivePolicy` names has to be a FIFO queue — and which subscriptions are FIFO ones is
+//! said by their own ENDPOINT, not by the kind of the topic they are subscriptions of. A FIFO
+//! topic delivers to a standard queue, and such a subscriber is a standard one; a standard
+//! subscriber holds its undeliverable messages in whichever queue its policy names. A FIFO
+//! subscriber named a target of any other kind is refused `InvalidParameter` (HTTP 400,
 //! `smithy_query(query="operation", operation="Subscribe")`) with the sentence stating which
 //! queue kind that subscription has to use, and nothing is written.
 //!
 //! The rows differ along what the rule generalises over: the kind of the TOPIC, the kind of the
 //! subscribed ENDPOINT and the kind of the dead-letter queue — every combination the topology
-//! rules admit, including the pairing the topic's kind alone would get wrong (a standard queue
-//! subscribed to a FIFO topic, with a standard dead-letter queue).
+//! rules admit, including the pairings the topic's kind alone would get wrong (a standard queue
+//! subscribed to a FIFO topic, with a standard dead-letter queue) and the one the subscriber's
+//! kind alone would (a standard subscriber with a FIFO dead-letter queue, which SNS accepts).
 
 use super::topics_subscriptions_publish::{attribute_map, Sns};
 
 /// The code SNS names a refusal of a parameter by.
 const INVALID_PARAMETER: &str = "InvalidParameter";
 
-/// The two reasons SNS states for a dead-letter queue of the wrong kind.
+/// The reason SNS states for the dead-letter queue of a FIFO subscription that is not a FIFO
+/// queue. A subscription that is NOT a FIFO one states no such requirement: its dead-letter
+/// queue may be of either kind. Recorded evidence: a standard SQS subscriber naming a FIFO
+/// dead-letter queue answers with a subscription ARN.
 const FOR_FIFO: &str = "must use a FIFO queue as DLQ for a FIFO Subscription to a FIFO Topic.";
-const FOR_STANDARD: &str =
-    "must use a standard queue as DLQ for a Standard Subscription to a Standard Topic.";
 
 /// A `RedrivePolicy` naming `queue_arn` as the dead-letter target.
 fn redrive(queue_arn: &str) -> String {
@@ -58,7 +61,7 @@ const ROWS: &[Row] = &[
         "dlq-standard-topic-two",
         "arn:aws:sqs:us-east-1:000000000000:plain-sub-two",
         FIFO_DLQ,
-        Some(FOR_STANDARD),
+        None,
     ),
     (
         "a FIFO queue on a FIFO topic with a FIFO DLQ",
@@ -86,7 +89,7 @@ const ROWS: &[Row] = &[
         "dlq-ordered-topic-four.fifo",
         "arn:aws:sqs:us-east-1:000000000000:plain-sub-four",
         FIFO_DLQ,
-        Some(FOR_STANDARD),
+        None,
     ),
 ];
 

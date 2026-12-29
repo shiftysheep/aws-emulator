@@ -4172,8 +4172,8 @@ pub fn to_job_execution_summary_for_job(
 pub const COMMAND_EXECUTION_RETENTION_SECONDS: i64 = 6 * 30 * 24 * 60 * 60;
 
 // WHICH `targetArn` a command-execution request may address — the two classes a value that
-// names no device of the caller's account is refused as, and the sentence of each — lives in
-// `state/command_execution_access.rs`, beside the executions it addresses.
+// names no device of the caller's account falls into, and what each operation answers for
+// one — lives in `state/command_execution_access.rs`, beside the executions it addresses.
 pub mod command_execution_access;
 // How many token signing public keys a custom authorizer may register, and how each writer
 // of one words a refusal outside that cardinality, lives in
@@ -4184,7 +4184,6 @@ pub use authorizer_signing_keys::*;
 pub use command_execution_access::{
     command_execution_device, command_execution_target, registry_holds_device,
     CommandExecutionTargetRefusal, INVALID_COMMAND_EXECUTION_TARGET_MESSAGE,
-    TARGET_NOT_IN_ACCOUNT_MESSAGE,
 };
 /// Index of the COMMAND execution `execution_id` names among `thing_name`'s
 /// executions, or `None` when the device holds none.

@@ -345,7 +345,9 @@ async fn pod_count(config: &Kubeconfig, case: &str, workload: &str) -> usize {
 }
 
 /// A cluster with a node group whose two nodes have joined, which is where the pods
-/// of this suite run.
+/// of this suite run — RUNNING the add-on that serves the metrics API, because an
+/// autoscaler's controller reads the usage of its target's pods from that API
+/// ([`crate::kubernetes_metrics_api::serving_metrics_api`]).
 async fn cluster_with_nodes(
     name: &str,
 ) -> (
@@ -364,6 +366,7 @@ async fn cluster_with_nodes(
             instance("i-0bbb2222bbb2222bb", "us-west-2b", "m5.large", "10.0.2.22"),
         ],
     );
+    crate::kubernetes_metrics_api::serving_metrics_api(&router, name).await;
     (router, engine, config)
 }
 

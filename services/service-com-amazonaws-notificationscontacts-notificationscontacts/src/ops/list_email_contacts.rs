@@ -202,9 +202,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carries no modelled constraint, so its validity is checked here.
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            ListEmailContactsErrorModeled::InternalServerException(InternalServerException {
-                message: "the email contact store is unavailable".to_string(),
-            })
+            // This call only REPORTS, so it opens no audit record and this server error is
+            // worded, not attributed — see `crate::state::store_unavailable`.
+            ListEmailContactsErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
         })?;
 
         // The page size is the server's own decision: clamped into

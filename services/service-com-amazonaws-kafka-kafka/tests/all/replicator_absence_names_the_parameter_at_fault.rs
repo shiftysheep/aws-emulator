@@ -9,9 +9,9 @@
 //! service's fixed sentence for an absent resource, with the member that
 //! carried the reference reported in `invalidParameter`, where the model declares that
 //! attribution, and no part of the request in the text. The Replicator APIs state that
-//! sentence behind the `Invalid parameter <member>: ` framing they put in front of every
-//! refusal they make about a parameter of their own, so the member travels in the sentence
-//! as well there; the cluster-keyed families answer the sentence bare.
+//! sentence as the WHOLE message exactly as the cluster-keyed families do: the framing
+//! those APIs put in front of a refusal about the VALUE of one of their own parameters is
+//! not how an absence is reported.
 //!
 //! The rows differ along what the rule generalises over: the operation
 //! that resolves a replicator by ARN (its reader, its delete and the replication update),
@@ -74,18 +74,17 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
 
 /// The whole message the Replicator APIs state a parameter they could not act on with: the
 /// member at fault behind their own framing, then the detail. A reference that resolves to no
-/// resource is stated behind that same framing, with the service's fixed sentence as the
-/// detail ([`absent_replicator_message`]); the cluster-keyed families state that sentence
-/// bare.
+/// resource is NOT stated that way ([`absent_replicator_message`]): an absence is the
+/// service's fixed sentence alone, on every family of this service.
 fn parameter_fault(member: &str) -> String {
     format!("Invalid parameter {member}.")
 }
 
 /// The whole message the Replicator APIs answer a reference they resolve no replicator for
-/// with: the service's fixed sentence for an absence behind their framing of the member at
-/// fault, which `invalidParameter` names as well.
+/// with: the service's fixed sentence for an absence, whole, with the member at fault
+/// reported in `invalidParameter` alone.
 fn absent_replicator_message() -> String {
-    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {ABSENT_SENTENCE}")
+    ABSENT_SENTENCE.to_string()
 }
 
 /// Assert `reply` is the refusal the rule calls for: `status` and `code`, `expected` as the
@@ -279,7 +278,7 @@ async fn a_replicator_reference_that_resolves_to_nothing_names_the_parameter_in_
 }
 
 /// RULE, the other end of its generalisation: a replicator this endpoint really MINTED and
-/// then released is answered in exactly the same framed words, from the same operations —
+/// then released is answered in exactly the same words, from the same operations —
 /// the repeated delete included, which is how a caller tearing one down sees the condition.
 #[tokio::test]
 async fn a_released_replicator_is_worded_like_one_never_minted() {
@@ -351,9 +350,9 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
     .await;
 }
 
-/// RULE, the other end of the generalisation: the other resource families answer the same
-/// condition in that sentence BARE, with the member at fault reported in `invalidParameter`
-/// — so the sentence is the condition's and the framing is one surface's.
+/// RULE, across the families: every other resource family answers the same
+/// condition in that same sentence, with the member at fault reported in `invalidParameter`
+/// — so the sentence is the condition's and the member is the attribution's.
 #[tokio::test]
 async fn every_other_family_answers_the_same_sentence() {
     let emulator = Emulator::new();

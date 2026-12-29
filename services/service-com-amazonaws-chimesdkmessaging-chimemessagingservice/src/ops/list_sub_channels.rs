@@ -188,15 +188,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // `MaxResults` is modelled `range 1..50`; an omitted page size takes that
-        // maximum, so a caller that asks for no size still gets a bounded page.
-        let requested = input.max_results.unwrap_or(MAX_RESULTS_MAX);
-        if !(1..=MAX_RESULTS_MAX).contains(&requested) {
-            return Err(bad_request(format!(
-                "MaxResults must be between 1 and {MAX_RESULTS_MAX}; got {requested}"
-            )));
-        }
-        let page_size = usize::try_from(requested).unwrap_or(0);
+        // How many rows this page holds is the one page-size reading every paginated
+        // listing of this service shares ([`crate::state::page_size`]).
+        let page_size = crate::state::page_size(input.max_results);
 
         // Every ARN this request carries must name the KIND of resource its member
         // addresses, before any channel is resolved: the `ChimeArn` pattern says only that
@@ -267,9 +261,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
-const MAX_RESULTS_MAX: i32 = 50;
 
 /// Refuse the request with this service's own client-input error, HTTP 400.
 fn bad_request(message: String) -> ListSubChannelsError {

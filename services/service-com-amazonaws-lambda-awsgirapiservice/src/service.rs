@@ -451,10 +451,55 @@ const REPORTED_ENUM_ORDERS: &[&[&str]] = &[
     ],
 ];
 
+/// The value sets this service PUBLISHES for an enumerated type whose published set is not
+/// the one the on-disk model declares, as `(declared, published)` rows
+/// (`service_common::validation_message::StatedEnumValueSets`, whose reader matches the
+/// declared half as a SET and states the published half).
+///
+/// A refusal reports the values the SERVICE admits, which for a type the service has grown
+/// since this model was captured lists more than the model declares — so the row cannot be
+/// matched by set equality the way [`REPORTED_ENUM_ORDERS`] matches one, and the published
+/// values are stated in the order the recorded refusal lists them. Which values a member
+/// ADMITS is still the model's: a value the schema does not declare is refused by the
+/// framework's own check, whatever this table lists.
+const PUBLISHED_ENUM_VALUE_SETS: &service_common::validation_message::StatedEnumValueSets<
+    'static,
+> = &[(
+    // com.amazonaws.lambda#OperationType, declared by this model as the six values below and
+    // published by the service with `DISTRIBUTED_MAP` beside them, in the order the recorded
+    // refusal lists. Source: the answer the corpus unit
+    // `lambda.checkpoint-durable-execution-unknown-operation-type-rejected` carries for an
+    // `OperationUpdate$Type` outside the value set.
+    &[
+        "EXECUTION",
+        "CONTEXT",
+        "STEP",
+        "WAIT",
+        "CALLBACK",
+        "CHAINED_INVOKE",
+    ],
+    &[
+        "DISTRIBUTED_MAP",
+        "CALLBACK",
+        "STEP",
+        "CONTEXT",
+        "WAIT",
+        "CHAINED_INVOKE",
+        "EXECUTION",
+    ],
+)];
+
 /// `allowed` in the order this service reports that enum in, or in the order the model
 /// declares it (the order it arrived in) when there is no recorded order for it — the
 /// only order there is evidence for.
 fn reported_enum_order(allowed: &[String]) -> Vec<String> {
+    // A type whose PUBLISHED set differs from the declared one is stated from that set,
+    // which carries its own order ([`PUBLISHED_ENUM_VALUE_SETS`]).
+    if let Some(published) =
+        service_common::validation_message::stated_enum_value_set(allowed, PUBLISHED_ENUM_VALUE_SETS)
+    {
+        return published.iter().map(|value| (*value).to_string()).collect();
+    }
     match REPORTED_ENUM_ORDERS
         .iter()
         .find(|reported| is_same_set(reported, allowed))
@@ -1595,6 +1640,50 @@ mod tests {
                  is reported depends on the order the rows are written in"
             );
             seen.push(stated);
+        }
+    }
+
+    /// RULE applied to [`PUBLISHED_ENUM_VALUE_SETS`]: each row's DECLARED half must hold
+    /// exactly the values some enum of this model declares — otherwise the row would never be
+    /// found — and its PUBLISHED half must hold every one of those values once, beside the
+    /// ones the service grew, so no value a member admits is left out of the sentence that
+    /// lists them.
+    #[test]
+    fn every_published_enum_value_set_states_one_enum_of_the_model() {
+        let modelled = modelled_enum_value_sets();
+        for (declared, published) in PUBLISHED_ENUM_VALUE_SETS {
+            let asked: std::collections::BTreeSet<String> =
+                declared.iter().map(|value| (*value).to_string()).collect();
+            assert!(
+                modelled.iter().any(|(_, values)| *values == asked),
+                "case {declared:?}: every row states the published set of one enum of this \
+                 model, and this set matches none — so the values it records would never be \
+                 reached"
+            );
+            let stated: std::collections::BTreeSet<String> =
+                published.iter().map(|value| (*value).to_string()).collect();
+            assert_eq!(
+                stated.len(),
+                published.len(),
+                "case {published:?}: a value set lists each value once"
+            );
+            assert!(
+                asked.iter().all(|value| stated.contains(value)),
+                "case {published:?}: the published set lists every value the member admits, \
+                 and this one leaves out {:?}",
+                asked.difference(&stated).collect::<Vec<_>>()
+            );
+            // …and the reader states that published set for the declared one, whatever order
+            // the schema presented it in.
+            let presented: Vec<String> =
+                declared.iter().rev().map(|value| (*value).to_string()).collect();
+            let reported = reported_enum_order(&presented);
+            let expected: Vec<String> =
+                published.iter().map(|value| (*value).to_string()).collect();
+            assert_eq!(
+                reported, expected,
+                "case {declared:?}: expected the published set {expected:?}, got {reported:?}"
+            );
         }
     }
 }

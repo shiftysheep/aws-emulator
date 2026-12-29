@@ -68,8 +68,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use super::put_method::method_key;
-
 /// Refuse a request naming a record that does not exist, with the message this service
 /// shares for that identifier.
 fn not_found(message: &str) -> DeleteMethodResponseError {
@@ -188,10 +186,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = store
             .resource_mut(&input.rest_api_id, &input.resource_id)
             .map_err(|message| not_found(&message))?;
+        // A method response hangs off the METHOD keyed by the verb in the URI, which is the
+        // record this delete has to find (`crate::state::integration_address`).
         let method = resource
-            .methods
-            .get_mut(&method_key(&input.http_method))
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_METHOD))?;
+            .method_mut(&input.http_method)
+            .map_err(|message| not_found(&message))?;
         // A status code names at most one response of a method, under the key
         // `PutMethodResponse` stored it with; removing it is what makes a later read —
         // and the owning method's `methodResponses` — stop reporting it. A status code

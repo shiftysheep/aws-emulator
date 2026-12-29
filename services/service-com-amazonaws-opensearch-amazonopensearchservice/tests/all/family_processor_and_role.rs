@@ -105,7 +105,7 @@ const ROLE_ROWS: [(&str, &[&str]); 8] = [
     ("m7i.2xlarge.search", DATA_MASTER_COORDINATOR),
     ("i7i.4xlarge.search", &["data"]),
     ("i4i.2xlarge.search", DATA_AND_MASTER),
-    ("ultrawarm1.medium.search", &["ultrawarm"]),
+    ("ultrawarm1.medium.search", &["ultra_warm"]),
 ];
 
 /// The roles one type's entry reports on `release`, read through the catalog read itself.

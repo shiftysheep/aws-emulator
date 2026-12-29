@@ -85,8 +85,10 @@ const GEOGRAPHIES: &[(&str, &str, &[&str])] = &[
 
 /// The published cross-region profiles this suite PINS, each with the brand its published
 /// name carries and the regions the model is offered in — the provider's name and the
-/// model's name as `ListFoundationModels` reports them, the model's name alone for a model
-/// AWS publishes itself: `(modelId, brand, regions)`, in `modelId` order. Which PLACE each
+/// model's name as `ListFoundationModels` reports them, with the provider's name stated ONCE:
+/// the model's name alone for a model AWS publishes itself and for one whose published name
+/// already opens with its provider's own name: `(modelId, brand, regions)`, in `modelId`
+/// order. Which PLACE each
 /// of them takes in the listing is the publication order this suite asserts separately, so
 /// the rows here are matched by membership.
 ///
@@ -163,7 +165,7 @@ const PINNED_CROSS_REGION_MODELS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "deepseek.r1-v1:0",
-        "DeepSeek DeepSeek-R1",
+        "DeepSeek-R1",
         &["us-east-1", "us-east-2", "us-west-2"],
     ),
     (

@@ -68,7 +68,12 @@ pub(crate) fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryE
 /// [`router`], with the IAM and STS services mounted beside this one over the SAME engine
 /// — the assembly a case about the identity-based half of an authorization decision needs,
 /// since the principal a request speaks for and the documents in force on it are those two
-/// services' own state.
+/// services' own state — and AWS Organizations, which owns whether this account belongs to an
+/// organization and which one: the fact the two organization condition keys are answered from.
+///
+/// Mounting that control plane records NO membership — belonging to one is what a REQUEST
+/// records — so every case built on this harness runs against a standalone account until one
+/// sends `organizations:CreateOrganization`.
 pub(crate) fn router_with_identity_services() -> MultiServiceRouter {
     let (mut router, engine) = router_with_engine();
     router.register_service(
@@ -77,7 +82,12 @@ pub(crate) fn router_with_identity_services() -> MultiServiceRouter {
         )),
     );
     router.register_service(
-        service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(engine),
+        service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(engine),
     );
     router
 }

@@ -30,6 +30,10 @@ service-com-amazonaws-glue-awsglue = { workspace = true }
 # `iam_principal`: the tree's one resolution of a caller-supplied IAM principal against
 # this account's IAM, which `GrantPermissions` resolves its grantee through.
 service-common = { path = "../common" }
+# `sqlparser`: a data cells filter's `RowFilter$FilterExpression` is a PartiQL predicate, so
+# the columns it addresses are read by PARSING it rather than by scanning its text
+# (`state::row_filter_columns`). The visitor feature is what walks the parsed predicate.
+sqlparser = { version = "0.59", features = ["visitor"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

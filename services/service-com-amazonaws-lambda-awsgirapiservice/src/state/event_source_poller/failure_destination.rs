@@ -1138,7 +1138,7 @@ mod tests {
             batch_size: MAX_RECORDS_PER_BATCH,
             batching_window: Duration::ZERO,
             in_flight_batches: 1,
-            filters: Vec::new(),
+            filters: None,
             reports_batch_item_failures: false,
             attempts_allowed: Some(2),
             bisects_on_function_error: false,

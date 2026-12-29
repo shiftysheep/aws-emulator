@@ -239,6 +239,7 @@ members = [
     "services/service-com-amazonaws-kinesisvideomedia-awsacuityinletservice",
     "services/service-com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice",
     "services/service-com-amazonaws-kinesisvideowebrtcstorage-awsacuityroutingservicelambda",
+    "services/service-com-amazonaws-kiroadmin-kirocontrolplaneqdeveloperservice",
     "services/service-com-amazonaws-kms-trentservice",
     "services/service-com-amazonaws-lakeformation-awslakeformation",
     "services/service-com-amazonaws-lambda-awsgirapiservice",
@@ -733,6 +734,7 @@ service-com-amazonaws-kinesisvideoarchivedmedia-awsacuityreader = { path = "serv
 service-com-amazonaws-kinesisvideomedia-awsacuityinletservice = { path = "services/service-com-amazonaws-kinesisvideomedia-awsacuityinletservice" }
 service-com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice = { path = "services/service-com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice" }
 service-com-amazonaws-kinesisvideowebrtcstorage-awsacuityroutingservicelambda = { path = "services/service-com-amazonaws-kinesisvideowebrtcstorage-awsacuityroutingservicelambda" }
+service-com-amazonaws-kiroadmin-kirocontrolplaneqdeveloperservice = { path = "services/service-com-amazonaws-kiroadmin-kirocontrolplaneqdeveloperservice" }
 service-com-amazonaws-kms-trentservice = { path = "services/service-com-amazonaws-kms-trentservice" }
 service-com-amazonaws-lakeformation-awslakeformation = { path = "services/service-com-amazonaws-lakeformation-awslakeformation" }
 service-com-amazonaws-lambda-awsgirapiservice = { path = "services/service-com-amazonaws-lambda-awsgirapiservice" }

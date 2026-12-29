@@ -22,7 +22,7 @@ pub const ACTION_KIND: &str = "action";
 /// entry it holds is released by `DeleteAssociation`.
 pub const ASSOCIATION_QUOTA: usize = 10_000;
 
-/// How SageMaker refuses the delete of a lineage entity that is still the SOURCE of an
+/// How SageMaker refuses the delete of an ML LINEAGE entity that is still the SOURCE of an
 /// association the account holds.
 ///
 /// Entirely FIXED text: the recorded refusal interpolates nothing — no entity name, ARN or
@@ -30,6 +30,12 @@ pub const ASSOCIATION_QUOTA: usize = 10_000;
 /// the referential-integrity refusal the same way. The caller clears the condition itself
 /// with `DeleteAssociation`, so this is the 400 `ValidationException` rather than an error
 /// any of those deletes models.
+///
+/// It is the ML Lineage entities' refusal — an artifact's, an action's, a context's. The
+/// Experiments entities an `AssociationEntityArn` also names (an experiment, a trial
+/// component) are released whatever edges start at them, each under its own documented
+/// precondition instead: an experiment's trials deleted first, a trial component
+/// disassociated from every trial.
 pub const ENTITY_WITH_ASSOCIATIONS: &str = "Cannot delete entity with associations.";
 
 /// One lineage association created by `AddAssociation`, as `DeleteAssociation` releases
@@ -104,13 +110,13 @@ impl ComAmazonawsSagemakerSagemakerState {
     /// Whether the lineage entity `arn` names is still the SOURCE of an association the
     /// account holds, i.e. an edge the graph records starts at it.
     ///
-    /// The referential-integrity question every lineage-entity delete asks before releasing
+    /// The referential-integrity question every ML LINEAGE entity delete asks before releasing
     /// its record ([`ENTITY_WITH_ASSOCIATIONS`]): an entity deleted out from under an edge
     /// that starts at it would leave `ListAssociations` reporting an origin no reader can
     /// describe. The association store is keyed by the `(SourceArn, DestinationArn)` pair,
     /// so the source side is the key's first component and this asks whether any stored key
-    /// carries `arn` there — the one place the question is asked, so the deletes of the five
-    /// entity kinds an `AssociationEntityArn` admits cannot answer it differently.
+    /// carries `arn` there — the one place the question is asked, so the deletes of the
+    /// artifact, the action and the context cannot answer it differently.
     pub fn is_association_source(&self, arn: &str) -> bool {
         self.associations
             .keys()

@@ -76,6 +76,35 @@ const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 /// — the same string every ARN this service mints spells.
 pub const ACTION_PREFIX: &str = "arc-region-switch";
 
+/// Every operation of this model that declares `AccessDeniedException`: the whole set this
+/// gate is asked about, as [`smithy_server_runtime::Operation::NAME`] spells each one.
+///
+/// Source: the modelled error set of each operation
+/// (`smithy_query(query="digest", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`,
+/// which is also what each handler's own `…ErrorModeled` enum lists). An operation absent
+/// from this list models no 403, so it has no modelled answer to refuse an unauthorized
+/// caller with and is left unjudged. The list is a CENSUS, not a second source of truth:
+/// this module's own test holds it to the model, so an operation that gains or loses the
+/// refusal fails there rather than going unjudged — and every test that asserts something
+/// about the gate over "every operation that models the refusal" iterates THIS list instead
+/// of a hand-kept copy of it.
+pub const GATED_OPERATIONS: &[&str] = &[
+    "ApprovePlanExecutionStep",
+    "CancelPlanExecution",
+    "GetPlanEvaluationStatus",
+    "GetPlanExecution",
+    "GetPlanInRegion",
+    "ListPlanExecutionEvents",
+    "ListPlanExecutions",
+    "ListPlansInRegion",
+    "ListRoute53HealthChecks",
+    "ListRoute53HealthChecksInRegion",
+    "ListServiceQuotaWarnings",
+    "StartPlanExecution",
+    "UpdatePlanExecution",
+    "UpdatePlanExecutionStep",
+];
+
 /// Authorize this request, where `operation` is the operation's own name
 /// ([`smithy_server_runtime::Operation::NAME`]) and `resource` the ARN the request
 /// ADDRESSES.
@@ -307,6 +336,17 @@ fn caller<Eng: Send + Sync + 'static>(
 mod tests {
     use super::*;
 
+    /// This service's Smithy model, as it ships beside this crate. Read at test time rather
+    /// than embedded: it is JSON no non-test build of this crate needs.
+    const MODEL_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json"
+    );
+
+    /// The wire name of the refusal this gate answers with, which is also the shape name the
+    /// model binds as an operation's error.
+    const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
+
     /// The decision one stored document reaches about an action on a resource, through the
     /// shared evaluator this gate consults.
     fn decision(document: &str, action: &str, resource: &str) -> Decision {
@@ -316,6 +356,45 @@ mod tests {
         )
     }
 
+    /// RULE applied to the whole surface: [`GATED_OPERATIONS`] is EXACTLY the set of
+    /// operations whose model declares `AccessDeniedException`.
+    ///
+    /// The names come from the MODEL rather than from a second hand-kept list, so an
+    /// operation that gains or loses the 403 fails here instead of being left unjudged by
+    /// the gate — or exercised by no case of a suite that asserts the gate covers it.
+    #[test]
+    fn the_gated_set_is_exactly_the_operations_modelling_the_refusal() {
+        let model = ::std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model: ::serde_json::Value =
+            ::serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+        let mut modelled: Vec<&str> = shapes
+            .iter()
+            .filter(|(_, shape)| shape["type"] == "operation")
+            .filter(|(_, shape)| {
+                shape["errors"].as_array().is_some_and(|errors| {
+                    errors.iter().any(|error| {
+                        error["target"].as_str().is_some_and(|target| {
+                            target.ends_with(&format!("#{ACCESS_DENIED_EXCEPTION}"))
+                        })
+                    })
+                })
+            })
+            .filter_map(|(id, _)| id.rsplit('#').next())
+            .collect();
+        modelled.sort_unstable();
+        let mut gated: Vec<&str> = GATED_OPERATIONS.to_vec();
+        gated.sort_unstable();
+        assert_eq!(
+            gated, modelled,
+            "case \"the whole surface\": expected the gated set to be the operations \
+             modelling {ACCESS_DENIED_EXCEPTION}, got {gated:?} against {modelled:?}"
+        );
+    }
+
     /// RULE: the action this gate asks about is `arc-region-switch:<OperationName>`, so a
     /// policy scoped to this service's actions covers every operation of it and nothing
     /// outside it.
@@ -323,18 +402,7 @@ mod tests {
     fn the_action_asked_about_carries_this_services_prefix() {
         let document =
             r#"{"Statement":[{"Effect":"Allow","Action":"arc-region-switch:*","Resource":"*"}]}"#;
-        for operation in [
-            "ApprovePlanExecutionStep",
-            "GetPlanEvaluationStatus",
-            "GetPlanExecution",
-            "GetPlanInRegion",
-            "ListPlanExecutionEvents",
-            "ListPlanExecutions",
-            "ListRoute53HealthChecks",
-            "ListRoute53HealthChecksInRegion",
-            "StartPlanExecution",
-            "UpdatePlanExecution",
-        ] {
+        for operation in GATED_OPERATIONS {
             let action = format!("{ACTION_PREFIX}:{operation}");
             let reached = decision(document, &action, ANY_RESOURCE);
             assert_eq!(

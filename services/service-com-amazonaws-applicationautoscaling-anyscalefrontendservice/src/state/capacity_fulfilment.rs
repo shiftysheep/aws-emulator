@@ -12,26 +12,29 @@
 //! service gives it ([`super::ACTIVITY_FULFILMENT`]) and reaches `Successful` once the owning
 //! service is serving the scaled property at the capacity the movement set.
 //!
-//! What is REALISED is the SCALING PROPERTY the dimension names, and nothing downstream of it. A
-//! scalable dimension "consists of the service namespace, resource type, and scaling property",
-//! and the property this one names is the task count of an ECS service
+//! What is REALISED is the SCALING PROPERTY the dimension names, and the WORK that property asks
+//! the owning service for. A scalable dimension "consists of the service namespace, resource type,
+//! and scaling property", and the property this one names is the task count of an ECS service
 //! (`RegisterScalableTarget$ScalableDimension`: "ecs:service:DesiredCount - The task count of an
 //! ECS service") — `Service$desiredCount`, "the desired number of instantiations of the task
-//! definition to keep running on the service". So the change this service asked for has landed
+//! definition to keep running on the service". So the change this service asked for is on its way
 //! once that service HOLDS the count on its own service record, which is a fact of its store and
-//! is read there. What the owning service then does with the count — placing the tasks it asks
-//! for, keeping them running — is that resource's own work, reported by its own counters
-//! (`Service$runningCount`, "the number of tasks in the cluster that are in the RUNNING state",
-//! and `$pendingCount`) and its event stream, not by this service's ledger.
+//! is read there, and it has landed once that service is no longer short of the instantiations the
+//! count asks for — the tasks it has taken on for it, running or still coming up, counted off its
+//! own `Service$runningCount` ("the number of tasks in the cluster that are in the RUNNING state")
+//! and `$pendingCount`.
 //!
-//! An estate the work cannot be placed on therefore still ENDS the movement. A cluster with no
-//! container instance — one "the EC2 launch type", which "runs your tasks on Amazon EC2 instances
-//! registered to your cluster", has nowhere to put a task at all — takes the new count on and
-//! places none of the tasks it asks for, and the shortfall is what that service's own
-//! `runningCount` and event stream report; the capacity this service set is in effect, so its
-//! activity ends. Holding the activity open for the placement instead would leave a client
-//! polling this ledger unable ever to tell a delivered capacity change from a scaling engine that
-//! never ran.
+//! An estate the work cannot be placed on therefore keeps the movement OPEN while that service is
+//! still SHORT of the work the new capacity asks for, and this service's wait for it is BOUNDED
+//! ([`OWNER_WORK_WAIT`]). A cluster with no container instance — one "the EC2 launch type", which
+//! "runs your tasks on Amazon EC2 instances registered to your cluster", has nowhere to put a task
+//! at all — takes the new count on and places none of the tasks it asks for, so a client that has
+//! just watched that service take the count on still reads this movement as being in progress,
+//! which is the only thing that tells it a change still on its way from one that has landed. Past
+//! the wait the capacity this service set is in effect and the shortfall is the owning service's
+//! own to report, by its `runningCount` and its event stream, so the activity ends: holding it
+//! open for ever instead would leave a client polling this ledger unable to tell a delivered
+//! capacity change from a scaling engine that never ran.
 //!
 //! The same goes for a movement whose capacity the owning service is not being driven to at all:
 //! while the resource is held at another capacity the activity is reported `InProgress` with no
@@ -50,7 +53,7 @@
 //! back that way there is nothing to observe, and the movement is fulfilled by the span alone.
 
 use std::collections::BTreeSet;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use super::{
     service_state, ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState, TargetKey,
@@ -71,6 +74,18 @@ pub fn owner_confirms_fulfilment(service_namespace: &str) -> bool {
     service_namespace == ECS_NAMESPACE
 }
 
+/// How long a movement whose capacity the owning service HOLDS but is still SHORT of the work for
+/// stays non-terminal.
+///
+/// CHOSEN, not documented: how long the owning service takes to put a capacity to work is that
+/// service's own, and what this service does about a capacity it never puts to work is not stated
+/// anywhere. It is this emulator's bound on the wait, and it is what a client reads the difference
+/// off: one that has just watched the owning service take the new capacity on still finds the
+/// movement in progress here, so the ledger reports a change on its way as on its way rather than
+/// as landed, while a client polling the ledger still sees every movement settle rather than one
+/// that hangs for ever on an estate the work cannot be placed on.
+pub const OWNER_WORK_WAIT: Duration = Duration::from_secs(15);
+
 /// How many activities ONE pass asks the owning service about.
 ///
 /// The pass's OWN bound, the sibling of `policy_execution::MAX_EXECUTIONS_PER_PASS` and for
@@ -88,6 +103,9 @@ struct Awaiting {
     /// The capacity the movement set, which is the capacity the owning service has to have
     /// realised.
     capacity: i32,
+    /// Whether this service's bounded wait for the owning service to put that capacity to WORK
+    /// has run out ([`OWNER_WORK_WAIT`]), measured from the instant the movement was made.
+    work_wait_over: bool,
 }
 
 /// Confirm, for every capacity movement of `region` still waiting on the service that owns
@@ -117,7 +135,14 @@ pub fn settle_activity_fulfilments<Eng: Send + Sync + 'static>(engine: &Eng, reg
     settle_owner_clocks(engine, &awaiting);
     let confirmed: BTreeSet<String> = awaiting
         .into_iter()
-        .filter(|movement| owner_has_fulfilled(engine, &movement.target, movement.capacity))
+        .filter(|movement| {
+            owner_has_fulfilled(
+                engine,
+                &movement.target,
+                movement.capacity,
+                movement.work_wait_over,
+            )
+        })
         .map(|movement| movement.activity_id)
         .collect();
     if confirmed.is_empty() {
@@ -159,6 +184,10 @@ fn awaiting_confirmation(
             activity_id: activity.activity_id.clone(),
             target: activity.target.clone(),
             capacity: activity.capacity,
+            work_wait_over: activity
+                .start_time
+                .checked_add(OWNER_WORK_WAIT)
+                .is_some_and(|due| due <= now),
         })
         .collect()
 }
@@ -166,6 +195,13 @@ fn awaiting_confirmation(
 /// End each confirmed movement at `at`: the capacity it set is the one the owning service is
 /// serving, so the activity reaches the terminal status it was recorded with and its `EndTime`
 /// is that instant.
+///
+/// Only a movement that is STILL waiting on that service: the owning service was read with this
+/// store's lock released, so a movement another call resolved in the meantime — a later movement of
+/// the same target displacing it
+/// (`super::ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState::override_unfulfilled_activities`)
+/// — has already reached a terminal status of its own, and a confirmation taken before that is not
+/// a reason to report it as fulfilled instead.
 fn confirm_fulfilled(
     store: &mut ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState,
     confirmed: &BTreeSet<String>,
@@ -174,7 +210,7 @@ fn confirm_fulfilled(
     for activity in store
         .activities
         .iter_mut()
-        .filter(|activity| confirmed.contains(&activity.activity_id))
+        .filter(|activity| activity.awaiting_owner && confirmed.contains(&activity.activity_id))
     {
         activity.awaiting_owner = false;
         // Never earlier than the instant the movement started, so an activity cannot report
@@ -186,23 +222,29 @@ fn confirm_fulfilled(
 /// Whether the service that OWNS the scaled resource has REALISED `capacity` on it — or holds
 /// nothing this movement can wait on, which is as far as the waiting can go.
 ///
+/// `work_wait_over` says whether this service's bounded wait for that service to put the capacity
+/// to work has run out ([`OWNER_WORK_WAIT`]), which is as long as a movement waits on work the
+/// owning service cannot do.
+///
 /// One arm per namespace whose owning service reports what it has taken that capacity on as, in
 /// a store this emulator can read; see the module docs.
 fn owner_has_fulfilled<Eng: Send + Sync + 'static>(
     engine: &Eng,
     target: &TargetKey,
     capacity: i32,
+    work_wait_over: bool,
 ) -> bool {
     match target.service_namespace.as_str() {
-        ECS_NAMESPACE => ecs_has_fulfilled(engine, &target.resource_id, capacity),
+        ECS_NAMESPACE => ecs_has_fulfilled(engine, &target.resource_id, capacity, work_wait_over),
         _ => true,
     }
 }
 
-/// Whether the ECS service an `ecs` `ResourceId` names HOLDS the task count a movement set on it:
-/// the property `ecs:service:DesiredCount` scales is `Service$desiredCount`, "the desired number
-/// of instantiations of the task definition to keep running on the service", so the capacity this
-/// movement set is in effect once that service's own record carries it.
+/// Whether the ECS service an `ecs` `ResourceId` names has REALISED the task count a movement set
+/// on it: the property `ecs:service:DesiredCount` scales is `Service$desiredCount`, "the desired
+/// number of instantiations of the task definition to keep running on the service", so the capacity
+/// this movement set is realised once that service's own record carries it and it is no longer
+/// short of the instantiations it asks for.
 ///
 /// That count is READ BACK here rather than assumed from the queueing: a movement is queued for
 /// the owning service and delivered with this service's lock released
@@ -212,9 +254,12 @@ fn owner_has_fulfilled<Eng: Send + Sync + 'static>(
 /// fulfilled
 /// (`super::ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState::override_unfulfilled_activities`).
 ///
-/// Whether the tasks that count asks for are PLACED is not part of it: that is the owning
-/// service's own work on a capacity already in effect, reported by its `runningCount`,
-/// `pendingCount` and event stream — see the module docs.
+/// Whether the service is SHORT of the tasks that count asks for is the owning service's own
+/// reading of its own work (`ecs::state::…::service_short_of_its_desired_count`, counted off the
+/// tasks it holds for the count, running or still coming up), and it is what this movement waits
+/// on past the count itself — for as long as `work_wait_over` says the wait lasts. Past it the
+/// capacity is in effect and the shortfall is that service's own to report, by its `runningCount`,
+/// `pendingCount` and event stream; see the module docs.
 ///
 /// What the ECS clock has already made due is materialised by the pass before the count is read
 /// ([`settle_owner_clocks`]): it was owed at an instant of that service's own, whether or not
@@ -228,6 +273,7 @@ fn ecs_has_fulfilled<Eng: Send + Sync + 'static>(
     engine: &Eng,
     resource_id: &str,
     capacity: i32,
+    work_wait_over: bool,
 ) -> bool {
     use ::service_com_amazonaws_ecs_amazonec2containerservicev20141113 as ecs;
 
@@ -246,7 +292,12 @@ fn ecs_has_fulfilled<Eng: Send + Sync + 'static>(
         return true;
     };
     // The scaling property itself: a service being driven to another capacity is one this
-    // movement's capacity is not in effect on, and one holding this capacity has realised it,
-    // whatever its scheduler has since managed to place for it.
-    service.desired_count == capacity
+    // movement's capacity is not in effect on.
+    if service.desired_count != capacity {
+        return false;
+    }
+    // And the work that property asks for: a service short of the tasks the new count asks for is
+    // one still making the change real, which this movement reports it is waiting for — until the
+    // wait this service gives that work runs out.
+    work_wait_over || !store.service_short_of_its_desired_count(service)
 }

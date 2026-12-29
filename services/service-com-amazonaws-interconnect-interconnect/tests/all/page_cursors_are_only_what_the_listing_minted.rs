@@ -9,15 +9,15 @@
 //! start (a silently restarted walk), or inside another listing's sequence. What this
 //! service documents for such a value is the modelled validation refusal.
 //!
-//! The rule driven here, over all three paginated operations of this service: a
+//! The rule driven here, over every paginated operation of this service (its census of them,
+//! `state::PAGINATED_LISTINGS`): a
 //! `nextToken` is accepted only when it is one THAT listing minted — authenticated under
 //! the secret the store drew and never reveals, over the scope that names every input
 //! deciding the sequence walked (the operation, the Region whose endpoint answered, the
 //! Environment an attach-point listing was scoped by, and the filters a listing was
 //! narrowed by) — and every other value is refused with HTTP 400
 //! `InterconnectValidationException` and this service's one wording for a cursor it did
-//! not issue, never with a page.
-//!
+//! not issue, never with a page.//!
 //! The last suites drive the FILTERS of that scope: a cursor of one filtered listing
 //! offered to another, across the filter selections of `ListConnections` and, for
 //! `ListEnvironments`, every pairing of the Region whose endpoint answers with the
@@ -33,12 +33,15 @@
 //! truncated and an extended token, another store's secret, and every sibling scope of
 //! this store's own), and the position a key names in the sequence.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
 use service_com_amazonaws_interconnect_interconnect::ops::types::{AttachPoint, Provider};
+use service_com_amazonaws_interconnect_interconnect::state::partner_availability::{
+    search_cursor_scope, SEARCH_CURSOR_TAG,
+};
 use service_com_amazonaws_interconnect_interconnect::state::{
     attach_point_cursor_scope, connection_cursor_scope, cursor_not_issued_message,
     encode_cursor, environment_cursor_scope, provider_violation, service_state,
@@ -49,6 +52,7 @@ use crate::emulator::{
     code, create_with_tags_in, creatable_environments, message, placements_in, text, Emulator,
     DEFAULT_SIGNING_REGION,
 };
+use crate::paginated_listing_census::census_operations;
 
 /// The error this service models for a fault in the request's own input (HTTP 400),
 /// which is what every listing refuses a cursor it did not issue with.
@@ -74,6 +78,10 @@ const GATEWAY_ROWS: [(&str, Option<i64>); 3] = [
 /// How many connections the `ListConnections` rows create, which is more than one page
 /// at the page size the walk below uses.
 const CONNECTIONS_CREATED: usize = 3;
+
+/// How many partner availability searches the search rows start, for the same reason. The
+/// localities differ per row so no assertion is keyed to one address.
+const SEARCH_LOCALITIES: [&str; 3] = ["Ashburn", "Columbus", "Portland"];
 
 /// One paginated listing under test: the request that makes it, the sequence it walks,
 /// and the scopes a cursor of it could be confused with.
@@ -147,9 +155,23 @@ async fn sequence(emulator: &Emulator, listing: &Listing) -> Vec<String> {
     keys_of(listing, &body)
 }
 
-/// The three listings of this service, built from LIVE state: connections created
-/// through two Regions, the Region's own published Environment catalog, and the account's
-/// own Direct Connect gateways.
+/// One `Address` a search is started at, as the model shapes one
+/// (`smithy_query(query="shape",shape="Address")`: `street`, `locality`, `region`,
+/// `postalCode` and `country` all required).
+fn search_address(locality: &str) -> Value {
+    json!({
+        "street": "2121 Cooperative Way",
+        "locality": locality,
+        "region": "VA",
+        "postalCode": "20147",
+        "country": "US",
+    })
+}
+
+/// Every paginated listing of this service, built from LIVE state: connections created
+/// through two Regions, the Region's own published Environment catalog, the account's
+/// own Direct Connect gateways, and the partner availability searches started on each
+/// endpoint.
 async fn listings(emulator: &Emulator) -> Vec<Listing> {
     let region = DEFAULT_SIGNING_REGION;
     let placements = placements_in(emulator, region).await;
@@ -200,6 +222,26 @@ async fn listings(emulator: &Emulator) -> Vec<Listing> {
     );
     emulator.ready_gateways(&GATEWAY_ROWS).await;
 
+    // The searches of each endpoint: several here, so the search listing has a sequence to
+    // page, and one through the other Region, so that endpoint's own cursors name a sequence
+    // that really was walked.
+    for locality in SEARCH_LOCALITIES {
+        emulator
+            .ic_ok_in(
+                region,
+                "StartPartnerAvailabilitySearch",
+                json!({ "address": search_address(locality) }),
+            )
+            .await;
+    }
+    emulator
+        .ic_ok_in(
+            OTHER_REGION,
+            "StartPartnerAvailabilitySearch",
+            json!({ "address": search_address(SEARCH_LOCALITIES[0]) }),
+        )
+        .await;
+
     let mut listings = vec![
         Listing {
             operation: "ListConnections",
@@ -221,6 +263,10 @@ async fn listings(emulator: &Emulator) -> Vec<Listing> {
                 (
                     "an attach-point listing".to_string(),
                     attach_point_cursor_scope(region, &environment),
+                ),
+                (
+                    "the partner availability search listing".to_string(),
+                    search_cursor_scope(region),
                 ),
             ],
             keys: Vec::new(),
@@ -245,6 +291,10 @@ async fn listings(emulator: &Emulator) -> Vec<Listing> {
                 (
                     "an attach-point listing".to_string(),
                     attach_point_cursor_scope(region, &environment),
+                ),
+                (
+                    "the partner availability search listing".to_string(),
+                    search_cursor_scope(region),
                 ),
             ],
             keys: Vec::new(),
@@ -273,6 +323,40 @@ async fn listings(emulator: &Emulator) -> Vec<Listing> {
                 (
                     "the Environment listing".to_string(),
                     environment_cursor_scope(region, None),
+                ),
+                (
+                    "the partner availability search listing".to_string(),
+                    search_cursor_scope(region),
+                ),
+            ],
+            keys: Vec::new(),
+        },
+        // The searches of the endpoint, which the request narrows by nothing: the Region
+        // whose endpoint answered is the whole of what decides the sequence it walks.
+        Listing {
+            operation: "ListPartnerAvailabilitySearches",
+            region,
+            body: json!({}),
+            items_member: "items",
+            key_member: "id",
+            tag: SEARCH_CURSOR_TAG,
+            scope: search_cursor_scope(region),
+            foreign_scopes: vec![
+                (
+                    "another Region's endpoint".to_string(),
+                    search_cursor_scope(OTHER_REGION),
+                ),
+                (
+                    "the connection listing".to_string(),
+                    connection_cursor_scope(region, None, None, None, None),
+                ),
+                (
+                    "the Environment listing".to_string(),
+                    environment_cursor_scope(region, None),
+                ),
+                (
+                    "an attach-point listing".to_string(),
+                    attach_point_cursor_scope(region, &environment),
                 ),
             ],
             keys: Vec::new(),
@@ -468,7 +552,15 @@ async fn a_cursor_no_listing_minted_is_refused_rather_than_answered_with_a_page(
     }
 
     // The table spans the whole class rather than one row, so a row quietly dropping out
-    // of it fails here rather than passing vacuously.
+    // of it fails here rather than passing vacuously — and it spans every listing of the
+    // crate's census, so one cannot stay out of it while still reaching the judgement.
+    let driven: BTreeSet<&str> = table.iter().map(|listing| listing.operation).collect();
+    assert_eq!(
+        driven,
+        census_operations(),
+        "case \"the forged-cursor table\": expected every paginated listing of this service to be \
+         driven, got {driven:?}"
+    );
     assert!(
         rows_driven >= 50,
         "case \"the forged-cursor table\": expected the rule to be driven over every forged form of every listing, got {rows_driven} rows"

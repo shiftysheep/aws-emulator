@@ -75,7 +75,7 @@ const DRAFT_BUILT_WORKFLOW_TYPE: &str = "RESOLVE_POLICY_AMBIGUITIES";
 
 /// The `ResourceNotFoundException` message a read of a result asset a build workflow has
 /// published none of is answered with.
-const NO_ASSETS_MESSAGE: &str = "No assets found";
+const NO_ASSETS_MESSAGE: &str = "Build result asset was not found";
 
 /// The `ValidationException` message a read of a `SOURCE_DOCUMENT` asset that named no `assetId`
 /// is refused with, which is the member's own requirement: `assetId` "is required when retrieving

@@ -15,8 +15,9 @@
 //! written with, a key the repository carries and one it does not, a value that differs, a
 //! repository carrying no tag at all, a repository this account holds no record of, several
 //! operations under one grant, each of the repositories a batch names, and a call addressed
-//! by a comment id — whose repository is resolved from state rather than named. Every tag
-//! key and value here is this suite's own; none of them is the pair of any one recording.
+//! by a comment id — whose repository is resolved from state rather than named — and a
+//! repository that was RENAMED, whose tags move with it. Every tag key and value here is
+//! this suite's own; none of them is the pair of any one recording.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -24,6 +25,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::api_identity_authorization::{
     assume_role_with_policy, emulator_with_sts, SESSION_ACCESS_KEY_ID,
 };
+use crate::harness::code_of;
 use crate::repository_lifecycle::{base64, string_at, REGION};
 use crate::wire::{call_as, fresh_client_request_token, ok_as, DEFAULT_ACCESS_KEY_ID};
 
@@ -123,15 +125,6 @@ fn not_authorized(principal: &str, action: &str, resource: &str) -> String {
         "User: {principal} is not authorized to perform: codecommit:{action} on resource: \
          {resource} because no identity-based policy allows the codecommit:{action} action"
     )
-}
-
-/// The error code a reply carries, read off the awsJson envelope's `__type`.
-fn code_of(payload: &Value) -> String {
-    payload
-        .get("__type")
-        .and_then(Value::as_str)
-        .map(|shape| shape.rsplit('#').next().unwrap_or(shape).to_string())
-        .unwrap_or_default()
 }
 
 /// Assert the scoped session's `operation` on `body` was ADMITTED.
@@ -546,6 +539,62 @@ async fn a_call_addressed_by_a_resource_arn_reads_that_resources_tags() {
         "ListTagsForResource",
         &request,
         &arn,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn renaming_a_repository_keeps_the_tags_a_grant_is_conditioned_on() {
+    // What a rename moves is the repository's ARN; its tags move WITH it. A grant
+    // conditioned on a tag of the resource the call addresses therefore keeps admitting the
+    // call under the repository's new name — and stops only when the pair itself is
+    // removed, under that new name just as under the old one.
+    let (router, engine) = emulator_with_sts();
+    let (arn, _) = repository_with_tags(&router, "renamed-tagged", &[(TAG_KEY, TAG_VALUE)]).await;
+    let moved = engine::emulator_arn("codecommit", REGION, "renamed-tagged-moved");
+    let principal = assume_role_with_policy(
+        &engine,
+        &allow_where(&["codecommit:GetFile"], tagged_clause()),
+    );
+
+    assert_admitted(
+        &router,
+        "the repository under the name it was created with",
+        "GetFile",
+        &get_file(&name_of(&arn)),
+    )
+    .await;
+
+    ok_as(
+        &router,
+        DEFAULT_ACCESS_KEY_ID,
+        "UpdateRepositoryName",
+        &json!({ "oldName": name_of(&arn), "newName": "renamed-tagged-moved" }),
+    )
+    .await;
+
+    assert_admitted(
+        &router,
+        "the same repository under the name it was moved to",
+        "GetFile",
+        &get_file("renamed-tagged-moved"),
+    )
+    .await;
+
+    ok_as(
+        &router,
+        DEFAULT_ACCESS_KEY_ID,
+        "UntagResource",
+        &json!({ "resourceArn": moved, "tagKeys": [TAG_KEY] }),
+    )
+    .await;
+    assert_refused(
+        &router,
+        "the moved repository once the pair is removed from it",
+        &principal,
+        "GetFile",
+        &get_file("renamed-tagged-moved"),
+        &moved,
     )
     .await;
 }

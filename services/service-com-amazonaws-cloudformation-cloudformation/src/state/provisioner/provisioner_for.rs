@@ -140,6 +140,33 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         GLUE_TABLE => Some(Provisioner::GlueTable),
         GLUE_CRAWLER => Some(Provisioner::GlueCrawler),
         GLUE_TABLE_OPTIMIZER => Some(Provisioner::GlueTableOptimizer),
+        glue_classifiers::GLUE_CLASSIFIER => Some(Provisioner::GlueClassifier),
+        glue_connections::GLUE_CONNECTION => Some(Provisioner::GlueConnection),
+        glue_connections::GLUE_CONNECTION_TYPE => Some(Provisioner::GlueConnectionType),
+        glue_partitions::GLUE_PARTITION => Some(Provisioner::GluePartition),
+        glue_schema_registry::GLUE_REGISTRY => Some(Provisioner::GlueRegistry),
+        glue_schema_registry::GLUE_SCHEMA => Some(Provisioner::GlueSchema),
+        glue_schema_registry::GLUE_SCHEMA_VERSION => Some(Provisioner::GlueSchemaVersion),
+        glue_schema_registry::GLUE_SCHEMA_VERSION_METADATA => {
+            Some(Provisioner::GlueSchemaVersionMetadata)
+        }
+        glue_catalog_encryption::GLUE_DATA_CATALOG_ENCRYPTION_SETTINGS => {
+            Some(Provisioner::GlueDataCatalogEncryptionSettings)
+        }
+        glue_user_defined_functions::GLUE_USER_DEFINED_FUNCTION => {
+            Some(Provisioner::GlueUserDefinedFunction)
+        }
+        glue_data_quality::GLUE_DATA_QUALITY_RULESET => {
+            Some(Provisioner::GlueDataQualityRuleset)
+        }
+        glue_data_quality::GLUE_CUSTOM_ENTITY_TYPE => Some(Provisioner::GlueCustomEntityType),
+        glue_integration_properties::GLUE_INTEGRATION_RESOURCE_PROPERTY => {
+            Some(Provisioner::GlueIntegrationResourceProperty)
+        }
+        glue_workflows::GLUE_WORKFLOW => Some(Provisioner::GlueWorkflow),
+        glue_workflows::GLUE_SECURITY_CONFIGURATION => {
+            Some(Provisioner::GlueSecurityConfiguration)
+        }
         GRAFANA_WORKSPACE => Some(Provisioner::GrafanaWorkspace),
         GUARDDUTY_DETECTOR => Some(Provisioner::GuardDutyDetector),
         GUARDDUTY_IP_SET => Some(Provisioner::GuardDutyIpSet),
@@ -281,6 +308,11 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         }
         super::cognito_user_pool_bindings::COGNITO_TERMS => Some(Provisioner::CognitoTerms),
         ACM_ACME_ENDPOINT => Some(Provisioner::AcmAcmeEndpoint),
+        // The DOMAIN VALIDATION of such an endpoint, created in ACM itself
+        // ([`super::acm_resources`]).
+        super::acm_resources::ACM_ACME_DOMAIN_VALIDATION => {
+            Some(Provisioner::AcmAcmeDomainValidation)
+        }
         // The EXTERNAL ACCOUNT BINDING of such an endpoint, created in ACM itself
         // ([`super::acm_resources`]).
         super::acm_resources::ACM_ACME_EXTERNAL_ACCOUNT_BINDING => {
@@ -407,6 +439,7 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         BEDROCK_FLOW => Some(Provisioner::BedrockFlow),
         BEDROCK_PROMPT => Some(Provisioner::BedrockPrompt),
         BEDROCK_PROMPT_VERSION => Some(Provisioner::BedrockPromptVersion),
+        BEDROCK_RETRIEVAL_INSTRUCTION => Some(Provisioner::BedrockRetrievalInstruction),
         BEDROCK_FLOW_VERSION => Some(Provisioner::BedrockFlowVersion),
         BEDROCK_FLOW_ALIAS => Some(Provisioner::BedrockFlowAlias),
         BEDROCK_SESSION => Some(Provisioner::BedrockSession),
@@ -508,6 +541,11 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         SYNTHETICS_CANARY => Some(Provisioner::SyntheticsCanary),
         SYNTHETICS_GROUP => Some(Provisioner::SyntheticsGroup),
         DETECTIVE_GRAPH => Some(Provisioner::DetectiveGraph),
+        // The four AWS Global Accelerator types, which share one set of arms: the variant
+        // carries which of them the declaration is.
+        other if global_accelerator::resource_of(other).is_some() => {
+            global_accelerator::resource_of(other).map(Provisioner::GlobalAccelerator)
+        }
         CODEGURUPROFILER_PROFILING_GROUP => Some(Provisioner::CodeGuruProfilerProfilingGroup),
         internetmonitor_monitors::INTERNETMONITOR_MONITOR => {
             Some(Provisioner::InternetMonitorMonitor)

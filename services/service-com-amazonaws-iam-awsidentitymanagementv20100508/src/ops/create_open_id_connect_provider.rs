@@ -265,8 +265,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::open_id_connect_provider_arn`), a second create collides with it, and
         // the `oidc-provider` principal of a trust policy names it — so the host, the port it
         // does or does not carry and the path are the REGISTERED issuer's, never this
-        // emulator's own endpoint. What a READ of the provider ANNOUNCES is a locator rather
-        // than that identity, and is composed where every reported URL of this crate is
+        // emulator's own endpoint. A READ of the provider reports that same text
         // (`crate::state::OpenIdConnectProviderRecord::reported_url`).
         let url = host_and_path.to_string();
 
@@ -389,7 +388,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // OpenID Connect provider in the Amazon Web Services account, you will get an
         // error" (`$Url`) — the URL is the provider's identity, and its ARN is derived from
         // it, so a held ARN is a held URL. The refusal is IAM's own sentence for that
-        // collision, which names the URL the request carried and says what to do about it
+        // collision, which names the identity the request carried and nothing else
         // (`crate::state::open_id_connect_provider_already_exists`): the code
         // `EntityAlreadyExists` is shared by every IAM entity, so the message is what tells
         // a client which duplicate it hit.
@@ -428,7 +427,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The registered issuer, scheme removed and nothing else rewritten: it is
                 // the provider's identity, which the ARN keying this record is derived
                 // from, so no part of the address this create was served at reaches the
-                // stored value. A read ANNOUNCES it as a locator
+                // stored value, and a read reports it unchanged
                 // (`crate::state::OpenIdConnectProviderRecord::reported_url`).
                 url,
                 client_id_list,

@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateNetworkMigrationMapperSegment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateNetworkMigrationMapperSegment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateNetworkMigrationMapperSegment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Updates one mapper segment a mapping run of an execution translated: the scope tags the
+//! request carries are what the segment then carries, and the segment is answered as it
+//! stands afterwards — the same `NetworkMigrationMapperSegment` structure
+//! `ListNetworkMigrationMapperSegments` lists, so a caller that sets scope tags and then
+//! lists the segments reads the map it set.
+//!
+//! IAM decides authorization first, against the definition the request's own id names; then
+//! the definition, the execution and the segment are resolved in that order, each one
+//! addressable only within the one before it, and an id the account holds no record of is
+//! refused with the modelled 404 rather than silently updating nothing. A segment a run has
+//! not translated yet is no segment either: the groupings of a run in flight do not exist
+//! until its completion is owed.
 //!
 //! ## Shape of an operation
 //!
@@ -119,9 +123,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `UpdateNetworkMigrationMapperSegmentError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#UpdateNetworkMigrationMapperSegment")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation's own error list does not name: the store being unreachable is a server fault,
+// not a refusal of the request.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#UpdateNetworkMigrationMapperSegment",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum UpdateNetworkMigrationMapperSegmentErrorModeled {
+    InternalServerException(InternalServerException),
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
@@ -178,18 +189,100 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateNetworkMigrationMapperSegment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateNetworkMigrationMapperSegmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateNetworkMigrationMapperSegment"))
+        // IAM decides authorization ahead of this service's own state, so it is decided
+        // first, against the definition ARN the request's own id names: an identity whose
+        // policies do not allow this action is refused rather than told whether that
+        // definition exists, and changes nothing.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::network_migration_definition_arn(
+                &crate::state::request_region(ctx.parts()),
+                &input.network_migration_definition_id,
+            ),
+        )
+        .map_err(UpdateNetworkMigrationMapperSegmentErrorModeled::AccessDeniedException)?;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateNetworkMigrationMapperSegmentErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+        })?;
+        // The operation models no `accountID` member, so it acts only on the records of the
+        // account the request is signed for — the same account key every other
+        // network-migration operation uses.
+        let account = crate::state::account_key(None);
+        // Whether a run has translated its segments yet follows from its stored instants, so
+        // the call is served as of ONE instant: the one it was served at, which is also the
+        // instant a change it makes was made at.
+        let now = ::std::time::SystemTime::now();
+        let definition_id = input.network_migration_definition_id;
+        let execution_id = input.network_migration_execution_id;
+        let segment_id = input.segment_id;
+
+        let mut store = state.lock();
+        // The segment is a run's, the run is an execution's, and the execution is a
+        // definition's: a request naming either id this account holds no record of asked to
+        // update a resource that does not exist. The definition is checked first, because
+        // the execution is only addressable within it.
+        if store
+            .network_migration_definition_of(&account, &definition_id)
+            .is_none()
+        {
+            return Err(
+                UpdateNetworkMigrationMapperSegmentErrorModeled::ResourceNotFoundException(
+                    crate::state::network_migration_definition_not_found(&definition_id),
+                )
+                .into(),
+            );
+        }
+        if store
+            .network_migration_execution_of(&account, &definition_id, &execution_id)
+            .is_none()
+        {
+            return Err(
+                UpdateNetworkMigrationMapperSegmentErrorModeled::ResourceNotFoundException(
+                    crate::state::network_migration_execution_not_found(&execution_id),
+                )
+                .into(),
+            );
+        }
+
+        // Stored sorted, so the scope tags every later read reports are in one stable order.
+        let scope_tags = input
+            .scope_tags
+            .map(|scope_tags| scope_tags.into_iter().collect());
+        let Some((segment, changed)) = store.update_network_migration_mapper_segment(
+            &account,
+            &definition_id,
+            &execution_id,
+            &segment_id,
+            scope_tags,
+            now,
+        ) else {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &segment_id,
+                "refused: ResourceNotFoundException",
+            );
+            return Err(
+                UpdateNetworkMigrationMapperSegmentErrorModeled::ResourceNotFoundException(
+                    crate::state::network_migration_mapper_segment_not_found(&segment_id),
+                )
+                .into(),
+            );
+        };
+        crate::state::audit(
+            ctx.parts(),
+            Self::NAME,
+            &account,
+            &segment_id,
+            if changed { "updated" } else { "unchanged" },
+        );
+        // The stored record, member for member: what this update left is what the listing
+        // reports, both answering the same projection of the same record.
+        Ok(segment)
     }
 }

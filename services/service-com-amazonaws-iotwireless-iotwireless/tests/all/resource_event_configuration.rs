@@ -9,9 +9,11 @@
 //! The rules under test, each asserted over a SET of inputs rather than one recorded
 //! request:
 //!
-//! * `GetResourceEventConfiguration` reports a status for every event topic the
-//!   addressed resource publishes and for none that belongs to another kind of resource,
-//!   and that status is `Disabled` until an update sets it;
+//! * `GetResourceEventConfiguration` reports a status for the resource-id event topic of
+//!   every section the addressed resource publishes and for none that belongs to another
+//!   kind of resource, and that status is `Disabled` until an update sets it;
+//! * a technology sub-structure (`LoRaWAN`, `Sidewalk`) of a section is reported only once
+//!   a write has set a status inside it, so an unconfigured one is not materialised;
 //! * `UpdateResourceEventConfiguration` persists the statuses it carries and leaves a
 //!   topic it does not name with the status it had, so the pair round-trips over every
 //!   topic and both modelled `EventNotificationTopicStatus` values;
@@ -131,11 +133,19 @@ fn reported_topics(answer: &Value) -> BTreeMap<String, String> {
     topics
 }
 
-/// The statuses a never-updated resource of this kind reports: every topic it publishes
-/// at [`EVENT_TOPIC_DISABLED`].
-fn all_disabled(topics: &[&str]) -> BTreeMap<String, String> {
+/// Whether `topic` names a topic INSIDE a technology sub-structure of its section —
+/// `"<Section>.<Technology>.<Topic>"` rather than `"<Section>.<Topic>"`.
+fn is_technology_topic(topic: &str) -> bool {
+    topic.matches('.').count() > 1
+}
+
+/// The statuses a never-updated resource of this kind reports: the resource-id event topic
+/// of every section it publishes at [`EVENT_TOPIC_DISABLED`], and NO technology topic —
+/// a technology sub-structure is materialised only once a write sets a status in it.
+fn defaulted(topics: &[&str]) -> BTreeMap<String, String> {
     topics
         .iter()
+        .filter(|topic| !is_technology_topic(topic))
         .map(|topic| ((*topic).to_string(), EVENT_TOPIC_DISABLED.to_string()))
         .collect()
 }
@@ -200,11 +210,12 @@ async fn seed_gateway(router: &MultiServiceRouter, gateway_eui: &str) -> String 
     created["Id"].as_str().expect("an Id").to_string()
 }
 
-/// A resource that has never been updated reports a status for every event topic it
-/// publishes, for none of another kind's, and every one of them is `Disabled` — over
-/// both resource kinds, both of each resource's identifier kinds, and both
-/// `WirelessDeviceType` technologies (the sections follow the resource KIND, so a
-/// LoRaWAN device reports the Sidewalk topics too).
+/// A resource that has never been updated reports a status for the resource-id event topic
+/// of every section it publishes, for none of another kind's, for no technology topic
+/// nobody configured, and every one of them is `Disabled` — over both resource kinds, both
+/// of each resource's identifier kinds, and both `WirelessDeviceType` technologies (the
+/// sections follow the resource KIND, so a LoRaWAN device reports the Sidewalk sections'
+/// own topics too).
 #[tokio::test]
 async fn an_unconfigured_resource_reports_every_topic_it_publishes_as_disabled() {
     let router = router();
@@ -263,9 +274,9 @@ async fn an_unconfigured_resource_reports_every_topic_it_publishes_as_disabled()
         let reported = reported_topics(&answer);
         assert_eq!(
             reported,
-            all_disabled(published),
-            "case {case:?}: expected every published topic Disabled and nothing else, \
-             got {reported:?}"
+            defaulted(published),
+            "case {case:?}: expected every published resource-id topic Disabled and nothing \
+             else, got {reported:?}"
         );
     }
 }
@@ -371,12 +382,13 @@ async fn an_update_persists_the_topics_it_names_and_leaves_the_rest_alone() {
             "case {case:?}: the update models no output members, got {body}"
         );
 
-        let mut expected = all_disabled(DEVICE_TOPICS);
+        let mut expected = defaulted(DEVICE_TOPICS);
         for topic in &expected_enabled {
-            let held = expected
-                .get_mut(*topic)
-                .unwrap_or_else(|| panic!("case {case:?}: {topic} is not a device topic"));
-            *held = (*enabled).to_string();
+            assert!(
+                DEVICE_TOPICS.contains(topic),
+                "case {case:?}: {topic} is not a device topic"
+            );
+            expected.insert((*topic).to_string(), (*enabled).to_string());
         }
 
         let (status, answer) =
@@ -602,12 +614,13 @@ async fn a_section_the_resource_does_not_publish_is_reported_only_once_it_is_set
         topic,
     } in cases
     {
-        // Before the update, the answer carries only the topics this resource publishes.
+        // Before the update, the answer carries only the topics this resource reports
+        // without having been configured.
         let (_, answer) = get_event_configuration(&router, identifier_type, &identifier).await;
         let reported = reported_topics(&answer);
         assert_eq!(
             reported,
-            all_disabled(published),
+            defaulted(published),
             "case {case:?}: expected only the published topics before the update, \
              got {reported:?}"
         );
@@ -624,7 +637,7 @@ async fn a_section_the_resource_does_not_publish_is_reported_only_once_it_is_set
         // status is invented for the rest of that section.
         let (_, answer) = get_event_configuration(&router, identifier_type, &identifier).await;
         let reported = reported_topics(&answer);
-        let mut expected = all_disabled(published);
+        let mut expected = defaulted(published);
         expected.insert(topic.to_string(), (*enabled).to_string());
         assert_eq!(
             reported, expected,
@@ -741,7 +754,7 @@ async fn an_identifier_nothing_holds_is_not_found_for_both_operations() {
     let reported = reported_topics(&answer);
     assert_eq!(
         reported,
-        all_disabled(DEVICE_TOPICS),
+        defaulted(DEVICE_TOPICS),
         "a refused call must persist nothing, got {reported:?}"
     );
 }

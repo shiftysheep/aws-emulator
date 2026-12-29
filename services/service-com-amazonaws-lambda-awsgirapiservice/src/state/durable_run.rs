@@ -148,11 +148,136 @@ const ERROR_MESSAGE_MEMBER: &str = "errorMessage";
 /// See [`ERROR_MESSAGE_MEMBER`].
 const ERROR_TYPE_MEMBER: &str = "errorType";
 
+/// The member the RESPONSE ENVELOPE a durable handler answers names the execution's outcome in.
+///
+/// A durable function's handler does not answer the caller of `Invoke`: it answers the DURABLE
+/// RUNTIME, and what it answers is an envelope naming the outcome of the EXECUTION and the result
+/// that outcome carries. The two members are the ones every read of the execution reports them
+/// under (`smithy_query(query="operation", operation="GetDurableExecution")`: `Status` is the
+/// execution's `ExecutionStatus` and `Result` "the JSON result returned by the durable execution
+/// if it completed successfully"), because they ARE that execution's own outcome, stated by the
+/// run that produced it. So the service settles the execution on the envelope and answers the
+/// invoker the RESULT it carries, never the envelope itself.
+const ENVELOPE_STATUS_MEMBER: &str = "Status";
+/// See [`ENVELOPE_STATUS_MEMBER`].
+const ENVELOPE_RESULT_MEMBER: &str = "Result";
+/// The member such an envelope states the error of a FAILED outcome in, whose own members are a
+/// runtime error document's ([`ERROR_MESSAGE_MEMBER`], [`ERROR_TYPE_MEMBER`]) — the same error
+/// object `ExecutionFailedDetails$Error` carries.
+const ENVELOPE_ERROR_MEMBER: &str = "Error";
+
+/// What ONE run of a durable execution reported as that execution's outcome: the envelope the
+/// handler answered, read ([`response_envelope`]).
+#[derive(Debug, Clone)]
+pub struct DurableResponse {
+    /// The outcome the envelope named, one of the statuses a RUN can settle an execution on.
+    status: String,
+    /// The result that outcome carries, as the text the model types `Result` as; `None` for an
+    /// outcome carrying none.
+    result: Option<String>,
+    /// The error a FAILED outcome carries, where the envelope stated one.
+    error: Option<ErrorObject>,
+}
+
+impl DurableResponse {
+    /// What the INVOKER of a synchronous invocation is answered: the result the envelope
+    /// carries, and for an outcome it reports as FAILED the error document that failure is —
+    /// the same document every runtime's failure is answered as ([`error_document`]).
+    #[must_use]
+    pub fn answered_payload(&self) -> Vec<u8> {
+        if self.failed() {
+            return error_document(&self.error.clone().unwrap_or_default());
+        }
+        self.result.clone().unwrap_or_default().into_bytes()
+    }
+
+    /// Whether the envelope named a FAILED outcome, which a synchronous invocation reports as
+    /// the unhandled failure it is ("an unhandled error is still HTTP 200").
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        self.status == super::EXECUTION_STATUS_FAILED
+    }
+
+    /// The outcome the execution is settled on for this envelope.
+    #[must_use]
+    pub fn outcome(&self) -> DurableOutcome {
+        if self.failed() {
+            return DurableOutcome::Failed(self.error.clone().unwrap_or_default());
+        }
+        DurableOutcome::Succeeded(self.result.clone().filter(|result| !result.is_empty()))
+    }
+}
+
+/// `payload` read as the RESPONSE ENVELOPE a durable handler answers, and `None` for an answer
+/// that is not one (see [`ENVELOPE_STATUS_MEMBER`]).
+///
+/// An envelope is a JSON OBJECT that states the execution's own outcome and nothing else: a
+/// `Status` naming one of the outcomes a RUN can settle an execution on — `SUCCEEDED` or
+/// `FAILED`, the two a run itself produces, the others being the clock's and a caller's — the
+/// `Result` that outcome carries as the text the model types it as, and the `Error` a failed one
+/// carries. An answer stating any other member is the handler's own value and is answered as it
+/// is, so a handler whose data happens to be keyed `Status` is never read as an envelope.
+#[must_use]
+pub fn response_envelope(payload: &[u8]) -> Option<DurableResponse> {
+    let ::serde_json::Value::Object(document) =
+        ::serde_json::from_slice::<::serde_json::Value>(payload).ok()?
+    else {
+        return None;
+    };
+    let stated = document.keys().all(|member| {
+        matches!(
+            member.as_str(),
+            ENVELOPE_STATUS_MEMBER | ENVELOPE_RESULT_MEMBER | ENVELOPE_ERROR_MEMBER
+        )
+    });
+    if !stated {
+        return None;
+    }
+    let status = document
+        .get(ENVELOPE_STATUS_MEMBER)
+        .and_then(::serde_json::Value::as_str)?;
+    if status != super::EXECUTION_STATUS_SUCCEEDED && status != super::EXECUTION_STATUS_FAILED {
+        return None;
+    }
+    // The result is the TEXT the model types it as ("the JSON result returned by the durable
+    // execution", a string), so an envelope stating it as anything else states no result this
+    // service can report and is no envelope; `null` is an outcome that carries none.
+    let result = match document.get(ENVELOPE_RESULT_MEMBER) {
+        None | Some(::serde_json::Value::Null) => None,
+        Some(::serde_json::Value::String(result)) => Some(result.clone()),
+        Some(_) => return None,
+    };
+    let error = document
+        .get(ENVELOPE_ERROR_MEMBER)
+        .filter(|_| status == super::EXECUTION_STATUS_FAILED)
+        .map(|stated| {
+            let member = |name: &str| {
+                stated
+                    .get(name)
+                    .and_then(::serde_json::Value::as_str)
+                    .map(str::to_string)
+            };
+            ErrorObject {
+                error_message: member(ERROR_MESSAGE_MEMBER)
+                    .or_else(|| stated.as_str().map(str::to_string)),
+                error_type: member(ERROR_TYPE_MEMBER),
+                ..ErrorObject::default()
+            }
+        });
+    Some(DurableResponse {
+        status: status.to_string(),
+        result,
+        error,
+    })
+}
+
 /// The outcome a durable execution is settled on for the run `run`.
 ///
 /// A handler that RETURNED makes the execution succeed carrying the result it returned —
 /// the model types `Result` as the JSON text of that result, so a payload that is not text
-/// is reported as no result rather than as mangled text. A run that FAILED makes it fail
+/// is reported as no result rather than as mangled text — and a handler that answered the
+/// durable runtime with the RESPONSE ENVELOPE its outcome is stated in ([`response_envelope`])
+/// makes it reach the outcome that envelope names. A run that FAILED makes it fail
 /// carrying the error the run reported: the `errorType` and `errorMessage` of the error
 /// document the function's own runtime produced, or, for a run this emulator could not make
 /// at all, the reason it could not — with no error type, because no function raised.
@@ -174,6 +299,14 @@ pub fn run_outcome(run: &Result<Invoked, Unrunnable>) -> DurableOutcome {
         }
     };
     if invoked.function_error.is_none() {
+        // The run of a durable execution answers the durable runtime with the RESPONSE ENVELOPE
+        // naming that execution's own outcome ([`response_envelope`]), so the execution is
+        // settled on the outcome the envelope states and its result is the `Result` that
+        // outcome carries. An answer that is not an envelope is the value the handler returned,
+        // and the execution succeeds carrying it as it is.
+        if let Some(answered) = response_envelope(&invoked.payload) {
+            return answered.outcome();
+        }
         return DurableOutcome::Succeeded(
             String::from_utf8(invoked.payload.clone())
                 .ok()

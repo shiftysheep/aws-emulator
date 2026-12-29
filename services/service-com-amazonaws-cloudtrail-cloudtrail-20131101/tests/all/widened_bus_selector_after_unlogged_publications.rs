@@ -343,6 +343,115 @@ fn sorted(expected: &[&str]) -> Vec<String> {
     expected
 }
 
+/// The whole delivery area of a trail created with NO key prefix, which is where a trail that
+/// carries none delivers: the bucket's own root.
+fn root_delivery_prefix() -> String {
+    format!(
+        "{LOG_FILE_ROOT_SEGMENT}/{}/{LOG_FILE_SERVICE_SEGMENT}/",
+        account()
+    )
+}
+
+/// RULE: a trail's delivery is made WHILE the call that caused it is being served, so the
+/// FIRST read a client makes after that call's response observes the log file — before a
+/// selector is widened and after it alike; and the records a trail's bucket holds for a bus it
+/// does not name are none, so an absence read at such a moment is the selector withholding the
+/// record rather than a write that has not landed yet.
+///
+/// WHAT THIS ADDS over the suite above, which waits on the condition with a generous deadline:
+/// the WHEN. Every read below is a SINGLE look taken straight after the response, with no
+/// polling anywhere, so a delivery that only arrived on a later look fails it — and the trail
+/// carries no `S3KeyPrefix`, so its files land under the bucket's own root.
+#[tokio::test]
+async fn the_first_read_after_a_publication_observes_its_log_file() {
+    let emulator = Emulator::new();
+    emulator.log_bucket(LOG_BUCKET).await;
+    let selected = emulator.event_bus(SELECTED_BUS).await;
+    let added = emulator.event_bus(ADDED_BUS).await;
+    let case = "a trail delivering a publication onto the one bus its selector names";
+    let prefix = root_delivery_prefix();
+
+    let created = emulator
+        .cloudtrail(
+            case,
+            "CreateTrail",
+            &json!({
+                "Name": "prompt-bus-delivery-trail",
+                "S3BucketName": LOG_BUCKET,
+                "IsMultiRegionTrail": false,
+                "IncludeGlobalServiceEvents": false,
+            }),
+        )
+        .await;
+    let trail_arn = created["TrailARN"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: CreateTrail answers a TrailARN, got {created}"))
+        .to_string();
+    emulator
+        .apply_selectors(case, &trail_arn, &bus_selector(&[&selected]))
+        .await;
+    emulator
+        .cloudtrail(case, "StartLogging", &json!({"Name": trail_arn}))
+        .await;
+
+    // ONE call carrying an entry for each bus, and ONE read straight after its response: the
+    // bus the selector names is already there, and the bus it omits is nowhere.
+    emulator.publish_batch(case, &[SELECTED_BUS, ADDED_BUS]).await;
+    let delivered = emulator.delivered_buses(&prefix).await;
+    assert_eq!(
+        delivered,
+        sorted(&[&selected]),
+        "case {case:?}: expected the publication onto the named bus to be in the bucket on the \
+         first read, got {delivered:?}"
+    );
+    // A trail that has delivered says so, at the instant of the object the bucket holds.
+    let status = emulator
+        .cloudtrail(case, "GetTrailStatus", &json!({"Name": trail_arn}))
+        .await;
+    assert!(
+        status.get("LatestDeliveryTime").is_some(),
+        "case {case:?}: expected a LatestDeliveryTime once the trail has delivered, got {status}"
+    );
+
+    // The selector now names both buses; the next publication onto the bus it added is in the
+    // bucket on the first read after that call, too.
+    let case = "a publication onto the bus a widened selector added";
+    emulator
+        .apply_selectors(case, &trail_arn, &bus_selector(&[&selected, &added]))
+        .await;
+    emulator.publish_onto(case, ADDED_BUS).await;
+    let delivered = emulator.delivered_buses(&prefix).await;
+    assert_eq!(
+        delivered,
+        sorted(&[&selected, &added]),
+        "case {case:?}: expected the publication onto the newly named bus to be in the bucket \
+         on the first read, got {delivered:?}"
+    );
+
+    // Each record carries what a publication's data event reports, and every file it arrived
+    // in sits under the documented layout for a trail that carries no key prefix.
+    for record in emulator.delivered_publications(&prefix).await {
+        for (member, want) in [
+            ("eventSource", json!(EVENTS_EVENT_SOURCE)),
+            ("eventCategory", json!(DATA_CATEGORY)),
+            ("managementEvent", json!(false)),
+            ("recipientAccountId", json!(account())),
+        ] {
+            assert_eq!(
+                record.get(member),
+                Some(&want),
+                "case {case:?}: expected {member} == {want} on the delivered record, got {record}"
+            );
+        }
+    }
+    for key in emulator.keys_under(&prefix).await {
+        assert!(
+            key.starts_with(&prefix) && key.ends_with(".json.gz"),
+            "case {case:?}: expected the file under {prefix:?}, got {key:?}"
+        );
+    }
+}
+
 /// RULE: a set widened while the trail is logging decides every publication after it, whatever
 /// the calls before it were — so the publications onto a bus no selector named deliver nothing
 /// and leave the next publication onto a bus the widened set names delivered in full.

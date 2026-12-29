@@ -174,28 +174,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is SCOPED to the resource the request addresses — an event integration is
         // identified by its `Name` — so a token that minted an integration under another
         // name is not a retry of this request and is refused rather than answered with a
-        // resource the caller did not ask about.
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(existing) = state
-                .idempotency
-                .get(token)
-                .and_then(|name| state.event_integrations.get(name))
-            {
-                if existing.name != input.name {
-                    return Err(CreateEventIntegrationErrorModeled::InvalidRequestException(
-                        InvalidRequestException {
-                            message: Some(crate::state::client_token_minted_other_resource(
-                                crate::state::EVENT_INTEGRATION_RESOURCE,
-                                &[(crate::state::NAME_MEMBER, &input.name)],
-                            )),
-                        },
-                    )
-                    .into());
-                }
+        // resource the caller did not ask about. The lookup, the resolution and the scope
+        // check are the ONE body every create of this service shares
+        // ([`crate::state::minted_resource_replay`]), so they cannot drift apart.
+        match crate::state::minted_resource_replay(
+            &state.idempotency,
+            &state.event_integrations,
+            input.client_token.as_deref(),
+            &|minted: &crate::state::EventIntegrationRecord| minted.name == input.name,
+            crate::state::EVENT_INTEGRATION_RESOURCE,
+            &[(crate::state::NAME_MEMBER, &input.name)],
+        ) {
+            Err(message) => {
+                return Err(CreateEventIntegrationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            Ok(Some(existing)) => {
                 return Ok(CreateEventIntegrationOutput {
                     event_integration_arn: Some(existing.arn.clone()),
                 });
             }
+            Ok(None) => {}
         }
 
         // An event integration's identity is its name, so a create whose name is taken

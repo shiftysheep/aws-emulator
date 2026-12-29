@@ -8,9 +8,9 @@
 //! (`ResourceNotFound`,
 //! HTTP 400, the only error these operations model: smithy_query query="operation"
 //! operation="DescribeCluster,AttachClusterNodeVolume"). SageMaker does not word this fact
-//! uniformly: the cluster's own report and the node-volume attachment name the class that
-//! answers for it and then the condition — `ClusterNotExistsException: Specified cluster not
-//! found` — while the delete, the node inventory and the node batches state the condition
+//! uniformly: the cluster's own report names the class that answers for it and then the
+//! condition — `ClusterNotExistsException: Specified cluster not found` — while the delete, the
+//! node inventory, the node batches and the node-volume attachment state the condition
 //! alone — `Specified cluster not found`. Either way the ARN is echoed nowhere. A NAME,
 //! whichever operation carries it, is resolved in the control plane's own directory, which
 //! answers `Cluster
@@ -53,19 +53,19 @@ const HELD: &str = "hyperpod-held";
 /// than read off the crate under test, so the rows assert the wording AWS uses.
 pub(crate) const ARN_CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
 
-/// And the whole sentence the two operations that name the raising class answer with: the
+/// And the whole sentence the one operation that names the raising class answers with: the
 /// class, then the same condition.
 pub(crate) const CLASS_PREFIXED_CLUSTER_NOT_FOUND: &str =
     "ClusterNotExistsException: Specified cluster not found";
 
 /// Which of the two sentences `operation` states for an ARN naming no cluster of the account.
 ///
-/// The cluster's own report and the node-volume attachment name the class; every other
-/// operation that resolves a cluster ARN states the condition alone. Stated once here so every
+/// The cluster's own report names the class; every other operation that resolves a cluster ARN,
+/// the node-volume attachment included, states the condition alone. Stated once here so every
 /// suite that predicts a cluster refusal reads the same table.
 pub(crate) fn arn_cluster_sentence(operation: &str) -> &'static str {
     match operation {
-        "DescribeCluster" | "AttachClusterNodeVolume" => CLASS_PREFIXED_CLUSTER_NOT_FOUND,
+        "DescribeCluster" => CLASS_PREFIXED_CLUSTER_NOT_FOUND,
         _ => ARN_CLUSTER_NOT_FOUND,
     }
 }
@@ -264,7 +264,7 @@ async fn the_cluster_and_the_node_halves_are_told_apart_by_their_sentences() {
         (
             "the cluster half",
             json!({ "ClusterArn": &absent_arn, "NodeId": &node.instance_id, "VolumeId": VOLUME }),
-            CLASS_PREFIXED_CLUSTER_NOT_FOUND,
+            ARN_CLUSTER_NOT_FOUND,
         ),
         (
             "the node half, a short instance id",
@@ -283,7 +283,7 @@ async fn the_cluster_and_the_node_halves_are_told_apart_by_their_sentences() {
     }
 
     assert_ne!(
-        CLASS_PREFIXED_CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
+        ARN_CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
         "case the two halves: a caller that cannot tell the sentences apart learns nothing"
     );
 
@@ -303,8 +303,8 @@ async fn the_cluster_and_the_node_halves_are_told_apart_by_their_sentences() {
 }
 
 /// THE RULE's class token: it belongs to the OPERATION that answered, so the cluster's own
-/// report and the node-volume attachment state the one sentence — the class, then the
-/// condition — while every other operation handed the same ARN states the condition alone.
+/// report states the one sentence — the class, then the condition — while every other operation
+/// handed the same ARN, the node-volume attachment included, states the condition alone.
 /// Both forms end in the one condition and echo the ARN nowhere.
 ///
 /// The rows differ along the operation resolving the identifier (every implemented one, both

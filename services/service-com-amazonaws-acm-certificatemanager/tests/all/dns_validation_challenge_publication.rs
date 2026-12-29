@@ -66,8 +66,8 @@ fn configuration(case: &str, list: &[Value], domain: &str, member: &str) -> Valu
 
 /// The `DnsValidationChallenge` the configuration IN EFFECT publishes for `domain`, from a
 /// whole list — asserting on the way that the configuration merely REQUESTED names the same
-/// arm and carries none of the record, since the method is what the request stated and the
-/// record is evidence ACM minted for it.
+/// arm and carries the same record, since a challenge states what the caller must publish
+/// whichever configuration reports it.
 fn dns_challenge(case: &str, list: &[Value], domain: &str) -> Value {
     let requested = configuration(case, list, domain, CONFIGURATION_MEMBER);
     let active = configuration(case, list, domain, ACTIVE_CONFIGURATION_MEMBER)
@@ -75,9 +75,9 @@ fn dns_challenge(case: &str, list: &[Value], domain: &str) -> Value {
         .clone();
     assert_eq!(
         requested["ValidationChallenge"]["DnsValidationChallenge"],
-        json!({}),
-        "case {case}: the requested configuration names the DNS arm and carries no record in \
-         it, got {requested}"
+        active,
+        "case {case}: the requested configuration names the DNS arm and carries the same \
+         record in it, got {requested}"
     );
     active
 }
@@ -210,13 +210,40 @@ async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
         hold_pending_validations(&engine);
 
         // The certificate's own detail carries every name's record on the FIRST read,
-        // before any configuration is in effect.
+        // before any configuration is in effect — and so does the challenge of the
+        // configuration the request ASKED for, which is the only configuration reported
+        // that early, so a client driving validation from this operation alone reaches the
+        // CNAME without waiting for anything.
         let described = described_validations(&router, &arn).await;
+        let (requested_only, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
         for name in names {
             let entry = described.get(*name).unwrap_or_else(|| {
                 panic!("case {case}/{name}: {name} is not a described validation")
             });
             assert_resource_record(&format!("{case}/{name}/first read"), &entry["ResourceRecord"], &json!(name));
+            let requested = configuration(
+                &format!("{case}/{name}/first read"),
+                &requested_only,
+                name,
+                CONFIGURATION_MEMBER,
+            );
+            assert_eq!(
+                &requested["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"],
+                &entry["ResourceRecord"],
+                "case {case}/{name}/first read: the requested configuration carries the record \
+                 the detail publishes for the name, got {requested}"
+            );
+            assert!(
+                configuration(
+                    &format!("{case}/{name}/first read"),
+                    &requested_only,
+                    name,
+                    ACTIVE_CONFIGURATION_MEMBER,
+                )
+                .is_null(),
+                "case {case}/{name}/first read: no configuration is in effect yet, so none may \
+                 be reported, got {requested_only:?}"
+            );
         }
 
         // Once the requested configuration is in effect, the summary publishes that record

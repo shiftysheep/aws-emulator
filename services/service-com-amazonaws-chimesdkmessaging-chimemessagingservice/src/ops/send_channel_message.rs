@@ -11,6 +11,13 @@
 //! `Persistence` is what the model says controls whether a message is persisted, so
 //! nothing reports it afterwards.
 //!
+//! `ClientRequestToken` is the request's `@idempotencyToken`, and EVERY accepted send
+//! records what it answered under it, whichever `Persistence` the request asked for: a
+//! replay is answered with the `MessageId`, `Status` and `SubChannelId` the first send
+//! answered with and accepts no second message, while the same token carrying a DIFFERENT
+//! message is the modelled `ConflictException`
+//! ([`crate::state::ChannelRecord::remember_unpersisted_message`]).
+//!
 //! A message of an ELASTIC channel belongs to one of its SUB-CHANNELS rather than to the
 //! channel itself, so the send records the sub-channel it was addressed to and answers with
 //! it ([`crate::state::ChannelRecord::message_sub_channel`]): the channel itself gains no
@@ -236,18 +243,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        if !CHANNEL_MESSAGE_TYPE_VALUES.contains(&input.r#type.as_str()) {
-            return Err(bad_request(format!(
-                "Type must be one of {CHANNEL_MESSAGE_TYPE_VALUES:?}; got {:?}",
-                input.r#type
-            )));
-        }
-        if !CHANNEL_MESSAGE_PERSISTENCE_TYPE_VALUES.contains(&input.persistence.as_str()) {
-            return Err(bad_request(format!(
-                "Persistence must be one of {CHANNEL_MESSAGE_PERSISTENCE_TYPE_VALUES:?}; got {:?}",
-                input.persistence
-            )));
-        }
         // The message TYPE decides the payload a message carries, in both the halves the
         // published sentence about it states: how many UTF-8 BYTES of `Content` it may
         // carry — a control message is a small signalling payload and a standard message a
@@ -381,34 +376,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
-        // A replayed @idempotencyToken answers with the message the first send appended,
-        // rather than appending a second copy of it — and it is answered BEFORE any gate
+        // A replayed @idempotencyToken answers with what the first send answered, rather
+        // than accepting the message a second time — and it is answered BEFORE any gate
         // this send would otherwise pass, because what the token stands for is the REQUEST
         // it was first carried on and a fact this channel already holds, not the channel as
         // it stands NOW: a replay by a sender the channel has since banned or dropped, or
-        // one whose `Target` has since left the channel, is still answered with the message
-        // its first send appended and still appends nothing. That is the rule this crate's
+        // one whose `Target` has since left the channel, is still answered with what its
+        // first send answered and still accepts nothing. That is the rule this crate's
         // other token-bearing operations keep ([`super::create_channel`],
         // [`super::create_channel_flow`], [`super::channel_flow_callback`]). A FIRST send
         // still passes every gate below, and the same token carrying a DIFFERENT request is
         // still the conflict, so neither the target rule nor the token rule is weakened.
-        if let Some(remembered) = channel.message_idempotency.get(&input.client_request_token) {
-            let existing = channel.message(&remembered.result).ok_or_else(|| {
+        if let Some(remembered) = channel
+            .message_idempotency
+            .remembered(&input.client_request_token)
+        {
+            // An idempotency token stands for ONE request. The same token carrying a
+            // different message — other content, other attributes, another type, another
+            // persistence, another target — is a DIFFERENT request, which cannot be answered
+            // with the first send's answer and must not accept a second message: it is a
+            // conflict. Decided from the fingerprint alone, so it holds for a send whose
+            // message the channel keeps and for one it does not alike.
+            if remembered.fingerprint != request {
+                return Err(SendChannelMessageErrorModeled::ConflictException(ConflictException {
+                    code: Some("Conflict".to_string()),
+                    message: Some(crate::state::TOKEN_CONFLICT_MESSAGE.to_string()),
+                })
+                .into());
+            }
+            // A send the channel does NOT keep the message of (`Persistence`
+            // `NON_PERSISTENT`) is answered from the record itself, because there is no
+            // stored message to read the answer back from. Its `Status` is the `SENT` its
+            // own send answered with and stays so: a message the channel never kept enters
+            // no channel flow, and no edit, redaction or callback can reach it.
+            if !remembered.persisted {
+                return Ok(SendChannelMessageOutput {
+                    channel_arn: Some(input.channel_arn.clone()),
+                    message_id: Some(remembered.message_id.clone()),
+                    status: Some(ChannelMessageStatusStructure {
+                        value: Some(crate::state::SENT_MESSAGE_STATUS.to_string()),
+                        detail: None,
+                    }),
+                    sub_channel_id: remembered.sub_channel_id.clone(),
+                });
+            }
+            let existing = channel.message(&remembered.message_id).ok_or_else(|| {
                 SendChannelMessageErrorModeled::ServiceFailureException(ServiceFailureException {
                     code: Some("ServiceFailure".to_string()),
                     message: Some(format!(
                         "the idempotency record for message {} has no message",
-                        remembered.result
+                        remembered.message_id
                     )),
                 })
             })?;
-            // An idempotency token stands for ONE request. The same token carrying a
-            // different message — other content, other attributes, another type, another
-            // target — is a DIFFERENT request, which cannot be answered with the first
-            // message and must not append a second: it is a conflict. So is a replay of a
-            // message whose content REDACTION has since taken away, because the message the
-            // first send produced is no longer there to answer with.
-            if existing.redacted || remembered.fingerprint != request {
+            // A replay of a message whose content REDACTION has since taken away is the
+            // conflict too, because the message the first send produced is no longer there
+            // to answer with.
+            if existing.redacted {
                 return Err(SendChannelMessageErrorModeled::ConflictException(ConflictException {
                     code: Some("Conflict".to_string()),
                     message: Some(crate::state::TOKEN_CONFLICT_MESSAGE.to_string()),
@@ -474,15 +498,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let message_id = message.message_id.clone();
         let status = message.status_structure_at(now);
-        // `Persistence` is what decides whether the message is kept: a PERSISTENT message
+        // `Persistence` is what decides whether the message is KEPT: a PERSISTENT message
         // is stored for the channel's readers — and so becomes the channel's last message
         // ([`crate::state::ChannelRecord::last_message_millis`]) — while a NON_PERSISTENT
         // one is delivered and NOT persisted, so no later `GetChannelMessage` or
-        // `ListChannelMessages` can report it.
+        // `ListChannelMessages` can report it. It decides NOTHING about the token: every
+        // ACCEPTED send records what it answered under its `ClientRequestToken`, so a
+        // replay of either kind is answered with the first send's answer and the same token
+        // carrying a different message is the conflict, for both.
         if message.persistence == "PERSISTENT" {
             // `append_message` is what keeps the channel's messages and its per-channel
             // idempotency records inside their caps, evicting oldest-first.
             channel.append_message(message, input.client_request_token, request);
+        } else {
+            channel.remember_unpersisted_message(&message, input.client_request_token, request);
         }
 
         Ok(SendChannelMessageOutput {

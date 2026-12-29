@@ -17,16 +17,37 @@
 //! request carries, which is what the table spans.
 
 use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cost_optimization_hub::{
-    call, call_compute_optimizer, daily_period, error_code, monthly_period,
-    opt_into_compute_optimizer, router,
+    all_ids, call, call_compute_optimizer, daily_period, error_code, monthly_period,
+    opt_into_compute_optimizer, router, ANALYSIS_WAIT,
 };
 
 /// The operation under test, named once: it is also the only part of the refusal
 /// sentence that varies, so the case data and the expected message cannot drift
 /// apart.
 const OPERATION: &str = "ListEfficiencyMetrics";
+
+/// Every operation this service binds: the eight
+/// `smithy_query(query="digest")` reports, which the crate enumerates for itself
+/// in the audited table of `src/service/management_events.rs` and the
+/// authorization gate's action list.
+///
+/// Named here so the negative half of the rule — "every OTHER read and write" —
+/// is CHECKED against the surface instead of being claimed in prose: an
+/// operation this service binds and the case table below leaves out fails the
+/// census assertion rather than passing unnoticed.
+const EVERY_OPERATION: [&str; 8] = [
+    "GetPreferences",
+    "GetRecommendation",
+    "ListEfficiencyMetrics",
+    "ListEnrollmentStatuses",
+    "ListRecommendationSummaries",
+    "ListRecommendations",
+    "UpdateEnrollmentStatus",
+    "UpdatePreferences",
+];
 
 /// The sentence AWS refuses this read with while the account is not opted into
 /// Compute Optimizer: fixed text with the operation called in front of it.
@@ -250,13 +271,54 @@ async fn the_refusal_names_the_operation_and_nothing_per_run() {
     }
 }
 
+/// One recommendation id this caller can read while the account has NOT opted
+/// into AWS Compute Optimizer, so the read of ONE recommendation is driven
+/// against a row it really resolves rather than against a 404.
+///
+/// The catalog belongs to this service's own enrollment
+/// (`state::Enrollment::recommendations_available`), not to Compute Optimizer's
+/// opt-in, so enrolling here alone is what makes a row readable: the enrollment
+/// is written over the wire and the catalog polled for, bounded, the way a
+/// client would.
+async fn a_readable_recommendation_id(router: &MultiServiceRouter) -> String {
+    let (status, payload) = call(
+        router,
+        "UpdateEnrollmentStatus",
+        &json!({"status": "Active", "includeMemberAccounts": false}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case enroll without the Compute Optimizer opt-in: expected HTTP 200, got {status} \
+         with {payload}"
+    );
+    // Poll for the analysis the enrollment starts, bounded: a catalog that never
+    // arrives fails the test instead of hanging it.
+    for _ in 0..40 {
+        if let Some(id) = all_ids(router).await.into_iter().next() {
+            return id;
+        }
+        std::thread::sleep(ANALYSIS_WAIT / 4);
+    }
+    panic!(
+        "case enroll without the Compute Optimizer opt-in: the enrolled account's \
+         recommendations never came due"
+    );
+}
+
 /// The precondition belongs to the Compute-Optimizer-derived read alone: every
 /// other read and write of this service answers an account that has not opted
 /// into Compute Optimizer exactly as before, because none of them reports that
 /// service's analysis.
+///
+/// The table spans that whole rest of the surface — asserted against
+/// [`EVERY_OPERATION`] below rather than left to the sentence above — and each
+/// row is a request that is SERVED when the gate does not apply, including the
+/// read of one recommendation by an id the catalog really carries.
 #[tokio::test]
 async fn the_other_operations_of_the_service_are_not_gated_on_the_opt_in() {
     let router = router();
+    let recommendation_id = a_readable_recommendation_id(&router).await;
 
     let others: &[(&str, Value)] = &[
         ("ListEnrollmentStatuses", json!({})),
@@ -268,7 +330,25 @@ async fn the_other_operations_of_the_service_are_not_gated_on_the_opt_in() {
             "ListRecommendationSummaries",
             json!({"groupBy": "ResourceType"}),
         ),
+        (
+            "GetRecommendation",
+            json!({"recommendationId": recommendation_id}),
+        ),
     ];
+
+    // The claim and the table agree: the operations driven here, plus the one
+    // the gate belongs to, are exactly the operations this service binds.
+    let mut covered: Vec<&str> = others.iter().map(|(operation, _)| *operation).collect();
+    covered.push(OPERATION);
+    covered.sort_unstable();
+    covered.dedup();
+    assert_eq!(
+        covered.as_slice(),
+        EVERY_OPERATION.as_slice(),
+        "case census: the table must drive every operation of the service other than \
+         {OPERATION}, got {covered:?}"
+    );
+
     for (operation, request) in others {
         let (status, payload) = call(&router, operation, request).await;
         assert_eq!(
@@ -281,5 +361,14 @@ async fn the_other_operations_of_the_service_are_not_gated_on_the_opt_in() {
             !message.contains("Compute Optimizer"),
             "case {operation}: expected no opt-in refusal, got {message:?}"
         );
+        if *operation == "GetRecommendation" {
+            // Served, not an empty success: the row the catalog carries for the
+            // id asked for is what the ungated detail read answers.
+            assert_eq!(
+                payload["recommendationId"].as_str(),
+                Some(recommendation_id.as_str()),
+                "case {operation}: expected the recommendation asked for, got {payload}"
+            );
+        }
     }
 }

@@ -435,10 +435,12 @@ async fn delete_key_pair_refuses_a_request_it_cannot_read() {
             "a name outside ASCII",
             vec![param("KeyName", "clé-de-déploiement")],
             "InvalidParameterValue",
-            // EC2's own sentence for a parameter carrying characters beyond ASCII
-            // (`ec2::state::beyond_ascii_parameter_message`), written out here rather than
-            // read off the crate, so a drift in that wording fails this row.
-            "Value (clé-de-déploiement) for parameter keyName is invalid. \
+            // EC2's own sentence for a key pair name carrying characters beyond ASCII
+            // (`ec2::state::beyond_ascii_parameter_message` asked without a value), written
+            // out here rather than read off the crate, so a drift in that wording fails this
+            // row: it names the member as the model declares it and states no part of the
+            // name back, exactly as the length row above does.
+            "Value for parameter KeyName is invalid. \
              Character sets beyond ASCII are not supported."
                 .to_string(),
         ),

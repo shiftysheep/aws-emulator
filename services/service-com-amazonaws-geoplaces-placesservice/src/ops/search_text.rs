@@ -13,19 +13,22 @@
 //! applies where this request names no such member of its own, so the retained
 //! search area places the query only when the request names no area itself.
 //!
-//! Two things this request asks for that this catalog holds no data to answer
-//! with:
+//! One thing this request asks for that this catalog holds no data to answer with:
+//! `TravelMode` "is used to improve the relevance of search results". The catalog
+//! holds no road network, so no mode of mobility reaches a record the others do
+//! not, and every mode answers the same places in the same order. A value outside
+//! the enumeration is still refused rather than ignored, the way every other
+//! enumerated member of this request is.
 //!
-//! * `TravelMode` "is used to improve the relevance of search results". The catalog
-//!   holds no road network, so no mode of mobility reaches a record the others do
-//!   not, and every mode answers the same places in the same order. A value outside
-//!   the enumeration is still refused rather than ignored, the way every other
-//!   enumerated member of this request is.
-//! * `AdditionalFeatures` values `Phonemes` and `CrossReferences` ask for data no
-//!   record holds (no transcription, no other data source's id), so those members
-//!   stay absent whether or not they are asked for; `Contact`, `Access` and
-//!   `TimeZone` report what the records hold
-//!   ([`crate::state::RequestedFeatures`]).
+//! `AdditionalFeatures` (TimeZone | Phonemes | Access | Contact | CrossReferences)
+//! asks for the members this result gates behind it, each reported only when the
+//! request named its value and the record holds something for it
+//! ([`crate::state::RequestedFeatures`]): `Contact`, `Access` and `TimeZone` report
+//! the contact methods, the access points and the time zone the record holds,
+//! `Phonemes` how the result's own name and the components of the address it
+//! reports are pronounced ([`crate::state::pronunciation`]), and `CrossReferences`
+//! the third-party suppliers' identifiers for the place
+//! ([`crate::state::CrossReferenceRecord`]).
 //!
 //! ## Shape of an operation
 //!
@@ -184,16 +187,17 @@ const QUERY_GROUP: [&str; 2] = ["QueryId", "QueryText"];
 ///
 /// An id stands for a query another call already asked and already SHAPED, so a
 /// resuming request states neither the query itself nor the shape it was asked in
-/// again. Three members of `SearchTextRequest` say one of those things, and none of
-/// the three is admitted beside an id:
+/// again. Two members of `SearchTextRequest` say one of those things, and neither
+/// of the two is admitted beside an id:
 ///
 /// * `QueryText`, the other way of naming the query — the one exclusivity the model
 ///   spells out, "exactly one of the following fields must be set: `QueryText` or
 ///   `QueryId`" (`SearchTextRequest$QueryId`);
-/// * `MaxResults`, the size of the page the answer is cut to;
 /// * `BiasPosition`, the position "the results should be close to"
 ///   (`SearchTextRequest$BiasPosition`), which is how a request of this service
-///   places a query by a point rather than by an area.
+///   places a query by a point rather than by an area — one of the three
+///   alternative ways a request says WHERE ([`crate::state::AREA_GROUP`]), and a
+///   part of the shaping an id carries ([`crate::state::QueryContext`]).
 ///
 /// EVERY other member of `SearchTextRequest` keeps the meaning its own
 /// documentation gives it, whichever member named the query: what the request
@@ -201,12 +205,19 @@ const QUERY_GROUP: [&str; 2] = ["QueryId", "QueryText"];
 /// sends no member of its own. An id "retains context from the original Suggest
 /// request" (`SuggestQueryResult$QueryId`) — which places the query admits, whose
 /// attribution they carry, which language they are rendered in — so a member that
-/// only says how a result is RENDERED, priced or ranked, or which page of the
-/// answer to carry on from, says nothing the id says and is answered beside it.
+/// only says how a result is RENDERED or priced, how MANY results one call
+/// returns, or which page of the answer to carry on from, says nothing the id says
+/// and is answered beside it. `MaxResults` is such a member: "an optional limit for
+/// the number of results returned in a single call"
+/// (`SearchTextRequest$MaxResults`) cuts the answer THIS call returns to a page and
+/// selects no place away, and an id retains no page size at all
+/// ([`crate::state::QueryContext`]) for it to re-state, so the limit a resuming
+/// request names is the limit its page is cut to and a request that names none is
+/// served the member's documented default.
 ///
 /// The members are listed in the order `SearchTextRequest` declares them, which is
 /// the order a refusal reports them in.
-const QUERY_ID_CONFLICTS: [&str; 3] = ["QueryText", "MaxResults", "BiasPosition"];
+const QUERY_ID_CONFLICTS: [&str; 2] = ["QueryText", "BiasPosition"];
 
 /// The refusal of a request that set a member the id it names its query by does
 /// not admit beside it, and of the id itself when this service never issued the
@@ -347,11 +358,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // beside that refusal when this service never issued it.
                 let conflicting = crate::state::members_present(
                     &QUERY_ID_CONFLICTS,
-                    &[
-                        input.query_text.is_some(),
-                        input.max_results.is_some(),
-                        input.bias_position.is_some(),
-                    ],
+                    &[input.query_text.is_some(), input.bias_position.is_some()],
                 );
                 if let Some((first, rest)) = conflicting.split_first() {
                     return Err(SearchTextErrorModeled::ValidationException(
@@ -554,6 +561,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // "An optional limit for the number of results returned in a single call.
+        // Default value: 20" (`SearchTextRequest$MaxResults`): the limit THIS call
+        // named, whichever member named the query — an id carries no page size for a
+        // resuming request to inherit instead — and otherwise the documented
+        // default, the one page-size rule every operation of this service reads its
+        // `MaxResults` through.
         let page_size = crate::state::SEARCH_TEXT_MAX_RESULTS.page_size(input.max_results);
         let page = crate::state::take_page(
             Self::NAME,
@@ -622,6 +635,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     contacts: features.contacts(place),
                     access_points: features.access_points(place),
                     time_zone: features.time_zone(place),
+                    phonemes: features.phonemes(place, view, language),
+                    cross_references: features.cross_references(place),
                     political_view: political_view.clone(),
                     ..SearchTextResultItem::default()
                 }

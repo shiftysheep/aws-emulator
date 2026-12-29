@@ -184,19 +184,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Before the store is reached at all: neither list this request carries
         // may name more targets than one scope holds. `TargetResourceList` carries
         // `@length(1, 1000)`, so the boundary validator lets far more than that
-        // through — this is the belt the monitor lists wear too
-        // (`state::request_overflow`), so one request can never allocate past the
-        // ceiling the stored list is held to below.
-        for (member, named) in [
-            ("resourcesToAdd", to_add.len()),
-            ("resourcesToDelete", to_delete.len()),
-        ] {
-            if named > crate::state::MAX_SCOPE_TARGETS {
-                return Err(UpdateScopeErrorModeled::ValidationException(
-                    crate::state::field_validation(member, crate::state::too_many_targets(named)),
-                )
-                .into());
-            }
+        // through — this is the belt the monitor lists wear too, decided in the one
+        // place this service holds a list to a ceiling (`state::list_overflow`), so
+        // one request can never allocate past the ceiling the stored list is held
+        // to below.
+        if let Some(refusal) = crate::state::list_overflow(
+            &[
+                ("resourcesToAdd", to_add.len()),
+                ("resourcesToDelete", to_delete.len()),
+            ],
+            crate::state::MAX_SCOPE_TARGETS,
+            crate::state::too_many_targets,
+        ) {
+            return Err(UpdateScopeErrorModeled::ValidationException(refusal).into());
         }
 
         // The Region this request is made in: only what the missing-scope ARN is
@@ -284,14 +284,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        if targets.len() > crate::state::MAX_SCOPE_TARGETS {
-            return Err(UpdateScopeErrorModeled::ValidationException(
-                crate::state::field_validation(
-                    "resourcesToAdd",
-                    crate::state::too_many_targets(targets.len()),
-                ),
-            )
-            .into());
+        if let Some(refusal) = crate::state::list_overflow(
+            &[("resourcesToAdd", targets.len())],
+            crate::state::MAX_SCOPE_TARGETS,
+            crate::state::too_many_targets,
+        ) {
+            return Err(UpdateScopeErrorModeled::ValidationException(refusal).into());
         }
 
         scope.targets = targets;

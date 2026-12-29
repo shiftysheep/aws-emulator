@@ -23,9 +23,11 @@
 //! * `aws:sleep` waits out the span its `Duration` names, or until the instant its
 //!   `Timestamp` names, read with the one ISO 8601 reading this emulator has
 //!   (`service_common::iso8601_span`). That wait is the span the RUNBOOK asked for and it
-//!   keeps its value in host time: the step is reported `InProgress` until that instant has
-//!   passed ([`AutomationExecutionRecord::materialize_due`]), which is what leaves the
-//!   automation running for a caller to stop, signal or read it standing there;
+//!   keeps its value: the step is reported `InProgress` until that instant, which the
+//!   service's own clock carries the walk to where it falls inside the span that clock reaches
+//!   ([`AutomationExecutionRecord::materialize_due`], [`OWN_CLOCK_HORIZON`]) and a wait past
+//!   that span is left standing at the step for a caller to stop, signal or read it standing
+//!   there;
 //! * `aws:changeInstanceState` brings the Amazon EC2 instances its `InstanceIds` name to
 //!   the state its `DesiredState` asks for, by calling THAT service — the instance is its
 //!   resource and the transition is its own — and the step is reported `InProgress` until
@@ -103,8 +105,8 @@ use std::time::{Duration, SystemTime};
 use ::serde_json::{Map, Value};
 
 use crate::ops::types::{
-    AlarmConfiguration, AutomationExecution, FailureDetails, ParentStepDetails, ResolvedTargets,
-    StepExecution, Target, TargetLocation, TargetsSummary,
+    AlarmConfiguration, AlarmStateInformation, AutomationExecution, FailureDetails,
+    ParentStepDetails, ResolvedTargets, StepExecution, Target, TargetLocation, TargetsSummary,
 };
 
 use super::ComAmazonawsSsmAmazonssmState;
@@ -133,6 +135,10 @@ pub mod system_variables;
 /// The inputs each Automation ACTION defines, and the refusal of a runbook whose step
 /// declares one its action does not.
 pub mod action_inputs;
+
+/// The CloudWatch alarms a RUNNING execution's `AlarmConfiguration` names: the poll of their
+/// state between steps, and the cancellation an alarming or unreadable one earns.
+pub mod alarm_watch;
 
 pub use system_variables::system_variables;
 
@@ -418,15 +424,41 @@ pub const HOST_RUN_ACTIONS: &[&str] = &[
 pub const ASSUME_ROLE_PARAMETER: &str = "AutomationAssumeRole";
 
 /// How long a step a caller took to run is left to that caller before another call may take
-/// it again.
+/// it again, for the action whose run may be in flight the LONGEST — a script, which waits for
+/// an interpreter and then for the thread it runs on.
 ///
 /// A host run happens outside this store's lock, so the call that took the step marks it
 /// taken ([`StepExecutionRecord::host_action`]) and no other call runs it meanwhile. A
-/// caller that never comes back — a request whose client went away mid-call — would
-/// otherwise leave the execution parked for the life of the process, so the claim lapses
-/// after this span and the next call to reach the execution runs the step. It is well past
-/// the ceiling one run of either action may take ([`actions::ACTION_CEILING`]).
+/// caller that never comes back — a request whose client went away mid-call, a task this host
+/// stopped — would otherwise leave the execution parked for the life of the process, so the
+/// claim lapses after the span its own run may take ([`claim_lease`]) and the next call to
+/// reach the execution runs the step.
 pub const ACTION_CLAIM_LEASE: Duration = Duration::from_secs(120);
+
+/// The grace a lapsing claim is given past the span the run it was taken for may take: the
+/// outcome is recorded after the run answers, so a claim that lapsed AT that span could be
+/// taken from a caller about to record one.
+pub const ACTION_CLAIM_GRACE: Duration = Duration::from_secs(5);
+
+/// How long the step taken for a run of `action` is left to the caller that took it.
+///
+/// The span that action's own run may be in flight, plus [`ACTION_CLAIM_GRACE`]: a call's run
+/// of an API step is bounded by the action's own ceiling
+/// ([`actions::ACTION_CEILING`]), while a script waits for an interpreter and then for the
+/// thread it runs on, which is the longest a single run may be in flight
+/// ([`ACTION_CLAIM_LEASE`]). A step whose caller went away is therefore owed its run again as
+/// soon as that caller could no longer be running it, rather than after the longest span ANY
+/// action may take — an execution parked on an API call must not wait out a script's span for a
+/// caller that is not coming back.
+#[must_use]
+pub fn claim_lease(action: &str) -> Duration {
+    match action {
+        ACTION_EXECUTE_SCRIPT | actions::run_command_step::ACTION_RUN_COMMAND => {
+            ACTION_CLAIM_LEASE
+        }
+        _ => actions::ACTION_CEILING.saturating_add(ACTION_CLAIM_GRACE),
+    }
+}
 
 /// How many step entries one walk makes before this emulator gives up on it.
 ///
@@ -442,20 +474,26 @@ pub const MAX_STEP_ENTRIES: usize = MAX_STEP_RECORDS + runbook::MAX_RUNBOOK_STEP
 /// How many instants of its OWN one execution's walk is carried over in one pass
 /// ([`AutomationExecutionRecord::materialize_due`]).
 ///
-/// The one instant such a pass carries is the pickup this emulator owes a start
-/// ([`AutomationExecutionRecord::next_instant_of_its_own`]), so the bound is well past what any
-/// pass asks for; it is what keeps the pass finite whatever a record holds.
+/// The instants such a pass carries are the pickup this emulator owes a start and the instants
+/// the steps it then walks are waiting for
+/// ([`AutomationExecutionRecord::next_instant_of_its_own`]), so a runbook of waits is carried one
+/// step at a time; the bound is past what the longest runbook asks for, and it is what keeps the
+/// pass finite whatever a record holds.
 pub const MAX_OWN_CLOCK_INSTANTS: usize = MAX_STEP_ENTRIES * 2;
 
 /// How far ahead of the host's clock one execution's own clock may run
 /// ([`AutomationExecutionRecord::materialize_due`]).
 ///
-/// CHOSEN, and the one bound on the walk's own clock: longer than the pickup this emulator owes
-/// a start ([`PICKUP_DELAY`]), the one instant such a pass carries, so that transition is
-/// reported as soon as it is decided. Every span a RUNBOOK states — the wait an `aws:sleep`
-/// asks for, the window a `timeoutSeconds` gives a step, the pause a client acts on — is spent
-/// in host time whatever its length, leaving the automation running at that step for a caller
-/// to stop, signal or read it standing there.
+/// CHOSEN, and the one bound on the walk's own clock. Inside it, an instant the execution is
+/// waiting for ITSELF is materialised rather than waited out: the pickup this emulator owes a
+/// start ([`PICKUP_DELAY`]), the end of the wait an `aws:sleep` asks for and the close of the
+/// window a step's `timeoutSeconds` gives it — nothing outside the record has to act for any of
+/// them, so what the step becomes there is already decided and a client polling for a terminal
+/// status is told it rather than being left to the host's clock. Past it the execution is left
+/// STANDING at the step, `InProgress`, for a caller to stop, signal or read it standing there:
+/// a wait of that length is one a client watches rather than one a poll of a few calls expects
+/// to see out. What the execution waits for ANOTHER party to do is never carried, however short
+/// its instant.
 pub const OWN_CLOCK_HORIZON: Duration = Duration::from_secs(120);
 
 /// How many step execution records ONE execution holds.
@@ -911,6 +949,11 @@ pub struct StepExecutionRecord {
     /// number of tries the step was GIVEN (`StepExecution$MaxAttempts`), as the runbook
     /// declared it.
     pub failed_attempts: u32,
+    /// "The CloudWatch alarms that were invoked by the automation"
+    /// (`StepExecution$TriggeredAlarms`): the alarms of the execution's own
+    /// `AlarmConfiguration` that stopped the automation AT this step ([`alarm_watch`]).
+    /// Empty for every step no alarm ended, which is no alarm invoked.
+    pub triggered_alarms: Vec<AlarmStateInformation>,
 }
 
 /// The host run one step is parked for: what to run it with, and whether a call is running
@@ -959,6 +1002,7 @@ impl StepExecutionRecord {
             returns_to: None,
             approvals: Vec::new(),
             failed_attempts: 0,
+            triggered_alarms: Vec::new(),
         }
     }
 
@@ -1215,7 +1259,11 @@ impl StepExecutionRecord {
             valid_next_steps: (!valid_next_steps.is_empty()).then_some(valid_next_steps),
             targets: None,
             target_location: None,
-            triggered_alarms: None,
+            // "The CloudWatch alarms that were invoked by the automation": the alarms that
+            // stopped the automation at this step, and nothing for a step none stopped — the
+            // modelled list carries between one and one entry, so an empty one is no list.
+            triggered_alarms: (!self.triggered_alarms.is_empty())
+                .then(|| self.triggered_alarms.clone()),
             parent_step_details: self.parent.as_ref().map(ParentStep::to_parent_step_details),
         }
     }
@@ -1343,6 +1391,14 @@ pub struct AutomationExecutionRecord {
     /// The parameters the walk resolves references against: the supplied values, plus the
     /// default of every declared parameter the start named no value for.
     pub resolved_parameters: BTreeMap<String, Vec<String>>,
+    /// The TYPE the runbook declares for each of its parameters, by parameter name — the
+    /// `type` of its `parameters` entry, for the parameters that declare one.
+    ///
+    /// Read out of the version this execution runs when it started, beside the values
+    /// themselves: what a step input that NAMES one parameter resolves to is that parameter's
+    /// value in the type its declaration gives it ([`Self::typed_values`]), so the type has to
+    /// travel with the execution.
+    pub parameter_types: BTreeMap<String, String>,
     /// The search criteria the start named.
     pub targets: Vec<Target>,
     /// "The name of the parameter used as the target resource for the rate-controlled
@@ -1372,6 +1428,12 @@ pub struct AutomationExecutionRecord {
     /// The tags the start carried, reachable through the tag plane by this execution's id.
     pub tags: BTreeMap<String, String>,
     pub alarm_configuration: Option<AlarmConfiguration>,
+    /// "The CloudWatch alarm that was invoked by the automation"
+    /// (`AutomationExecution$TriggeredAlarms`): the alarms of [`Self::alarm_configuration`]
+    /// that STOPPED this execution ([`alarm_watch`]), each at the `ExternalAlarmState` the
+    /// poll read for it. Empty for every execution no alarm stopped, which is no alarm
+    /// invoked.
+    pub triggered_alarms: Vec<AlarmStateInformation>,
     /// "User-provided idempotency token" — what makes a retried start the SAME execution.
     pub client_token: Option<String>,
     /// What the idempotency token was used WITH, so a retry carrying the same token and
@@ -1477,6 +1539,9 @@ impl AutomationExecutionRecord {
             target_maps: Vec::new(),
             parent_execution_id: Some(self.execution_id.clone()),
             children: Vec::new(),
+            // A child is watched by the parent's alarms as the parent is, and nothing has
+            // stopped it yet: the alarms a run was stopped by are that run's own.
+            triggered_alarms: Vec::new(),
             client_token: None,
             runnable_at,
             current: (!steps.is_empty()).then_some(0),
@@ -1662,25 +1727,29 @@ impl AutomationExecutionRecord {
     /// Owed whether or not anybody called, which is why a read may run it: nothing here
     /// depends on the request, only on the instant.
     ///
-    /// The ONE instant carried AHEAD of the host's clock is the pickup
-    /// ([`Self::next_instant_of_its_own`]), because that span is this emulator's own and not one
-    /// Systems Manager makes a caller see: a read taken right after a start reports the
-    /// execution running rather than an outcome nothing has decided yet.
+    /// The instants carried AHEAD of the host's clock are the ones the execution is waiting for
+    /// ITSELF ([`Self::next_instant_of_its_own`]) and no further ahead than this clock reaches
+    /// ([`OWN_CLOCK_HORIZON`]): the pickup, whose span is this emulator's own, and the instant the
+    /// step the walk stands at is waiting for — the end of the wait an `aws:sleep` asks for and
+    /// the close of the window the step's `timeoutSeconds` gives it. Nothing outside this record
+    /// has to act for any of them, so what the step becomes there is already decided; carrying
+    /// them is what lets a client that starts a runbook and polls for a terminal status read the
+    /// outcome its steps came to. The spans themselves keep their value: the step records the
+    /// instants the runbook named, so what a read reports it started and ended at is the span the
+    /// runbook asked for.
     ///
-    /// Every instant the RUNBOOK states is spent in HOST time: the span an `aws:sleep` names in
-    /// its `Duration` is the pause the runbook asked for, and the window a step's
-    /// `timeoutSeconds` gives it opens when the step does — so an execution standing at such a
-    /// step is still RUNNING when the next call reaches it, which is what lets a caller stop it,
-    /// signal it or read it standing there, and what a `StopAutomationExecution` of a running
-    /// automation is applied to. An automation whose wait the host's clock has since passed is
-    /// carried on at the instant it came due by the next call, or by the clock this store runs
-    /// for one ([`super::automation_bus_events`]).
+    /// A wait PAST that horizon is not carried: such an execution is left standing at the step,
+    /// `InProgress`, which is what lets a caller stop it, signal it or read it standing there, and
+    /// what a `StopAutomationExecution` of a running automation is applied to. An automation whose
+    /// wait the host's clock has since passed is carried on at the instant it came due by the next
+    /// call, or by the clock this store runs for one ([`super::automation_bus_events`]).
     ///
-    /// What the execution is waiting for ANOTHER party to do is not carried either: a step parked
-    /// for a host run ([`actions`]), one waiting on an Amazon EC2 instance ([`instance_state`]),
-    /// an `aws:pause`, an `aws:approve` and an `Interactive` execution's next step all wait for
-    /// something that happens outside this record — the step is `InProgress` or `Waiting` until
-    /// that party has acted, and its own window closes in host time.
+    /// What the execution is waiting for ANOTHER party to do is not carried either, however short
+    /// its instant: a step parked for a host run ([`actions`]), one waiting on an Amazon EC2
+    /// instance ([`instance_state`]), an `aws:pause`, an `aws:approve` and an `Interactive`
+    /// execution's next step all wait for something that happens outside this record — the step is
+    /// `InProgress` or `Waiting` until that party has acted, and its own window closes in host
+    /// time.
     pub fn materialize_due(&mut self, now: SystemTime) {
         let carry_until = now.checked_add(OWN_CLOCK_HORIZON);
         let mut at = now;
@@ -1697,14 +1766,30 @@ impl AutomationExecutionRecord {
     }
 
     /// The soonest instant after `at` that this execution's own clock may be carried to AHEAD of
-    /// the host's: the pickup it is owed, and nothing else.
+    /// the host's: the next instant the execution ITSELF is waiting for.
     ///
-    /// The pickup is this emulator's own span ([`PICKUP_DELAY`]), so carrying the walk over it
-    /// reports what a start has already decided rather than skipping a wait a caller asked for.
-    /// Every instant the RUNBOOK states — the end of the wait an `aws:sleep` asks for, the close
-    /// of the window a step's `timeoutSeconds` gives it — is spent in host time, so this answers
-    /// `None` for an execution that has been picked up: it is left standing at the step it
-    /// reached until the host's clock reaches that instant too.
+    /// Two kinds of instant answer here, and nothing else:
+    ///
+    /// * the pickup this emulator owes a start ([`PICKUP_DELAY`]), which is its own span;
+    /// * the instant the step the walk STANDS at is waiting for — the end of the wait an
+    ///   `aws:sleep` asks for ([`StepExecutionRecord::due_at`]) and the close of the window the
+    ///   step's own `timeoutSeconds` gives it ([`StepExecutionRecord::timeout_at`]), whichever
+    ///   comes first, because that is the one that decides what the step becomes.
+    ///
+    /// Both are instants NOTHING outside this record has to act for: the execution is waiting
+    /// only for them to arrive, so what it becomes there is already decided and a read reports
+    /// it rather than a status the host's clock has yet to reach. Carrying them is what lets a
+    /// client that starts a runbook and polls for a terminal status see the outcome its steps
+    /// came to, however the host's clock runs underneath.
+    ///
+    /// What the execution waits for ANOTHER party to do answers `None`, because the instant alone
+    /// decides nothing there: a step parked for a host run ([`actions`]), one waiting on an Amazon
+    /// EC2 transition ([`instance_state`]), an `aws:pause`, an `aws:approve` and an `Interactive`
+    /// execution's next step are carried by that party's own answer, and their windows close in
+    /// host time. A wait longer than this clock reaches ([`OWN_CLOCK_HORIZON`]) is not carried
+    /// either — [`Self::materialize_due`] holds the pass to that horizon — so an execution asked
+    /// to wait that long is left standing at the step for a caller to stop, signal or read it
+    /// standing there.
     fn next_instant_of_its_own(&self, at: SystemTime) -> Option<SystemTime> {
         if self.ended() || self.status == STATUS_WAITING {
             return None;
@@ -1715,7 +1800,22 @@ impl AutomationExecutionRecord {
         if self.status == STATUS_PENDING {
             return self.runnable_at.filter(|instant| *instant > at);
         }
-        None
+        // A rate-controlled parent stands at no step of its own: each child carries its own
+        // clock and the parent's status is their aggregate
+        // ([`ComAmazonawsSsmAmazonssmState::advance_rate_control`]).
+        let step = self.steps.get(self.current?)?;
+        if step.host_action.is_some()
+            || step.instance_state.is_some()
+            || step.status == STATUS_WAITING
+            || is_terminal(&step.status)
+        {
+            return None;
+        }
+        [step.due_at, step.timeout_at]
+            .into_iter()
+            .flatten()
+            .filter(|instant| *instant > at)
+            .min()
     }
 
     /// Everything this execution's clock owes AT `now`, with nothing carried past it: the
@@ -1745,8 +1845,24 @@ impl AutomationExecutionRecord {
             self.ended_at = Some(now);
             return;
         }
-        if self.status == STATUS_WAITING || self.steps.is_empty() {
+        if self.steps.is_empty() {
             return;
+        }
+        // An execution WAITING for a caller to act is waiting for that party and not for an
+        // instant, so nothing of it is carried on the clock — except the close of the window
+        // the step's own `timeoutSeconds` gives it. "The timeout seconds of the step"
+        // (`StepExecution$TimeoutSeconds`) is a window on the STEP, which runs out whatever the
+        // step is waiting for: a pause nobody answers inside it is a step that outlived its
+        // window, so the walk is carried on here and ends it exactly as it ends any other step
+        // past its window ([`Self::enter_step`], which reads the same instant). The window
+        // closes in HOST time ([`Self::next_instant_of_its_own`] carries no instant of a
+        // waiting execution ahead of the clock), so a caller reading the execution before it is
+        // out still sees it waiting.
+        if self.status == STATUS_WAITING {
+            if !self.waiting_step_outlived_its_window(now) {
+                return;
+            }
+            self.status = STATUS_IN_PROGRESS.to_string();
         }
         // A rate-controlled parent walks nothing itself: the runbook is walked once per
         // target by the children it started, and this record's own step executions report
@@ -1756,6 +1872,18 @@ impl AutomationExecutionRecord {
             return;
         }
         self.walk(now);
+    }
+
+    /// Whether the step the walk STANDS at has outlived the window its own `timeoutSeconds`
+    /// gave it, for an execution that is waiting for a caller to act.
+    ///
+    /// The window is the step's ([`StepExecutionRecord::timeout_at`], written when the step was
+    /// opened), so it is read here exactly as the walk reads it — what the step BECOMES past it
+    /// is the walk's own answer ([`Self::enter_step`]) and nothing is decided twice.
+    fn waiting_step_outlived_its_window(&self, now: SystemTime) -> bool {
+        self.current
+            .and_then(|index| self.steps.get(index))
+            .is_some_and(|step| step.timeout_at.is_some_and(|closes| closes <= now))
     }
 
     /// Walk the steps from where the walk stands, as far as `now` allows, and come to rest.
@@ -1840,8 +1968,13 @@ impl AutomationExecutionRecord {
         }
         // "The timeout seconds of the step" (`StepExecution$TimeoutSeconds`) is the window
         // the runbook gave this step, and the step has outlived it: whatever it was waiting
-        // for, it is not going to be reported as having reached it.
-        if step.timeout_at.is_some_and(|closes| closes <= now) {
+        // for, it is not going to be reported as having reached it. A step whose own wait came
+        // due no later than the window closed did NOT outlive it, however long after both
+        // instants this walk arrives, so that step is taken at the outcome its wait reached
+        // below.
+        if step.timeout_at.is_some_and(|closes| {
+            closes <= now && step.due_at.is_none_or(|due| closes < due)
+        }) {
             let why = step_timed_out_message(&step.definition.name);
             return self.time_out_step(index, now, why);
         }
@@ -1972,7 +2105,9 @@ impl AutomationExecutionRecord {
             }
         }
         let mut budget = self.resolved_input_budget;
-        let mut resolved = match runbook::resolve_inputs(&to_resolve, &variables, &mut budget) {
+        let typed = self.typed_values();
+        let mut resolved = match runbook::resolve_inputs(&to_resolve, &variables, &typed, &mut budget)
+        {
             Ok(resolved) => resolved,
             Err(why) => return Err(self.fail_step(index, now, why)),
         };
@@ -2627,7 +2762,7 @@ impl AutomationExecutionRecord {
     /// does: the step's index and everything running its action takes.
     ///
     /// `None` when the execution is parked for nothing, and when another call took the step
-    /// less than [`ACTION_CLAIM_LEASE`] ago — that call is running it.
+    /// less than that step's own claim lease ago ([`claim_lease`]) — that call is running it.
     pub fn claim_host_action(&mut self, now: SystemTime) -> Option<actions::ClaimedAction> {
         let index = self.current?;
         let execution_id = self.execution_id.clone();
@@ -2636,10 +2771,11 @@ impl AutomationExecutionRecord {
         let step = self.steps.get_mut(index)?;
         let definition = step.definition.clone();
         let closes_at = step.timeout_at;
+        let lease = claim_lease(&definition.action);
         let pending = step.host_action.as_mut()?;
         if pending
             .claimed_at
-            .is_some_and(|claimed| now < claimed + ACTION_CLAIM_LEASE)
+            .is_some_and(|claimed| now < claimed + lease)
         {
             return None;
         }
@@ -3080,6 +3216,47 @@ impl AutomationExecutionRecord {
         variables
     }
 
+    /// The values a step input that NAMES one of them resolves to IN ITS OWN TYPE: this
+    /// execution's parameters and the steps' outputs, each read as the type its own declaration
+    /// states.
+    ///
+    /// A runbook declares a `Type` for every parameter and for every output a step produces
+    /// (`String`, `Integer`, `Boolean`, `StringList`, `StringMap`, `MapList` —
+    /// [`runbook::OUTPUT_TYPE_STRING`] and its siblings), and that type is what the value IS:
+    /// an input of a step whose whole value is one reference to it is handed that value as that
+    /// type, so an `Integer` output reaches the API the next step calls as a number and a
+    /// `StringList` output as a list of its values. An input that merely mentions a reference
+    /// inside a longer text is text, and so is a reference to anything this execution holds no
+    /// declared type for — the system variables, a loop's iterator value and a parameter the
+    /// runbook typed as a `String` are all text already ([`Self::variables`] resolves those).
+    ///
+    /// A value that is not of the type its declaration states is left as the text it is: a step
+    /// reports what the action answered, so nothing here invents a number out of a value that is
+    /// not one.
+    fn typed_values(&self) -> BTreeMap<String, Value> {
+        let mut typed: BTreeMap<String, Value> = BTreeMap::new();
+        for (name, values) in &self.resolved_parameters {
+            let declared = self.parameter_types.get(name).map(String::as_str);
+            if let Some(held) = runbook::typed_value(declared, values) {
+                typed.insert(name.clone(), held);
+            }
+        }
+        for step in &self.steps {
+            for (output, values) in &step.outputs {
+                let declared = step
+                    .definition
+                    .outputs
+                    .iter()
+                    .find(|declared| &declared.name == output)
+                    .map(|declared| declared.output_type.as_str());
+                if let Some(held) = runbook::typed_value(declared, values) {
+                    typed.insert(format!("{}.{output}", step.definition.name), held);
+                }
+            }
+        }
+        typed
+    }
+
     /// The values a `{{ … }}` reference of the step at `index` resolves against: this
     /// execution's own ([`Self::variables`]), plus the value every loop that step runs
     /// INSIDE is on — bound under that loop step's own name
@@ -3185,8 +3362,10 @@ impl AutomationExecutionRecord {
             // multi-account Automation execution", which this execution is not.
             progress_counters: None,
             alarm_configuration: self.alarm_configuration.clone(),
-            // No alarm has been evaluated for this execution, so none was invoked.
-            triggered_alarms: None,
+            // "The CloudWatch alarm that was invoked by the automation": the alarms of that
+            // configuration that STOPPED this execution ([`alarm_watch`]), and nothing for an
+            // execution none stopped.
+            triggered_alarms: self.reported_triggered_alarms(),
             target_locations_url: self.target_locations_url.clone(),
             // The Change Manager members: an automation started through this operation is
             // not a change request, so it carries no subtype, schedule, runbook list,
@@ -3567,6 +3746,11 @@ impl ComAmazonawsSsmAmazonssmState {
     /// Release the children of one rate-controlled execution that its `MaxConcurrency`
     /// allows to start, cancel the rest once `MaxErrors` has been reached, and carry the
     /// children's outcome up to the parent.
+    ///
+    /// A child that has ENDED frees its slot at the instant it ended, so the release of the next
+    /// one was owed from there: the release runs again while another child can be let go, which
+    /// is what carries a whole queue of targets under a `MaxConcurrency` of one in the pass that
+    /// finds the first of them finished, rather than one target per call.
     fn advance_rate_control(&mut self, key: &(String, String), now: SystemTime) {
         let Some(parent) = self.automation_executions.get(key) else {
             return;
@@ -3582,48 +3766,57 @@ impl ComAmazonawsSsmAmazonssmState {
         // children have failed.
         let errors_allowed = rate_count(&parent.max_errors, children.len());
 
-        let mut failed = 0usize;
-        let mut in_flight = 0usize;
-        let mut queued: Vec<String> = Vec::new();
-        for child_id in &children {
-            let Some(child) = self.automation_execution(&region, child_id) else {
-                continue;
-            };
-            if child.ended() {
-                if child.status != STATUS_SUCCESS {
+        // Bounded by the children themselves: each pass either lets at least one of them go or
+        // ends the loop, so a parent is never walked more times than it has targets.
+        for _ in 0..=children.len() {
+            let mut failed = 0usize;
+            let mut in_flight = 0usize;
+            let mut queued: Vec<String> = Vec::new();
+            for child_id in &children {
+                let Some(child) = self.automation_execution(&region, child_id) else {
+                    continue;
+                };
+                if child.ended() {
+                    if child.status != STATUS_SUCCESS {
+                        failed += 1;
+                    }
+                } else if child.runnable_at.is_none() {
+                    queued.push(child_id.clone());
+                } else {
+                    in_flight += 1;
+                }
+            }
+            let mut releasable = concurrency.saturating_sub(in_flight);
+            let mut let_go = false;
+            // "the system stops running the automation on additional targets": once MORE than
+            // `MaxErrors` children have failed, the targets that have not started are stopped
+            // rather than left waiting; while that threshold is not reached, a target waits
+            // its turn under `MaxConcurrency`.
+            for child_id in queued {
+                let stopped = failed > errors_allowed;
+                if !stopped && releasable == 0 {
+                    continue;
+                }
+                let Some(child) = self.automation_execution_mut(&region, &child_id) else {
+                    continue;
+                };
+                let_go = true;
+                if stopped {
+                    child.status = STATUS_CANCELLED.to_string();
+                    child.ended_at = Some(now);
+                    continue;
+                }
+                // Released now, and walked now: the release is a transition the clock already
+                // owed, so it does not wait for another call.
+                child.runnable_at = Some(now);
+                child.materialize_due(now);
+                releasable -= 1;
+                if child.ended() && child.status != STATUS_SUCCESS {
                     failed += 1;
                 }
-            } else if child.runnable_at.is_none() {
-                queued.push(child_id.clone());
-            } else {
-                in_flight += 1;
             }
-        }
-        let mut releasable = concurrency.saturating_sub(in_flight);
-        // "the system stops running the automation on additional targets": once MORE than
-        // `MaxErrors` children have failed, the targets that have not started are stopped
-        // rather than left waiting; while that threshold is not reached, a target waits
-        // its turn under `MaxConcurrency`.
-        for child_id in queued {
-            let stopped = failed > errors_allowed;
-            if !stopped && releasable == 0 {
-                continue;
-            }
-            let Some(child) = self.automation_execution_mut(&region, &child_id) else {
-                continue;
-            };
-            if stopped {
-                child.status = STATUS_CANCELLED.to_string();
-                child.ended_at = Some(now);
-                continue;
-            }
-            // Released now, and walked now: the release is a transition the clock already
-            // owed, so it does not wait for another call.
-            child.runnable_at = Some(now);
-            child.materialize_due(now);
-            releasable -= 1;
-            if child.ended() && child.status != STATUS_SUCCESS {
-                failed += 1;
+            if !let_go {
+                break;
             }
         }
 
@@ -3637,6 +3830,15 @@ impl ComAmazonawsSsmAmazonssmState {
             .filter_map(|child_id| self.automation_execution(&region, child_id))
             .filter(|child| child.ended() && child.status != STATUS_SUCCESS)
             .count();
+        // A parent is over once the last of its children is, so the instant it ended at is the
+        // latest of theirs: a child walked to an instant this service's own clock carried it to
+        // ([`AutomationExecutionRecord::materialize_due`]) ended THERE, and a parent reported as
+        // having ended before a child it was waiting for would contradict it.
+        let last_child_ended = children
+            .iter()
+            .filter_map(|child_id| self.automation_execution(&region, child_id))
+            .filter_map(|child| child.ended_at)
+            .max();
         // What the children have done with each step of the runbook is what the parent's
         // own step executions report, whether or not every child has ended yet.
         self.summarize_parent_steps(key);
@@ -3654,7 +3856,7 @@ impl ComAmazonawsSsmAmazonssmState {
         } else {
             STATUS_SUCCESS.to_string()
         };
-        parent.ended_at = Some(now);
+        parent.ended_at = Some(last_child_ended.unwrap_or(now).max(now));
     }
 
     /// TAKE one host run `region`'s automation executions are parked for, so the caller
@@ -3679,6 +3881,11 @@ impl ComAmazonawsSsmAmazonssmState {
     /// pass may run needs, where skipping inside the pass alone would still leave the same
     /// first steps claimed by every pass.
     ///
+    /// `performable` narrows it to the steps whose ACTION the caller performs at all — a call
+    /// that reports an execution performs the runs that answer inside one call's own ceiling
+    /// ([`actions::REPORT_PERFORMED_ACTIONS`]) and leaves the rest to the clock, which passes
+    /// `None` and takes every parked step.
+    ///
     /// `None` when no execution in that scope is parked for a run another caller is not
     /// already performing, and none it is not owed again, which is what ends
     /// [`actions::advance_automation_actions`]'s loop.
@@ -3688,6 +3895,7 @@ impl ComAmazonawsSsmAmazonssmState {
         about: Option<&str>,
         now: SystemTime,
         already_parked: &[(String, usize)],
+        performable: Option<&[&str]>,
     ) -> Option<actions::ClaimedAction> {
         let mut candidates: Vec<(Option<SystemTime>, (String, String))> = self
             .automation_executions
@@ -3705,7 +3913,13 @@ impl ComAmazonawsSsmAmazonssmState {
                     })
             })
             .filter_map(|((held, name), execution)| {
-                let parked = execution.host_action_step()?.host_action.as_ref()?;
+                let step = execution.host_action_step()?;
+                if performable
+                    .is_some_and(|actions| !actions.contains(&step.definition.action.as_str()))
+                {
+                    return None;
+                }
+                let parked = step.host_action.as_ref()?;
                 Some((parked.ran_at, (held.clone(), name.clone())))
             })
             .collect();
@@ -3882,8 +4096,10 @@ impl ComAmazonawsSsmAmazonssmState {
 /// refused and the values the runbook enumerates ([`parameter_not_allowed_message`]), and a
 /// value outside its `allowedPattern`, which states the parameter, the value and the pattern
 /// it had to match ([`parameter_not_matching_message`]) — so a caller sees WHICH value was
-/// refused and WHAT it had to be. Every other mismatch is worded the one way this service
-/// words it.
+/// refused and WHAT it had to be. A value outside one of the BANDS the declaration states is
+/// worded the same way, naming the bound that was broken and what was supplied against it
+/// ([`parameter_character_bound_message`], [`parameter_item_bound_message`]). Every other
+/// mismatch is worded the one way this service words it.
 pub fn parameter_rejection(
     document_name: &str,
     document: &super::ParsedDocumentContent,
@@ -3916,6 +4132,18 @@ pub fn parameter_rejection(
             declared_type,
             ..
         } => parameter_type_message(name, declared_type),
+        super::commands::ParameterMismatch::CharacterBound {
+            name,
+            bound,
+            limit,
+            supplied,
+        } => parameter_character_bound_message(name, *bound, *limit, *supplied),
+        super::commands::ParameterMismatch::ItemBound {
+            name,
+            bound,
+            limit,
+            supplied,
+        } => parameter_item_bound_message(name, *bound, *limit, *supplied),
         held => super::commands::parameter_mismatch_message(document_name, held),
     })
 }
@@ -4003,6 +4231,56 @@ pub fn parameter_not_allowed_message(name: &str, value: &str, allowed: &[String]
 /// refusal for the enumeration a parameter declares instead.
 pub fn parameter_not_matching_message(name: &str, value: &str, pattern: &str) -> String {
     format!("Parameter \"{name}\" has value \"{value}\" not matching \"{pattern}\".")
+}
+
+/// How the Automation plane states that a value is longer or shorter than the characters the
+/// runbook's own declaration of that parameter admits.
+///
+/// The parameter's name, which bound was broken, that bound and the length supplied are the
+/// variable parts — the name from the request's own inputs, the bound from the document's
+/// `minChars`/`maxChars` and the length from the value the start supplied — and the rest is
+/// fixed text: the quoted name, `values requires`, the requirement, the bound in characters and
+/// the length that was supplied, ended by a full stop. The value itself is NOT in it: this
+/// sentence states the requirement and the measurement, not the text that was measured.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, check
+/// `ssm.automation-parameter-outside-its-character-bounds-rejected`): a start supplying a value
+/// shorter than the `minChars` its runbook declares, and one longer than its `maxChars`, are
+/// each refused `InvalidAutomationExecutionParametersException` with this sentence.
+pub fn parameter_character_bound_message(
+    name: &str,
+    bound: super::commands::ParameterBound,
+    limit: usize,
+    supplied: usize,
+) -> String {
+    format!(
+        "Parameter \"{name}\" values requires {} {limit} characters, got {supplied}.",
+        bound.requirement()
+    )
+}
+
+/// How it states that MORE or FEWER values were supplied for a parameter than the runbook's own
+/// declaration of it admits.
+///
+/// The sibling of [`parameter_character_bound_message`], for the band a declaration states over
+/// how many values there may be rather than over how long each is: the same quoted name and the
+/// same requirement, with the bound in items and the number of values the start supplied, and
+/// no `values` before the requirement — this sentence is about the list itself.
+///
+/// RECORDED BEHAVIOUR (same corpus, check
+/// `ssm.automation-string-list-outside-its-item-bounds-rejected`): a start supplying fewer
+/// values than the `minItems` its runbook declares, and more than its `maxItems`, are each
+/// refused that same error with this sentence.
+pub fn parameter_item_bound_message(
+    name: &str,
+    bound: super::commands::ParameterBound,
+    limit: usize,
+    supplied: usize,
+) -> String {
+    format!(
+        "Parameter \"{name}\" requires {} {limit} items, got {supplied}.",
+        bound.requirement()
+    )
 }
 
 /// The prefix a reference to a Parameter Store parameter carries inside a document:

@@ -24,6 +24,21 @@
 //! takes it from a parameter of the deployment. Each row also reads a repository name no
 //! bootstrap created, which is the only case Amazon ECR answers `RepositoryNotFoundException`
 //! for.
+//!
+//! The second test here is about the VERSION that installation publishes, which is the value a
+//! deploying client's bootstrap-version gate reads before it deploys anything: **the version
+//! Systems Manager holds under the installation's parameter is whichever one the installed
+//! template declared, so a re-bootstrap submitting a template that declares a higher version
+//! writes it to that same parameter, and the roles the installation created still carry the
+//! published managed policies their declarations named.** Those two facts are what the gate is
+//! made of: a client that reads a version below what its app requires re-bootstraps and reads the
+//! raised one, and a bootstrap whose roles cannot resolve a published policy ARN never installs a
+//! version at all. Its rows differ along the distance the version is raised over, the installed
+//! and raised values themselves, and the installation (qualifier, Region, stated repository
+//! name) the raise is applied to. What the attachments are read for here is only that a
+//! re-bootstrap leaves them in place — the breadth of AWS's published namespace (the paths, the
+//! counts, a permissions boundary, an ARN it publishes nothing under) is
+//! `cdk_bootstrap_roles_carry_their_published_managed_grants.rs`'s.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -33,7 +48,9 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::query_wire::{element, form_encode, opt_element, outputs_of, pairs_of, physical_ids_of};
+use crate::query_wire::{
+    element, elements, form_encode, opt_element, outputs_of, pairs_of, physical_ids_of,
+};
 
 /// The account id every resource this emulator holds belongs to, and so the registry id Amazon
 /// ECR reports (`engine::EMULATOR_ACCOUNT_ID`).
@@ -74,14 +91,35 @@ const LIFECYCLE_POLICY_TEXT: &str = concat!(
 /// publishes to it.
 const BOOTSTRAP_ROLE_TAG: (&str, &str) = ("aws-cdk:bootstrap-role", "image-publishing");
 
-/// The five roles the bootstrap stack creates: the logical id each is declared under, against
-/// the infix its name carries between the qualifier and the account and Region.
-const BOOTSTRAP_ROLES: &[(&str, &str)] = &[
-    ("FilePublishingRole", "file-publishing-role"),
-    ("ImagePublishingRole", "image-publishing-role"),
-    ("LookupRole", "lookup-role"),
-    ("DeploymentActionRole", "deploy-role"),
-    ("CloudFormationExecutionRole", "cfn-exec-role"),
+/// Managed policies AWS publishes in its OWN namespace (`arn:aws:iam::aws:policy/<name>`),
+/// which the bootstrap template's role declarations name: the membership of that namespace is
+/// AWS's to publish and not the deploying account's to hold, so an account that cannot resolve
+/// one of these ARNs fails the role declaring it and with it the whole installation.
+///
+/// SOURCE: the AWS Managed Policy Reference entries for these names, each filed at the account
+/// root path its ARN spells.
+const CLOUDFORMATION_READ_ONLY: &str = "arn:aws:iam::aws:policy/AWSCloudFormationReadOnlyAccess";
+const READ_ONLY: &str = "arn:aws:iam::aws:policy/ReadOnlyAccess";
+const ADMINISTRATOR: &str = "arn:aws:iam::aws:policy/AdministratorAccess";
+
+/// The five roles the bootstrap stack creates: the logical id each is declared under, the infix
+/// its name carries between the qualifier and the account and Region, and the published managed
+/// policies its declaration names (the two publishing roles carry none, as the toolkit's
+/// template grants those through policies of their own).
+const BOOTSTRAP_ROLES: &[(&str, &str, &[&str])] = &[
+    ("FilePublishingRole", "file-publishing-role", &[]),
+    ("ImagePublishingRole", "image-publishing-role", &[]),
+    ("LookupRole", "lookup-role", &[READ_ONLY]),
+    (
+        "DeploymentActionRole",
+        "deploy-role",
+        &[CLOUDFORMATION_READ_ONLY],
+    ),
+    (
+        "CloudFormationExecutionRole",
+        "cfn-exec-role",
+        &[ADMINISTRATOR],
+    ),
 ];
 
 /// The logical ids of the other three resources the template declares.
@@ -89,8 +127,10 @@ const BUCKET_LOGICAL_ID: &str = "StagingBucket";
 const REPOSITORY_LOGICAL_ID: &str = "ContainerAssetsRepository";
 const VERSION_LOGICAL_ID: &str = "CdkBootstrapVersion";
 
-/// The terminal status a created stack and each of its created resources reports.
+/// The terminal status a created stack and each of its created resources reports, beside the
+/// one an applied update settles at.
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
+const UPDATE_COMPLETE: &str = "UPDATE_COMPLETE";
 
 /// The object a file-publishing step would put in the staging bucket, which is read back to
 /// show the bucket the stack created really serves data.
@@ -392,11 +432,12 @@ fn repository_policy() -> Value {
     })
 }
 
-/// The bootstrap template: the staging bucket, the container-assets repository, the five roles
-/// and the version parameter, each named by an `Fn::Sub` over the `Qualifier` parameter and the
-/// account and Region pseudo parameters — with the repository's and bucket's names taken from a
-/// parameter instead where the deployment states one, as the toolkit's own template does.
-fn bootstrap_template() -> String {
+/// The bootstrap template, declaring `version` as the bootstrap version it installs: the
+/// staging bucket, the container-assets repository, the five roles and the version parameter,
+/// each named by an `Fn::Sub` over the `Qualifier` parameter and the account and Region pseudo
+/// parameters — with the repository's and bucket's names taken from a parameter instead where
+/// the deployment states one, as the toolkit's own template does.
+fn bootstrap_template(version: &str) -> String {
     let mut resources = json!({
         BUCKET_LOGICAL_ID: {
             "Type": "AWS::S3::Bucket",
@@ -441,21 +482,25 @@ fn bootstrap_template() -> String {
             "Properties": {
                 "Type": "String",
                 "Name": { "Fn::Sub": "/cdk-bootstrap/${Qualifier}/version" },
-                "Value": BOOTSTRAP_VERSION,
+                "Value": version,
             },
         },
     });
-    for (logical_id, infix) in BOOTSTRAP_ROLES {
+    for (logical_id, infix, managed_policies) in BOOTSTRAP_ROLES {
+        let mut properties = json!({
+            "AssumeRolePolicyDocument": assume_role_policy(),
+            "RoleName": {
+                "Fn::Sub": format!(
+                    "cdk-${{Qualifier}}-{infix}-${{AWS::AccountId}}-${{AWS::Region}}"
+                ),
+            },
+        });
+        if !managed_policies.is_empty() {
+            properties["ManagedPolicyArns"] = json!(managed_policies);
+        }
         resources[*logical_id] = json!({
             "Type": "AWS::IAM::Role",
-            "Properties": {
-                "AssumeRolePolicyDocument": assume_role_policy(),
-                "RoleName": {
-                    "Fn::Sub": format!(
-                        "cdk-${{Qualifier}}-{infix}-${{AWS::AccountId}}-${{AWS::Region}}"
-                    ),
-                },
-            },
+            "Properties": properties,
         });
     }
     json!({
@@ -498,14 +543,22 @@ async fn stack_events(router: &MultiServiceRouter, row: &Row) -> String {
     body
 }
 
-/// Deploy the bootstrap stack the way the toolkit does — `CreateStack` with the qualifier (and
-/// the repository's name, where the row states one) as stack parameters — and read it until it
-/// reports a status that is no longer in progress. The answer is that read's body.
-async fn bootstrap(router: &MultiServiceRouter, row: &Row) -> String {
+/// Deploy the bootstrap stack the way the toolkit does — `action` (`CreateStack` for the first
+/// installation, `UpdateStack` for a re-bootstrap) with the qualifier (and the repository's
+/// name, where the row states one) as stack parameters, over a template declaring `version` as
+/// the bootstrap version — and read the stack until it reports a status that is no longer in
+/// progress, which must be `settled`. The answer is that read's body.
+async fn install(
+    router: &MultiServiceRouter,
+    row: &Row,
+    action: &str,
+    version: &str,
+    settled: &str,
+) -> String {
     let case = row.case;
     let mut members = vec![
         ("StackName", row.stack.to_string()),
-        ("TemplateBody", bootstrap_template()),
+        ("TemplateBody", bootstrap_template(version)),
         // The template names the roles it creates, which is what this capability covers.
         ("Capabilities.member.1", "CAPABILITY_NAMED_IAM".to_string()),
         ("Parameters.member.1.ParameterKey", "Qualifier".to_string()),
@@ -521,10 +574,10 @@ async fn bootstrap(router: &MultiServiceRouter, row: &Row) -> String {
         ));
         members.push(("Parameters.member.2.ParameterValue", stated.to_string()));
     }
-    let (status, body) = cloudformation(router, row.region, "CreateStack", &members).await;
+    let (status, body) = cloudformation(router, row.region, action, &members).await;
     assert_eq!(
         status, 200,
-        "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
+        "case {case:?}: expected HTTP 200 from {action}, got {status} with body {body}"
     );
 
     let mut described = String::new();
@@ -551,13 +604,66 @@ async fn bootstrap(router: &MultiServiceRouter, row: &Row) -> String {
     }
     assert_eq!(
         opt_element(&described, "StackStatus").as_deref(),
-        Some(CREATE_COMPLETE),
-        "case {case:?}: expected the bootstrap stack to reach {CREATE_COMPLETE}; reason {:?}; \
-         events {}",
+        Some(settled),
+        "case {case:?}: expected the bootstrap stack to reach {settled} after {action}; reason \
+         {:?}; events {}",
         opt_element(&described, "StackStatusReason"),
         stack_events(router, row).await,
     );
     described
+}
+
+/// The first installation of the bootstrap stack, at the version this template declares.
+async fn bootstrap(router: &MultiServiceRouter, row: &Row) -> String {
+    install(router, row, "CreateStack", BOOTSTRAP_VERSION, CREATE_COMPLETE).await
+}
+
+/// The `GetParameter` answer for this installation's version parameter, read the way a deploying
+/// client's bootstrap-version gate reads it: the read itself must be served, so its status is
+/// asserted here and the whole answer handed back for the value to be judged against — and
+/// quoted by — the version the case is about.
+async fn held_version(router: &MultiServiceRouter, row: &Row) -> Value {
+    let case = row.case;
+    let parameter = version_parameter(row);
+    let (status, read) = ssm(
+        router,
+        row.region,
+        "GetParameter",
+        &json!({ "Name": parameter.clone() }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected ssm GetParameter on {parameter:?} to answer 200, got {status} \
+         with body {read}"
+    );
+    read
+}
+
+/// The version one such answer carries.
+fn reported_version(read: &Value) -> Option<&str> {
+    read.pointer("/Parameter/Value").and_then(Value::as_str)
+}
+
+/// The managed policies IAM reports on one role of the installation, sorted so the comparison is
+/// about the SET the role carries and not the order one listing happened to report it in.
+async fn attached_policies(router: &MultiServiceRouter, row: &Row, role: &str) -> Vec<String> {
+    let case = row.case;
+    let (status, body) = iam(
+        router,
+        row.region,
+        "ListAttachedRolePolicies",
+        &[("RoleName", role.to_string())],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected iam ListAttachedRolePolicies on {role:?} to answer 200, got \
+         {status} with body {body}"
+    );
+    let mut carried = elements(&body, "PolicyArn");
+    carried.sort();
+    carried
 }
 
 /// The stack's logical-id -> physical-id map beside its logical-id -> resource-status map, which
@@ -608,7 +714,7 @@ async fn every_bootstrap_resource_is_real_in_the_service_that_owns_it() {
             (REPOSITORY_LOGICAL_ID, repository.clone()),
             (VERSION_LOGICAL_ID, parameter.clone()),
         ];
-        for (logical_id, infix) in BOOTSTRAP_ROLES {
+        for (logical_id, infix, _) in BOOTSTRAP_ROLES {
             expected.push((*logical_id, bootstrap_role(&row, infix)));
         }
         for (logical_id, name) in &expected {
@@ -824,7 +930,7 @@ async fn every_bootstrap_resource_is_real_in_the_service_that_owns_it() {
         );
 
         // ---- IAM: the five roles the template declared. ----
-        for (logical_id, infix) in BOOTSTRAP_ROLES {
+        for (logical_id, infix, _) in BOOTSTRAP_ROLES {
             let role = bootstrap_role(&row, infix);
             let (status, body) =
                 iam(&router, row.region, "GetRole", &[("RoleName", role.clone())]).await;
@@ -846,22 +952,118 @@ async fn every_bootstrap_resource_is_real_in_the_service_that_owns_it() {
         }
 
         // ---- Systems Manager: the version parameter the template declared. ----
-        let (status, read) = ssm(
-            &router,
-            row.region,
-            "GetParameter",
-            &json!({ "Name": parameter.clone() }),
-        )
-        .await;
+        let read = held_version(&router, &row).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected ssm GetParameter on {parameter:?} to answer 200, got \
-             {status} with body {read}"
-        );
-        assert_eq!(
-            read.pointer("/Parameter/Value").and_then(Value::as_str),
+            reported_version(&read),
             Some(BOOTSTRAP_VERSION),
             "case {case:?}: expected the bootstrap version in {parameter:?}, got {read}"
         );
+    }
+}
+
+/// One re-bootstrap: the installation it is run against, the version that installation already
+/// holds, and the version the template the re-bootstrap submits declares.
+struct Raise {
+    row: Row,
+    installed: &'static str,
+    rebootstrapped: &'static str,
+}
+
+fn raises() -> Vec<Raise> {
+    vec![
+        Raise {
+            row: Row {
+                // An installation several versions behind, under the toolkit's own default
+                // qualifier: the distance a client that has not bootstrapped in a while reads.
+                case: "the default qualifier, raised from an installation several versions old",
+                qualifier: "hnb659fds",
+                region: "us-east-1",
+                stack: "CDKToolkit",
+                stated_repository_name: None,
+            },
+            installed: "6",
+            rebootstrapped: BOOTSTRAP_VERSION,
+        },
+        Raise {
+            row: Row {
+                // The smallest raise there is, under a custom qualifier in another Region and
+                // with the repository's name stated by the deployment: the version is keyed by
+                // the qualifier, so neither carries over from the row above.
+                case: "a custom qualifier in another Region, raised by one version",
+                qualifier: "zqx7bk3m1",
+                region: "eu-west-1",
+                stack: "CDKToolkit-custom-qualifier",
+                stated_repository_name: Some("stated-container-assets"),
+            },
+            installed: "20",
+            rebootstrapped: BOOTSTRAP_VERSION,
+        },
+    ]
+}
+
+/// RULE: the bootstrap version a deploying client's gate reads is whichever version the INSTALLED
+/// template declared — so a re-bootstrap submitting a template that declares a higher version
+/// writes that version to the same parameter in Systems Manager, under the same name, while the
+/// roles the installation created keep the published managed policies their declarations named.
+#[tokio::test]
+async fn a_rebootstrap_raises_the_version_its_parameter_holds() {
+    for raise in raises() {
+        // A router of its own per row, for the reason the test above builds one: each row
+        // installs under its own qualifier into the one account its engine holds.
+        let router = build_router();
+        let row = &raise.row;
+        let case = row.case;
+        let installed = raise.installed;
+        let rebootstrapped = raise.rebootstrapped;
+        let parameter = version_parameter(row);
+
+        // ---- The installation the gate would refuse to deploy against. ----
+        install(&router, row, "CreateStack", installed, CREATE_COMPLETE).await;
+        let read = held_version(&router, row).await;
+        assert_eq!(
+            reported_version(&read),
+            Some(installed),
+            "case {case:?}: expected the installed version in {parameter:?}, got {read}"
+        );
+
+        // ---- The re-bootstrap: the same stack, a template declaring the higher version. ----
+        let described = install(&router, row, "UpdateStack", rebootstrapped, UPDATE_COMPLETE).await;
+        assert_eq!(
+            outputs_of(&described)
+                .get("BootstrapVersion")
+                .map(String::as_str),
+            Some(rebootstrapped),
+            "case {case:?}: expected the re-bootstrapped stack to publish {rebootstrapped:?}, got \
+             {described}"
+        );
+        let read = held_version(&router, row).await;
+        assert_eq!(
+            reported_version(&read),
+            Some(rebootstrapped),
+            "case {case:?}: expected the raised version in {parameter:?}, got {read}"
+        );
+        // Raised IN PLACE: the stack still reports the parameter under the name it installed it
+        // under, so the value the gate reads is the one this installation's own parameter holds.
+        let (physical_ids, _) = stack_resources(&router, row).await;
+        assert_eq!(
+            physical_ids.get(VERSION_LOGICAL_ID).map(String::as_str),
+            Some(parameter.as_str()),
+            "case {case:?}: expected the version parameter to keep the name {parameter:?}, got \
+             {physical_ids:?}"
+        );
+        // And the installation the raise was applied to is otherwise as it was: each role is
+        // still held by IAM with the grants its declaration named.
+        for (logical_id, infix, managed_policies) in BOOTSTRAP_ROLES {
+            let role = bootstrap_role(row, infix);
+            let mut declared: Vec<String> =
+                managed_policies.iter().map(|arn| arn.to_string()).collect();
+            declared.sort();
+            let carried = attached_policies(&router, row, &role).await;
+            assert_eq!(
+                carried, declared,
+                "case {case:?}: expected {logical_id:?} ({role:?}) to still carry its declared \
+                 policies after the re-bootstrap, got {carried:?}"
+            );
+        }
     }
 }

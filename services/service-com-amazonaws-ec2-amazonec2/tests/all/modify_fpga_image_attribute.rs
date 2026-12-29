@@ -454,7 +454,7 @@ async fn a_request_that_cannot_be_carried_out_is_refused() {
                 p("UserGroup.1", "everyone"),
             ],
             400,
-            "InvalidParameterValue",
+            "InvalidAMIAttributeItemValue",
         ),
         (
             "a load permission naming neither a grantee nor a group",

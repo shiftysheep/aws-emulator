@@ -62,9 +62,20 @@ pub struct AnsweredCheckpoint {
     pub checkpoint_token: Option<String>,
 }
 
+/// The model's `CheckpointToken` pattern: the base64 text a minted token is
+/// (`smithy_query(query="shape", shape="CheckpointToken")` — `@length(min: 1, max: 2048)` with
+/// this expression).
+///
+/// Held as a constant for the reason [`super::ALIAS_NAME_PATTERN`] is: the front door states
+/// this requirement for every operation that binds the member, and the constant is where the
+/// shape's expression is written once — which is also the key the clause ORDER of this shape's
+/// refusals is read by (`crate::service`). `CallbackId` declares the same expression, and a
+/// value outside it is stated the same way wherever the two meet.
+pub const CHECKPOINT_TOKEN_PATTERN: &str = "^[A-Za-z0-9+/]+={0,2}$";
+
 /// A fresh checkpoint token.
 ///
-/// The model's `CheckpointToken` is `@length(1, 2048)` and `^[A-Za-z0-9+/]+={0,2}$`, i.e.
+/// The model's `CheckpointToken` is `@length(1, 2048)` and [`CHECKPOINT_TOKEN_PATTERN`], i.e.
 /// base64 text, so the token is the base64 of a fresh UUID's bytes: unique per checkpoint and
 /// inside that pattern. It is opaque to the caller, which only ever sends back the one it was
 /// handed.

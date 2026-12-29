@@ -205,7 +205,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if store.leaderboards.contains_key(&arn) {
             return Err(CreateLeaderboardErrorModeled::ResourceAlreadyExists(
                 ResourceAlreadyExists {
-                    message: Some(crate::state::leaderboard_already_exists(&input.name)),
+                    // The sentence names the ARN of the leaderboard that HOLDS the name,
+                    // which is the identifier this call would have answered with.
+                    message: Some(crate::state::leaderboard_already_exists(&arn)),
                 },
             )
             .into());

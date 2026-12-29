@@ -963,6 +963,10 @@ pub struct DatabaseEntry {
     pub tags: HashMap<String, String>,
     /// Tables keyed by their folded (lowercased) name.
     pub tables: HashMap<String, TableEntry>,
+    /// The user-defined functions this database holds, keyed by the `FunctionName` their create
+    /// stated ([`super::user_defined_functions`]). A function is a resource OF a database, so a
+    /// database that goes away takes its functions with it.
+    pub functions: HashMap<String, UserDefinedFunctionEntry>,
     /// The key material the write that last stored this database was encrypted under, or
     /// `None` when that write was encrypted under no key of the caller's.
     ///
@@ -1004,6 +1008,8 @@ impl DatabaseEntry {
             create_time: now,
             tags: tags.cloned().unwrap_or_default(),
             tables: HashMap::new(),
+            // Nothing is created with a function: each is its own create.
+            functions: super::user_defined_functions::no_functions(),
             // The key material is not in any `DatabaseInput`: it is what the catalog's
             // own encryption setting had KMS produce for this write, so the handler
             // records it on the entry it has just built.

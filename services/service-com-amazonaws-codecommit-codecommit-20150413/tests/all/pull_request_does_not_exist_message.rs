@@ -329,6 +329,7 @@ async fn a_minted_id_whose_repository_was_deleted_is_worded_with_the_id_it_names
         "UpdatePullRequestDescription",
         "UpdatePullRequestStatus",
         "CreatePullRequestApprovalRule",
+        "UpdatePullRequestApprovalRuleContent",
     ];
     for (case, pull_request_id, provenance) in rows {
         for operation in operations {
@@ -595,6 +596,12 @@ fn request_for(operation: &str, pull_request_id: &str) -> Value {
             "approvalRuleName": "a-rule",
             "approvalRuleContent":
                 r#"{"Version":"2018-11-08","Statements":[{"Type":"Approvers","NumberOfApprovalsNeeded":1}]}"#,
+        }),
+        "UpdatePullRequestApprovalRuleContent" => json!({
+            "pullRequestId": pull_request_id,
+            "approvalRuleName": "a-rule",
+            "newRuleContent":
+                r#"{"Version":"2018-11-08","Statements":[{"Type":"Approvers","NumberOfApprovalsNeeded":2}]}"#,
         }),
         other => panic!("the suite drives no request for {other}"),
     }

@@ -468,7 +468,7 @@ fn filter_values<'a>(
     match name {
         "attachment.attach-time" => attachments()
             .filter_map(|attachment| attachment.attach_time)
-            .map(|attach_time| Cow::Owned(attach_time.to_string()))
+            .flat_map(|attach_time| crate::state::filter_timestamp_values(Some(attach_time)))
             .collect(),
         "attachment.delete-on-termination" => attachments()
             .flat_map(|attachment| boolean_filter_values(attachment.delete_on_termination))
@@ -484,11 +484,7 @@ fn filter_values<'a>(
             .collect(),
         "availability-zone" => text(volume.availability_zone.as_deref()),
         "availability-zone-id" => text(volume.availability_zone_id.as_deref()),
-        "create-time" => volume
-            .create_time
-            .map(|create_time| Cow::Owned(create_time.to_string()))
-            .into_iter()
-            .collect(),
+        "create-time" => crate::state::filter_timestamp_values(volume.create_time),
         "encrypted" => boolean_filter_values(volume.encrypted),
         "fast-restored" => boolean_filter_values(volume.fast_restored),
         "multi-attach-enabled" => boolean_filter_values(volume.multi_attach_enabled),

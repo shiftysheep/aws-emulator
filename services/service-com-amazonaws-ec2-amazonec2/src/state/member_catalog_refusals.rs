@@ -38,18 +38,21 @@
 
 use crate::ops::types::{
     AFFINITY_VALUES, AGGREGATION_STATUS_ENUM_VALUES, CAPACITY_UNIT_VALUES,
-    COPY_TAGS_FROM_SOURCE_VALUES, DNS_RECORD_IP_TYPE_VALUES, FILTER_BY_DIMENSION_VALUES,
-    HOST_TENANCY_VALUES, HTTP_TOKENS_STATE_VALUES, INSTANCE_AUTO_RECOVERY_STATE_VALUES,
+    COPY_TAGS_FROM_SOURCE_VALUES, DNS_RECORD_IP_TYPE_VALUES, ENCRYPTION_SUPPORT_OPTION_VALUE_VALUES,
+    EVENT_TYPE_VALUES, FILTER_BY_DIMENSION_VALUES, FLEET_EVENT_TYPE_VALUES, HOST_TENANCY_VALUES,
+    HTTP_TOKENS_STATE_VALUES, INSTANCE_AUTO_RECOVERY_STATE_VALUES,
     INSTANCE_METADATA_ENDPOINT_STATE_VALUES, INSTANCE_METADATA_PROTOCOL_STATE_VALUES,
     INSTANCE_METADATA_TAGS_STATE_VALUES, IP_SCOPE_ENUM_VALUES, IP_VERSION_ENUM_VALUES,
-    NETWORK_PROTOCOL_ENUM_VALUES, PLACEMENT_STRATEGY_VALUES, PROTOCOL_VALUES,
+    LOCK_MODE_VALUES, MODIFY_AVAILABILITY_ZONE_OPT_IN_STATUS_VALUES, NETWORK_PROTOCOL_ENUM_VALUES,
+    PERMISSION_GROUP_VALUES, PLACEMENT_STRATEGY_VALUES, PROTOCOL_VALUES,
     SECONDARY_NETWORK_TYPE_VALUES, SPREAD_LEVEL_VALUES, TENANCY_VALUES, VOLUME_TYPE_VALUES,
 };
 use crate::scaffolded::Scaffolded;
 
 use super::{
-    COPY_TAGS_FROM_SOURCE_VOLUME, INVALID_PARAMETER_VALUE, SECONDARY_NETWORK_TYPE_RDMA,
-    echoed_resource_id, invalid_parameter_value, is_modelled_catalog, unpublished_word_message,
+    COPY_TAGS_FROM_SOURCE_VOLUME, INVALID_PARAMETER, INVALID_PARAMETER_VALUE, INVALID_REQUEST,
+    SECONDARY_NETWORK_TYPE_RDMA, echoed_resource_id, invalid_parameter_value, is_modelled_catalog,
+    parameter_enum_value_set_message, parameter_path, unpublished_word_message,
 };
 
 /// The member an IMDS token requirement is named by, on every shape that carries one
@@ -236,22 +239,36 @@ pub const EXCLUSION_MEMBER_SUFFIX: &str = "Exclusion";
 /// the member's own catalog by this module's own test rather than rendered from it.
 pub const EXCLUSION_STATE_OFFERED_WORDS: &str = "enable, disable";
 
-/// How EC2 states an exclusion outside the catalog its member publishes: `Value (<value>) for
-/// parameter <member> is invalid. Valid values are <catalog>`.
+/// How EC2 states an exclusion outside the catalog a PER-VPC configuration's members publish:
+/// the fixed sentence `Exclusions must be one of: [<words>]`.
 ///
-/// The members that say whether a resource type's traffic is excluded from encryption
-/// enforcement — the per-VPC configuration's and the account-wide one's — publish the one
-/// catalog `VpcEncryptionControlExclusionStateInput` holds
-/// ([`crate::ops::types::VPC_ENCRYPTION_CONTROL_EXCLUSION_STATE_INPUT_VALUES`]), and EC2 refuses
-/// a value outside it by naming the parameter, the value the request sent and the words the
-/// catalog offers. `member` is the member as the REQUEST spells it, so each operation's own
-/// spelling is named rather than one taken for the other, and the words come from the generated
-/// catalog rather than being written out here.
+/// RECORDED, for both surfaces that carry those members — the configuration a VPC create takes
+/// and `ModifyVpcEncryptionControl` — and NOT per member: the members that say whether one
+/// resource type's traffic is excluded from encryption enforcement publish the catalog
+/// `VpcEncryptionControlExclusionStateInput` holds, and EC2 states the rule for that parameter
+/// CLASS, so the sentence names neither the member that broke the rule nor the value it
+/// carried. That is also how the `Mode` beside them is refused
+/// ([`crate::ops::create_vpc_encryption_control::vpc_encryption_controls::vpc_encryption_control_mode_refusal_message`]),
+/// the other enumerated parameter of this surface. The words are the ones EC2 offers, in its
+/// own order ([`EXCLUSION_STATE_OFFERED_WORDS`]).
 ///
-/// Keyed on the member's own SUFFIX and its catalog where the boundary reads it
-/// ([`member_catalog_refusal`], [`EXCLUSION_MEMBER_SUFFIX`]) — and the ONE definition of the
-/// sentence, so the refusal the boundary's walk gives and the refusal a handler gives for the
-/// same class cannot be worded two ways.
+/// The ONE definition of the sentence, read by the boundary's walk
+/// ([`member_catalog_refusal`], keyed on [`EXCLUSION_MEMBER_SUFFIX`] and the catalog) and by
+/// the handlers that resolve such a member themselves, so one class cannot be refused in two
+/// wordings. The ACCOUNT-wide members are a different parameter and carry the per-member
+/// sentence below.
+pub fn exclusions_refusal_message() -> String {
+    format!("Exclusions must be one of: [{EXCLUSION_STATE_OFFERED_WORDS}]")
+}
+
+/// How EC2 states an exclusion outside the catalog an ACCOUNT-WIDE member publishes: `Value
+/// (<value>) for parameter <member> is invalid. Valid values are <words>`.
+///
+/// The account-wide configuration names each resource type with a member of its own
+/// (`ModifyAccountVpcEncryptionControlRequest`), and that refusal names the parameter and the
+/// value the request sent — unlike the per-VPC sentence above, which states the class.
+/// `member` is the member as the REQUEST spells it, so each operation's own spelling is named
+/// rather than one taken for the other.
 pub fn exclusion_state_refusal_message(member: &str, value: &str) -> String {
     format!(
         "Value ({value}) for parameter {member} is invalid. Valid values are \
@@ -418,6 +435,122 @@ pub fn unrecognized_dns_record_ip_type_message(value: &str) -> String {
 /// (`CreateNetworkInsightsPathRequest$Protocol`), as the API spells it.
 pub const NETWORK_INSIGHTS_PROTOCOL_MEMBER: &str = "Protocol";
 
+/// The member the TYPE of the events a fleet's history is narrowed to is named by
+/// (`DescribeFleetHistoryRequest$EventType` and the Spot Fleet history's own `$EventType`).
+pub const EVENT_TYPE_MEMBER: &str = "EventType";
+
+/// How EC2 states an `EventType` outside the catalog its member publishes: `The EventType
+/// <value> is invalid.`
+///
+/// The sentence names the member as the API spells it and the value the request sent — bounded
+/// by the one echo every refusal of this crate quotes a request value through — and states no
+/// value set at all, so the two history surfaces that carry this member are refused in it
+/// whichever catalog of event types theirs publishes.
+pub fn event_type_refusal_message(value: &str) -> String {
+    format!(
+        "The {EVENT_TYPE_MEMBER} {value} is invalid.",
+        value = echoed_resource_id(value),
+    )
+}
+
+/// The member the MODE a snapshot is locked in is named by (`LockSnapshotRequest$LockMode`).
+pub const LOCK_MODE_MEMBER: &str = "LockMode";
+
+/// The lock modes AWS's own validation clause states for that member, in the order it states
+/// them: the governance mode first.
+///
+/// Fixed text, like every other offered word list here ([`METADATA_OPTION_MEMBERS`] records the
+/// rule): the order is neither the one the model declares nor the one codegen sorts the
+/// generated catalog into, so the words are written out and held to the member's own catalog by
+/// this module's own test.
+pub const LOCK_MODE_OFFERED_WORDS: &str = "governance, compliance";
+
+/// How EC2 states a `LockMode` outside the catalog the member publishes: AWS's own validation
+/// clause for a value outside a published value set
+/// ([`super::parameter_enum_value_set_message`]), naming the member as the REQUEST spells it and
+/// the modes it takes.
+pub fn lock_mode_refusal_message(value: &str) -> String {
+    parameter_enum_value_set_message(
+        &parameter_path(LOCK_MODE_MEMBER),
+        value,
+        LOCK_MODE_OFFERED_WORDS,
+    )
+}
+
+/// The member whether a zone group is opted in to is named by
+/// (`ModifyAvailabilityZoneGroupRequest$OptInStatus`).
+pub const OPT_IN_STATUS_MEMBER: &str = "OptInStatus";
+
+/// EC2's own error code for an opt-in status it cannot read — the code its clients branch on for
+/// that condition, rather than a generic parameter code.
+pub const INVALID_OPT_IN_STATUS: &str = "InvalidOptInStatus";
+
+/// The opt-in statuses EC2 OFFERS in the sentence below, separated as that sentence separates
+/// them (`/`) and in the order it offers them: the opting-IN word first.
+///
+/// Fixed text, held to the member's own catalog by this module's own test, for the reason
+/// [`LOCK_MODE_OFFERED_WORDS`] records.
+pub const OPT_IN_STATUS_OFFERED_WORDS: &str = "opted-in/not-opted-in";
+
+/// How EC2 states an `OptInStatus` outside the catalog the member publishes: `Invalid opt-in
+/// status provided, valid options are opted-in/not-opted-in.`
+///
+/// Fixed text end to end — the sentence names the setting in words rather than the member, and
+/// echoes no part of the request at all.
+pub fn opt_in_status_refusal_message() -> String {
+    format!("Invalid opt-in status provided, valid options are {OPT_IN_STATUS_OFFERED_WORDS}.")
+}
+
+/// The member the GROUP a permission is granted to or taken from is named by
+/// (`CreateVolumePermission$Group`, `LaunchPermission$Group`, `LoadPermissionRequest$Group`).
+pub const PERMISSION_GROUP_MEMBER: &str = "Group";
+
+/// The parameter EC2 names a grantee group back by in the sentence below: the name the WIRE
+/// spells the flat list of them under, which every operation that takes one carries
+/// (`ModifySnapshotAttributeRequest$GroupNames` and the AMI and FPGA image attribute modifies
+/// each declare it with the xml name `UserGroup`).
+pub const USER_GROUP_PARAMETER: &str = "UserGroup";
+
+/// EC2's own error code for an item of an attribute whose value the service cannot use.
+pub const INVALID_AMI_ATTRIBUTE_ITEM_VALUE: &str = "InvalidAMIAttributeItemValue";
+
+/// How EC2 states a permission group outside the catalog the member publishes: `UserGroup
+/// <value>`.
+///
+/// Terse: the parameter as the wire spells the list of groups and the value the request sent,
+/// bounded by the one echo every refusal of this crate quotes a request value through. Neither
+/// the value set nor a reason is stated, so nothing of the model is written into it.
+pub fn permission_group_refusal_message(value: &str) -> String {
+    format!(
+        "{USER_GROUP_PARAMETER} {value}",
+        value = echoed_resource_id(value),
+    )
+}
+
+/// The member encryption support for a transit gateway is named by
+/// (`ModifyTransitGatewayOptions$EncryptionSupport` and the create's own options).
+pub const ENCRYPTION_SUPPORT_MEMBER: &str = "EncryptionSupport";
+
+/// Whether `member` publishing `catalog` is a parameter EC2 refuses under its own
+/// [`INVALID_PARAMETER_VALUE`] over AWS's OWN validation clause for the value.
+///
+/// The one shape of refusal this module cannot word, because the clause is built from the
+/// violation the constraint walk reports rather than from the member and the value alone: the
+/// CODE is EC2's and the sentence is AWS's, so the boundary states the code and leaves the
+/// clause whole (`crate::service::parameter_refusals`). RECORDED for the member a transit
+/// gateway's encryption support is named by, whose refusal carries exactly that clause.
+///
+/// Keyed on the member together with its value set, the way every refusal here is: the two words
+/// that catalog publishes are published by many other members of this model, so neither half
+/// names the parameter on its own.
+pub fn catalog_refused_as_parameter_value_over_the_clause<S: AsRef<str>>(
+    member: &str,
+    catalog: &[S],
+) -> bool {
+    member == ENCRYPTION_SUPPORT_MEMBER
+        && is_modelled_catalog(catalog, ENCRYPTION_SUPPORT_OPTION_VALUE_VALUES)
+}
+
 /// EC2's code and sentence for `value` outside the catalog `member` publishes, or `None` for
 /// a parameter whose EC2 wording this service has not recorded.
 ///
@@ -550,23 +683,58 @@ pub fn member_catalog_refusal(
                 ),
             ))
         }
+        // The type of events a fleet's history is narrowed to. The two history surfaces of this
+        // model publish DIFFERENT catalogs of event types under this one member — an EC2 Fleet's
+        // and a Spot Fleet's — and EC2 refuses a value outside either of them by naming the
+        // member and the value alone, so either catalog is the same parameter, the way either
+        // tenancy catalog is above.
+        EVENT_TYPE_MEMBER
+            if [FLEET_EVENT_TYPE_VALUES, EVENT_TYPE_VALUES]
+                .iter()
+                .any(|published| is_modelled_catalog(catalog, published)) =>
+        {
+            Some((INVALID_PARAMETER, event_type_refusal_message(value)))
+        }
+        // The mode a snapshot is locked in is the one catalog refusal of this model EC2 answers
+        // its generic invalid-request code for, over AWS's own validation clause for the value:
+        // the clause is the sentence, and what this service states beside it is the ORDER that
+        // clause offers the modes in ([`LOCK_MODE_OFFERED_WORDS`]).
+        LOCK_MODE_MEMBER if is_modelled_catalog(catalog, LOCK_MODE_VALUES) => {
+            Some((INVALID_REQUEST, lock_mode_refusal_message(value)))
+        }
+        // Whether a zone group is opted in to: EC2 answers a code of its OWN for that member
+        // ([`INVALID_OPT_IN_STATUS`]) over the sentence it words for the setting, which offers
+        // the statuses a caller may ask for and echoes no part of the request.
+        OPT_IN_STATUS_MEMBER
+            if is_modelled_catalog(catalog, MODIFY_AVAILABILITY_ZONE_OPT_IN_STATUS_VALUES) =>
+        {
+            Some((INVALID_OPT_IN_STATUS, opt_in_status_refusal_message()))
+        }
+        // The group a permission is granted to or taken from, on every attribute whose items
+        // name one — a snapshot's create volume permissions, an AMI's launch permissions, an
+        // FPGA image's load permissions. EC2 answers the code it publishes for an attribute item
+        // it cannot use ([`INVALID_AMI_ATTRIBUTE_ITEM_VALUE`]) over the terse sentence that
+        // names the parameter as the wire spells the list of groups and the value the request
+        // sent.
+        PERMISSION_GROUP_MEMBER if is_modelled_catalog(catalog, PERMISSION_GROUP_VALUES) => Some((
+            INVALID_AMI_ATTRIBUTE_ITEM_VALUE,
+            permission_group_refusal_message(value),
+        )),
         // The exclusions of the VPC Encryption Control surface, whose members are the ones
         // SUFFIXED `Exclusion`: each says whether one resource type's traffic is excluded from
         // encryption enforcement, and they publish the one catalog
         // `VpcEncryptionControlExclusionStateInput` holds — a value set other members of this
-        // model publish too, so the member's own name is what names the parameter beside it, the
-        // way every other refusal here is keyed. The sentence names the parameter as the REQUEST
-        // spells it — lowerCamel, the spelling this operation's own handler names it by.
+        // model publish too, so the member's own name is what KEYS the refusal here, the way
+        // every other one is keyed. The sentence itself names no member and no value: EC2
+        // states the rule for the exclusion parameters as a CLASS
+        // ([`exclusions_refusal_message`]).
         _ if member.ends_with(EXCLUSION_MEMBER_SUFFIX)
             && is_modelled_catalog(
                 catalog,
                 crate::ops::types::VPC_ENCRYPTION_CONTROL_EXCLUSION_STATE_INPUT_VALUES,
             ) =>
         {
-            Some((
-                INVALID_PARAMETER_VALUE,
-                exclusion_state_refusal_message(&crate::state::parameter_path(member), value),
-            ))
+            Some((INVALID_PARAMETER_VALUE, exclusions_refusal_message()))
         }
         _ => None,
     }
@@ -599,7 +767,7 @@ mod tests {
     #[test]
     fn each_recorded_member_is_refused_in_ec2s_own_words() {
         // (the member, its catalog, a value outside it, the code, the sentence)
-        let rows: [(&str, &[&str], &str, &str, &str); 21] = [
+        let rows: [(&str, &[&str], &str, &str, &str); 26] = [
             (
                 HTTP_TOKENS_MEMBER,
                 HTTP_TOKENS_STATE_VALUES,
@@ -680,8 +848,7 @@ mod tests {
                 crate::ops::types::VPC_ENCRYPTION_CONTROL_EXCLUSION_STATE_INPUT_VALUES,
                 "maybe",
                 INVALID_PARAMETER_VALUE,
-                "Value (maybe) for parameter egressOnlyInternetGatewayExclusion is invalid. \
-                 Valid values are enable, disable",
+                "Exclusions must be one of: [enable, disable]",
             ),
             (
                 "Aggregation",
@@ -756,6 +923,42 @@ mod tests {
                 INVALID_PARAMETER_VALUE,
                 "Protocol (icmp) is not valid",
             ),
+            (
+                EVENT_TYPE_MEMBER,
+                FLEET_EVENT_TYPE_VALUES,
+                "fleet-changes",
+                INVALID_PARAMETER,
+                "The EventType fleet-changes is invalid.",
+            ),
+            (
+                EVENT_TYPE_MEMBER,
+                EVENT_TYPE_VALUES,
+                "fleet-change",
+                INVALID_PARAMETER,
+                "The EventType fleet-change is invalid.",
+            ),
+            (
+                LOCK_MODE_MEMBER,
+                LOCK_MODE_VALUES,
+                "complianc",
+                INVALID_REQUEST,
+                "1 validation error detected: Value 'complianc' at 'lockMode' failed to satisfy \
+                 constraint: Member must satisfy enum value set: [governance, compliance]",
+            ),
+            (
+                OPT_IN_STATUS_MEMBER,
+                MODIFY_AVAILABILITY_ZONE_OPT_IN_STATUS_VALUES,
+                "opt-in",
+                INVALID_OPT_IN_STATUS,
+                "Invalid opt-in status provided, valid options are opted-in/not-opted-in.",
+            ),
+            (
+                PERMISSION_GROUP_MEMBER,
+                PERMISSION_GROUP_VALUES,
+                "everyone",
+                INVALID_AMI_ATTRIBUTE_ITEM_VALUE,
+                "UserGroup everyone",
+            ),
         ];
 
         for (member, catalog, value, code, message) in rows {
@@ -800,6 +1003,41 @@ mod tests {
         );
     }
 
+    /// The member whose refusal is EC2's CODE over AWS's own clause is recognised by the pair,
+    /// and another member publishing the same two words is not.
+    #[test]
+    fn only_the_recorded_member_is_refused_over_awss_own_clause() {
+        // (case, the member, its catalog, whether EC2's code is stated over AWS's clause)
+        let rows: [(&str, &str, &[&str], bool); 3] = [
+            (
+                "a transit gateway's encryption support",
+                ENCRYPTION_SUPPORT_MEMBER,
+                ENCRYPTION_SUPPORT_OPTION_VALUE_VALUES,
+                true,
+            ),
+            (
+                "another member publishing the same two words",
+                "DnsSupport",
+                ENCRYPTION_SUPPORT_OPTION_VALUE_VALUES,
+                false,
+            ),
+            (
+                "the recorded member with another parameter's catalog",
+                ENCRYPTION_SUPPORT_MEMBER,
+                LOCK_MODE_VALUES,
+                false,
+            ),
+        ];
+
+        for (case, member, catalog, expected) in rows {
+            let answered = catalog_refused_as_parameter_value_over_the_clause(member, catalog);
+            assert_eq!(
+                answered, expected,
+                "case {case:?}: expected {expected}, got {answered}"
+            );
+        }
+    }
+
     /// Every word an offered-words sentence states is a word the member's own catalog
     /// publishes, and every word of that catalog is offered.
     ///
@@ -833,6 +1071,25 @@ mod tests {
                  {catalog:?}"
             );
         }
+    }
+
+    /// The same rule for the opt-in statuses, whose sentence offers its words separated by a
+    /// SLASH ([`OPT_IN_STATUS_OFFERED_WORDS`]): every word it states is one the member's catalog
+    /// publishes, and every word of that catalog is stated.
+    #[test]
+    fn every_opt_in_status_offered_is_one_the_catalog_publishes() {
+        let published: ::std::collections::BTreeSet<&str> =
+            MODIFY_AVAILABILITY_ZONE_OPT_IN_STATUS_VALUES
+                .iter()
+                .copied()
+                .collect();
+        let stated: ::std::collections::BTreeSet<&str> =
+            OPT_IN_STATUS_OFFERED_WORDS.split('/').collect();
+        assert_eq!(
+            stated, published,
+            "the sentence offers {OPT_IN_STATUS_OFFERED_WORDS:?}, which is not the catalog \
+             {published:?}"
+        );
     }
 
     /// The same rule for the EXCLUSION states, whose sentence offers its words UNQUOTED and
@@ -874,6 +1131,7 @@ mod tests {
             DNS_RECORD_IP_TYPE_VALUES,
             DNS_RECORD_IP_TYPES_OFFERED,
         ));
+        rows.push((LOCK_MODE_MEMBER, LOCK_MODE_VALUES, LOCK_MODE_OFFERED_WORDS));
 
         for (member, catalog, offered) in rows {
             let stated: ::std::collections::BTreeSet<&str> = offered.split(", ").collect();

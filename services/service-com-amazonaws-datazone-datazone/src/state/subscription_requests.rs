@@ -82,10 +82,10 @@ pub fn created_subscription_request_status(
 }
 
 /// The `ValidationException` message `AcceptSubscriptionRequest` refuses a request that no
-/// longer awaits a decision with: a decision was already taken on it, so there is no accept
-/// left to take. Entirely fixed text — recorded from the service — so it echoes nothing of
-/// the request or of the store back, whichever terminal status the request carries and
-/// however it reached it ([`SubscriptionRequest::awaits_a_decision`]).
+/// longer awaits a decision with: there is no decision left for the accept to take, whichever
+/// terminal status the request carries and whatever became of the access
+/// ([`SubscriptionRequest::awaits_a_decision`]). Entirely fixed text — recorded from the
+/// service — so it echoes nothing of the request or of the store back.
 pub const SUBSCRIPTION_ALREADY_DECIDED_MESSAGE: &str =
     "The approved subscription is already revoked or unsubscribed.";
 
@@ -150,19 +150,20 @@ pub const SUBSCRIPTION_REQUEST_NOT_FOUND_MESSAGE: &str = "subscriptionRequest en
 
 impl SubscriptionRequest {
     /// Whether this request is still awaiting a decision, i.e. whether a decision
-    /// operation may take one on it. The one rule both decision handlers ask, so neither
-    /// can refuse on a different notion of "already decided".
+    /// operation may TAKE one on it. The one rule both decision handlers ask, so neither
+    /// can move a request to a terminal status on a different notion of "already decided".
     ///
     /// A decision is taken ONCE: a request that is already resolved — by an earlier
     /// decision, or by the ask itself when the asker owns what it asked for
-    /// ([`created_subscription_request_status`]) — admits no FURTHER decision, so BOTH
-    /// decision operations refuse it with a `ValidationException` and write nothing, each
-    /// in its own wording ([`SUBSCRIPTION_ALREADY_DECIDED_MESSAGE`],
-    /// [`cannot_reject_message`]) — the operation asking for the OPPOSITE decision, and the
-    /// one asking again for the decision the request ALREADY carries. Such a repeat is
-    /// redundant rather than idempotent: RECORDED behaviour, the service refusing a second
-    /// accept of an already-accepted request as bad input, while `@idempotent` says only
-    /// that a retry of the call reaches no further state.
+    /// ([`created_subscription_request_status`]) — admits no FURTHER decision, so neither
+    /// decision operation writes one on it, and both REFUSE such a call with the
+    /// `ValidationException` they model, each in the service's own wording:
+    /// `RejectSubscriptionRequest` names the status the request carries
+    /// ([`cannot_reject_message`]), and `AcceptSubscriptionRequest` answers the one fixed
+    /// sentence it refuses a decided ask with ([`SUBSCRIPTION_ALREADY_DECIDED_MESSAGE`]).
+    /// Being `@idempotent` (smithy_query operation="AcceptSubscriptionRequest") does not
+    /// make the accept of a decided request a success: the trait says a repeat applies
+    /// nothing further, and a refusal that writes nothing applies nothing.
     ///
     /// It is also what a REVISION of the ask asks ([`Self::revise_reason`]): a settled ask
     /// is no longer open to change, so `UpdateSubscriptionRequest` refuses one that is no
@@ -633,9 +634,13 @@ fn subscribed_listing_item(
             glossary_terms: Some(super::detailed_glossary_terms(&revision.glossary_terms)),
             name: Some(revision.name.clone()),
             description: revision.description.clone(),
-            // The assets of a data product listing come from the data product's own
-            // record, which no store holds yet (`CreateDataProduct` is a scaffold).
-            asset_listings: None,
+            // The published assets the product groups, read off the same member records
+            // the catalog read of this listing reports
+            // ([`super::data_product_asset_listings`]).
+            asset_listings: Some(super::data_product_asset_listings(
+                domain,
+                &revision.member_items,
+            )),
         });
     }
     SubscribedListingItem::assetListing(SubscribedAssetListing {

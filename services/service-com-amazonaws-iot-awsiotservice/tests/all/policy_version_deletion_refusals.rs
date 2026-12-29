@@ -103,12 +103,15 @@ async fn every_refusal_states_its_own_sentence_and_writes_nothing() {
     // (case, the policy named, the version named, the status, the class, the sentence).
     let rows = [
         (
+            // A DELETE words a policy it could not resolve after the policy rather than after
+            // the name it was given, so this sentence is entirely fixed text and echoes
+            // nothing of the request.
             "a policy the account does not hold",
             "never-created",
             "1",
             404,
             "ResourceNotFoundException",
-            "Policy never-created does not exist",
+            "Policy not found",
         ),
         (
             "a version one past the highest the policy holds",

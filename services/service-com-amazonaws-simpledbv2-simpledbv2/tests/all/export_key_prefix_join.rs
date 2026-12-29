@@ -32,7 +32,8 @@ use service_com_amazonaws_simpledbv2_simpledbv2::state::domain_export_run::{
 use service_com_amazonaws_simpledbv2_simpledbv2::state::ComAmazonawsSimpledbv2Simpledbv2State;
 
 use crate::domain_export_lifecycle::{
-    declare_domains, emulator_over, member, ok_call, poll_until_succeeded, LONGEST_KEY_PREFIX,
+    answer_export_run_as_written, declare_domains, emulator_over, member, ok_call,
+    poll_until_succeeded, LONGEST_KEY_PREFIX,
 };
 
 /// The bucket every export below is pointed at — a name the modelled `S3BucketName`
@@ -147,6 +148,10 @@ async fn every_key_an_export_renders_joins_the_callers_prefix_the_same_way() {
             ok_call(&router, "StartDomainExport", &start_body(prefix, domain, round)).await;
         let arn = member(&accepted, "exportArn")
             .unwrap_or_else(|| panic!("case {case:?}: no exportArn in {accepted:?}"));
+        // A single-service router has no Amazon S3, so nothing answers the export's write:
+        // the answer a COMPLETED export is settled off is recorded through the store's own
+        // seam.
+        answer_export_run_as_written(&engine, &arn);
         started.push((row, arn));
     }
 

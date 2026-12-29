@@ -2,7 +2,8 @@
 
 //! @op QuarantineRegisteredWorkload
 //! IMPLEMENTED: puts the workload a stored registry record describes into quarantine,
-//! asynchronously, and refuses a workload that already carries a quarantine status.
+//! asynchronously, and refuses a workload that already carries a quarantine status or whose
+//! registry has not reached `READY`.
 //!
 //! ## Shape of an operation
 //!
@@ -200,6 +201,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+        // Read off before the record is borrowed out of the registry, so the registry's own
+        // precondition below still has the status of the registry holding the record.
+        let registry_status = registry.status.clone();
         let Some(record) = registry.records.get_mut(record_id) else {
             return Err(
                 QuarantineRegisteredWorkloadErrorModeled::ResourceNotFoundException(
@@ -210,6 +214,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+
+        // A registry is usable once it reaches READY, so the workload of one of its records
+        // is not put into quarantine while the registry is still being created, is being
+        // deleted, or is carrying out an update — the same rule every other write of this
+        // service holds itself to.
+        if !crate::state::registry_accepts_writes(&registry_status) {
+            return Err(QuarantineRegisteredWorkloadErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::registry_not_ready_message(
+                        registry_id,
+                        &registry_status,
+                        "a record's workload can be quarantined",
+                    )),
+                },
+            )
+            .into());
+        }
 
         // A workload is quarantined once: a record that already carries a quarantine status
         // — one in quarantine, or one whose quarantine or whose lift this service is still

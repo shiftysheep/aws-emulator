@@ -143,6 +143,17 @@ const HILLSHADE_TILE_LAYER: &str = "hillshade";
 const LOGISTICS_TILE_LAYER: &str = "logistics";
 const TRANSIT_TILE_LAYER: &str = "transit";
 
+/// The zoom the published documents draw an AERODROME ground from: the airfield
+/// is one of the few land-use surfaces a reader needs before the detailed land
+/// use of a town comes in, so the release draws it a zoom earlier than the rest
+/// of the detailed cover.
+const AERODROME_ZOOM: u32 = 9;
+
+/// The zoom the published documents draw a SUB-NATIONAL boundary from: the
+/// regions of a country are drawn almost as early as the countries themselves,
+/// a zoom after the country boundary comes in.
+const REGION_ZOOM: u32 = 2;
+
 use LayerGate::{Always, Buildings3D, Poi};
 use LayerRole::{Area, Casing, Extrusion, Icon, Label, Shading, Shadow, Way};
 
@@ -159,7 +170,7 @@ pub const BASEMAP_LAYERS: &[StyleLayerSpec] = &[
     layer("landuse_urban", LANDUSE_LAYER, Area, Always, 3),
     layer("landuse_misc", LANDUSE_LAYER, Area, Always, 9),
     layer("landuse_reservation", LANDUSE_LAYER, Area, Always, 6),
-    layer("landuse_aerodrome", LANDUSE_LAYER, Area, Always, 10),
+    layer("landuse_aerodrome", LANDUSE_LAYER, Area, Always, AERODROME_ZOOM),
     layer("landuse_runway", LANDUSE_LAYER, Area, Always, 11),
     layer("landuse_public-complex", LANDUSE_LAYER, Area, Always, 12),
     layer("landuse_public-complex-above", LANDUSE_LAYER, Area, Always, 14),
@@ -659,9 +670,9 @@ pub const BASEMAP_LAYERS: &[StyleLayerSpec] = &[
     layer("admin_country", ADMIN_LAYER, Way, Always, 1),
     layer("admin_country-disputed", ADMIN_LAYER, Way, Always, 1),
     layer("admin_country-disputed-mask", ADMIN_LAYER, Way, Always, 1),
-    layer("admin_region", ADMIN_LAYER, Way, Always, 3),
-    layer("admin_region-disputed", ADMIN_LAYER, Way, Always, 3),
-    layer("admin_region-disputed-mask", ADMIN_LAYER, Way, Always, 3),
+    layer("admin_region", ADMIN_LAYER, Way, Always, REGION_ZOOM),
+    layer("admin_region-disputed", ADMIN_LAYER, Way, Always, REGION_ZOOM),
+    layer("admin_region-disputed-mask", ADMIN_LAYER, Way, Always, REGION_ZOOM),
     // Labels and symbols, drawn over everything.
     layer("water_label-point", WATER_LAYER, Label, Always, 4),
     layer("water_label-line", WATER_LAYER, Label, Always, 8),
@@ -821,6 +832,24 @@ pub fn is_network(spec: &StyleLayerSpec) -> bool {
         spec.source_layer,
         ROAD_LAYER | LOGISTICS_TILE_LAYER | TRANSIT_TILE_LAYER
     )
+}
+
+/// Whether `spec` draws the ways of a GRADED alignment: a way carried under the
+/// ground, over it or on it, which is the distinction a published filter states
+/// as a requirement on the grade attributes.
+///
+/// Every linear family whose features are carried at more than one grade states
+/// those clauses, not only the carriageways: a waterway runs through culverts
+/// and over aqueducts exactly as a road runs through tunnels and over bridges,
+/// so the layer that draws the surface alignment of either excludes the other
+/// two grades. A surface, a boundary and a symbol state none: a polygon has no
+/// alignment, and a point is placed rather than carried.
+pub fn draws_graded_ways(spec: &StyleLayerSpec) -> bool {
+    matches!(spec.role, LayerRole::Way | LayerRole::Casing | LayerRole::Shadow)
+        && matches!(
+            spec.source_layer,
+            ROAD_LAYER | LOGISTICS_TILE_LAYER | TRANSIT_TILE_LAYER | WATER_LAYER
+        )
 }
 
 /// Whether `spec` is the layer that DRAWS the serviced ways of its network —
@@ -990,7 +1019,7 @@ pub const PUBLISHED_LAYERS: &[PublishedLayer] = &[
     // generalized cover is replaced at.
     published(
         "landuse_misc",
-        &["industrial", "harbour", "commercial", "military"],
+        WORKING_GROUND_KINDS,
         &[],
         None,
         None,
@@ -1005,7 +1034,7 @@ pub const PUBLISHED_LAYERS: &[PublishedLayer] = &[
         &[],
         None,
         None,
-        None,
+        Some(PublishedOpacity::ZoomRamp(COMPLEX_FADE_IN)),
     ),
     published(
         "landuse_public-complex-above",
@@ -1013,7 +1042,7 @@ pub const PUBLISHED_LAYERS: &[PublishedLayer] = &[
         &[],
         None,
         None,
-        None,
+        Some(PublishedOpacity::ZoomRamp(COMPLEX_ABOVE_FADE_IN)),
     ),
     // The sub-national boundary: the release draws the regions of a country and
     // the groupings ABOVE them from one layer, so its filter selects both
@@ -1042,6 +1071,18 @@ pub const PUBLISHED_LAYERS: &[PublishedLayer] = &[
 /// word of their ids names a class: `public` and `complex` say what the layer
 /// is FOR, and the grounds it draws are the campuses below.
 const PUBLIC_COMPLEX_KINDS: &[&str] = &["hospital", "university", "school"];
+
+/// The classes the published working-ground surface selects: the industrial and
+/// harbour ground its id names neither of, and the trade and military grounds
+/// the release draws from the same layer and tells apart in paint (see
+/// [`crate::state::Palette::class_tints`]).
+const WORKING_GROUND_KINDS: &[&str] = &[
+    "industrial",
+    "harbour",
+    "commercial",
+    "retail",
+    "military",
+];
 
 /// The classes the published sub-national boundary layers select: a region and
 /// the grouping of regions above it, which the release draws from one layer.
@@ -1097,6 +1138,14 @@ const COVER_FADE_OUT: &[(f64, f64)] = &[
 const SHORE_FADE_IN: &[(f64, f64)] = &[(9.0, 0.0), (9.5, 1.0)];
 const WORKING_GROUND_FADE_IN: &[(f64, f64)] = &[(3.0, 0.0), (3.5, 0.8)];
 const GREENSPACE_FADE_IN: &[(f64, f64)] = &[(3.5, 0.4), (6.0, 0.7)];
+
+/// The band the institutional grounds are faded in over: a quarter zoom from
+/// the zoom each is drawn from, so the campus arrives with the street detail it
+/// belongs to rather than appearing between two frames. The second surface is
+/// the one drawn where a campus lies OVER another, and comes in with the
+/// detailed buildings.
+const COMPLEX_FADE_IN: &[(f64, f64)] = &[(12.0, 0.0), (12.25, 1.0)];
+const COMPLEX_ABOVE_FADE_IN: &[(f64, f64)] = &[(14.0, 0.0), (14.25, 1.0)];
 
 /// The definition the published documents state for the layer `id`, or `None`
 /// for a layer whose definition the derivations below read off its id.
@@ -1493,6 +1542,14 @@ pub fn is_mask(spec: &StyleLayerSpec) -> bool {
 
 /// The id suffix a masking layer carries.
 const MASK_SUFFIX: &str = "-mask";
+
+/// Whether this layer draws an administrative BOUNDARY: a stroke over the tile
+/// layer that carries the boundaries, as opposed to the administrative NAME the
+/// same tile layer's point features carry.
+pub fn is_boundary(spec: &StyleLayerSpec) -> bool {
+    spec.source_layer == ADMIN_LAYER
+        && matches!(spec.role, LayerRole::Way | LayerRole::Casing | LayerRole::Shadow)
+}
 
 /// How much wider than the way it outlines a casing is drawn, and how far
 /// beyond the casing a bridge's shadow reaches.

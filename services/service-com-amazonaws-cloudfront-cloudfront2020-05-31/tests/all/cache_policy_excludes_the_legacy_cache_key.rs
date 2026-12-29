@@ -18,10 +18,15 @@
 //! ORDER: for a MULTI-TENANT distribution those members are no members of the configuration at
 //! all — "this field only supports standard distributions" — so such a configuration is refused
 //! for its TENANCY first, under that rule's own sentence, whether or not it attaches a policy.
+//! And a behaviour stating SEVERAL of the deprecated members beside a policy is refused for the
+//! first one the service rejects: the TTL triple before the `ForwardedValues` cache key, the
+//! minimum first — the same order in which a behaviour that states NEITHER cache key is
+//! demanded `MinTTL`.
 //!
 //! What the rows span: each member of the deprecated group, in the default cache behaviour and
-//! in an ordered one, against a behaviour that attaches a policy and one that does not; both
-//! write paths; and both connection modes.
+//! in an ordered one, against a behaviour that attaches a policy and one that does not; which
+//! SUBSET of the group a behaviour states together; both write paths; and both connection
+//! modes.
 //!
 //! The harness (the router, the request helpers and the element scanner) is the
 //! [`crate::distribution_lifecycle`] suite's, reused rather than copied.
@@ -179,6 +184,59 @@ async fn a_cache_policy_excludes_the_deprecated_cache_key_members() {
             let expected = format!(
                 "The parameter {member} cannot be used when a cache policy is associated to the \
                  cache behavior."
+            );
+            assert_refused(&case, &expected, &answer);
+        }
+    }
+}
+
+/// RULE: when a behaviour states SEVERAL members of the deprecated group beside a cache policy,
+/// the refusal names the FIRST one the service rejects, which is the TTL triple's own order
+/// before the `ForwardedValues` cache key — `MinTTL`, then `DefaultTTL`, then `MaxTTL`, then
+/// `ForwardedValues`. That is the one order this rule is read in: a behaviour stating NEITHER
+/// cache key is demanded `MinTTL` first too.
+///
+/// The rows span which SUBSET of the group the behaviour states, in both behaviours; one row
+/// states the whole group in reverse document order, because what decides the member named is
+/// which member was stated and never where in the document it appeared.
+#[tokio::test]
+async fn the_first_member_the_service_rejects_is_the_one_named() {
+    let router = emulator();
+
+    // (case, the members the behaviour states, the member the refusal has to name)
+    let rows: [(&str, &[&str], &str); 7] = [
+        ("the whole deprecated group", &["ForwardedValues", "MinTTL", "DefaultTTL", "MaxTTL"], "MinTTL"),
+        ("the whole group in reverse order", &["MaxTTL", "DefaultTTL", "MinTTL", "ForwardedValues"], "MinTTL"),
+        ("the TTL triple alone", &["MinTTL", "DefaultTTL", "MaxTTL"], "MinTTL"),
+        ("the minimum beside the cache key", &["ForwardedValues", "MinTTL"], "MinTTL"),
+        ("every member but the minimum", &["ForwardedValues", "DefaultTTL", "MaxTTL"], "DefaultTTL"),
+        ("the maximum beside the cache key", &["ForwardedValues", "MaxTTL"], "MaxTTL"),
+        ("the cache key alone", &["ForwardedValues"], "ForwardedValues"),
+    ];
+
+    for (row, (case, stated, expected_member)) in rows.into_iter().enumerate() {
+        let member_xml: String = stated
+            .iter()
+            .map(|member| {
+                LEGACY_MEMBERS
+                    .iter()
+                    .find(|(name, _)| name == member)
+                    .map(|(_, xml)| *xml)
+                    .unwrap_or_else(|| panic!("case {case:?}: {member} is no member of the group"))
+            })
+            .collect::<Vec<&str>>()
+            .join("");
+        for behaviour in [Behaviour::Default, Behaviour::Ordered] {
+            let case = format!("{case} in the {behaviour:?} behaviour");
+            let reference = format!("cache-key-order-{row}-{behaviour:?}").to_lowercase();
+            let answer = create_distribution(
+                &router,
+                &document(&reference, &member_xml, behaviour, MANAGED_CACHE_POLICY, ""),
+            )
+            .await;
+            let expected = format!(
+                "The parameter {expected_member} cannot be used when a cache policy is associated \
+                 to the cache behavior."
             );
             assert_refused(&case, &expected, &answer);
         }

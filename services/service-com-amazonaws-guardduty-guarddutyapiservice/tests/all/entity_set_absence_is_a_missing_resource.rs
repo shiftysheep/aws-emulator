@@ -10,12 +10,12 @@
 //!
 //! The rules under test, each asserted over a TABLE rather than over one call:
 //!
-//! 1. An identifier that resolves to NO RESOURCE is refused as the resource that is
-//!    not there: HTTP 404 under the `ResourceNotFoundException` class in the body's
-//!    `__type`, in its `type` member and in the `x-amzn-errortype` header an SDK
-//!    resolves the error shape from (`httpError` 404:
-//!    `smithy_query(shape="ResourceNotFoundException")`), carrying the family's one
-//!    fixed sentence
+//! 1. An identifier that resolves to NO RESOURCE is refused in the only client-error
+//!    shape these operations declare: HTTP 400 in the `BadRequestException` envelope
+//!    the `x-amzn-errortype` header carries — the shape an SDK unmarshals the response
+//!    into (`smithy_query(operation="GetThreatEntitySet")`) — under this service's own
+//!    rejection class in the body's `__type` and its `type` member, carrying the
+//!    family's one fixed sentence
 //!    ([`crate::set_delete_terminality::assert_entity_set_absent`]).
 //! 2. That answer does not depend on HOW the id came to name no record: a
 //!    well-formed value no create minted, a stored id in another spelling, the
@@ -25,8 +25,8 @@
 //! 3. It is a DIFFERENT claim from a request the service cannot accept, which carries
 //!    its own sentence: an id outside the alphabet the member is constrained to is a
 //!    constraint violation, and an unresolvable `DetectorId` is the detector family's
-//!    own rejection. A client can therefore tell "the resource is gone" from "your
-//!    request was wrong".
+//!    own rejection. A client reading the sentence can therefore tell "the resource is
+//!    gone" from "your request was wrong".
 //! 4. Each refusal is a LOOKUP over the store rather than a constant: the id the
 //!    create minted still reads back 200 with what the create stored, and reports no
 //!    entity set in any of the refusals above.

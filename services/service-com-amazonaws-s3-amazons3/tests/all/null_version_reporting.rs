@@ -28,9 +28,10 @@
 //!    of the `null` version it stored names that version by rule 1. A COPY is the one write
 //!    that names its created version by rule 1 instead: its 200 carries `x-amz-version-id: null`
 //!    for a destination bucket that carries a versioning status without minting an id (recorded
-//!    behaviour), beside the `x-amz-copy-source-version-id` that names the source version the
-//!    same way — so a source bucket that carries no versioning configuration, and therefore
-//!    addresses no version, leaves that member out.
+//!    behaviour). The `x-amz-copy-source-version-id` beside it follows neither rule: a copy ALWAYS
+//!    names the source version it read, by the id the source bucket minted for it and by the
+//!    literal `null` where it minted none — including a source bucket that carries no versioning
+//!    configuration at all, which has no version ids of its own (recorded behaviour).
 //!
 //! Rule 1's rows differ along what it generalises over: the bucket's versioning state and
 //! the ORDER the states were applied in (never set, suspended from the start, enabled then
@@ -457,12 +458,11 @@ async fn a_write_names_only_the_version_id_the_bucket_generated() {
 }
 
 /// RULE 1 for the SOURCE of a copy: "the version of the source object that was copied"
-/// (`CopyObjectOutput$CopySourceVersionId`) — the id the version the copy read is addressed
-/// by, which is the `null` one for a source bucket carrying a versioning configuration that
-/// is not `Enabled`, and NO id at all for a bucket carrying no configuration: a copy names
-/// the version it read by the very addressing a READ of that version reports, so a bucket
-/// that has no version ids leaves the member out (recorded behaviour of this operation's own
-/// answer).
+/// (`CopyObjectOutput$CopySourceVersionId`) — a served copy ALWAYS names the source version it
+/// read: the id the source bucket minted for that version, and the literal `null` where it minted
+/// none, which is every version of a bucket whose status is not `Enabled` and every object of a
+/// bucket carrying no versioning configuration at all (recorded behaviour of this operation's own
+/// answer, and the same id the part copy names its source by).
 #[tokio::test]
 async fn a_copy_names_the_source_version_by_the_id_it_is_addressed_by() {
     let router = router();
@@ -486,14 +486,14 @@ async fn a_copy_names_the_source_version_by_the_id_it_is_addressed_by() {
             copied.status,
             text(&copied)
         );
-        // A bucket that carries a versioning status addresses its only version by `null`,
-        // and one that carries none addresses no version at all — so the row that never set
-        // versioning expects no member here.
-        let named = row.addressed;
+        // Every row's source holds a version the bucket minted no id for, so every one of them
+        // is named by the `null` version id — the row that never set versioning included, which
+        // has no version ids of its own to report.
+        let named = Some(row.addressed.unwrap_or(NULL_VERSION_ID));
         assert_eq!(
             copied.header("x-amz-copy-source-version-id").as_deref(),
             named,
-            "case {case:?}: the source version copied is addressed by {named:?}, got {:?}",
+            "case {case:?}: the source version copied is named by {named:?}, got {:?}",
             copied.header("x-amz-copy-source-version-id")
         );
     }

@@ -155,11 +155,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut store = state.lock();
 
-        // The instance is the CONTAINER the file lives in, so one this account does not hold
-        // keeps this service's fixed not-found sentence, while the file this delete ADDRESSES
-        // is named when the resource holds none under that identifier — so deleting a file
-        // twice reports the second time that it is gone rather than reporting a delete of
-        // nothing as a success.
+        // The instance is the CONTAINER the file lives in and the file this delete ADDRESSES is
+        // the resource inside it: both are a resource of this account this service could not
+        // resolve, so both keep its one fixed not-found sentence — so deleting a file twice
+        // reports the second time that it is gone rather than reporting a delete of nothing as a
+        // success.
         let Some(instance) = store.instances.get_mut(&input.instance_id) else {
             return Err(DeleteAttachedFileErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(),
@@ -171,7 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .is_none()
         {
             return Err(DeleteAttachedFileErrorModeled::ResourceNotFoundException(
-                crate::state::attached_file_not_found(&input.file_id),
+                crate::state::resource_not_found(),
             )
             .into());
         }

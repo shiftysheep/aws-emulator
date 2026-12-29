@@ -178,11 +178,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             // "If the specified crawler is running, stops the crawl": a crawler with no crawl
             // under way has none to stop, and one whose crawl was already asked to stop has
-            // nothing left to ask for. Each is the operation's own modelled class.
+            // nothing left to ask for. Each is the operation's own modelled class, and each
+            // states the run state the stop found as fixed text, carrying no part of the
+            // request.
             if crawler.crawl_is_stopping() {
                 return Err(StopCrawlerErrorModeled::CrawlerStoppingException(
                     CrawlerStoppingException {
-                        message: Some(crate::state::messages::crawler_stopping(&input.name)),
+                        message: Some(crate::state::messages::CRAWLER_STOPPING.into()),
                     },
                 )
                 .into());
@@ -190,7 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !crawler.crawl_in_progress() {
                 return Err(StopCrawlerErrorModeled::CrawlerNotRunningException(
                     CrawlerNotRunningException {
-                        message: Some(crate::state::messages::crawler_not_running(&input.name)),
+                        message: Some(crate::state::messages::CRAWLER_NOT_RUNNING.into()),
                     },
                 )
                 .into());

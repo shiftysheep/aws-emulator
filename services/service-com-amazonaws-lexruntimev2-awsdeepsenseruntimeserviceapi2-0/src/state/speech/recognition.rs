@@ -30,8 +30,12 @@
 //! 5. a reading is the bot's own wording with the values of the slots it
 //!    references filled in, and a VALUE is heard only where the stretch of the
 //!    signal it stands at carries that value rather than merely being closest to
-//!    one ([`heard_words`]): a caller who said a word the slot's type declares
-//!    nowhere said no value of it, and the words around it stand on their own.
+//!    one ([`heard_words`]) — which is decided against how closely, and how
+//!    evenly, the bot's OWN words of that reading were heard, so that a short
+//!    stretch is not held against a closeness a whole sentence's average reaches
+//!    and no single stretch of it does: a caller who said a word the slot's type
+//!    declares nowhere said no value of it, and the words around it stand on
+//!    their own.
 //!
 //! So the transcript is COMPUTED from the samples: a different signal aligns
 //! differently and is heard as something else, audio carrying no speech at all is
@@ -116,7 +120,14 @@ const MAX_HEARABLE: usize = 48;
 const MAX_READING_FRAMES: usize = 384;
 
 /// The most values one slot placeholder of a sample utterance is filled with.
-const MAX_SLOT_FILLS: usize = 8;
+///
+/// The vocabulary itself is bounded ([`MAX_HEARABLE`]), and the expansion of one
+/// utterance is bounded by that same figure as it is built, so this is not a
+/// second, tighter bound on how many values of a slot's type may be SAID in its
+/// position: a value the type answers that slot's own prompt with is a value the
+/// same type is heard with inside the utterance that names the slot, and a cap
+/// below the vocabulary's would leave the one hearable and the other not.
+const MAX_SLOT_FILLS: usize = MAX_HEARABLE;
 
 /// The most `{SlotName}` placeholders of ONE sample utterance that are filled.
 ///
@@ -458,21 +469,25 @@ fn pitch_of(samples: &[f32]) -> Option<f32> {
 /// voice's own ([`pitch_of`]).
 const PITCH_AGREEMENT: f32 = 0.85;
 
-/// How much worse the stretch of a signal a slot VALUE stands at may be heard
-/// than the bot's own wording around it, before the value is not what was said
-/// there.
+/// How far above the bot's own wording the stretch of a signal a slot VALUE
+/// stands at may be heard before the value is not what was said there, as a
+/// multiple of what averaging that many windows of the wording itself varies by
+/// ([`value_level`]).
 ///
 /// A CHOSEN figure, this emulator's own: a recogniser decides what it heard
 /// against a vocabulary, so it also has to decide what it did NOT hear, and
-/// Amazon Lex V2 publishes no threshold for that. It is stated as a RATIO rather
-/// than as a distance so what it compares is like with like — two stretches of
-/// ONE reading, spoken in one voice and aligned in one alignment: a value the
-/// caller said is heard about as closely as the wording around it, whoever is
-/// speaking and however far the voice sits from the synthesiser's own, while a
-/// word the slot type declares nowhere is heard markedly worse than the wording
-/// is. What a word the type does not declare but SOUNDS like one of its values
-/// is heard as is the acoustic model's answer, as it is for any recogniser.
-const FILL_TOLERANCE: f32 = 1.15;
+/// Amazon Lex V2 publishes no threshold for that. What it compares is like with
+/// like — two stretches of ONE reading, spoken in one voice and aligned in one
+/// alignment — and it is stated in the wording's OWN variation rather than as a
+/// fixed ratio, so a signal heard almost exactly admits almost nothing and one
+/// heard unevenly, as a voice far from the synthesiser's own is, admits as much
+/// as it is itself uneven. Two of that variation is the usual reading of "more
+/// than the unevenness explains": a value the caller said is heard within it,
+/// whoever is speaking, while a word the slot's type declares nowhere stands
+/// above it. What a word the type does not declare but SOUNDS like one of its
+/// values is heard as is the acoustic model's answer, as it is for any
+/// recogniser.
+const FILL_AGREEMENT: f32 = 2.0;
 
 /// How closely a stretch of a reading has to be heard to be those words
 /// themselves, whatever the wording around it cost, as the distance per window
@@ -491,7 +506,7 @@ const FILL_FLOOR: f32 = 3.0;
 /// one's distance.
 ///
 /// A CHOSEN figure, this emulator's own, and what stands in for
-/// [`FILL_TOLERANCE`] where the reading is all value and carries no wording to
+/// [`value_level`] where the reading is all value and carries no wording to
 /// hear the value against: the readings that differ only in which value fills
 /// the slot are what the caller might have said, so the one heard has to STAND
 /// OUT among them. A value said is heard markedly closer than any other value of
@@ -508,7 +523,7 @@ const FILL_MARGIN: f32 = 0.88;
 /// carries THAT value. So the signal is lined up against the audio of the
 /// reading once, what each stretch of the reading cost to hear is read off that
 /// alignment, and the value is held against the bot's own wording
-/// ([`FILL_TOLERANCE`], with [`FILL_FLOOR`] under it) — cost per window on both
+/// ([`value_level`], with [`FILL_FLOOR`] under it) — cost per window on both
 /// sides, so a long stretch of wording counts for more than a one-word one and
 /// neither is read off a different alignment.
 ///
@@ -536,25 +551,23 @@ fn heard_words(scored: &[(Hearable, f32)], heard: &Hearing) -> String {
     // reading whose words cannot be placed in its own audio is not measured this
     // way at all.
     let costs = run_costs(candidate, &runs, heard).unwrap_or_default();
-    // What the bot's OWN wording cost to hear, per window of it — what a value's
-    // stretch is held against, since a signal that is far from the vocabulary
-    // everywhere is not evidence against the value in particular.
-    let wording: Vec<&RunCost> = costs
+    // How closely the bot's OWN wording was heard, window by window — what a
+    // value's stretch is held against, since a signal that is far from the
+    // vocabulary everywhere is not evidence against the value in particular.
+    let wording: Vec<f32> = costs
         .iter()
         .filter(|run| runs.iter().any(|(held, filled)| *held == run.range && !*filled))
+        .flat_map(|run| run.windows.iter().copied())
         .collect();
-    let windows: usize = wording.iter().map(|run| run.windows).sum();
-    let owed = (windows > 0).then(|| {
-        wording.iter().map(|run| run.cost).sum::<f32>() / windows as f32 * FILL_TOLERANCE
-    });
+    let wording_heard = heard_as(&wording);
 
     let mut dropped: Vec<std::ops::Range<usize>> = Vec::new();
     for (which, (range, _)) in runs.iter().filter(|(_, filled)| *filled).enumerate() {
-        let heard = costs
-            .iter()
-            .find(|run| run.range == *range)
-            .map(|run| run.cost / run.windows.max(1) as f32);
-        match (heard, owed) {
+        let stretch = costs.iter().find(|run| run.range == *range);
+        let owed = stretch
+            .zip(wording_heard)
+            .map(|(stretch, heard)| value_level(heard, stretch.windows.len()));
+        match (stretch.map(RunCost::per_window), owed) {
             // Heard markedly worse than the wording around it, and not heard so
             // closely that it is those words whatever the wording cost
             // ([`FILL_FLOOR`]).
@@ -592,12 +605,18 @@ fn heard_words(scored: &[(Hearable, f32)], heard: &Hearing) -> String {
 struct RunCost {
     /// Which words of the reading the stretch is.
     range: std::ops::Range<usize>,
-    /// How far the signal sat from the reading's own audio over them, summed
-    /// over the windows the alignment lined up there.
-    cost: f32,
-    /// How many windows those are, which is what makes two stretches of
-    /// different length comparable.
-    windows: usize,
+    /// How far the signal sat from the reading's own audio over each of the
+    /// windows the alignment lined up there. How MANY those are is what makes two
+    /// stretches of different length comparable, and how they vary is what says
+    /// how evenly the reading was heard ([`heard_as`]).
+    windows: Vec<f32>,
+}
+
+impl RunCost {
+    /// What the stretch cost per window of it.
+    fn per_window(&self) -> f32 {
+        self.windows.iter().sum::<f32>() / self.windows.len().max(1) as f32
+    }
 }
 
 /// What each stretch of `candidate` cost to hear, read off the alignment that
@@ -631,11 +650,51 @@ fn run_costs(
         }
         costs.push(RunCost {
             range: range.clone(),
-            cost: lined_up.iter().sum::<f32>(),
-            windows: lined_up.len(),
+            windows: lined_up,
         });
     }
     Some(costs)
+}
+
+/// How the bot's OWN wording was heard: what one window of it cost on average,
+/// and how far from that the windows of it sat — or `None` for a reading with no
+/// wording of the bot's own to read it off.
+fn heard_as(wording: &[f32]) -> Option<(f32, f32)> {
+    if wording.is_empty() {
+        return None;
+    }
+    let middle = wording.iter().sum::<f32>() / wording.len() as f32;
+    let spread = (wording
+        .iter()
+        .map(|cost| (cost - middle) * (cost - middle))
+        .sum::<f32>()
+        / wording.len() as f32)
+        .sqrt();
+    Some((middle, spread))
+}
+
+/// How closely a slot VALUE spoken over `windows` windows has to have been heard,
+/// per window of its stretch, to be a value the signal carries rather than one it
+/// merely sits closest to.
+///
+/// The bot's own words are the measure, because they are words the caller
+/// certainly said if this reading is what was said at all: a value heard as
+/// closely as they were is a value that was said, and one heard markedly worse is
+/// a word of the caller's own that the slot's type declares nowhere.
+///
+/// What "as closely as" means depends on HOW LONG the stretch is. The windows of
+/// one reading are not heard equally closely — a steady vowel aligns cheaply
+/// while a boundary between two sounds costs whatever the alignment puts there —
+/// so the average over a stretch of a few windows carries much more of that
+/// unevenness than the average over a whole sentence does, and a one-word value
+/// held against a sentence's average is held against a closeness no few windows
+/// of that sentence reach. The level is therefore the wording's own average plus
+/// what averaging THIS many windows of wording would vary by
+/// ([`FILL_AGREEMENT`] of that variation): a stretch is evidence against the
+/// value only where it stands above the wording by more than the unevenness of
+/// the wording itself explains.
+fn value_level((middle, spread): (f32, f32), windows: usize) -> f32 {
+    middle + FILL_AGREEMENT * spread / (windows.max(1) as f32).sqrt()
 }
 
 /// How far the signal sat from the closest reading that says what `candidate`
@@ -879,8 +938,7 @@ fn readings_of(samples: &[f32]) -> Option<Readings> {
             let mean = logged.iter().sum::<f32>() / BANDS.len() as f32;
             for value in logged.iter_mut() {
                 *value -= mean;
-            }
-            logged
+            }            logged
         })
         .collect();
     for band in 0..BANDS.len() {
@@ -1440,6 +1498,83 @@ mod tests {
                 quantized.to_le_bytes()
             })
             .collect()
+    }
+
+    /// RULE: what a slot VALUE'S stretch is held against is how the bot's own
+    /// words of the same reading were heard — their closeness AND their
+    /// unevenness — over as many windows as that stretch is spoken in: a reading
+    /// heard evenly admits nothing above the closeness it was heard at, one heard
+    /// unevenly admits as much as it is itself uneven, and a stretch of few
+    /// windows is admitted more of that unevenness than a long one, since
+    /// averaging fewer windows carries more of it.
+    #[test]
+    fn what_a_value_is_held_against_follows_the_wording_and_the_stretch() {
+        // The wording of a reading heard EVENLY: every window of it cost the
+        // same, so there is no unevenness for a value to hide in.
+        let even = heard_as(&[2.0; 8]).expect("wording that was heard has a reading");
+        assert_eq!(
+            even,
+            (2.0, 0.0),
+            "wording heard evenly has no spread, got {even:?}"
+        );
+        for windows in [1usize, 4, 40] {
+            let level = value_level(even, windows);
+            assert!(
+                (level - 2.0).abs() < 1e-5,
+                "case {windows} windows: a value of a reading heard evenly is held against \
+                 that closeness itself, expected 2.0, got {level}"
+            );
+        }
+
+        // The same closeness, heard UNEVENLY: half the windows at each end of a
+        // span around it.
+        let uneven = heard_as(&[1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0])
+            .expect("wording that was heard has a reading");
+        assert!(
+            (uneven.0 - 2.0).abs() < 1e-5 && (uneven.1 - 1.0).abs() < 1e-5,
+            "the same middle with a spread of one: got {uneven:?}"
+        );
+        // (case, the windows the value's stretch is spoken in)
+        //
+        // The rows differ along the length of the stretch, which is what decides
+        // how much of the wording's unevenness averaging it carries.
+        let rows: [(&str, usize); 4] = [
+            ("a one-window stretch", 1),
+            ("a short word", 4),
+            ("a longer word", 25),
+            ("a stretch as long as a phrase", 100),
+        ];
+        let mut narrowing = f32::MAX;
+        for (case, windows) in rows {
+            let level = value_level(uneven, windows);
+            assert!(
+                level > uneven.0,
+                "case {case:?}: an unevenly heard wording admits a value above its own \
+                 middle, expected more than {}, got {level}",
+                uneven.0
+            );
+            assert!(
+                level < narrowing,
+                "case {case:?}: a longer stretch is admitted less of the wording's \
+                 unevenness than a shorter one, expected less than {narrowing}, got {level}"
+            );
+            narrowing = level;
+            // Nothing a reading was heard evenly at is admitted here: the level
+            // is the wording's own middle plus a share of ITS unevenness.
+            assert!(
+                level <= uneven.0 + FILL_AGREEMENT * uneven.1,
+                "case {case:?}: no stretch is admitted more than the whole of the \
+                 wording's unevenness, got {level}"
+            );
+        }
+
+        // A reading with no wording of the bot's own around the value leaves
+        // nothing to hold it against at all.
+        assert_eq!(
+            heard_as(&[]),
+            None,
+            "a reading with no wording of its own is held against nothing"
+        );
     }
 
     /// RULE (the same one, where the slot's type declares ONE value and so offers

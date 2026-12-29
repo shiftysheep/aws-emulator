@@ -606,8 +606,8 @@ fn control_cases(environment: &str) -> Vec<ControlCase> {
                 ]),
                 workflow_type: Some("document".to_string()),
                 requirements: Some(vec![
-                    requirement("REQ-1", "Keys are rotated every year."),
-                    requirement("REQ-2", "Rotation is evidenced by an export."),
+                    requirement("R1", "Keys are rotated every year."),
+                    requirement("R2", "Rotation is evidenced by an export."),
                 ]),
                 ..leaf_control(environment, GROUP_ID, "PAY-1.3")
             },
@@ -628,11 +628,11 @@ fn control_cases(environment: &str) -> Vec<ControlCase> {
                 title: "t".repeat(512),
                 description: Some("d".repeat(4096)),
                 requirements: Some(
-                    (0..100)
-                        .map(|index| requirement(&format!("REQ-{index}"), "Checked."))
+                    (1..=100)
+                        .map(|number| requirement(&format!("R{number}"), "Checked."))
                         .collect(),
                 ),
-                ..leaf_control(environment, GROUP_ID, &"c".repeat(256))
+                ..leaf_control(environment, GROUP_ID, &"C".repeat(256))
             },
             workflow_type: None,
         },
@@ -706,14 +706,21 @@ fn assert_matches_create(
     );
     assert_eq!(
         requirement_pairs(control.requirements.as_ref()),
-        requirement_pairs(input.requirements.as_ref()),
-        "case {case:?}: expected the requirements the create supplied, got {:?}",
+        requirement_pairs(
+            state::issued_requirements(&input.control_id, input.requirements.as_ref()).as_ref()
+        ),
+        "case {case:?}: expected the requirements the create supplied, under the identifiers this \
+         service issues for them, got {:?}",
         control.requirements
     );
+    // Every leaf control is classified by its control intents, by none or by several, so the
+    // member is always present: a create that named none reads back the empty classification.
+    let classified = input.control_intents.clone().unwrap_or_default();
     assert_eq!(
-        control.control_intents, input.control_intents,
-        "case {case:?}: expected the control intents {:?}, got {:?}",
-        input.control_intents, control.control_intents
+        control.control_intents.as_ref(),
+        Some(&classified),
+        "case {case:?}: expected the control intents {classified:?}, got {:?}",
+        control.control_intents
     );
     assert_eq!(
         control.workflow_type.as_deref(),
@@ -777,7 +784,7 @@ async fn a_created_leaf_control_is_held_in_its_group_and_read_back() {
         &orphan,
         404,
         NOT_FOUND,
-        &state::control_group_not_found_message(FRAMEWORK, "PAY-9"),
+        &state::named_control_group_not_found_message("PAY-9"),
     );
     assert_failure(
         "a parent control group nobody created",

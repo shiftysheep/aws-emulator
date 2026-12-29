@@ -57,6 +57,13 @@
 //! and the framework's error renderers do not write, so this service's definition and its
 //! routable operations are served behind `service_common::query_error_envelope`'s two
 //! wrappers and the refusals [`api_version`] renders itself pass through the same writer.
+//!
+//! The operations this model serves are reached through one more layer for a reason of the
+//! REFUSAL rather than of the routing: a constraint clause of this API quotes the value the
+//! request carried, which the framework's own walk elides, and restoring it needs the request —
+//! so it happens around the operation rather than in `override_refusal`, which is handed the
+//! violations alone. [`quoted_refusals`] carries that rule and the table of operations served
+//! behind it.
 
 pub mod api_version;
 /// The plane that SERVES a load balancer's own traffic: how a request addressed to the name
@@ -71,6 +78,9 @@ pub mod instance_connection;
 /// The SOCKET a load balancer of an UNSERVED emulator is dialled at — the transport under
 /// [`data_plane`] for an emulator that is served on no endpoint of its own.
 pub mod listener_socket;
+/// WHAT the clause of a constraint refusal of this service quotes: the value the request
+/// carried, in full, rather than the framework's own elision of it.
+pub mod quoted_refusals;
 /// WHERE a response of this front door declares this service's XML namespace: on the
 /// response element, once, as AWS declares it.
 pub mod response_namespace;
@@ -82,7 +92,8 @@ use service_common::query_error_envelope::{
     RequestIdEnvelopeDefinition, RequestIdEnvelopeOperation,
 };
 use smithy_server_runtime::{
-    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, OperationRoutingTable, Refusal, Refused,
+    Service,
 };
 use std::sync::Arc;
 
@@ -106,6 +117,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The envelope wrapper a request this model serves is served through. Held in a
     /// field for the same reason.
     envelope: RequestIdEnvelopeOperation,
+    /// This model's own operations, each served so that a constraint refusal of it QUOTES the
+    /// value the request carried ([`quoted_refusals`]). Held in a field, built once over the
+    /// same shared engine, because `override_operation` hands back a reference borrowed from
+    /// `&self`.
+    quoting: OperationRoutingTable,
     /// The wire protocol this front door serves: the framework's `awsQuery` answering with
     /// this service's XML namespace declared where AWS declares it
     /// ([`response_namespace`]). Held in a field, built once, because
@@ -143,6 +159,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
             elbv2: V2FrontDoor::new(Arc::clone(&engine)),
             unsupported_api_version: UnsupportedApiVersionOperation,
             envelope: RequestIdEnvelopeOperation,
+            quoting: quoted_refusals::quoting_table(&engine),
             protocol: response_namespace::protocol(),
             data_plane: data_plane::DataPlane::new(Arc::clone(&engine)),
             engine,
@@ -262,7 +279,9 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
             // modelled operation is declined here (the wrapper claims only what the
             // routing table holds), so it stays this service's own `400 InvalidAction`
             // naming the action and the version — see `override_routing_error`.
-            ServingModel::Classic => self.entry.routes(req).then_some(&self.envelope as _),
+            ServingModel::Classic => self
+                .quoting_operation(req)
+                .or_else(|| self.entry.routes(req).then_some(&self.envelope as _)),
             // The ELBv2 API version: served out of the ELBv2 model, over the one shared
             // engine, which is how an AWS SDK ELBv2 client — signing the shared name and
             // naming that version — reaches those operations at all. That model's own
@@ -327,6 +346,24 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+}
+
+impl EmulatedService<::engine::InMemoryEngine> {
+    /// This model's own operation for `req`, served so that a constraint refusal of it quotes
+    /// the value the request carried ([`quoted_refusals`]) and still answers in this front
+    /// door's `awsQuery` envelope — or `None` for a request whose `Action` names no operation
+    /// of this model, which the generated routing table answers for itself.
+    ///
+    /// The routing KEY is the framework's own, read off the request by this service's wire
+    /// protocol exactly as the router reads it, so the operation served here and the one the
+    /// generated table would have named are the same operation.
+    fn quoting_operation(
+        &self,
+        req: &aws_smithy_runtime_api::http::Request,
+    ) -> Option<&dyn ErasedOperation> {
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        quoted_refusals::operation(&self.quoting, key)
     }
 }
 

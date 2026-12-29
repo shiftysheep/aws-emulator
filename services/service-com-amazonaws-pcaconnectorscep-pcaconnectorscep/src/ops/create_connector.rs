@@ -528,13 +528,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// named — HTTP 404 `ResourceNotFoundException`, which this operation models, worded the way
 /// this service words a missing certificate authority
 /// ([`crate::state::certificate_authority_not_found`]): the supplied ARN as `ResourceId`, and
-/// the TYPE of the resource that ARN identifies — `CertificateAuthority`, as Private CA's own
-/// ARNs spell it — both opening the sentence and carried as `ResourceType`, so a client that
-/// parses the `Message` and one that branches on the field are told the same thing.
+/// the MEMBER that carried it, `CertificateAuthorityArn`, both opening the sentence and
+/// carried as `ResourceType`, so a client that parses the `Message` and one that branches on
+/// the field are told the same thing.
 ///
-/// The resource that was not found belongs to that service, not to this one, so the word is
-/// neither of this service's two resource kinds; what it is never is the name of the request
-/// member the ARN arrived in, `ResourceType` being a resource type rather than a parameter.
+/// The ARN arrived as a REFERENCE in this call's body rather than as the subject of the call,
+/// so the refusal names that member — the value of this request the caller has to fix — the
+/// way the sibling create names the connector reference its own body carries
+/// (`create_challenge.rs`), and NOT one of this service's two resource kinds, which is what a
+/// call ADDRESSED AT one of its resources reports instead ([`crate::state::resource_not_found`]).
 fn certificate_authority_not_found(certificate_authority_arn: &str) -> CreateConnectorError {
     CreateConnectorErrorModeled::ResourceNotFoundException(
         crate::state::certificate_authority_not_found(certificate_authority_arn),
@@ -568,4 +570,195 @@ fn store_unavailable() -> CreateConnectorError {
         message: "the Connector for SCEP connector store is unavailable".to_string(),
     })
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    //! What this create's unresolvable-reference refusal NAMES, asserted at the helper the
+    //! paragraph above documents.
+    //!
+    //! The rule these rows assert: a `ResourceNotFoundException` this service answers for an
+    //! identifier a create carried in one of its OWN input members names that MEMBER — the one
+    //! word opening the required `Message` and the one `ResourceType` carries — over the
+    //! supplied identifier as `ResourceId`, whichever member and whichever service owns the
+    //! resource it references; a resource KIND is what a call ADDRESSED AT a resource of this
+    //! service reports instead.
+    //!
+    //! The rows differ along what the rule generalises over: the reference member the
+    //! identifier arrived in, the service that owns the resource it names, and the identifier
+    //! itself (partition, Region, account and resource id), so no assertion can pass by
+    //! echoing one recorded value.
+
+    use smithy_server_runtime::OperationError;
+
+    use super::*;
+    use crate::state::{self, NotFoundReference};
+
+    /// The sentence the rule requires, spelled here independently of the service's own builder
+    /// so a change to either side is a failure rather than a tautology.
+    fn expected_message(word: &str, resource_id: &str) -> String {
+        format!("{word} was not found: {resource_id}.")
+    }
+
+    /// The payload this handler's 404 carries for `arn`, checked on the way out to be the
+    /// modelled error at the modelled status (smithy_query: shape ResourceNotFoundException —
+    /// HTTP 404, all three members required).
+    fn refusal(case: &str, arn: &str) -> ResourceNotFoundException {
+        let error = certificate_authority_not_found(arn);
+        assert_eq!(
+            (error.http_status(), error.shape_name()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: expected the modelled 404 for {arn:?}, got {} / {:?}",
+            error.http_status(),
+            error.shape_name()
+        );
+        match error {
+            crate::scaffolded::Scaffolded::Modeled(
+                CreateConnectorErrorModeled::ResourceNotFoundException(payload),
+            ) => payload,
+            other => panic!("case {case:?}: expected the modelled 404, got {other:?}"),
+        }
+    }
+
+    /// A private-CA ARN of exactly the form `CertificateAuthorityArn`'s own pattern requires
+    /// (smithy_query: operation CreateConnector).
+    fn ca_arn(partition: &str, region: &str, account: &str, id: &str) -> String {
+        format!("arn:{partition}:acm-pca:{region}:{account}:certificate-authority/{id}")
+    }
+
+    /// The certificate authority this create references resolves to nothing: the refusal names
+    /// the member it arrived in, never the kind of resource that ARN identifies and never a
+    /// word built out of the ARN's own bytes.
+    #[test]
+    fn the_referenced_certificate_authority_is_named_by_the_member_that_carried_it() {
+        for (case, arn) in [
+            (
+                "a certificate authority in the default partition",
+                ca_arn(
+                    "aws",
+                    "eu-central-1",
+                    "000000000000",
+                    "11111111-2222-3333-4444-555555555555",
+                ),
+            ),
+            (
+                "another Region, another account and another CA id",
+                ca_arn(
+                    "aws",
+                    "ap-southeast-2",
+                    "123456789012",
+                    "0123456f-89ab-cdef-0123-456789abcdef",
+                ),
+            ),
+            (
+                "a partition whose name carries a suffix",
+                ca_arn(
+                    "aws-us-gov",
+                    "us-gov-west-1",
+                    "210987654321",
+                    "deadbeef-0000-1111-2222-333344445555",
+                ),
+            ),
+        ] {
+            let payload = refusal(case, &arn);
+            let word = state::NOT_FOUND_CERTIFICATE_AUTHORITY_ARN;
+
+            assert_eq!(
+                (
+                    payload.resource_id.as_str(),
+                    payload.resource_type.as_str()
+                ),
+                (arn.as_str(), word),
+                "case {case:?}: the refusal must identify the supplied ARN and name {word:?}, \
+                 got {payload:?}"
+            );
+            assert_eq!(
+                payload.message,
+                expected_message(word, &arn),
+                "case {case:?}: expected the not-found sentence naming {word:?}, got {:?}",
+                payload.message
+            );
+            // The sentence and the field are ONE word, so the two readings of a 404 agree.
+            let sentence_word = payload
+                .message
+                .split(' ')
+                .next()
+                .expect("a sentence has a first word");
+            assert_eq!(
+                sentence_word, payload.resource_type,
+                "case {case:?}: the sentence's word and ResourceType must be the same word, got \
+                 {sentence_word:?} and {:?}",
+                payload.resource_type
+            );
+            // A member of this request, not a resource kind of this service and not a word
+            // assembled out of the identifier the caller supplied.
+            assert!(
+                payload.resource_type != state::RESOURCE_TYPE_CONNECTOR
+                    && payload.resource_type != state::RESOURCE_TYPE_CHALLENGE
+                    && !payload.resource_type.contains("arn:"),
+                "case {case:?}: a reference a create carried is named by its member, neither by \
+                 a resource kind of this service nor out of the ARN, got {:?}",
+                payload.resource_type
+            );
+        }
+    }
+
+    /// Every reference a create of this service carries is worded the same way: by the member
+    /// it arrived in. Matched over the vocabulary exhaustively, so a reference added later
+    /// cannot be worded as a resource kind without this failing.
+    #[test]
+    fn every_reference_a_create_carries_is_named_by_its_member() {
+        for (case, reference, arn) in [
+            (
+                "the connector a challenge create references",
+                NotFoundReference::ConnectorArn,
+                "arn:aws:pca-connector-scep:eu-west-2:000000000000:connector/\
+                 aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            ),
+            (
+                "the certificate authority a connector create references",
+                NotFoundReference::CertificateAuthorityArn,
+                "arn:aws:acm-pca:eu-west-2:000000000000:certificate-authority/\
+                 99999999-8888-7777-6666-555544443333",
+            ),
+        ] {
+            let expected = match reference {
+                NotFoundReference::ConnectorArn => "ConnectorArn",
+                NotFoundReference::CertificateAuthorityArn => "CertificateAuthorityArn",
+            };
+            let payload = state::reference_not_found(reference, arn);
+
+            assert_eq!(
+                (
+                    payload.resource_type.as_str(),
+                    payload.resource_id.as_str(),
+                    payload.message.as_str()
+                ),
+                (expected, arn, expected_message(expected, arn).as_str()),
+                "case {case:?}: a reference is named by the member {expected:?} it arrived in, \
+                 got {payload:?}"
+            );
+        }
+
+        // The one reference this service resolves against another service is named through that
+        // same builder, so the handler's helper cannot word it differently.
+        let ca = "arn:aws:acm-pca:eu-west-2:000000000000:certificate-authority/\
+                  12345678-9abc-def0-1234-56789abcdef0";
+        let through_helper = refusal("the helper this operation answers with", ca);
+        let through_builder =
+            state::reference_not_found(NotFoundReference::CertificateAuthorityArn, ca);
+        assert_eq!(
+            (
+                through_helper.message,
+                through_helper.resource_id,
+                through_helper.resource_type
+            ),
+            (
+                through_builder.message,
+                through_builder.resource_id,
+                through_builder.resource_type
+            ),
+            "the operation's 404 must be the one this service words for a carried reference"
+        );
+    }
 }

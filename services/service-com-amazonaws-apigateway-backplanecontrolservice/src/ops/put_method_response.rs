@@ -99,8 +99,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use super::put_method::method_key;
-
 /// The prefix a method response header mapping expression carries.
 ///
 /// From `PutMethodResponseRequest$responseParameters`' own documentation: "The method
@@ -325,11 +323,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get_mut(&input.resource_id)
             .ok_or_else(|| not_found(crate::state::NO_SUCH_RESOURCE))?;
         // A method response belongs to a METHOD: the verb in the URI must already name one
-        // on the resource, or there is nothing to add the response to.
+        // on the resource, or there is nothing to add the response to
+        // (`crate::state::integration_address`).
         let method = resource
-            .methods
-            .get_mut(&method_key(&input.http_method))
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_METHOD))?;
+            .method_mut(&input.http_method)
+            .map_err(|message| not_found(&message))?;
         // A status code names at most one response of a method: adding one that is already
         // there is a conflict, not an overwrite — `UpdateMethodResponse` is the call that
         // changes a stored response.

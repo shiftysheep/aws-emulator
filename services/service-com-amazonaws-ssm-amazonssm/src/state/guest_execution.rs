@@ -281,17 +281,22 @@ const MAX_SCRIPT_DEPTH: usize = 8;
 /// describe between them.
 const MAX_SCRIPT_LINES: usize = 256;
 
-/// How many bytes ONE line of script comes to once its parameter references are resolved.
-const MAX_SCRIPT_LINE_BYTES: usize = 8 * 1024;
-
 /// How many bytes the WHOLE resolved script of one step comes to, over every line of it and
 /// every level the content nests.
 ///
+/// It is also the only ceiling on how long ONE line may be: a line is not a thing AWS bounds on
+/// its own — a client's script is routinely one long line (a rendered template, an embedded
+/// configuration file, a base64 payload), and `SendCommand` admits it as a parameter value like
+/// any other — so a ceiling of its own would be this emulator deciding that a command AWS
+/// accepts has no script to run. What bounds the work is this one budget, spent across every
+/// line and every level the content nests, and a line that does not fit in what is LEFT of it is
+/// where the walk stops.
+///
 /// Both halves of what reaches this walk are a caller's — the document's content and the
 /// parameter values the send carried — and one line of the content may name a parameter whose
-/// value is a list, so the lines and the bytes multiply. The line count and the per-line
-/// ceiling bound each factor alone; this bounds their PRODUCT, so the script is built against
-/// one budget whichever shape the document takes. It is the emulator's own number, matched to
+/// value is a list, so the lines and the bytes multiply. The line count bounds one factor;
+/// this bounds their PRODUCT, so the script is built against one budget whichever shape the
+/// document takes. It is the emulator's own number, matched to
 /// what the guest will take at all (`…ec2…::state::guest_commands`'s `MAX_GUEST_SCRIPT_BYTES`):
 /// a script past it is refused where it is performed anyway, so nothing is gained by building
 /// it first.
@@ -307,11 +312,12 @@ const MAX_SCRIPT_BYTES: usize = 256 * 1024;
 /// inside a line resolves to its value in that line.
 ///
 /// Bounded in every direction a caller chooses: how deep the content nests
-/// ([`MAX_SCRIPT_DEPTH`]), how many lines it comes to ([`MAX_SCRIPT_LINES`]), how long one
-/// resolved line is ([`MAX_SCRIPT_LINE_BYTES`]) and how many bytes the whole script comes to
-/// ([`MAX_SCRIPT_BYTES`], spent across every level of the walk). A line that would run past
-/// the budget is not built, and the walk stops there: the guest is handed the lines that fit
-/// rather than a script this process grew without a ceiling.
+/// ([`MAX_SCRIPT_DEPTH`]), how many lines it comes to ([`MAX_SCRIPT_LINES`]) and how many bytes
+/// the whole script comes to ([`MAX_SCRIPT_BYTES`], spent across every level of the walk and the
+/// only ceiling on one line). A line that would run past
+/// the budget is not built, and the walk STOPS there: the budget it did not fit in is spent,
+/// so no further entry of the document is resolved and the guest is handed the lines that fit
+/// rather than a script this process grew — or kept resolving for — without a ceiling.
 fn resolved_script(
     script: &::yaml_rust2::Yaml,
     values: &BTreeMap<String, Vec<String>>,
@@ -324,7 +330,9 @@ fn resolved_script(
     match script {
         ::yaml_rust2::Yaml::Array(lines) => {
             let mut resolved: Vec<String> = Vec::new();
-            for line in lines {
+            // No more entries are READ than lines the script may hold: resolving one costs this
+            // walk a line's worth of work whether or not that line ends up fitting.
+            for line in lines.iter().take(MAX_SCRIPT_LINES) {
                 if resolved.len() >= MAX_SCRIPT_LINES || *budget == 0 {
                     break;
                 }
@@ -337,22 +345,31 @@ fn resolved_script(
             let Some(text) = scalar_string(other) else {
                 return Vec::new();
             };
-            let named = match whole_reference(&text).and_then(|name| values.get(name)) {
+            match whole_reference(&text).and_then(|name| values.get(name)) {
                 // A reference that IS the whole value resolves to the list it names, line for
                 // line — and each of those lines is spent from the one budget, so a value the
-                // send carried cannot be cloned wholesale past it.
-                Some(named) => named.iter().take(MAX_SCRIPT_LINES).cloned().collect(),
-                None => vec![resolved_line(&text, values)],
-            };
-            let mut lines: Vec<String> = Vec::new();
-            for line in named {
-                if line.len() > MAX_SCRIPT_LINE_BYTES || line.len() > *budget {
-                    break;
+                // send carried is not even CLONED past what that budget still has room for.
+                Some(named) => {
+                    let mut lines: Vec<String> = Vec::new();
+                    for value in named.iter().take(MAX_SCRIPT_LINES) {
+                        if value.len() > *budget {
+                            // What the walk stops on: the rest of the budget is spent, so the
+                            // entries after this one are not resolved either.
+                            *budget = 0;
+                            break;
+                        }
+                        *budget -= value.len();
+                        lines.push(value.clone());
+                    }
+                    lines
                 }
-                *budget -= line.len();
-                lines.push(line);
+                // A line carrying references INSIDE it is resolved against the script's own
+                // budget, which is what the substitution is charged to
+                // ([`super::document_references::resolved_text`], which spends the whole budget
+                // on a substitution that would run past it) — so such a line is attempted once
+                // rather than once per remaining entry of the document.
+                None => resolved_line(&text, values, budget).into_iter().collect(),
             }
-            lines
         }
     }
 }
@@ -361,13 +378,21 @@ fn resolved_script(
 /// by commas, which is how a reference to one inside a line reads.
 ///
 /// The scan and the substitution are the shared ones every document of this service reads
-/// its references through ([`super::document_references`]), measured before they are built
-/// and held to [`MAX_SCRIPT_LINE_BYTES`]. A reference to a parameter the send carried no
-/// value for is left as the document wrote it: the document asked for something the request
-/// did not carry, which the send's own parameter validation is what refuses. A line whose
-/// resolution would run past the ceiling resolves to NOTHING, so the guest is handed no such
-/// line rather than a truncated one.
-fn resolved_line(text: &str, values: &BTreeMap<String, Vec<String>>) -> String {
+/// its references through ([`super::document_references`]), charged to `budget` — the SCRIPT's
+/// own ([`MAX_SCRIPT_BYTES`]), so the bytes this line costs are bytes the lines after it no
+/// longer have. A reference to a
+/// parameter the send carried no value for is left as the document wrote it: the document asked
+/// for something the request did not carry, which the send's own parameter validation is what
+/// refuses.
+///
+/// `None` for a line whose resolution would run past what the script may still come to: no such
+/// line is built, and the budget it did not fit in is spent, so the walk that asked for it stops
+/// rather than attempting the same expansion for every line after it.
+fn resolved_line(
+    text: &str,
+    values: &BTreeMap<String, Vec<String>>,
+    budget: &mut usize,
+) -> Option<String> {
     let value_of = |name: &str| {
         Some(
             values
@@ -377,8 +402,7 @@ fn resolved_line(text: &str, values: &BTreeMap<String, Vec<String>>) -> String {
                 .unwrap_or_else(|| format!("{{{{ {name} }}}}")),
         )
     };
-    let mut budget = MAX_SCRIPT_LINE_BYTES;
-    super::document_references::resolved_text(text, &value_of, &mut budget).unwrap_or_default()
+    super::document_references::resolved_text(text, &value_of, budget).ok()
 }
 
 /// Perform `commands` in the guest of the EC2 instance `instance_id` names, answering what
@@ -622,6 +646,13 @@ struct MachineAccess {
     /// The VPC the machine stands IN, as its own interfaces place it there — and `None` for an
     /// instance this emulator can place in no VPC.
     attachment: Option<vpc_network::VpcAttachment>,
+    /// The servers the MACHINE ITSELF is listening with, as the service that owns it answers
+    /// them ([`ec2_store::guest_machine_listeners`]): what accepts a connection a program of
+    /// this guest opens to an address of its own machine. `None` for an engine holding no
+    /// records of that service at all.
+    listening: Option<
+        ::std::sync::Arc<dyn ::service_common::guest_machine_listeners::MachineListeners>,
+    >,
 }
 
 impl ::std::fmt::Debug for MachineAccess {
@@ -630,6 +661,7 @@ impl ::std::fmt::Debug for MachineAccess {
             .debug_struct("MachineAccess")
             .field("egress", &self.egress)
             .field("attachment", &self.attachment)
+            .field("listening", &self.listening)
             .finish_non_exhaustive()
     }
 }
@@ -675,6 +707,11 @@ impl MachineAccess {
                 .addressed_at(ctx.endpoint())
                 .leaving_through(self.egress.clone())
                 .attached_in_vpc(self.attachment.clone())
+                // ... and standing ON the machine itself, so a connection one of those programs
+                // opens to an address of its OWN machine is accepted by whatever of that machine
+                // is listening on the port
+                // ([`::service_common::guest_machine_listeners`]).
+                .listening_with(self.listening.clone())
                 // ... and the queue polls of this delivery drawing their wait from the one
                 // allowance the AWS CLI beside it draws from
                 // ([`::service_common::guest_queue_polls`]).
@@ -725,6 +762,11 @@ fn machine_access<Eng: Send + Sync + 'static>(
                 as ::std::sync::Arc<dyn ::service_common::vpc_endpoint_calls::CallEgress>
         }),
         attachment: node_attachment(engine, ctx, instance_id),
+        // What the machine ITSELF is listening with, answered by the service that owns it on
+        // every connection a program of this guest opens to an address of that machine: a
+        // connection to one's own machine never leaves it, so what is listening there is the
+        // whole of what decides it ([`ec2_store::guest_machine_listeners`]).
+        listening: ec2_store::guest_machine_listeners(engine, instance_id),
     }
 }
 

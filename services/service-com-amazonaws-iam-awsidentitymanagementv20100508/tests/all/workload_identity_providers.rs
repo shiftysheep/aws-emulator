@@ -74,7 +74,7 @@ const ENDPOINTS: &[&str] = &[
 /// A router serving only this service at `endpoint`, over an engine the test also holds (the
 /// organization rows have to reach the store, because no operation of this service records an
 /// organization). The suite drives unsigned requests, exactly as the shared harness does.
-fn router_at(endpoint: &str) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn router_at(endpoint: &str) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -207,6 +207,7 @@ fn assert_reports_provider(
     collection: &str,
     endpoint: &str,
     id_prefix: &str,
+    reader: Reader,
 ) -> String {
     let arn = element(body, "Arn");
     assert_eq!(
@@ -255,17 +256,31 @@ fn assert_reports_provider(
         "case {case_name:?}: expected the claimed domain {:?}, got {domain:?}",
         case.domain
     );
-    // "If you omit it, the provider carries no description and responses omit the Description
-    // element" (`$Description`).
+    // The create reports the Description the request SUBMITTED, as submitted — the empty
+    // value when it submitted none — while a read reports one only for a provider that carries
+    // one ("if you omit it, the provider carries no description and responses omit the
+    // Description element", `$Description`). Both halves are pinned by
+    // `tests/all/workload_identity_provider_published_signers.rs`; here they are asserted
+    // beside every other member of the same report.
     let description = optional(body, "Description");
+    let expected_description = match reader {
+        Reader::Create => Some(case.description.unwrap_or_default()),
+        Reader::Read => case.description,
+    };
     assert_eq!(
         description.as_deref(),
-        case.description,
-        "case {case_name:?}: expected the description {:?}, got {description:?}",
-        case.description
+        expected_description,
+        "case {case_name:?}: expected {reader:?} to report the description \
+         {expected_description:?}, got {description:?}"
     );
-    // "The tags attached to the provider. Present only when the provider carries tags"
-    // (`$Tags`), reported sorted by key as every tagged IAM resource's are.
+    // Every reader reports the provider's TAG SET as an element whatever the provider holds in
+    // it — empty when it holds none — as every tagged entity of this service's is reported
+    // (`tests/all/empty_member_reports.rs`), sorted by key.
+    assert_eq!(
+        body.matches("<Tags>").count(),
+        1,
+        "case {case_name:?}: expected exactly one <Tags> element, got {body}"
+    );
     let mut sorted_keys: Vec<String> = case.tags.iter().map(|(key, _)| (*key).to_string()).collect();
     sorted_keys.sort();
     assert_eq!(
@@ -283,54 +298,45 @@ fn assert_reports_provider(
         "case {case_name:?}: expected a CreateDate, got {body}"
     );
 
-    // "IAM creates one JSON Web Token (JWT) outbound signer for each supported signing
-    // algorithm along with the provider" (`CreateWorkloadIdentityProvider`), and on a create
-    // "the X509 list is empty, because you attach a certificate authority after the provider
-    // exists" (`$OutboundSigners`).
-    let signing_algorithms = elements(body, "SigningAlgorithm");
-    let expected_algorithms: Vec<String> = state::WORKLOAD_IDENTITY_JWT_SIGNERS
-        .iter()
-        .map(|signer| signer.signing_algorithm.to_string())
-        .collect();
+    // Signing material belongs to a provider that HAS a trust domain, since what it is
+    // published under is that domain's trust bundle endpoint and the issuer of the credentials
+    // the provider issues (`WorkloadIdentityOutboundSigners`), so a provider claiming no domain
+    // reports no `OutboundSigners` member at all. WHAT the block carries, and that the
+    // addresses in it are served, is
+    // `tests/all/workload_identity_provider_published_signers.rs`'s; here only the presence
+    // rule, beside the members it is reported with.
+    // The element carries the protocol's namespace attribute, so it is counted on the open tag
+    // without its closing `>`.
+    let reported_signers = body.matches("<OutboundSigners").count();
     assert_eq!(
-        signing_algorithms, expected_algorithms,
-        "case {case_name:?}: expected one JWT signer per supported algorithm, got {body}"
+        reported_signers,
+        usize::from(case.domain.is_some()),
+        "case {case_name:?}: expected an <OutboundSigners> element only for a provider with a \
+         trust domain, got {reported_signers}: {body}"
     );
-    let key_algorithms = elements(body, "KeyAlgorithm");
-    let expected_keys: Vec<String> = state::WORKLOAD_IDENTITY_JWT_SIGNERS
-        .iter()
-        .map(|signer| signer.key_algorithm.to_string())
-        .collect();
-    assert_eq!(
-        key_algorithms, expected_keys,
-        "case {case_name:?}: expected each signer's key algorithm, got {body}"
-    );
-    assert_eq!(
-        elements(body, "StartSigningTime").len(),
-        expected_algorithms.len(),
-        "case {case_name:?}: expected each JWT signer to report since when it signs, got {body}"
-    );
-    assert!(
-        !body.contains("CertificateAuthorityId"),
-        "case {case_name:?}: expected no X.509 signer on a provider nothing attached a \
-         certificate authority to, got {body}"
-    );
-    // The publishing endpoints lead back to THIS emulator, under the provider's own id, so a
-    // caller can resolve the JWKS and the trust bundle where it is told to.
-    let served = endpoint.trim_end_matches('/');
-    let issuer = element(body, "OidcIssuerUri");
-    assert_eq!(
-        issuer,
-        format!("{served}/workload-identity-provider/{provider_id}"),
-        "case {case_name:?}: expected the issuer under the served endpoint, got {issuer:?}"
-    );
-    let bundle = element(body, "BundleEndpointUrl");
-    assert!(
-        bundle.starts_with(&issuer) && bundle != issuer,
-        "case {case_name:?}: expected the trust bundle endpoint under the issuer, got \
-         {bundle:?}"
-    );
+    if case.domain.is_some() {
+        // The publishing endpoints lead back to THIS emulator, under the provider's own id, so
+        // a caller can resolve the key set and the trust bundle where it is told to.
+        let served = endpoint.trim_end_matches('/');
+        let issuer = element(body, "OidcIssuerUri");
+        assert_eq!(
+            issuer,
+            format!("{served}/workload-identity-provider/{provider_id}"),
+            "case {case_name:?}: expected the issuer under the served endpoint, got {issuer:?}"
+        );
+    }
     provider_id
+}
+
+/// Which report of a provider an assertion is made over: the two differ in the `Description`
+/// member alone (the create reports what the request submitted, a read what the provider
+/// carries), and agree on every other member.
+#[derive(Debug, Clone, Copy)]
+enum Reader {
+    /// `CreateWorkloadIdentityProvider`'s own response.
+    Create,
+    /// `GetWorkloadIdentityProvider`'s report of the stored provider.
+    Read,
 }
 
 // ---------------------------------------------------------------------------
@@ -365,6 +371,7 @@ async fn a_created_provider_round_trips_through_get_workload_identity_provider()
                 account_id(),
                 endpoint,
                 "AWPA",
+                Reader::Create,
             );
             assert!(
                 !minted.contains(&provider_id),
@@ -394,6 +401,7 @@ async fn a_created_provider_round_trips_through_get_workload_identity_provider()
                 account_id(),
                 endpoint,
                 "AWPA",
+                Reader::Read,
             );
             assert_eq!(
                 read_id, provider_id,
@@ -731,6 +739,7 @@ async fn an_organization_scoped_create_needs_the_organizations_capability() {
         organization_id,
         endpoint,
         "AWPO",
+        Reader::Create,
     );
 
     // The provider lives in the organization's collection, so that ARN is what resolves it.

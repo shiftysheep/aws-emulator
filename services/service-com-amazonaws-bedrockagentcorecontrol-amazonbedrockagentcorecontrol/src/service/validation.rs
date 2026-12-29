@@ -18,13 +18,13 @@
 //! 1. the envelope is AWS's `N validation error(s) detected: ` over one clause per failing
 //!    (member, requirement), joined with `; ` ([`envelope`]). The MEMBERS are stated in the
 //!    order the validating walk found them, and the clauses about ONE member in the order
-//!    this endpoint states a member's broken rules ([`stated_order`]): its `@length` BOUNDS,
-//!    the floor then the ceiling, then the `@pattern` the value had to match, then every
-//!    other requirement — a `@length` bound being a measure OF the value that the expression
-//!    is then read over, so a value past its ceiling is stated as too long and then as
-//!    outside the expression, exactly as a value under its floor is stated as too short and
-//!    then as outside it. The order is the tree's shared one
-//!    (`service_common::validation_message::in_length_bounds_first_order`), and only the
+//!    this endpoint states a member's broken rules ([`stated_order`]): its `@length` FLOOR,
+//!    then the `@pattern` the value had to match, then every other requirement — the
+//!    `@length` CEILING included. The floor is the one rule a value can break by carrying too
+//!    little for the expression to be read as a measure of it at all, so it opens that
+//!    member's clauses, while a value past its ceiling is stated as outside the expression
+//!    first and as too long behind it. The order is the tree's shared one
+//!    (`service_common::validation_message::in_length_floor_first_order`), and only the
 //!    ORDER is this rule: every clause is the same sentence wherever it is stated. The one
 //!    clause that carries a member's WHOLE constraint set — rule 4's nested set, whose
 //!    recorded form runs `@length` ceiling, `@length` floor, then `@pattern`
@@ -296,20 +296,19 @@ pub(super) fn echo_of(input_schema: &Schema) -> Echo {
 /// WHY ONE ORDER AND NOT ONE PER FAMILY: the order is a property of the ENDPOINT, not of the
 /// resource family rule 5's echo policy and rule 6's form are read off. The recorded
 /// refusals state the SAME situation — a value whose length breaks a `@length` bound and
-/// whose shape the `@pattern` therefore rejects as well — the same way wherever it arises: the
-/// BOUND the value broke opens that member's clauses and the expression follows it, a value
-/// under its FLOOR stated as too short and then as outside the expression (the recorded
-/// refusal of an empty `/identities` name) exactly as a value past its CEILING is stated as too
-/// long and then as outside it (the recorded refusals of a `/gateways` rule id, a
-/// `/configuration-bundles` branch name, a `/payment-connectors` id, a payment-manager name and
-/// an agent-runtime version past their maxima). A `@length` bound is a measure OF the value the
-/// expression is read over, which is why both bounds precede it and every other requirement
-/// stays behind it. The nested
-/// clause that carries a member's WHOLE set states that set in an order of its own
+/// whose shape the `@pattern` therefore rejects as well — the same way wherever it arises: a
+/// value past its CEILING is stated as outside the EXPRESSION first and as too long behind
+/// it, at a path label of the `/gateways` family and at a query-bound branch name of the
+/// `/configuration-bundles` family alike, while a value under its FLOOR is stated as too
+/// short first and as outside the expression behind it (the recorded refusal of an empty
+/// `/identities` name). The floor is the one requirement a value can fail by carrying too
+/// little for the expression to be read as a measure of it, which is why it alone precedes
+/// the expression and every other requirement — the ceiling included — stays behind it. The
+/// nested clause that carries a member's WHOLE set states that set in an order of its own
 /// ([`element_requirements`]), which is the recorded form of that one clause rather than of
 /// this list.
 fn stated_order(violations: &[Violation]) -> Vec<&Violation> {
-    service_common::validation_message::in_length_bounds_first_order(violations)
+    service_common::validation_message::in_length_floor_first_order(violations)
 }
 
 /// This service's wording for the violations the framework found, or `None` when there is
@@ -959,9 +958,9 @@ mod tests {
         }
     }
 
-    /// RULE 1's ORDER over the clauses of ONE member: the `@length` BOUND the value broke is
-    /// stated ahead of the `@pattern` the same value broke — the ceiling and the floor alike —
-    /// while every other requirement is stated behind the expression, whichever order the
+    /// RULE 1's ORDER over the clauses of ONE member: the `@length` FLOOR the value broke is
+    /// stated ahead of the `@pattern` the same value broke, and every other requirement —
+    /// the `@length` CEILING included — behind the expression, whichever order the
     /// validating walk collected them in.
     ///
     /// The rows span what that order generalises over: which bound the value broke (floor,
@@ -969,7 +968,7 @@ mod tests {
     /// the order the walk handed the pair over in, and how many members one refusal names —
     /// the members themselves staying where the walk found them.
     #[test]
-    fn one_members_clauses_run_its_length_bound_then_the_expression_then_the_rest() {
+    fn one_members_clauses_run_its_floor_then_the_expression_then_the_rest() {
         let expression = "^[a-z][a-z0-9-]{1,63}$".to_owned();
         let published = "[a-z][a-z0-9-]{1,63}";
         let floor = "Member must have length greater than or equal to 2";
@@ -989,7 +988,7 @@ mod tests {
                         Some("x"),
                     ),
                 ],
-                vec![ceiling.to_owned(), pattern.clone()],
+                vec![pattern.clone(), ceiling.to_owned()],
             ),
             (
                 "a value past its ceiling, the walk's order reversed",
@@ -1001,7 +1000,7 @@ mod tests {
                     ),
                     violation("rateLimitId", ViolationKind::MaxLength(64), Some("x")),
                 ],
-                vec![ceiling.to_owned(), pattern.clone()],
+                vec![pattern.clone(), ceiling.to_owned()],
             ),
             (
                 "a value under its floor",
@@ -1051,10 +1050,10 @@ mod tests {
                     ),
                 ],
                 vec![
-                    ceiling.to_owned(),
                     pattern.clone(),
                     ceiling.to_owned(),
                     pattern.clone(),
+                    ceiling.to_owned(),
                 ],
             ),
         ];

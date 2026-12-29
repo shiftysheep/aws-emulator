@@ -1391,15 +1391,15 @@ fn period_past_its_unit_cap(text: &str) -> Option<PeriodOverItsCap> {
         .collect();
     let count = digits.parse::<f64>().ok()?;
     let unit = trimmed[digits.len()..].trim().to_string();
-    let (at, (_, cap, _)) = PERIOD_UNIT_CAPS
+    let (at, cap) = PERIOD_UNIT_CAPS
         .iter()
         .enumerate()
         .find(|(_, (spellings, _, _))| {
             spellings
                 .iter()
                 .any(|spelling| unit.eq_ignore_ascii_case(spelling))
-        })?;
-    let cap = *cap;
+        })
+        .map(|(at, (_, cap, _))| (at, *cap))?;
     (count > f64::from(cap)).then(|| PeriodOverItsCap {
         unit,
         cap,
@@ -1408,23 +1408,26 @@ fn period_past_its_unit_cap(text: &str) -> Option<PeriodOverItsCap> {
 }
 
 /// A period's unit as the call wrote it, the greatest count that unit counts, and the SAME span
-/// written in the unit that does count it ([`period_in_the_unit_that_counts_it`]).
+/// written in the unit that does count it where that unit counts a WHOLE number of it
+/// ([`period_in_the_unit_that_counts_it`]).
 struct PeriodOverItsCap {
     unit: String,
     cap: u32,
-    counted: String,
+    counted: Option<String>,
 }
 
-/// The span `count` of the unit at `at` names, written as the PERIOD a larger unit writes it as:
+/// The span `count` of the unit at `at` names, written as the PERIOD a larger unit writes it as —
 /// the count divided by what that unit counts, in the next unit up, and on up until the count is
-/// one that unit counts.
+/// one that unit counts — and `None` where no larger unit counts a WHOLE number of that span.
 ///
 /// The greatest count a unit counts IS what the next unit up stands for ([`PERIOD_UNIT_CAPS`]:
 /// a thousand milliseconds are a second, sixty seconds a minute), so dividing by it converts the
-/// span into that unit without changing the span. The result is therefore the same duration the
-/// call named, written in the unit that counts it — which is the period the caller may write
-/// instead, and never a rounded one.
-fn period_in_the_unit_that_counts_it(count: f64, at: usize) -> String {
+/// span into that unit without changing the span. A span that comes out WHOLE there is a period
+/// the language writes — the very period the caller may write instead — while one that does not is
+/// a span no period of a larger unit names, so there is no such period to state and the diagnostic
+/// closes with the guidance sentence instead ([`period_cap_failure`]). A converted period is
+/// therefore never a rounded or a fractional one.
+fn period_in_the_unit_that_counts_it(count: f64, at: usize) -> Option<String> {
     let mut count = count;
     let mut index = at;
     let mut unit = PERIOD_UNIT_CAPS
@@ -1439,10 +1442,12 @@ fn period_in_the_unit_that_counts_it(count: f64, at: usize) -> String {
         unit = larger;
         index += 1;
     }
-    format!(
-        "{}{unit}",
-        crate::state::insights::expression::render_number(count)
-    )
+    (count.fract() == 0.0).then(|| {
+        format!(
+            "{}{unit}",
+            crate::state::insights::expression::render_number(count)
+        )
+    })
 }
 
 /// The greatest count each unit of a period counts, with the spellings that unit is written in and
@@ -1464,11 +1469,14 @@ const PERIOD_UNIT_CAPS: [(&[&str], u32, &str); 5] = [
 /// service states one in ([`super::COMPILE_ERROR_PREFIX`]): WHAT failed to compile, then the rule
 /// it broke. What failed to compile is the BUCKETING the period is read by, which the compiler
 /// names with the operands the call wrote (`inside`), and the rule names the unit as the call
-/// wrote it and the greatest count that unit counts. It closes with what to write instead, which
-/// is the bucketing of the SAME span written in the unit that counts it
-/// ([`period_in_the_unit_that_counts_it`]) — so the advice names a period the compiler accepts
-/// (recorded: a bucketing of ten thousand milliseconds is refused with the ten-second bucketing
-/// as the period to write instead).
+/// wrote it and the greatest count that unit counts. It closes with the remedy, which is the
+/// bucketing of the SAME span in the unit that counts it where that unit counts a WHOLE number of
+/// it ([`period_in_the_unit_that_counts_it`]) — so the advice names a period the compiler accepts
+/// (recorded: a bucketing of ten thousand milliseconds is refused with the ten-second bucketing as
+/// the period to write instead) — and, for a span no larger unit counts a whole number of, the
+/// guidance sentence this diagnostic closes with instead ([`PERIOD_UNIT_ADVICE`], recorded: a
+/// truncation by sixty-one seconds), since there is no period of a larger unit to name and a
+/// fractional one is no period at all.
 ///
 /// The location is the period itself, the text at fault.
 fn period_cap_failure(
@@ -1477,13 +1485,17 @@ fn period_cap_failure(
     span: (usize, usize),
 ) -> QueryCompileFailure {
     let (start_char_offset, end_char_offset) = span;
+    let remedy = match &over.counted {
+        Some(counted) => format!(
+            "{PERIOD_UNIT_ADVICE_OPENS}{BUCKETING_CALL}({counted}){PERIOD_UNIT_ADVICE_CLOSES}"
+        ),
+        None => PERIOD_UNIT_ADVICE.to_string(),
+    };
     let rule = format!(
-        "Invalid {BUCKETING_CALL}({}): value exceeds the maximum for {} ({}). \
-         {PERIOD_UNIT_ADVICE_OPENS}{BUCKETING_CALL}({}){PERIOD_UNIT_ADVICE_CLOSES}",
+        "Invalid {BUCKETING_CALL}({}): value exceeds the maximum for {} ({}). {remedy}",
         system_field_sigils(inside),
         over.unit,
-        over.cap,
-        over.counted
+        over.cap
     );
     QueryCompileFailure {
         refusal: Some(format!("{}{rule}", super::COMPILE_ERROR_PREFIX)),
@@ -1498,13 +1510,18 @@ fn period_cap_failure(
 /// period names that one bucketing.
 const BUCKETING_CALL: &str = "bin";
 
-/// What such a refusal states after the rule: what to do about it, which is to write the bucketing
-/// of the same span in the unit that counts it — the text before that bucketing and the text after
-/// it.
+/// What such a refusal states after the rule where a larger unit DOES count a whole number of the
+/// span: the bucketing of the same span in that unit — the text before that bucketing and the text
+/// after it.
 const PERIOD_UNIT_ADVICE_OPENS: &str = "Use ";
 
 /// See [`PERIOD_UNIT_ADVICE_OPENS`].
 const PERIOD_UNIT_ADVICE_CLOSES: &str = " instead.";
+
+/// What it states instead where no larger unit counts a whole number of the span: the guidance to
+/// express the duration in a unit large enough to count it. Fixed text — it names neither a period
+/// nor a unit — so no count derived from the one the call wrote stands in this diagnostic.
+const PERIOD_UNIT_ADVICE: &str = "Use a larger time unit to express this duration.";
 
 /// `text` with the sigil a SYSTEM field reference opens with written as the compiler writes it in
 /// a diagnostic that echoes the operands a call was given.

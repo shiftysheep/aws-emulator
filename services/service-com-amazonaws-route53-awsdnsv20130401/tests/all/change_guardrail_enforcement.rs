@@ -698,8 +698,8 @@ enum Gate {
 
 /// One row of the tier table: a guardrail, how a request naming it is answered on a zone in
 /// the entry tier, and the status such a zone reports for it once those requests are
-/// answered — which for a guardrail Route 53 keeps armed is the ON it armed the zone with,
-/// because no request may turn it off.
+/// answered — which for a guardrail Route 53 manages itself is OFF, because no request may
+/// turn it on and a new zone starts with none of them on.
 ///
 /// Written out here rather than taken from the service's own split
 /// (`…state::change_guardrails::ADVANCED_TIER_GUARDRAILS`), so this suite pins which
@@ -710,16 +710,16 @@ enum Gate {
 /// something else still relies on need the per-zone usage knowledge the `ADVANCED` tier is
 /// the tier of ("a tier that includes Change History and offers more optional features",
 /// `HostedZoneTier`) — and the two checks over Route 53's OWN delegation data, the format
-/// check and the delegation-authority check, are the ones Route 53 arms for every zone and
-/// keeps armed.
+/// check and the delegation-authority check, are the ones Route 53 applies itself and no
+/// request may configure.
 const GUARDRAIL_GATES: [(&str, Gate, &str); 6] = [
     ("NS_OCCLUSION_CHECK", Gate::Configurable, CHANGE_GUARDRAIL_DISABLED),
     (
         "NS_DELEGATION_AUTHORITY_CHECK",
         Gate::AlwaysOn,
-        CHANGE_GUARDRAIL_ENABLED,
+        CHANGE_GUARDRAIL_DISABLED,
     ),
-    ("NS_FORMAT_CHECK", Gate::AlwaysOn, CHANGE_GUARDRAIL_ENABLED),
+    ("NS_FORMAT_CHECK", Gate::AlwaysOn, CHANGE_GUARDRAIL_DISABLED),
     ("ALIAS_TARGET_CHECK", Gate::AdvancedOnly, CHANGE_GUARDRAIL_DISABLED),
     ("ACTIVE_RECORD_CHECK", Gate::AdvancedOnly, CHANGE_GUARDRAIL_DISABLED),
     (
@@ -822,7 +822,7 @@ async fn a_guardrail_outside_the_zones_tier_or_always_on_is_refused_as_each_rule
 
         // What the zone reports afterwards: a guardrail outside the tier, or one Route 53
         // manages for every zone, was left exactly as it was by the refusals above — which for
-        // the managed one is the ON Route 53 armed the new zone with — and a configurable one
+        // the managed one is the OFF a new zone starts it in — and a configurable one
         // is off because the last request that named it asked for OFF.
         let held = reported_status(&router, &zone_id, guardrail).await;
         assert_eq!(
@@ -871,7 +871,8 @@ async fn a_zone_moved_to_the_advanced_tier_may_turn_on_every_guardrail_and_must_
     // the tier offering a guardrail may turn it on — and it cannot leave that tier while it
     // still holds one, because the entry tier cannot support it: the move is refused naming
     // the guardrail that stands in the way, and succeeds once that guardrail is off. The
-    // always-on guardrails are outside the rule in either tier: they stay on across the move.
+    // always-on guardrails are outside the rule in either tier: they are in no zone's set and
+    // no request may name them.
     let router = router();
     let zone_id = create_zone_ok(&router, "tier-move.example.com", "tier-move").await;
     let moved = update_tier(&router, &zone_id, HOSTED_ZONE_TIER_ADVANCED, false).await;
@@ -948,11 +949,12 @@ async fn a_zone_moved_to_the_advanced_tier_may_turn_on_every_guardrail_and_must_
     for (guardrail, gate, _) in GUARDRAIL_GATES {
         let held = reported_status(&router, &zone_id, guardrail).await;
         // A guardrail the entry tier does not offer had to be turned off before the move; the
-        // always-on ones and the configurable one stay as the updates above left them.
-        let expected = if gate == Gate::AdvancedOnly {
-            CHANGE_GUARDRAIL_DISABLED
-        } else {
+        // configurable one stays as the updates above left it, and the ones Route 53 manages
+        // itself are in no zone's set, so they are reported off throughout.
+        let expected = if gate == Gate::Configurable {
             CHANGE_GUARDRAIL_ENABLED
+        } else {
+            CHANGE_GUARDRAIL_DISABLED
         };
         assert_eq!(
             held, expected,

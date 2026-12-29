@@ -8,8 +8,10 @@
 //! [`crate::state::pipeline::RECIPES_THE_LISTING_DOES_NOT_ENUMERATE`]), in `recipeArn`
 //! order. A recipe is the SERVICE's resource, not an account's: no caller creates one, so
 //! the catalog is the same for every caller and this operation writes nothing at all.
-//! Each summary's `creationDateTime` is its own entry's publication instant, while every
-//! entry reports the catalog's one last-revision instant.
+//! Each summary's `creationDateTime` is its own entry's publication instant, while
+//! `lastUpdatedDateTime` is no entry's date at all: one instant for every entry of a
+//! response, stamped where the read is served
+//! ([`crate::state::pipeline::recipe_catalog_last_update_for_this_read`]).
 //!
 //! `domain` selects a subset of that one catalog — the use cases of a Domain dataset group
 //! for that domain — and no `domain` reports every recipe, so the domain listings are
@@ -158,7 +160,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::pipeline::{recipe_summary_of, recipes_for_domain};
+        use crate::state::pipeline::{
+            recipe_catalog_last_update_for_this_read, recipe_summary_of, recipes_for_domain,
+        };
         use crate::state::{decode_next_token, encode_next_token, page_size, take_page};
 
         // The recipes are the SERVICE's catalog, so this listing resolves nothing out of
@@ -191,10 +195,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `domain` is already one of the modelled `Domain` values when it is present (the
         // boundary validator refuses any other), so the filter is the catalog's own
         // domain member compared to it.
+        // The catalog reports its last update as the instant the read is served, stamped
+        // ONCE here so every summary this listing carries reports the same instant.
+        let read_at = recipe_catalog_last_update_for_this_read();
         let matching: Vec<RecipeSummary> = recipes_for_domain(input.domain.as_deref())
             .into_iter()
             .filter(|entry| resume_after.as_deref().is_none_or(|after| entry.arn > after))
-            .map(recipe_summary_of)
+            .map(|entry| recipe_summary_of(entry, read_at))
             .collect();
 
         let (recipes, next_token) = take_page(matching, page_size, |summary| {

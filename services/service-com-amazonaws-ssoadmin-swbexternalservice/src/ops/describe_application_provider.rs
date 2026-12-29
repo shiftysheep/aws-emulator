@@ -19,9 +19,9 @@
 //! id, so a `catalog/<Name>` application resolves as readily as a service slug — which is
 //! why the same provider resolves in every partition the pattern admits, and the ARN
 //! reported back is the one asked for. Every member of the record is reported: its
-//! `DisplayData` — the display name, the description, and the address THIS emulator serves
-//! the entry's portal icon at (`crate::state::provider_icon_url`, served by
-//! `crate::service::provider_icon`) — and, where the provider publishes access
+//! `DisplayData` — the display name, the description, and the address the published catalog
+//! addresses the entry's portal icon at (`crate::state::published_icon_url`) — and, where the
+//! provider publishes access
 //! scopes, its
 //! `ResourceServerConfig` — and, beside those flat members, the whole entry once more as
 //! an `ApplicationProvider` structure, which is RECORDED BEHAVIOUR the upstream model does
@@ -177,12 +177,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = &self.engine;
-        // A pure READ of a fixed catalogue: there is no per-account state to reach and nothing
-        // here writes. One thing of the environment does reach the entry's display data: the
-        // address a portal fetches the entry's icon at is an address of THIS emulator
-        // (`crate::state::provider_icon_url`), on the endpoint it is published on, plain and
-        // unsigned so the same read always reports the same address.
-        let endpoint = ctx.endpoint();
+        // A pure READ of a fixed catalogue: there is no per-account state to reach, nothing
+        // here writes, and nothing of the environment reaches the entry's display data — the
+        // address a portal fetches the entry's icon at is the one the catalog publishes for
+        // that entry's own asset (`crate::state::published_icon_url`).
+        let _ = ctx;
         let Some(provider) =
             crate::state::built_in_application_provider(&input.application_provider_arn)
         else {
@@ -200,7 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        let provider_shape = provider.to_shape_under_arn(&endpoint, input.application_provider_arn);
+        let provider_shape = provider.to_shape_under_arn(input.application_provider_arn);
         Ok(DescribeApplicationProviderOutput {
             // The entry as the modelled `ApplicationProvider`, under the ARN as ASKED
             // FOR: the catalog is keyed by provider id, so the partition the caller

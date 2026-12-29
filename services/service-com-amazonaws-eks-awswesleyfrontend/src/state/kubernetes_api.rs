@@ -2704,6 +2704,11 @@ fn settled(
     // create any pod.
     let admission =
         super::kubernetes_pod_identity::PodIdentityAdmission::of(store, &key.0, &key.1, &managed);
+    // Whether this cluster serves the METRICS API its autoscaler controller reads a
+    // resource metric from, which is an add-on's API rather than the API server's
+    // ([`super::kubernetes_metrics`]): read from the same control-plane records, before
+    // the objects are borrowed.
+    let metrics_api = super::kubernetes_metrics::cluster_serves_metrics(store, key, now);
     let network = store.service_network(&key.0, &key.1);
     let objects = &mut plane_mut(store, key)?.objects;
     objects.pod_identity = admission;
@@ -2711,8 +2716,11 @@ fn settled(
     objects.materialize_managed_workloads(&managed, now);
     // The autoscalers DECIDE before the workloads are converged, because what each
     // of them decides is a workload's replica count and the convergence is what
-    // creates the pods that count needs ([`super::kubernetes_autoscaling`]).
-    objects.reconcile_autoscalers(now);
+    // creates the pods that count needs ([`super::kubernetes_autoscaling`]) — and
+    // they decide on the metrics API this cluster serves, which is the add-on's and
+    // not the API server's ([`super::kubernetes_metrics`]), read from the control
+    // plane's own records above.
+    objects.reconcile_autoscalers(now, metrics_api);
     objects.reconcile_workloads(now, &capacity);
     // What the cluster's binding controllers owe its CLAIMS on persistent storage:
     // the claim a free volume satisfies is bound to it, and a claim whose class

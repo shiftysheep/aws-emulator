@@ -546,9 +546,11 @@ async fn a_bulk_put_is_refused_before_it_reads_or_writes_anything() {
         body["InputS3Configuration"] = json!({"S3KeyPrefix": "refused/"});
         body
     };
-    let ion_source = {
+    let output_key_with_s3_managed_encryption = {
         let mut body = start_body(TABLE, "refused/", None, None);
-        body["InputS3Configuration"]["InputFormat"] = json!("ION");
+        body["OutputS3Configuration"]["S3SseAlgorithm"] = json!("AES256");
+        body["OutputS3Configuration"]["S3SseKmsKeyId"] =
+            json!("arn:aws:kms:us-west-2:000000000000:key/00000000-0000-0000-0000-000000000000");
         body
     };
     // A body that states no outcome location at all, and one that states it `null`: the
@@ -584,10 +586,15 @@ async fn a_bulk_put_is_refused_before_it_reads_or_writes_anything() {
             None,
         ),
         (
-            "a source format no bulk put reads yet",
-            ion_source,
-            "NotImplemented",
-            None,
+            // "Specify this value when S3SseAlgorithm is KMS. Don't specify it when the
+            // algorithm is AES256" (`OutputS3Configuration$S3SseKmsKeyId`): a request naming
+            // both asks for two encryptions at once.
+            "an output location naming a key beside the S3-managed algorithm",
+            output_key_with_s3_managed_encryption,
+            "ValidationException",
+            Some(
+                "S3SseKmsKeyId cannot be specified when S3SseAlgorithm is AES256".to_string(),
+            ),
         ),
         (
             "no outcome location at all",

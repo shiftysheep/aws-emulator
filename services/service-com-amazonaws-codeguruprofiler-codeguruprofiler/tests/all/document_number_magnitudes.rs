@@ -316,9 +316,9 @@ async fn a_sample_count_is_counted_at_the_magnitude_its_notation_states() {
         .await;
         assert_eq!(
             values.len(),
-            2,
+            1,
             "case {label:?}: expected one value per reported step — the one hourly window the \
-             period is made of and the one its end opens — got {values:?}"
+             period is made of — got {values:?}"
         );
         assert_value(&values, 0, case.expected, label);
     }
@@ -424,9 +424,9 @@ async fn counts_of_one_frame_add_up_at_any_magnitude() {
         let values = reported_series(&harness, &name, "A", &["RUNNABLE"], label).await;
         assert_eq!(
             values.len(),
-            2,
+            1,
             "case {label:?}: expected one value per reported step — the one hourly window the \
-             period is made of and the one its end opens — got {values:?}"
+             period is made of — got {values:?}"
         );
         assert_value(&values, 0, Some(1.0), label);
     }

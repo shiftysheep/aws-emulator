@@ -255,8 +255,10 @@ async fn every_not_found_carries_only_the_request_derived_message() {
     .await;
 
     // Rows span every operation on these paths that resolves an identifier, both
-    // identifier forms, and the two message templates: an image lookup, a MicroVM
-    // lookup, and `RunMicrovm`'s active-version resolution. An IMAGE identifier that
+    // identifier forms, and the message templates: an image lookup, a MicroVM lookup
+    // (named by the id the request carried, or by the fixed token for a label that
+    // addresses no MicroVM of this API — `microvm_not_found_identifier_forms` owns that
+    // rule), and `RunMicrovm`'s active-version resolution. An IMAGE identifier that
     // is neither an id this account holds nor a well-formed ARN is refused instead
     // (400 `ValidationException`), which `image_request_validation` owns, so the image
     // lookup is addressed here by the ARN form.
@@ -272,19 +274,19 @@ async fn every_not_found_carries_only_the_request_derived_message() {
         (
             "get an absent MicroVM by id",
             "GET",
-            "/2025-09-09/microvms/mvm-00000000deadbeef".to_string(),
+            "/2025-09-09/microvms/microvm-00000000-0000-0000-0000-000000000000".to_string(),
             None,
-            "MicroVM not found: mvm-00000000deadbeef".to_string(),
+            "MicroVM not found: microvm-00000000-0000-0000-0000-000000000000".to_string(),
         ),
         (
             "terminate an absent MicroVM",
             "DELETE",
-            "/2025-09-09/microvms/no-such-microvm".to_string(),
+            "/2025-09-09/microvms/microvm-00000000-0000-0000-0000-000000000000".to_string(),
             None,
-            "MicroVM not found: no-such-microvm".to_string(),
+            "MicroVM not found: microvm-00000000-0000-0000-0000-000000000000".to_string(),
         ),
         (
-            "auth token for an absent MicroVM",
+            "auth token for a label this API holds no MicroVM under",
             "POST",
             "/2025-09-09/microvms/no-such-microvm/auth-token".to_string(),
             Some(token_body.clone()),

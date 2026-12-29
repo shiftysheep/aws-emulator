@@ -182,10 +182,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         let mut store = state.lock();
 
-        // A connection whose cleanup the clock has already finished is gone: this read
-        // materialises the removal the store was already owed, never a change the read
+        // A connection whose cleanup the clock has already finished is gone, and one whose
+        // pending status the clock has already settled reads its settled status: this read
+        // materialises the changes the store was already owed, never a change the read
         // itself caused.
-        store.purge_deleted_connections(::std::time::SystemTime::now());
+        store.advance_connections(::std::time::SystemTime::now());
 
         // `connectionId` accepts a bare id or the full ARN form (its pattern makes
         // the `arn:…:connection/` prefix optional), so both address the one stored

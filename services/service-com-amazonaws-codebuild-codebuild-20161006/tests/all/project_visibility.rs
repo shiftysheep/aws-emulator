@@ -228,8 +228,12 @@ async fn the_public_alias_identifies_the_project_and_nothing_else() {
             .as_str()
             .unwrap_or_default()
             .to_string();
+        // Non-empty and an identifier of its own is all this suite asks of the value: the
+        // FORM the alias is written in — a 36-character 8-4-4-4-12 lowercase-hex
+        // identifier — is asserted by `crate::public_project_alias_lifecycle`, which owns
+        // the alias's rules, so the form is stated in exactly one place.
         assert!(
-            !alias.is_empty() && alias.len() == 32 && alias.chars().all(|c| c.is_ascii_hexdigit()),
+            !alias.is_empty(),
             "{name}: expected a non-empty opaque alias token, got {alias:?}"
         );
         assert_ne!(

@@ -54,6 +54,9 @@ mod provider_api_connectors;
 mod publication;
 mod published_rest_connectors;
 
+#[cfg(test)]
+mod published_catalog_tests;
+
 pub use connectors::*;
 pub use entries::*;
 pub use environments::*;
@@ -1176,9 +1179,16 @@ impl ConnectionFamily {
                         name: environment.clone(),
                         description: compute_environment_description(environment).to_string(),
                         compute_environment: environment.clone(),
-                        supported_authentication_types: capabilities
-                            .supported_authentication_types
-                            .clone(),
+                        supported_authentication_types: match published {
+                            // The authentication a connection reached from one environment is
+                            // created with is recorded per connector and per environment: a
+                            // driver that reaches the source one way alone admits the one type
+                            // that way takes ([`EnvironmentProfile::supported_authentication_types`]).
+                            Some(published) => published.reported_authentication_types(
+                                &capabilities.supported_authentication_types,
+                            ),
+                            None => capabilities.supported_authentication_types.clone(),
+                        },
                         connection_options: at_published_positions(options),
                         connection_property_name_overrides: reported_name_overrides(
                             &environment_property_name_overrides(self, published, environment),
@@ -1421,9 +1431,9 @@ pub fn takes_stored_credentials(authentication_types: &[&str]) -> bool {
 ///
 /// `published_by_protocol` is whether the catalog publishes this connector BY THE PROTOCOL it
 /// speaks ([`ConnectionTypeEntry::rest_integration`]) rather than under a vendor id of its own,
-/// which is what decides the vocabulary the shared members of its authentication are published in:
-/// the label and the form of the stored secret ([`secret_arn_property`]) and the account of each
-/// mechanism it admits ([`authentication_type_description`]).
+/// which is what decides the label and the form of the stored secret
+/// ([`secret_arn_property`]) and the vocabulary each MECHANISM it admits is published in
+/// ([`authentication_type_description`]).
 pub fn authentication_configuration(
     authentication_types: &[&str],
     family: ConnectionFamily,
@@ -1435,6 +1445,19 @@ pub fn authentication_configuration(
         return None;
     }
     let supports = |kind: &str| authentication_types.contains(&kind);
+
+    // Whether the catalog names a mechanism this type admits by the VALUE that mechanism is
+    // written as rather than by the word the catalog names the mechanism by: the label and the
+    // account of a mechanism are published together, so a connector whose own row records its
+    // account of a mechanism ([`ConnectorProfile::authentication_type_description`]) names that
+    // mechanism as that account spells it, and so does every value of a type published BY THE
+    // PROTOCOL its connector speaks, whose document writes each of them as the value spells it.
+    let named_by_the_value = |kind: &str| {
+        published_by_protocol
+            || profile.is_some_and(|profile| {
+                profile.authentication_type_description(kind).is_some()
+            })
+    };
 
     // The authentication type's own descriptor is the one the service publishes for every
     // connection type, and each type it admits describes itself under the modelled
@@ -1451,12 +1474,12 @@ pub fn authentication_configuration(
                     Some(authentication_type_description(
                         kind,
                         profile,
-                        published_by_protocol,
+                        named_by_the_value(kind),
                     )),
                 );
                 // The label the catalog publishes the value under, where it publishes one of
                 // its own rather than the value as written ([`authentication_type_label`]).
-                if let Some(label) = authentication_type_label(kind, published_by_protocol) {
+                if let Some(label) = authentication_type_label(kind, named_by_the_value(kind)) {
                     admitted.display_name = Some(label.to_string());
                 }
                 admitted
@@ -1626,22 +1649,22 @@ const AUTHENTICATION_TYPE_DESCRIPTION: &str = "Authentication type to connect to
 /// to publish; a value no entry records an account of describes itself by the value followed by
 /// what it is, so a value the model adds later is described the same way.
 ///
-/// `published_by_protocol` is whether the catalog publishes the type BY THE PROTOCOL its
-/// connector speaks ([`ConnectionTypeEntry::rest_integration`]): such a document writes every
-/// mechanism as the VALUE spells it, so the account of one is that spelling followed by what it
-/// is, where a type published under a vendor id of its own publishes the word the catalog names
-/// the mechanism by ([`BASIC_AUTHENTICATION_LABEL`]).
+/// `named_by_the_value` is whether the document this type is published in writes every
+/// mechanism as the VALUE spells it, which is what a connector published BY THE PROTOCOL its
+/// connector speaks does ([`ConnectionTypeEntry::rest_integration`]): so the account of one is
+/// that spelling followed by what it is, where a type published under a vendor id of its own
+/// publishes the word the catalog names the mechanism by ([`BASIC_AUTHENTICATION_LABEL`]).
 fn authentication_type_description(
     kind: &str,
     profile: Option<&ConnectorProfile>,
-    published_by_protocol: bool,
+    named_by_the_value: bool,
 ) -> String {
     if let Some(published) =
         profile.and_then(|profile| profile.authentication_type_description(kind))
     {
         return published.to_string();
     }
-    if published_by_protocol {
+    if named_by_the_value {
         return format!("{kind} Authentication");
     }
     match kind {
@@ -1657,11 +1680,11 @@ fn authentication_type_description(
 /// one of its own: the credentials of an ACCOUNT are published as the WORD the kind is named
 /// by rather than as the value's own spelling ([`BASIC_AUTHENTICATION_LABEL`]). `None` for a
 /// value the catalog publishes under the value as written, which is the only name such a value
-/// has — so a value the model adds later is published the same way, and so is every value of a
-/// type published by the PROTOCOL its connector speaks, whose document writes each mechanism as
-/// the value spells it (`published_by_protocol`).
-fn authentication_type_label(kind: &str, published_by_protocol: bool) -> Option<&'static str> {
-    if published_by_protocol {
+/// has — so a value the model adds later is published the same way, and so is every mechanism a
+/// connector's own row records its account of, since the label and the account of a mechanism
+/// are published together (`named_by_the_value`).
+fn authentication_type_label(kind: &str, named_by_the_value: bool) -> Option<&'static str> {
+    if named_by_the_value {
         return None;
     }
     match kind {
@@ -2247,6 +2270,12 @@ pub const HOST_PROPERTY: &str = "HOST";
 /// The key a create states the database of that engine under; see [`HOST_PROPERTY`].
 pub const DATABASE_PROPERTY: &str = "DATABASE";
 
+/// The key a create states the schema of that database under; see [`HOST_PROPERTY`].
+pub const SCHEMA_PROPERTY: &str = "SCHEMA";
+
+/// The key a create states the warehouse a statement runs on under; see [`HOST_PROPERTY`].
+pub const WAREHOUSE_PROPERTY: &str = "WAREHOUSE";
+
 /// The key a create states the user name of a basic credential under: the value of the
 /// modelled `ConnectionPropertyKey` enum for it, which is the key the credential descriptor
 /// is reported under too, so the key a create sends the value under and the key the
@@ -2522,6 +2551,13 @@ fn property(name: &str, description: &str, required: bool, property_type: &str) 
         order: None,
         documentation_url: None,
         validations: Some(Vec::new()),
+        // The create property a descriptor's value is read from where the caller states none
+        // under its own key, and whether a later update may rewrite the value, are published
+        // per property by the connector's own catalog ([`PropertySpec::referencing`],
+        // [`PropertySpec::fixed_once_created`]), so a property no catalog records either for
+        // carries neither.
+        reference: None,
+        updatable: None,
         // Requiredness is stated once for a property that is simply required or not;
         // a condition is reported only where one decides it ([`required_for_grants`]).
         conditionally_required: None,

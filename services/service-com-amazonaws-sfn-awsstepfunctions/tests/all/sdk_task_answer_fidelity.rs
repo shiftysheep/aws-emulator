@@ -474,9 +474,10 @@ async fn a_refused_sdk_task_names_every_id_the_answer_carried() {
     }
 }
 
-/// The result a task reports carries exactly the members the ANSWER carried: a copy out of a
-/// bucket that addresses no object version names no source version, so the member its header
-/// binds is absent from the result rather than reported as an id nothing answered.
+/// The result a task reports carries exactly the members the ANSWER carried: a copy into a
+/// bucket that mints no version id for the object it wrote reports no version it CREATED, so
+/// the member that header binds is absent from the result rather than reported as an id nothing
+/// answered — beside the source version every served copy does name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_task_result_carries_only_the_members_the_answer_carried() {
     let chain = Chain::new();
@@ -504,12 +505,17 @@ async fn a_task_result_carries_only_the_members_the_answer_carried() {
         .map(|carried| carried.keys().cloned().collect())
         .unwrap_or_else(|| panic!("expected the operation's own members, got {output}"));
     assert!(
-        !members.iter().any(|member| member == "CopySourceVersionId"),
-        "expected no source version named for a bucket that addresses none, got {members:?}"
+        !members.iter().any(|member| member == "VersionId"),
+        "expected no created version named for a destination bucket that mints none, got \
+         {members:?}"
     );
     assert!(
         members.iter().any(|member| member == "CopyObjectResult"),
         "expected the copy's own result container, got {members:?}"
+    );
+    assert!(
+        members.iter().any(|member| member == SOURCE_VERSION_MEMBER),
+        "expected the source version every served copy names, got {members:?}"
     );
 }
 
@@ -527,9 +533,6 @@ const COPY_ANSWER_MEMBERS: &[&str] = &["CopyObjectResult", "ServerSideEncryption
 /// What a copy out of one source bucket must name the source version by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SourceVersion {
-    /// No member at all: the bucket addresses no version, so the answer carries no header
-    /// for one.
-    Absent,
     /// The literal `null` version id.
     Null,
     /// An id the bucket GENERATED for the version it stored.
@@ -537,30 +540,30 @@ enum SourceVersion {
 }
 
 /// RULE 3: a member of an answer a `Task` state's call came back with is reported in the
-/// task's result only when that answer CARRIED it — so a copy reports a source version id
-/// exactly when the source bucket addresses the copied version by one, which is the id a read
-/// of that version is answered with: a unique one while the bucket's versioning status is
-/// `Enabled` ("All objects added to the bucket receive a unique version ID"), the literal
-/// `null` for a version stored while it was not ("All objects added to the bucket receive the
-/// version ID null", both `PutBucketVersioning`), and none at all for a bucket whose
-/// versioning state has never been set ("if the versioning state has never been set on a
-/// bucket, it has no versioning state"), whose result therefore carries no such member.
+/// task's result exactly as that answer CARRIED it — so a copy's result names the source
+/// version the copy read, which a served copy always names: the id the source bucket minted
+/// for that version while its status was `Enabled` ("All objects added to the bucket receive a
+/// unique version ID") and the literal `null` wherever it minted none — a version stored while
+/// the status was not `Enabled` ("All objects added to the bucket receive the version ID
+/// null", both `PutBucketVersioning`) and the object of a bucket whose versioning state has
+/// never been set, which has no version ids of its own.
 ///
 /// The rows differ along what the rule generalises over: the source bucket's versioning state
 /// and the ORDER the states were applied in, including a bucket enabled and then suspended and
 /// one suspended and then enabled again — so neither the presence of a configuration nor the
 /// bucket's last status alone decides the answer. Every row's destination bucket carries no
-/// versioning configuration, so no row's result names a version the copy CREATED either.
+/// versioning configuration, so no row's result names a version the copy CREATED.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_copy_task_names_the_source_version_only_when_the_source_addresses_one() {
     // (case, the versioning statuses applied to the source bucket before the write, what the
     // copy must name the source version by)
     let rows: &[(&str, &[&str], SourceVersion)] = &[
         (
-            // The recorded case: a source bucket that never had versioning enabled.
+            // The recorded case: a source bucket that never had versioning enabled, whose
+            // only version the copy still names, by the `null` id.
             "a source bucket whose versioning was never set",
             &[],
-            SourceVersion::Absent,
+            SourceVersion::Null,
         ),
         (
             "a source bucket suspended from the start",
@@ -619,14 +622,12 @@ async fn a_copy_task_names_the_source_version_only_when_the_source_addresses_one
             panic!("case {case:?}: expected the operation's own members, got {output}")
         });
 
-        // The member SET the result carries: the copy's own answer members, and the source
-        // version only where the source bucket addresses the copied version by an id.
+        // The member SET the result carries: the copy's own answer members beside the source
+        // version, which every served copy names whatever the source bucket's state.
         let mut members: Vec<&str> = carried.keys().map(String::as_str).collect();
         members.sort_unstable();
         let mut expected: Vec<&str> = COPY_ANSWER_MEMBERS.to_vec();
-        if *names != SourceVersion::Absent {
-            expected.push(SOURCE_VERSION_MEMBER);
-        }
+        expected.push(SOURCE_VERSION_MEMBER);
         expected.sort_unstable();
         assert_eq!(
             members, expected,
@@ -637,10 +638,6 @@ async fn a_copy_task_names_the_source_version_only_when_the_source_addresses_one
         // And the id it names, which is the one a read of that same version is addressed by.
         let named = carried.get(SOURCE_VERSION_MEMBER).and_then(Value::as_str);
         match names {
-            SourceVersion::Absent => assert!(
-                named.is_none(),
-                "case {case:?}: expected no source version named at all, got {named:?}"
-            ),
             SourceVersion::Null => assert_eq!(
                 named,
                 Some(NULL_VERSION_ID),

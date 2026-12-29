@@ -541,12 +541,18 @@ mod tests {
         let written = schema
             .versions
             .values()
-            .next_back()
+            .next()
             .expect("a published schema holds a definition")
             .created_date;
         let delay = crate::state::SCHEMA_INDEXING_DELAY;
-        // Rows: instants either side of the catch-up for the NEWEST definition, named
-        // relative to when it was written rather than as a wall-clock value.
+        // Rows: instants either side of the catch-up for the EARLIEST definition of the
+        // schema — the one whose catch-up first makes anything of the schema reachable,
+        // because the index holds the schema's name and identity under the same index as
+        // its definitions. Reading the NEWEST definition instead would only state the rule
+        // for a schema published at ONE version: an entry the catalogue publishes several
+        // versions of is reachable from the catch-up of its first one, which is earlier.
+        // Each instant is named relative to when that definition was written rather than
+        // as a wall-clock value.
         for (case, at, indexed) in [
             ("the instant it was written", written, false),
             (

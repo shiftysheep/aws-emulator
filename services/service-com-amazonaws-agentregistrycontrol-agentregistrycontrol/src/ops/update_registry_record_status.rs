@@ -209,14 +209,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A registry is usable once it reaches READY, so its curation workflow does not
         // run while it is still being created or is being deleted — the same rule
         // `SubmitRegistryRecordForApproval` holds a submission to.
-        if registry.status != crate::state::REGISTRY_READY {
+        if !crate::state::registry_accepts_writes(&registry.status) {
             return Err(UpdateRegistryRecordStatusErrorModeled::ConflictException(
                 ConflictException {
-                    message: Some(format!(
-                        "registry {registry_id} is in status {}; a record's status can be \
-                         updated once it is {}",
-                        registry.status,
-                        crate::state::REGISTRY_READY
+                    message: Some(crate::state::registry_not_ready_message(
+                        &registry_id,
+                        &registry.status,
+                        "a record's status can be updated",
                     )),
                 },
             )

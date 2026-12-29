@@ -228,10 +228,10 @@ fn seeded_fixtures() -> Vec<ReportFixture> {
             image_id: IMAGE_A,
             state: STATE_AVAILABLE,
             state_reason: None,
-            // 2026-01-01T00:00:00Z — a whole second, so the wire rendering carries no
-            // fraction.
+            // 2026-01-01T00:00:00Z — a whole second, which the wire rendering carries with
+            // the `.000` fractional group EC2 writes every timestamp member with.
             created_at_millis: 1_767_225_600_000,
-            creation_time: "2026-01-01T00:00:00Z",
+            creation_time: "2026-01-01T00:00:00.000Z",
             expires_at_millis: Some(FAR_FUTURE_MILLIS),
             account_ids: vec!["111111111111"],
             resource_types: vec![resource_type("ec2:Instance", None)],
@@ -243,7 +243,7 @@ fn seeded_fixtures() -> Vec<ReportFixture> {
             state_reason: None,
             // 2026-01-02T03:04:05Z
             created_at_millis: 1_767_323_045_000,
-            creation_time: "2026-01-02T03:04:05Z",
+            creation_time: "2026-01-02T03:04:05.000Z",
             expires_at_millis: None,
             account_ids: Vec::new(),
             resource_types: Vec::new(),
@@ -275,7 +275,7 @@ fn seeded_fixtures() -> Vec<ReportFixture> {
             // 2026-01-03T23:59:59Z — the same day as the row above, which is what the
             // `creation-time` wildcard selects on.
             created_at_millis: 1_767_484_799_000,
-            creation_time: "2026-01-03T23:59:59Z",
+            creation_time: "2026-01-03T23:59:59.000Z",
             expires_at_millis: None,
             account_ids: vec!["333333333333"],
             resource_types: vec![
@@ -296,7 +296,7 @@ fn seeded_fixtures() -> Vec<ReportFixture> {
             state_reason: None,
             // 2026-02-14T06:30:00Z
             created_at_millis: 1_771_050_600_000,
-            creation_time: "2026-02-14T06:30:00Z",
+            creation_time: "2026-02-14T06:30:00.000Z",
             expires_at_millis: Some(FAR_FUTURE_MILLIS),
             account_ids: vec!["111111111111"],
             resource_types: vec![resource_type("ec2:Instance", None)],
@@ -308,7 +308,7 @@ fn seeded_fixtures() -> Vec<ReportFixture> {
             state_reason: None,
             // 2026-03-01T12:00:00Z
             created_at_millis: 1_772_366_400_000,
-            creation_time: "2026-03-01T12:00:00Z",
+            creation_time: "2026-03-01T12:00:00.000Z",
             expires_at_millis: None,
             account_ids: Vec::new(),
             resource_types: Vec::new(),
@@ -427,7 +427,7 @@ async fn every_stored_report_is_reported_and_a_later_write_is_visible() {
                 state: STATE_PENDING,
                 state_reason: None,
                 created_at_millis: 1_772_452_800_000,
-                creation_time: "2026-03-02T12:00:00Z",
+                creation_time: "2026-03-02T12:00:00.000Z",
                 expires_at_millis: None,
                 account_ids: Vec::new(),
                 resource_types: Vec::new(),
@@ -495,11 +495,12 @@ async fn every_stored_member_round_trips() {
 
         let expiration_time = element(&body, "expirationTime");
         match fixture.expires_at_millis {
-            // Every expiring fixture is written against the same far-future instant, so
-            // the rendering is checked against the instant itself rather than a literal.
+            // Every expiring fixture is written against the same far-future instant, which
+            // falls on a whole second — so the rendering carries the `.000` group EC2 writes
+            // every timestamp member with.
             Some(_) => assert_eq!(
                 expiration_time.as_deref(),
-                Some("2100-01-01T00:00:00Z"),
+                Some("2100-01-01T00:00:00.000Z"),
                 "case {case:?}: expected the far-future expirationTime, got \
                  {expiration_time:?}"
             ),
@@ -684,7 +685,7 @@ async fn documented_filters_select_on_the_stored_report() {
             vec![],
         ),
         (
-            "creation-time, the form the response carries",
+            "creation-time, the spelling that carries no fractional group",
             vec![("creation-time", vec!["2026-01-02T03:04:05Z"])],
             vec![1],
         ),

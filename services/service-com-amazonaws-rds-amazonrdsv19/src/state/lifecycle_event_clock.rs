@@ -148,6 +148,9 @@ async fn settle_and_publish<Eng: ::std::marker::Send + ::std::marker::Sync + 'st
         state.lock().settle_due_transitions(region);
     }
     bus_events::publish_recorded_events(engine, callback).await;
+    // The same handover for what the account's event subscriptions are owed, so a change the
+    // CLOCK materialised reaches a subscriber's topic without a further call of this service.
+    event_notifications::publish_event_notifications(engine, callback).await;
 }
 
 /// Claim the single clock of `region`: the claim's GENERATION when the caller may start one,

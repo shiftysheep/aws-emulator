@@ -86,6 +86,19 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
         resource_type: crate::state::provisioner::autoscaling_plans::AUTOSCALING_PLANS_SCALING_PLAN,
         read_only: crate::state::provisioner::autoscaling_plans::SCALING_PLAN_ATTRIBUTES,
     },
+    // `AWS::CertificateManager::AcmeEndpoint`: the `EndpointUrl` ACM SERVES the endpoint on.
+    // `CreateAcmeEndpoint` takes the endpoint's authorization behavior, its contact
+    // requirement, its certificate authority and its tags and no URL at all, and
+    // `UpdateAcmeEndpoint` carries none either
+    // (`smithy_query(operation="CreateAcmeEndpoint,UpdateAcmeEndpoint")`): the address is that
+    // service's own to assign, and `DescribeAcmeEndpoint` and `ListAcmeEndpoints` are what
+    // report it. (The `AcmeEndpointArn` is NOT one: a declaration that states it names the
+    // endpoint it asks for, which is what the pre-deployment existence check reads back
+    // ([`crate::state::template::declared_name_property`]).)
+    ReadOnlyProperties {
+        resource_type: super::ACM_ACME_ENDPOINT,
+        read_only: &[crate::state::provisioner::acm_resources::ACME_ENDPOINT_URL_ATTRIBUTE],
+    },
     // `AWS::ApplicationInsights::Application`: the `ApplicationARN` Application Insights
     // addresses the application by, which that service builds from the resource group the
     // application monitors and no member of `CreateApplication` accepts.

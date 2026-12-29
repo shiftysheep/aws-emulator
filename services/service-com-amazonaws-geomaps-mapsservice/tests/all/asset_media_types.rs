@@ -30,14 +30,14 @@ use service_com_amazonaws_geomaps_mapsservice::state::{
     ColorSchemeKind, MapStyleKind, VariantKind,
 };
 
-use crate::map_assets::{assert_ok, header, stored_asset_media_type, Emulator};
+use crate::map_assets::{assert_ok, glyph_address, header, stored_asset_media_type, Emulator};
 
 /// The media type every stored asset of the asset bucket is delivered under.
 /// Written out here rather than read from state, so these cases pin the
 /// spelling a client reads off the wire.
 const ASSET_MEDIA_TYPE: &str = "binary/octet-stream";
 
-/// Every address `GetGlyphs` answers for in these cases.
+/// Every (font stack, codepoint range) `GetGlyphs` answers for in these cases.
 ///
 /// Rows: a published stack, a second published stack with other metrics, a
 /// comma-separated fallback LIST, a stack the catalog does not publish at all,
@@ -45,13 +45,38 @@ const ASSET_MEDIA_TYPE: &str = "binary/octet-stream";
 /// range, including the first and the last range of the Basic Multilingual
 /// Plane. The media type is the same in every row, which is the point: it is a
 /// function of where the asset is stored, not of the stack or the range.
-const GLYPH_CASES: &[&str] = &[
-    "/v2/glyphs/Amazon%20Ember%20Regular/0-255.pbf",
-    "/v2/glyphs/Amazon%20Ember%20Bold/256-511.pbf",
-    "/v2/glyphs/Amazon%20Ember%20Condensed%20RC%20Regular/3072-3327.pbf",
-    "/v2/glyphs/Amazon%20Ember%20Bold,Noto%20Sans%20Bold/7680-7935.pbf",
-    "/v2/glyphs/Not%20A%20Published%20Font/65280-65535.pbf",
+const GLYPH_CASES: &[(&str, u32, u32)] = &[
+    ("Amazon Ember Regular", 0, 255),
+    ("Amazon Ember Bold", 256, 511),
+    ("Amazon Ember Condensed RC Regular", 3072, 3327),
+    ("Amazon Ember Bold,Noto Sans Bold", 7680, 7935),
+    ("Not A Published Font", 65280, 65535),
 ];
+
+/// The first range of the Basic Multilingual Plane, which is the one that
+/// carries the Latin letters.
+const LATIN_RANGE: (u32, u32) = (0, 255);
+
+/// The font stacks the glyph cases are driven over: every stack the CATALOG
+/// publishes — read from state, so a stack published later is covered without
+/// editing a list here — plus a stack it publishes none of and a fallback LIST,
+/// both of which `GetGlyphs` answers from the fallback metrics because it models
+/// no error to refuse them with.
+fn glyph_stacks(emulator: &Emulator) -> Vec<String> {
+    let mut stacks: Vec<String> = {
+        let catalog = emulator.catalog();
+        let catalog = catalog.lock();
+        catalog.fonts.keys().cloned().collect()
+    };
+    assert!(
+        stacks.len() > 1,
+        "case \"catalog\": the catalog must publish font stacks to serve glyphs for, \
+         got {stacks:?}"
+    );
+    stacks.push("Not A Published Font".to_string());
+    stacks.push("Not A Published Font,Noto Sans Regular".to_string());
+    stacks
+}
 
 /// The two files of a sheet, at both pixel ratios the modelled `FileName`
 /// pattern admits — so the rule is pinned across the EXTENSION as well as the
@@ -86,83 +111,115 @@ async fn the_catalog_states_one_media_type_for_every_stored_asset() {
 async fn every_glyph_range_is_delivered_as_a_stored_object() {
     let emulator = Emulator::new();
     let stored = stored_asset_media_type(&emulator);
-    for path in GLYPH_CASES {
-        let response = emulator.get(path).await;
-        assert_ok(path, &response);
+    // The rows spelled out above, and every stack the catalog publishes at the
+    // first range of the plane.
+    let cases: Vec<(String, u32, u32)> = GLYPH_CASES
+        .iter()
+        .map(|(stack, start, end)| ((*stack).to_string(), *start, *end))
+        .chain(
+            glyph_stacks(&emulator)
+                .into_iter()
+                .map(|stack| (stack, LATIN_RANGE.0, LATIN_RANGE.1)),
+        )
+        .collect();
+    for (stack, start, end) in cases {
+        let case = format!("{stack} {start}-{end}");
+        let response = emulator.get(&glyph_address(&stack, start, end)).await;
+        assert_ok(&case, &response);
         let actual = header(&response, "content-type");
         assert_eq!(
             actual, stored,
-            "case {path:?}: a glyph range is announced from the catalog, expected {stored}, \
+            "case {case:?}: a glyph range is announced from the catalog, expected {stored}, \
              got {actual:?}"
         );
         assert_eq!(
             actual, ASSET_MEDIA_TYPE,
-            "case {path:?}: a glyph range is announced as {ASSET_MEDIA_TYPE}, got {actual:?}"
+            "case {case:?}: a glyph range is announced as {ASSET_MEDIA_TYPE}, got {actual:?}"
         );
-        // The format the header does NOT announce is still in the body.
+        // The format the header does NOT announce is still in the body, and the
+        // body is the stack and the range the request named.
         let decoded = Glyphs::decode(response.body().as_ref())
-            .unwrap_or_else(|error| panic!("case {path:?}: body must be a glyph range: {error}"));
+            .unwrap_or_else(|error| panic!("case {case:?}: body must be a glyph range: {error}"));
         assert_eq!(
             decoded.stacks.len(),
             1,
-            "case {path:?}: a range carries exactly one font stack, got {}",
+            "case {case:?}: a range carries exactly one font stack, got {}",
             decoded.stacks.len()
         );
-        assert!(
-            !decoded.stacks[0].glyphs.is_empty(),
-            "case {path:?}: a range must carry glyphs"
+        let entry = &decoded.stacks[0];
+        assert_eq!(
+            entry.name, stack,
+            "case {case:?}: the stack must be the one requested, got {:?}",
+            entry.name
+        );
+        assert_eq!(
+            entry.range,
+            format!("{start}-{end}"),
+            "case {case:?}: the range must be the one requested, got {:?}",
+            entry.range
         );
         assert!(
-            !header(&response, "etag").is_empty(),
-            "case {path:?}: a glyph range must report an ETag"
+            !entry.glyphs.is_empty(),
+            "case {case:?}: a range must carry glyphs"
+        );
+        for glyph in &entry.glyphs {
+            assert!(
+                (start..=end).contains(&glyph.id),
+                "case {case:?}: glyph {} is outside the range requested",
+                glyph.id
+            );
+        }
+        let etag = header(&response, "etag");
+        assert!(
+            !etag.is_empty(),
+            "case {case:?}: a glyph range must report an ETag, got {etag:?}"
         );
         // The same response is still an object of the asset bucket.
         assert!(
             !header(&response, "x-amz-version-id").is_empty(),
-            "case {path:?}: a glyph range must still report the object version it came from"
+            "case {case:?}: a glyph range must still report the object version it came from"
         );
         assert!(
             !header(&response, "x-amz-server-side-encryption").is_empty(),
-            "case {path:?}: a glyph range must still report how the bucket encrypts it"
+            "case {case:?}: a glyph range must still report how the bucket encrypts it"
         );
     }
 }
 
 /// The glyph a Latin range is asked for by name: codepoint 65 is 'A', which the
-/// first range of the plane must carry with a bitmap and real metrics.
+/// first range of the plane must carry with a bitmap and real metrics —
+/// whichever stack it was asked for, the catalog's own or a fallback one.
 #[tokio::test]
 async fn a_latin_glyph_range_carries_its_glyphs_with_metrics() {
     let emulator = Emulator::new();
-    for stack in [
-        "Amazon%20Ember%20Regular",
-        "Amazon%20Ember%20Bold",
-        "Not%20A%20Published%20Font",
-    ] {
-        let path = format!("/v2/glyphs/{stack}/0-255.pbf");
-        let response = emulator.get(&path).await;
-        assert_ok(&path, &response);
+    let (start, end) = LATIN_RANGE;
+    for stack in glyph_stacks(&emulator) {
+        let case = format!("{stack} {start}-{end}");
+        let response = emulator.get(&glyph_address(&stack, start, end)).await;
+        assert_ok(&case, &response);
         let decoded = Glyphs::decode(response.body().as_ref())
-            .unwrap_or_else(|error| panic!("case {path:?}: body must be a glyph range: {error}"));
+            .unwrap_or_else(|error| panic!("case {case:?}: body must be a glyph range: {error}"));
         let stack_entry = &decoded.stacks[0];
         assert_eq!(
-            stack_entry.range, "0-255",
-            "case {path:?}: the stack must report the range requested, got {:?}",
+            stack_entry.range,
+            format!("{start}-{end}"),
+            "case {case:?}: the stack must report the range requested, got {:?}",
             stack_entry.range
         );
         let letter_a = stack_entry
             .glyphs
             .iter()
             .find(|glyph| glyph.id == 65)
-            .unwrap_or_else(|| panic!("case {path:?}: the 0-255 range must carry glyph 65"));
+            .unwrap_or_else(|| panic!("case {case:?}: the {start}-{end} range must carry glyph 65"));
         assert!(
             letter_a.width > 0 && letter_a.height > 0,
-            "case {path:?}: glyph 65 must have a non-zero box, got {}x{}",
+            "case {case:?}: glyph 65 must have a non-zero box, got {}x{}",
             letter_a.width,
             letter_a.height
         );
         assert!(
             letter_a.bitmap.as_ref().is_some_and(|sdf| !sdf.is_empty()),
-            "case {path:?}: glyph 65 must carry an SDF bitmap"
+            "case {case:?}: glyph 65 must carry an SDF bitmap"
         );
     }
 }

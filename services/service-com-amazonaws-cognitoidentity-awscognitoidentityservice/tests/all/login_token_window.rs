@@ -277,6 +277,10 @@ impl Emulator {
         expiration: SystemTime,
     ) -> String {
         let token = cognito::state::open_id_token(
+            // The issuer a mint reached at no address of this emulator announces, which is the
+            // one every call of this suite's harness is reached at (it addresses this service's
+            // own regional endpoint host).
+            cognito::state::OIDC_TOKEN_ISSUER,
             pool_id,
             identity_id,
             authenticated_by,

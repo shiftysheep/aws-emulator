@@ -68,9 +68,12 @@ fn cloudwatch_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow
 /// whose `StartTime` is more than three hours ago (`L-C1B4557E`, 396 000 a second and NOT
 /// adjustable) and the ALARM MUTE RULES of the account (`L-6411EBD9`, two thousand of them,
 /// counted by the `AWS/Usage` `ResourceCount` series of the rule resource over a five-minute
-/// window). The rows whose own figures are not among the data available here carry the figure
-/// this service publishes for the SOURCED sibling of their own plane, named at their call
-/// site, and each is replaced the moment its own figure is sourced.
+/// window). It states two more: the rate of the metric-data QUERY DEFINITION read
+/// (`L-25F0DE0E`, five requests a second) and the PromQL ALARMS of the account
+/// (`L-857D2C24`, fifteen thousand of them over a five-minute window), each published below
+/// under its own code. The rows whose own figures are not among the data available here carry
+/// the figure this service publishes for the SOURCED sibling of their own plane, named at
+/// their call site, and each is replaced the moment its own figure is sourced.
 pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
     vec![
         // This API states its own rate: "There is a limit of 20 transactions per second
@@ -84,6 +87,11 @@ pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
         cloudwatch_request_rate("DescribeAnomalyDetectors", 10.0).code("L-6300B446"),
         cloudwatch_request_rate("GetMetricData", 500.0).code("L-5E141212"),
         cloudwatch_request_rate("GetMetricStatistics", 400.0).code("L-EE839489"),
+        // The rate of the metric-data QUERY DEFINITION read, published under the code and at
+        // the rate the recorded listing states for it: a row of the per-API rate class, so it
+        // carries that operation's call count and the one-second window the class is published
+        // over.
+        cloudwatch_request_rate("GetMetricDataQueryDefinition", 5.0).code("L-25F0DE0E"),
         // The DASHBOARD plane's write call. SOURCE: the recorded listing of this code,
         // which states the operation it throttles; its own published figure is not among
         // the data available here, so the row carries the rate this service publishes for
@@ -192,5 +200,15 @@ pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
         quota("Canary limit", 500.0)
             .code("L-C1FE0F5C")
             .describe("The maximum number of canaries per account per region."),
+        // The PromQL ALARM plane of the account, published under the code, at the limit and
+        // over the FIVE-MINUTE window the recorded listing states for it: a count of the
+        // alarms the account holds rather than a request rate, so it carries no call count of
+        // an API, and that listing states no usage series for it, so the row publishes none.
+        // Its sentence is not among the data available here, so it carries this catalog's
+        // counted-plane wording around the plane's own phrase, replaced the moment the row's
+        // own text can be sourced.
+        counted_plane("Number of PromQL alarms", "PromQL alarms", 15_000.0)
+            .code("L-857D2C24")
+            .period(5, "MINUTE"),
     ]
 }

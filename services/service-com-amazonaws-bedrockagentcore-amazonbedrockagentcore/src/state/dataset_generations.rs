@@ -186,7 +186,8 @@ fn instant_of(at: ::aws_smithy_types::DateTime) -> SystemTime {
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
-/// The sentence a start is refused with when the account holds no dataset under the id the
+/// The sentence a call ADDRESSED TO a dataset — a start of a generation on it, or a listing of
+/// the generations it holds — is refused with when the account holds no dataset under the id the
 /// path named.
 ///
 /// Entirely FIXED text: the data plane names the resource that did not resolve and no value of
@@ -196,15 +197,15 @@ fn instant_of(at: ::aws_smithy_types::DateTime) -> SystemTime {
 /// the generation surface states its own.)
 pub const GENERATION_DATASET_NOT_FOUND_MESSAGE: &str = "Dataset not found";
 
-/// The sentence a call on ONE generation of a dataset is refused with when the dataset is there
-/// and holds no generation under the id the path named.
+/// The sentence a call on ONE generation of a dataset is refused with when the path resolves no
+/// generation.
 ///
 /// Entirely FIXED text, for the same reason [`GENERATION_DATASET_NOT_FOUND_MESSAGE`] is: the
-/// surface names the resource that did not resolve and quotes no value of the request back. The
-/// DATASET is resolved first, so a call addressed to a dataset the account does not hold is
-/// refused about the dataset rather than about the generation — the two conditions have
-/// different remedies, and a client telling them apart reads which resource is gone off the
-/// sentence.
+/// surface names the resource that did not resolve and quotes no value of the request back.
+/// `DeleteDatasetGeneration` states it for ANY path that resolves no generation, the dataset's
+/// own absence included: the delete is `@idempotent`, so what a repeated or raced delete is told
+/// is that this generation's record is gone, and the parent it was nested under is never what a
+/// delete of a generation reports missing.
 pub const DATASET_GENERATION_NOT_FOUND_MESSAGE: &str = "Dataset generation not found";
 
 /// Whether the account holds a dataset under `dataset_id` at `now`, read off the component that

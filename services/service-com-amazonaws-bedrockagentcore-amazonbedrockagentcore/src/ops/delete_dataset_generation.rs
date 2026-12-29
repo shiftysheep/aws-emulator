@@ -5,10 +5,13 @@
 //! plane ([`crate::state::dataset_generations`]): the generation stops resolving, so a later
 //! read of it is the modelled 404, while the examples it added stay in the dataset's draft.
 //!
-//! A generation is a resource OF the dataset the path names, so the DATASET is resolved first,
-//! against the component that owns datasets: a `datasetId` the account holds no dataset under is
-//! refused about the dataset, and a `generationId` that dataset holds none of about the
-//! generation.
+//! A generation is a resource OF the dataset the path names, and the `(datasetId, generationId)`
+//! pair the path spells is resolved as ONE lookup of the generation: every path that resolves no
+//! generation is refused about the GENERATION the path addressed
+//! ([`crate::state::DATASET_GENERATION_NOT_FOUND_MESSAGE`]) — including one whose dataset the
+//! account does not hold, since a dataset that is not there holds no generation either. The
+//! operation is `@idempotent`, so what a caller repeating the delete is told is that this
+//! generation's record is gone.
 //!
 //! ## Shape of an operation
 //!
@@ -183,12 +186,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The dataset is resolved FIRST, by the component that owns it: a delete addressed to a
-        // dataset the account does not hold is refused about the dataset, not about a generation
-        // of it.
+        // Whether the dataset is there at all is read off the component that owns it, which also
+        // materialises the dataset removals the clock already made due. A dataset the account
+        // does not hold holds no generation, so the path resolves nothing — and what this delete
+        // reports missing is the resource the path ADDRESSED, the generation, not the dataset it
+        // was nested under.
         if !crate::state::generation_dataset_is_held(&*self.engine, &input.dataset_id, now) {
             return Err(not_found(
-                crate::state::GENERATION_DATASET_NOT_FOUND_MESSAGE.to_string(),
+                crate::state::DATASET_GENERATION_NOT_FOUND_MESSAGE.to_string(),
             ));
         }
 
@@ -206,7 +211,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's modelled 404, for the resource of the path that did not resolve.
+/// This operation's modelled 404, about the GENERATION the path addressed — the only resource it
+/// reports missing, however much of the path failed to resolve.
 fn not_found(message: String) -> DeleteDatasetGenerationError {
     DeleteDatasetGenerationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),

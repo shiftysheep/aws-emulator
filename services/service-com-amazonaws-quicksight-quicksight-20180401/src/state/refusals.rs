@@ -37,6 +37,11 @@
 //!   name the service holds no record of — is that locator alone, with no sentence
 //!   before it.
 //!
+//! A governance policy ASSIGNMENT has no address of its own — it is the fact that a
+//! principal holds a policy of one type — and the service words every refusal of a write to
+//! one as the same statement that the request conflicts with the state it found
+//! ([`POLICY_ASSIGNMENT_CONFLICT_MESSAGE`]), naming neither the principal nor the policy.
+//!
 //! A refusal about an allowance names the resource whose allowance ran out, and
 //! that resource is the parent the counted children hang on, not the child the
 //! refused call named.
@@ -47,7 +52,7 @@
 
 use std::fmt::Write as _;
 
-use super::{custom_permissions_arn, data_set_arn, data_source_arn, dashboard_arn, dashboard_version_arn, folder_arn, ingestion_arn, theme_arn, RESERVED_TAG_PREFIXES};
+use super::{custom_permissions_arn, data_set_arn, data_source_arn, dashboard_arn, dashboard_version_arn, folder_arn, ingestion_arn, theme_arn, MAX_POLICY_ASSIGNMENTS, RESERVED_TAG_PREFIXES};
 
 /// The resource kind a folder refusal names.
 const FOLDER: &str = "Folder";
@@ -75,6 +80,10 @@ const DATA_SET: &str = "DataSet";
 /// The resource kind a custom-permissions refusal names, as the service's own
 /// `CustomPermissions` shape spells it.
 const CUSTOM_PERMISSIONS: &str = "CustomPermissions";
+
+/// The resource kind a governance-policy refusal names: the policy a principal is
+/// assigned, as every member that carries one spells it (`PolicyArn`, `PolicyType`).
+pub const GOVERNANCE_POLICY: &str = "Policy";
 
 /// `"<kind> <arn> already exists"`: the conflict a create hits when the id it names
 /// is already taken by a resource of that kind.
@@ -766,6 +775,52 @@ pub fn deleted_user_not_found_message(
     format!(
         "User {user_name} does not exist.{}",
         user_scope_fields(aws_account_id, namespace, user_name)
+    )
+}
+
+/// The message every refusal of a governance policy-assignment write carries, as the
+/// service words a conflicted write: the class of the failure, not which of the request's
+/// conditions did not hold.
+///
+/// One sentence covers all of them — a principal that does not hold the policy the request
+/// expected of that type, an assignment that moved past the revision the request was
+/// conditioned on, and a principal holding another policy of the type a removal named — so
+/// a client reads the same text whichever of them it hit, and whether it called the single
+/// write or the batch one.
+pub const POLICY_ASSIGNMENT_CONFLICT_MESSAGE: &str = "The request conflicts with the current state.";
+
+/// The refusal a policy-assignment call reports for a `PolicyArn` that names no governance
+/// policy of this service: the member it was carried in, and the value it carried.
+///
+/// Neither the writes nor the batch writes take a `PolicyType`, so the policy's ARN is the
+/// only thing that says which of a principal's policies the call is about; a value that
+/// names no governance policy addresses nothing the service can assign.
+pub fn policy_arn_invalid_message(member: &str, policy_arn: &str) -> String {
+    format!("{member} {policy_arn} is not the ARN of a Quick Sight governance policy")
+}
+
+/// The refusal a batch policy-assignment call reports for a principal its list names more
+/// than once: the member the list was carried in, and the ARN that repeats.
+///
+/// Both batch lists document each principal ARN as unique within the request, so a repeated
+/// one would otherwise have its second entry applied against what its first entry just
+/// wrote.
+/// Source: smithy_query(query="doc", shape="BatchPutPolicyAssignmentByPolicyRequest",
+/// member="Assignments").
+pub fn duplicate_principal_message(member: &str, principal_arn: &str) -> String {
+    format!(
+        "{member} names the principal {principal_arn} more than once; each principal ARN \
+         must be unique within the request"
+    )
+}
+
+/// The refusal a policy-assignment write reports when this emulator already holds as many
+/// assignments as it will ([`MAX_POLICY_ASSIGNMENTS`]): the ceiling itself, so a caller can
+/// tell a full store apart from a request its conditions refused.
+pub fn policy_assignment_ceiling_message() -> String {
+    format!(
+        "This QuickSight emulator holds the maximum of {MAX_POLICY_ASSIGNMENTS} policy \
+         assignments."
     )
 }
 

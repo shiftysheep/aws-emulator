@@ -553,17 +553,11 @@ fn filter_values<'a>(interface: &'a NetworkInterface, name: &str) -> Vec<Cow<'a,
             text(association().and_then(|found| found.public_dns_name.as_deref()))
         }
         "association.public-ip" => text(association().and_then(|found| found.public_ip.as_deref())),
-        // The attach time compares as the wire carries it: RFC 3339 in UTC, the rendering
-        // `@timestampFormat` `date-time` names.
-        "attachment.attach-time" => attachment()
-            .and_then(|found| found.attach_time.as_ref())
-            .and_then(|at| {
-                at.fmt(::aws_smithy_types::date_time::Format::DateTime)
-                    .ok()
-            })
-            .map(Cow::Owned)
-            .into_iter()
-            .collect(),
+        // The attach time compares as the wire carries it: the millisecond ISO 8601 UTC form
+        // this service reports an instant in ([`crate::state::filter_timestamp_values`]).
+        "attachment.attach-time" => crate::state::filter_timestamp_values(
+            attachment().and_then(|found| found.attach_time),
+        ),
         "attachment.attachment-id" => {
             text(attachment().and_then(|found| found.attachment_id.as_deref()))
         }

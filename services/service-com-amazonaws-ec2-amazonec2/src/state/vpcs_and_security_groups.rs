@@ -18,44 +18,74 @@ use crate::ops::types::{NetworkInterfaceAssociation, VpcIpv6CidrBlockAssociation
 pub const OPAQUE_HEX_ID_DIGITS: usize = 32;
 
 /// How many of an ALLOTTED identifier's low bits are MIXED
-/// ([`ComAmazonawsEc2Amazonec2State::mint_allotted_long_id`]): forty, ten of the seventeen
+/// ([`ComAmazonawsEc2Amazonec2State::mint_allotted_long_id`]): twenty, five of the seventeen
 /// hexadecimal digits such an id prints.
 ///
-/// Wide enough that the digits of one id say nothing about the next, and narrow enough that the
-/// block above them — the part that climbs once per mint — leaves room for far more ids than
-/// this store's record ceilings admit.
-const ALLOTTED_ID_MIXED_BITS: u32 = 40;
+/// Wide enough that the digits of one id say nothing about the next — a value a caller derives
+/// by rewriting the last digits of an id it holds lands on no identifier this mint allotted —
+/// and narrow enough that the block above them, the part that climbs once per mint, leaves
+/// room for orders of magnitude more ids than this store's record ceilings admit while the
+/// whole run stays inside the space the mints of this store allot from
+/// ([`HIGHEST_ALLOTTED_IDENTIFIER`]).
+const ALLOTTED_ID_MIXED_BITS: u32 = 20;
 
 /// The block an account's FIRST allotted identifier sits in
-/// ([`ComAmazonawsEc2Amazonec2State::mint_allotted_long_id`]), which is the top 24 bits of that
-/// identifier — the part that climbs once per mint.
+/// ([`ComAmazonawsEc2Amazonec2State::mint_allotted_long_id`]), which is the part of that
+/// identifier above [`ALLOTTED_ID_MIXED_BITS`] — the part that climbs once per mint.
 ///
-/// High in the space, so the digits of an id this service allots do not open with the run of
-/// `0`s that a small number written out in hexadecimal prints as, and far enough below the top
-/// of the 64-bit space — the space the seventeenth digit of the long id form leaves `0` — that
-/// several million further blocks fit above it.
-const ALLOTTED_ID_FIRST_BLOCK: u64 = 0x8d_4e1b << ALLOTTED_ID_MIXED_BITS;
+/// High enough in the space that the digits of an id this service allots read as an identifier
+/// rather than as a position in a sequence, clear of the run the AMI mint allots from
+/// ([`ComAmazonawsEc2Amazonec2State::mint_image_id`], which starts orders of magnitude lower),
+/// and far enough below [`HIGHEST_ALLOTTED_IDENTIFIER`] — the ceiling every mint of this store
+/// allots under — that the whole run this mint can climb stays inside it.
+const ALLOTTED_ID_FIRST_BLOCK: u64 = 0x2c_f1a7 << ALLOTTED_ID_MIXED_BITS;
+
+/// The identifier the `ordinal`th allotment of this store's long resource-id mint carries:
+/// [`ALLOTTED_ID_FIRST_BLOCK`] plus `ordinal` whole blocks, plus the MIXED position inside
+/// that block.
+///
+/// The ONE statement of the allotment, read by the mint that spends it
+/// ([`ComAmazonawsEc2Amazonec2State::mint_allotted_long_id`]) and by the reader that bounds
+/// what the mint can have spent ([`ComAmazonawsEc2Amazonec2State::allotted_long_identifier_reach`]),
+/// so the two cannot drift apart. The position inside the block is the ordinal MIXED by the
+/// store's shared bijection ([`spread_counter`]), so nothing is read off a clock or a random
+/// source: the same sequence of calls allots the same identifiers. The arithmetic is written
+/// saturating, so a run longer than the space holds answers the top of it rather than wrapping
+/// onto an identifier already allotted.
+fn allotted_long_identifier(ordinal: u64) -> u64 {
+    let block = ordinal.saturating_mul(1 << ALLOTTED_ID_MIXED_BITS);
+    let mixed = spread_counter(ordinal) & ((1 << ALLOTTED_ID_MIXED_BITS) - 1);
+    ALLOTTED_ID_FIRST_BLOCK
+        .saturating_add(block)
+        .saturating_add(mixed)
+}
 
 impl ComAmazonawsEc2Amazonec2State {
-    /// Mint the next id for `prefix`, e.g. `vpc-00000000000000001`.
+    /// Mint the id of the next resource `prefix` names: `prefix`, a hyphen and
+    /// [`LONG_RESOURCE_ID_DIGITS`] lowercase hexadecimal digits, the long EC2 resource-id form
+    /// (the model's own id patterns read like `^vpc-([0-9a-f]{8}|[0-9a-f]{17})$`).
     ///
-    /// EC2 resource ids are `<prefix>-<hex>`, with 8 or 17 lowercase hex digits (the
-    /// model's own id patterns read like `^vpc-([0-9a-f]{8}|[0-9a-f]{17})$`), so the
-    /// suffix is 17 lowercase hex digits of the monotonic counter.
+    /// The name every writer of this crate calls the long resource-id mint by, and ONE mint
+    /// behind it: the identifier is ALLOTTED out of the id space
+    /// ([`Self::mint_allotted_long_id`]) rather than written out as a count, so no id this
+    /// service issues carries an ordinal a reader could count with, derive its neighbour from
+    /// or guess the next of — an id a caller builds by altering a digit of one it legitimately
+    /// holds names no resource of the account, and the describe of that id refuses instead of
+    /// answering a DIFFERENT live resource.
     pub fn next_id(&mut self, prefix: &str) -> String {
-        self.id_counter = self.id_counter.saturating_add(1);
-        format!("{prefix}-{:017x}", self.id_counter)
+        self.mint_allotted_long_id(prefix)
     }
 
     /// Mint the id of a resource whose identifier AWS ALLOTS rather than counts: `prefix`, a
     /// hyphen and [`LONG_RESOURCE_ID_DIGITS`] lowercase hexadecimal digits of an identifier
     /// whose low [`ALLOTTED_ID_MIXED_BITS`] bits are mixed.
     ///
-    /// The form [`Self::next_id`] prints, of an identifier that is NOT the next value of a
-    /// count. EC2 allots a resource identifier out of a wide space, so the digits of an id it
-    /// issues carry no ordinal a reader could count with, derive its neighbour from or guess the
-    /// next of — which is what tells an id the service issued from a value a caller wrote down
-    /// for itself. A counter written out as hexadecimal is the opposite: it prints as a run of
+    /// The ONE long resource-id mint of this crate, the one [`Self::next_id`] calls, minting an
+    /// identifier that is NOT the next value of a count. EC2 allots a resource identifier out
+    /// of a wide space, so the digits of an id it issues carry no ordinal a reader could count
+    /// with, derive its neighbour from or guess the next of — which is what tells an id the
+    /// service issued from a value a caller wrote down for itself. A counter written out as
+    /// hexadecimal is the opposite: it prints as a run of
     /// `0`s and one or two significant digits, so a client that validates or correlates ids by
     /// the form AWS mints them in rejects it.
     ///
@@ -72,13 +102,89 @@ impl ComAmazonawsEc2Amazonec2State {
     /// crate takes it.
     pub fn mint_allotted_long_id(&mut self, prefix: &str) -> String {
         self.id_counter = self.id_counter.saturating_add(1);
-        let ordinal = self.id_counter;
-        let block = ordinal.saturating_mul(1 << ALLOTTED_ID_MIXED_BITS);
-        let mixed = spread_counter(ordinal) & ((1 << ALLOTTED_ID_MIXED_BITS) - 1);
-        let identifier = ALLOTTED_ID_FIRST_BLOCK
-            .saturating_add(block)
-            .saturating_add(mixed);
+        let identifier = allotted_long_identifier(self.id_counter);
         format!("{prefix}-{identifier:0width$x}", width = LONG_RESOURCE_ID_DIGITS)
+    }
+
+    /// The TOP of the identifier run this store's long resource-id mint has already allotted
+    /// from — the highest identifier it can so far have spent on a resource.
+    ///
+    /// The position of the mint, for the clause that tells an identifier this service may
+    /// have issued from one it cannot have ([`Self::allotted_long_identifier_was_issued`]):
+    /// the mint allots one identifier per block ([`ALLOTTED_ID_MIXED_BITS`] bits wide) and has
+    /// allotted `id_counter` of them from [`ALLOTTED_ID_FIRST_BLOCK`] up, so the top of the
+    /// last block it drew from bounds everything it can have handed out. An identifier above
+    /// it was issued to nothing at all — the `0123456789abcdef0` shape the documentation
+    /// examples and hand-written probes carry sits orders of magnitude above the whole run.
+    ///
+    /// The arithmetic is saturating, so a counter driven past the space answers the top of it
+    /// rather than wrapping below the run.
+    #[must_use]
+    pub fn allotted_long_identifier_reach(&self) -> u64 {
+        ALLOTTED_ID_FIRST_BLOCK
+            .saturating_add(
+                self.id_counter
+                    .saturating_add(1)
+                    .saturating_mul(1 << ALLOTTED_ID_MIXED_BITS),
+            )
+            .saturating_sub(1)
+    }
+
+    /// Whether `identifier` is one this store's long resource-id mint COULD have issued: a
+    /// value at or below the top of the run it allots from
+    /// ([`Self::allotted_long_identifier_reach`]).
+    ///
+    /// The clause the id readers that tell a value this service may have issued from one it
+    /// cannot have ask ([`Self::long_form_id_was_never_issued`], [`Self::id_was_issued`],
+    /// [`Self::image_identifier_was_never_issued`]): an identifier the mint has reached is one
+    /// it may have spent, so a request naming it is looked up and answered as a resource that
+    /// does not exist — which is what keeps that not-found half reachable for the resource an
+    /// issued id named and that has since gone. An identifier ABOVE the whole run was issued
+    /// to nothing at all and names no resource this service could ever have held: the
+    /// `0123456789abcdef0` shape the documentation examples and hand-written probes carry sits
+    /// orders of magnitude above it.
+    ///
+    /// Asked of the run's top rather than of each allotment inside it, which is the
+    /// conservative direction: it reports a value the mint may yet spend as a resource that
+    /// does not exist rather than as an id this service cannot read.
+    /// [`Self::allotted_long_identifier_was_spent`] is the narrower question, for the readers
+    /// that need to know the mint DID spend it.
+    #[must_use]
+    pub fn allotted_long_identifier_was_issued(&self, identifier: u128) -> bool {
+        identifier <= u128::from(self.allotted_long_identifier_reach())
+    }
+
+    /// Whether `identifier` is one this store's long resource-id mint ALLOTTED to a resource
+    /// — the question "did this service spend this identifier" rather than "could it have".
+    ///
+    /// The mint allots one identifier per block ([`allotted_long_identifier`], a different
+    /// value in each block it draws from), so the identifiers it has spent are exactly the
+    /// allotments of the ordinals it has reached: given an identifier, the block it sits in
+    /// names the only ordinal that could have carried it, and the allotment of that ordinal
+    /// either is that identifier or the mint never spent it. That is the DECODE EC2 makes of a
+    /// long id before it resolves anything, so a value no allotment produced names no resource
+    /// of any kind, while one an allotment did produce names a resource of SOME kind — the
+    /// mint is shared by every kind this store counts, so which kind it was spent on is a
+    /// question only the stores themselves answer.
+    ///
+    /// Read by the id readers that tell a value whose identifier the service spent on ANOTHER
+    /// kind of resource from one it issued to nothing at all
+    /// ([`Self::image_id_identifies_another_resource`],
+    /// [`Self::instance_id_identifies_another_resource`]), beside
+    /// [`Self::allotted_long_identifier_reach`], which answers the wider question of what the
+    /// mint can so far have reached.
+    #[must_use]
+    pub fn allotted_long_identifier_was_spent(&self, identifier: u128) -> bool {
+        let Ok(identifier) = u64::try_from(identifier) else {
+            return false;
+        };
+        let Some(offset) = identifier.checked_sub(ALLOTTED_ID_FIRST_BLOCK) else {
+            return false;
+        };
+        let ordinal = offset >> ALLOTTED_ID_MIXED_BITS;
+        ordinal >= 1
+            && ordinal <= self.id_counter
+            && allotted_long_identifier(ordinal) == identifier
     }
 
     /// Mint an id of the OPAQUE form AWS hands out for a resource that no request names by id

@@ -22,7 +22,8 @@ use super::{
     in_hashed_enum_order, in_length_bounds_first_order, in_length_ceiling_first_order,
     in_member_path_order,
     in_pattern_first_order, in_stated_enum_order,
-    in_tabled_enum_order, instance_type_mismatch, invalid_parameter_value, map_key_refusal,
+    in_tabled_enum_order, in_tabled_enum_order_by_value, instance_type_mismatch,
+    invalid_parameter_value, map_key_refusal,
     map_key_refusal_quoting, map_key_requirements_refusal, map_value_set_clause,
     member_named_clause,
     must_be_at_least, must_be_at_most,
@@ -33,6 +34,7 @@ use super::{
     pattern_mismatch, pattern_requirement_unstated, property_count_refusal,
     quoting_the_submitted_collection, quoting_the_whole_submitted_value, requirement,
     stated_enum_value_set, stated_length, string_too_long, string_too_short, tabled_enum_order,
+    tabled_enum_order_by_value,
     StatedEnumValueSets,
 };
 use super::{blob_byte_count, stated_blob_byte_count};
@@ -2032,6 +2034,99 @@ fn a_tabled_value_set_is_stated_in_the_order_that_table_is_walked() {
         tabled_enum_order(&declared),
         hashed_enum_order(&declared),
         "the two recorded tables are different orders, not one"
+    );
+}
+
+/// RULE: the SAME table read with a chain filled from the values themselves — two values of
+/// one bucket in VALUE order rather than declaration order — re-orders a set and changes
+/// nothing else, and reaches the same order whatever order the values arrived in.
+#[test]
+fn a_value_filled_table_states_two_colliding_values_in_value_order() {
+    // The set a refusal is recorded stating this way:
+    // `com.amazonaws.applicationautoscaling#ServiceNamespace`
+    // (`smithy_query(query="shape", shape="ServiceNamespace")`), whose `comprehend`, `rds`
+    // and `sagemaker` share one bucket and whose `cassandra` and `ec2` share another.
+    let declared = [
+        "ecs",
+        "elasticmapreduce",
+        "ec2",
+        "appstream",
+        "dynamodb",
+        "rds",
+        "sagemaker",
+        "custom-resource",
+        "comprehend",
+        "lambda",
+        "cassandra",
+        "kafka",
+        "elasticache",
+        "neptune",
+        "workspaces",
+    ];
+    let expected = [
+        "comprehend",
+        "rds",
+        "sagemaker",
+        "appstream",
+        "elasticmapreduce",
+        "dynamodb",
+        "lambda",
+        "ecs",
+        "cassandra",
+        "ec2",
+        "neptune",
+        "kafka",
+        "workspaces",
+        "custom-resource",
+        "elasticache",
+    ];
+
+    // Whatever order the values arrive in: as declared, sorted, and reversed.
+    let mut sorted = declared;
+    sorted.sort_unstable();
+    let mut reversed = declared;
+    reversed.reverse();
+    for (case, values) in [
+        ("as the model declares them", &declared[..]),
+        ("sorted", &sorted[..]),
+        ("reversed", &reversed[..]),
+    ] {
+        let actual = tabled_enum_order_by_value(values);
+        assert_eq!(
+            actual,
+            expected.to_vec(),
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    // The declaration-first chain of the other reading of this table is NOT this order, so
+    // the two are not one function.
+    assert_ne!(
+        tabled_enum_order(&declared),
+        tabled_enum_order_by_value(&declared),
+        "a value-filled chain and a declaration-filled chain are different orders"
+    );
+
+    // On the violation: only the values move, and every other kind is left alone.
+    let values: Vec<String> = declared.iter().map(|value| (*value).to_owned()).collect();
+    let reported = violation("serviceNamespace", ViolationKind::EnumValue(values), "dynamo");
+    let restated = in_tabled_enum_order_by_value(&reported);
+    assert_eq!(
+        restated.kind,
+        ViolationKind::EnumValue(expected.iter().map(|value| (*value).to_owned()).collect()),
+        "case \"the reported violation\": wrong value set, got {:?}",
+        restated.kind
+    );
+    assert_eq!(
+        (restated.path.as_str(), restated.value.as_deref()),
+        ("serviceNamespace", Some("dynamo")),
+        "case \"the reported violation\": nothing but the value set may move"
+    );
+    let other = violation("name", ViolationKind::MinLength(1), "");
+    assert_eq!(
+        in_tabled_enum_order_by_value(&other).message(),
+        other.message(),
+        "a violation that is not an enum value set must be left alone"
     );
 }
 

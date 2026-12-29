@@ -27,3 +27,9 @@ pub struct ListChangeSetOperationsOutput {
     pub next_token: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.context#AccessDeniedException")]
+#[derive(Debug, Clone, Default)]
+pub struct AccessDeniedException {
+    pub message: String,
+}
+

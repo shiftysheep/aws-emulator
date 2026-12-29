@@ -21,8 +21,9 @@
 //! * an ARN no stored resource carries: `ResourceNotFoundException` (404), whose message
 //!   IS that `ResourceArn` verbatim ([`crate::state::tagged_resource_not_found`]).
 //!
-//! `materialize_due` runs first, as on every handler: it applies only what the CLOCK
-//! already owed at this instant.
+//! `materialize_due` runs first, under the clock rule [`crate::state`] states once ("The
+//! clock, and who materialises it"): it applies only what the CLOCK already owed at this
+//! instant.
 //!
 //! ## Shape of an operation
 //!

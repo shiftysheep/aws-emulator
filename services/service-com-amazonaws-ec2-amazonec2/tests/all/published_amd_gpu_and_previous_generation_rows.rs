@@ -321,7 +321,7 @@ const ROWS: [Row; 23] = [
         memory_mib: 384 * 1024,
         vcpus: (192, 192, 1),
         ebs: Some((60_000, 240_000, 60_000, 240_000)),
-        ebs_attachments: (79, "shared"),
+        ebs_attachments: (79, "dedicated"),
         instance_store: None,
         processor: ("AMD", 4.5),
         ipv6: true,

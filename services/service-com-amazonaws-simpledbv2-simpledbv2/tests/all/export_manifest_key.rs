@@ -26,7 +26,8 @@
 use serde_json::{json, Value};
 
 use crate::domain_export_lifecycle::{
-    emulator_with_domains, member, ok_call, poll_until_succeeded, LONGEST_KEY_PREFIX,
+    answer_export_run_as_written, emulator_and_engine_with_domains, member, ok_call,
+    poll_until_succeeded, LONGEST_KEY_PREFIX,
 };
 
 /// The segment the PUBLISHED `exportManifest` rendering carries, the segment the export's
@@ -113,7 +114,10 @@ fn start_body(prefix: Option<&str>, domain: &str) -> Value {
 async fn a_finished_exports_manifest_key_is_the_summary_file_of_its_own_key_space() {
     let rows = rows();
     let domains: Vec<&str> = rows.iter().map(|(_, _, domain)| *domain).collect();
-    let router = emulator_with_domains(&domains);
+    // The engine beside the router: a single-service router has no Amazon S3, so nothing
+    // answers an export's write and the answer a COMPLETED export is settled off is recorded
+    // through the store's own seam (`answer_export_run_as_written`).
+    let (router, engine) = emulator_and_engine_with_domains(&domains);
 
     // Every row's export is started first, so the clock runs all of them at once and no
     // row waits on another's span.
@@ -123,6 +127,7 @@ async fn a_finished_exports_manifest_key_is_the_summary_file_of_its_own_key_spac
         let accepted = ok_call(&router, "StartDomainExport", &start_body(prefix, domain)).await;
         let export_arn = member(&accepted, "exportArn")
             .unwrap_or_else(|| panic!("case {case:?}: no exportArn in {accepted:?}"));
+        answer_export_run_as_written(&engine, &export_arn);
         started.push((row, export_arn));
     }
 
@@ -190,7 +195,7 @@ async fn a_finished_exports_manifest_key_is_the_summary_file_of_its_own_key_spac
 /// other's.
 #[tokio::test]
 async fn two_exports_of_one_domain_into_one_prefix_keep_their_own_manifest_keys() {
-    let router = emulator_with_domains(&["twice-exported"]);
+    let (router, engine) = emulator_and_engine_with_domains(&["twice-exported"]);
     let body = start_body(Some("exports/"), "twice-exported");
 
     let mut keys: Vec<String> = Vec::new();
@@ -204,6 +209,10 @@ async fn two_exports_of_one_domain_into_one_prefix_keep_their_own_manifest_keys(
         arns.push(
             member(&accepted, "exportArn")
                 .unwrap_or_else(|| panic!("case round {round}: no exportArn in {accepted:?}")),
+        );
+        answer_export_run_as_written(
+            &engine,
+            arns.last().unwrap_or_else(|| panic!("case round {round}: the ARN just pushed")),
         );
     }
     for (round, export_arn) in arns.iter().enumerate() {

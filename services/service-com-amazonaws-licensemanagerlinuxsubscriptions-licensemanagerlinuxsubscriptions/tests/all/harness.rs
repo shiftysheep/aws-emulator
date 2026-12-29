@@ -616,6 +616,26 @@ pub async fn tag(h: &Harness, resource_arn: &str, tags: &Value) -> Reply {
     .await
 }
 
+/// `count` distinct generated tag keys, for a suite whose rule is about the SIZE or the
+/// PRESENCE of a tag selection rather than about particular keys.
+pub fn generated_tag_keys(count: usize) -> Vec<String> {
+    (0..count).map(|index| format!("key-{index:03}")).collect()
+}
+
+/// `count` distinct generated pairs, as the JSON tag map a write carries: the keys
+/// [`generated_tag_keys`] answers, each with a value derived from it.
+pub fn generated_tag_map(count: usize) -> Value {
+    Value::Object(
+        generated_tag_keys(count)
+            .into_iter()
+            .map(|key| {
+                let value = Value::String(format!("value-of-{key}"));
+                (key, value)
+            })
+            .collect::<serde_json::Map<String, Value>>(),
+    )
+}
+
 /// `UntagResource`: `DELETE /tags/{resourceArn}?tagKeys=…`.
 pub async fn untag(h: &Harness, resource_arn: &str, tag_keys: &[&str]) -> Reply {
     let query: Vec<String> = tag_keys

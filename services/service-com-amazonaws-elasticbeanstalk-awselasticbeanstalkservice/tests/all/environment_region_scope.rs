@@ -29,7 +29,6 @@
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
 use crate::harness::{wait_for_status_in_region, Answer, Emulator, SOLUTION_STACK, TEST_REGION};
-use crate::lifecycle::account;
 
 /// The application every environment below is launched under — one name, since an
 /// application name is a namespace of the whole account.
@@ -57,8 +56,7 @@ enum By {
     Id,
 }
 
-/// One row of the table: an operation, how it names the environment, and the
-/// template it words a missing environment in.
+/// One row of the table: an operation and how it names the environment.
 struct Row {
     case: &'static str,
     action: &'static str,
@@ -66,10 +64,6 @@ struct Row {
     /// The members the request carries beside the identifier, for an operation
     /// that needs more than the environment to be well formed.
     members: &'static [(&'static str, &'static str)],
-    /// Whether the operation words a missing environment in the lifecycle
-    /// template (`Environment not found with …`) rather than the shared one
-    /// (`No Environment found for …`).
-    lifecycle_wording: bool,
 }
 
 /// Every environment-scoped operation, with the member that names the
@@ -82,150 +76,123 @@ fn rows() -> Vec<Row> {
             action: "DescribeInstancesHealth",
             by: By::Name,
             members: &[("AttributeNames.member.1", "All")],
-            lifecycle_wording: false,
         },
         Row {
             case: "the instance health report by id",
             action: "DescribeInstancesHealth",
             by: By::Id,
             members: &[("AttributeNames.member.1", "HealthStatus")],
-            lifecycle_wording: false,
         },
         Row {
             case: "the environment health report by name",
             action: "DescribeEnvironmentHealth",
             by: By::Name,
             members: &[("AttributeNames.member.1", "All")],
-            lifecycle_wording: false,
         },
         Row {
             case: "the environment health report by id",
             action: "DescribeEnvironmentHealth",
             by: By::Id,
             members: &[("AttributeNames.member.1", "Status")],
-            lifecycle_wording: false,
         },
         Row {
             case: "the resource report by name",
             action: "DescribeEnvironmentResources",
             by: By::Name,
             members: &[],
-            lifecycle_wording: false,
         },
         Row {
             case: "the managed actions report by id",
             action: "DescribeEnvironmentManagedActions",
             by: By::Id,
             members: &[],
-            lifecycle_wording: false,
         },
         Row {
             case: "the managed action history by name",
             action: "DescribeEnvironmentManagedActionHistory",
             by: By::Name,
             members: &[],
-            lifecycle_wording: false,
         },
         Row {
             case: "an application server restart by name",
             action: "RestartAppServer",
             by: By::Name,
             members: &[],
-            lifecycle_wording: false,
         },
         Row {
             case: "a rebuild by id",
             action: "RebuildEnvironment",
             by: By::Id,
             members: &[],
-            lifecycle_wording: false,
         },
         Row {
             case: "an update cancellation by name",
             action: "AbortEnvironmentUpdate",
             by: By::Name,
             members: &[],
-            lifecycle_wording: false,
         },
         Row {
             case: "an information request by name",
             action: "RequestEnvironmentInfo",
             by: By::Name,
             members: &[("InfoType", "tail")],
-            lifecycle_wording: false,
         },
         Row {
             case: "an information retrieval by id",
             action: "RetrieveEnvironmentInfo",
             by: By::Id,
             members: &[("InfoType", "tail")],
-            lifecycle_wording: false,
         },
         Row {
             case: "a managed action application by name",
             action: "ApplyEnvironmentManagedAction",
             by: By::Name,
             members: &[("ActionId", "action-1")],
-            lifecycle_wording: false,
         },
         Row {
             case: "an operations role association by name",
             action: "AssociateEnvironmentOperationsRole",
             by: By::Name,
             members: &[("OperationsRole", OPERATIONS_ROLE)],
-            lifecycle_wording: false,
         },
         Row {
             case: "an operations role disassociation by name",
             action: "DisassociateEnvironmentOperationsRole",
             by: By::Name,
             members: &[],
-            lifecycle_wording: false,
         },
         Row {
             case: "the deployed configuration report by name",
             action: "DescribeConfigurationSettings",
             by: By::Name,
             members: &[("ApplicationName", APPLICATION)],
-            lifecycle_wording: false,
         },
         Row {
             case: "a draft configuration delete by name",
             action: "DeleteEnvironmentConfiguration",
             by: By::Name,
             members: &[("ApplicationName", APPLICATION)],
-            lifecycle_wording: false,
         },
         Row {
             case: "an update by id",
             action: "UpdateEnvironment",
             by: By::Id,
             members: &[],
-            lifecycle_wording: true,
         },
         Row {
             case: "a termination by name",
             action: "TerminateEnvironment",
             by: By::Name,
             members: &[],
-            lifecycle_wording: true,
         },
     ]
 }
 
-/// The template most of this service's environment lookups word a missing
+/// The template every environment lookup of this service words a missing
 /// environment with, written out here rather than imported from the service so a
 /// change to the wording fails this suite instead of moving with it.
 fn no_environment_found(member: &str, value: &str) -> String {
     format!("No Environment found for {member} = '{value}'.")
-}
-
-/// The template the environment-lifecycle operations word the same refusal with.
-fn missing_environment_in_account(kind: &str, value: &str) -> String {
-    format!(
-        "Environment not found with {kind}: {value} in account '{}'",
-        account()
-    )
 }
 
 /// The request `row` makes about the environment `name`/`environment_id`.
@@ -240,11 +207,9 @@ fn params<'r>(row: &Row, name: &'r str, environment_id: &'r str) -> Vec<(&'r str
 
 /// The refusal `row` must answer for an environment of another Region.
 fn expected_message(row: &Row, name: &str, environment_id: &str) -> String {
-    match (row.lifecycle_wording, row.by) {
-        (false, By::Name) => no_environment_found("EnvironmentName", name),
-        (false, By::Id) => no_environment_found("EnvironmentId", environment_id),
-        (true, By::Name) => missing_environment_in_account("Name", name),
-        (true, By::Id) => missing_environment_in_account("Id", environment_id),
+    match row.by {
+        By::Name => no_environment_found("EnvironmentName", name),
+        By::Id => no_environment_found("EnvironmentId", environment_id),
     }
 }
 

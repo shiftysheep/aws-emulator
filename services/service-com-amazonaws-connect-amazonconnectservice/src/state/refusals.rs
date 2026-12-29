@@ -59,7 +59,12 @@
 //!   reports the ARN of the resource that is in use);
 //! * a request that would take a resource past a limit this service holds it to
 //!   ([`limit_exceeded`]), which states ONE fixed sentence whichever limit it was and names
-//!   neither the bound nor the resource the bound is about.
+//!   neither the bound nor the resource the bound is about;
+//! * the per-item reason a BATCH read reports instead of refusing the call, which is that
+//!   batch's own sentence rather than the refusal the single-resource operations state, and
+//!   is therefore a bare message rather than an error shape — the attached-file metadata
+//!   batch's [`attached_file_not_resolved`], which names the identifier the request asked
+//!   about.
 //!
 //! Beside them is the identifier form a path label must have, which lives on
 //! [`super::is_resource_id`] beside the minter it is the companion of. A handler asks
@@ -827,18 +832,20 @@ pub fn security_profile_in_use(
     }
 }
 
-/// Connect's refusal for a `FileId` the addressed resource holds no attached file under:
-/// `Attached file not found: <FileId>`.
+/// The `AttachedFileError$ErrorMessage` the batch metadata read reports for a `FileId` the
+/// addressed resource holds no attached file under: `Failed to find resource for fileId:
+/// <FileId>`.
 ///
-/// Fixed text (`Attached file not found: `) plus one variable part — the `FileId` the REQUEST
-/// carried, verbatim as it spelled it. The attached-file plane names the resource it could not
-/// resolve, as the prompt and flow planes do ([`prompt_not_found`],
-/// [`contact_flow_not_found`]), and the batch metadata read states this same sentence per
-/// identifier it could not resolve, so the service has exactly one spelling of it.
-pub fn attached_file_not_found(file_id: &str) -> ResourceNotFoundException {
-    ResourceNotFoundException {
-        message: Some(format!("Attached file not found: {file_id}")),
-    }
+/// Fixed text (`Failed to find resource for fileId: `) plus one variable part — the `FileId`
+/// the REQUEST named, verbatim as it spelled it. A batch read answers per identifier instead of
+/// refusing the call, so its per-identifier reason is its OWN sentence rather than the fixed
+/// one the operations that ADDRESS a single attached file are refused with
+/// ([`resource_not_found`]); every identifier the resource resolves no file for — never issued,
+/// issued for another resource, or removed by a delete — is one and the same reason and takes
+/// this sentence.
+#[must_use]
+pub fn attached_file_not_resolved(file_id: &str) -> String {
+    format!("Failed to find resource for fileId: {file_id}")
 }
 
 /// Connect's refusal for a prompt `Name` the instance already holds: the modelled

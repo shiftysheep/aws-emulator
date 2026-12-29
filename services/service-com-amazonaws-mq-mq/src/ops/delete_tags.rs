@@ -4,9 +4,10 @@
 //! Removes the named tags from the resource an ARN names.
 //!
 //! A `ResourceArn` that addresses a taggable resource of this service's namespace the
-//! service does not hold is refused with the modelled `NotFoundException` (HTTP 404), and
-//! a value that addresses no such resource at all with the modelled `BadRequestException`
-//! (HTTP 400) naming it; nothing is removed either way. Otherwise each key
+//! service never held is refused with the modelled `NotFoundException` (HTTP 404), and
+//! the ARN of a resource this service deleted — like a value that addresses no such
+//! resource at all — with the modelled `BadRequestException` (HTTP 400) naming it;
+//! nothing is removed either way. Otherwise each key
 //! the request names is removed from that resource and the modelled 204 is answered.
 //!
 //! ## Shape of an operation
@@ -174,29 +175,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = service_state.lock();
         // The same ARN resolution every tag operation of this service uses, classified the
-        // same way: an ARN addressing a taggable resource this service does not hold is
-        // refused as that MISSING resource, and a value addressing no such resource as the
-        // bad request it is — before any tag is removed.
-        let Some(tags) = store.tags_of_mut(&input.resource_arn) else {
-            return Err(match state::unresolved_resource_arn(&input.resource_arn) {
-                state::UnresolvedResourceArn::NotFound => {
-                    DeleteTagsErrorModeled::NotFoundException(NotFoundException {
-                        error_attribute: Some(state::RESOURCE_ARN_ATTRIBUTE.to_string()),
-                        message: Some(state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
-                        resource_share_errors: None,
-                    })
-                }
-                state::UnresolvedResourceArn::Malformed => {
-                    DeleteTagsErrorModeled::BadRequestException(BadRequestException {
+        // same way, before any tag is removed: an ARN addressing a taggable resource this
+        // service NEVER held is refused as that MISSING resource, while the ARN of a
+        // resource it deleted — like a value addressing no such resource at all — is
+        // answered on the ARN the request sent.
+        let tags = match store.tags_for_mutation(&input.resource_arn) {
+            Ok(tags) => tags,
+            Err(state::UnresolvedResourceArn::NotFound) => {
+                return Err(DeleteTagsErrorModeled::NotFoundException(NotFoundException {
+                    error_attribute: Some(state::RESOURCE_ARN_ATTRIBUTE.to_string()),
+                    message: Some(state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    resource_share_errors: None,
+                })
+                .into());
+            }
+            Err(
+                state::UnresolvedResourceArn::Deleted | state::UnresolvedResourceArn::Malformed,
+            ) => {
+                return Err(DeleteTagsErrorModeled::BadRequestException(
+                    BadRequestException {
                         error_attribute: Some(state::RESOURCE_ARN_ATTRIBUTE.to_string()),
                         message: Some(state::resource_arn_does_not_exist_message(
                             &input.resource_arn,
                         )),
                         resource_share_errors: None,
-                    })
-                }
+                    },
+                )
+                .into());
             }
-            .into());
         };
 
         // Removing a key the resource does not carry leaves the resource as it

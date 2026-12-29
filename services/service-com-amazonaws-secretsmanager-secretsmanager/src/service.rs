@@ -119,6 +119,9 @@ use ::service_common::authentication_refusal::{
 };
 use ::service_common::unusable_credential::UnusableCredential;
 
+/// The refusal of a credential another service vended for its OWN data plane, which names no
+/// principal of this account at all.
+mod data_plane_credential;
 /// This front door's AUDIT leg: every call it serves is a management event of this service,
 /// recorded where CloudTrail's `LookupEvents` reads it.
 pub mod management_events;
@@ -172,6 +175,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     engine: Arc<Eng>,
     /// Answers a request presenting a credential this account will not accept.
     unusable_credential: UnusableCredential,
+    /// Answers a request presenting a credential another service vended for its own data
+    /// plane ([`data_plane_credential`]), held here because [`Service::override_operation`]
+    /// hands back a reference borrowed from `&self`.
+    data_plane_credential: data_plane_credential::DataPlaneCredentialRefused,
     /// The admission in front of every operation: whether the Region the request was
     /// addressed to is one this account has turned on ([`region_admission`]). Held on the
     /// service because [`Service::override_operation`] hands back a borrow of one of its own
@@ -210,8 +217,39 @@ impl EmulatedService<::engine::InMemoryEngine> {
             ),
             engine,
             unusable_credential: UnusableCredential::stated_as(UNUSABLE_CREDENTIAL_CODE),
+            data_plane_credential: data_plane_credential::DataPlaneCredentialRefused,
             region_admission,
         }
+    }
+}
+
+impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+    /// Whether `req` presents a credential ANOTHER service vended for its own data plane, so
+    /// the access key id it presented names no principal of this account at all
+    /// ([`::service_common::data_plane_session_credentials`] is the rule, asked for the signing
+    /// name this endpoint serves under).
+    ///
+    /// Asked only of a request that both names an operation this service's protocol can route
+    /// and presents a credential at all, exactly as the sibling pre-dispatch refusal is
+    /// ([`::service_common::unusable_credential::UnusableCredential::refusal_for`]): a request
+    /// naming no routable operation has the routing failure as its answer, and one presenting
+    /// no credential presents nothing that could have been vended elsewhere.
+    ///
+    /// A READ of one register and of nothing else.
+    fn presents_a_data_plane_credential(&self, req: &RtRequest) -> bool {
+        if self.entry.protocol().routing_key(req).is_err() {
+            return false;
+        }
+        let Some(access_key_id) =
+            ::service_common::unusable_credential::presented_access_key_id(req)
+        else {
+            return false;
+        };
+        ::service_common::data_plane_session_credentials::vended_for_another_service(
+            &*self.engine,
+            &access_key_id,
+            self.entry.identity().signing_name(),
+        )
     }
 }
 
@@ -377,6 +415,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             })
         {
             return Some(refused);
+        }
+        // And a credential ANOTHER service vended for its own data plane, scoped to one
+        // resource of it: no token service issued it, so it names no principal of this
+        // account and the request fails at credential resolution, before any secret is read.
+        // Answered by this service's own renderer because the STATUS differs from the
+        // framework's one answer (see [`data_plane_credential`]); the rule itself is the
+        // tree's one copy ([`::service_common::data_plane_session_credentials`]), read for
+        // the signing name this endpoint serves under.
+        if self.presents_a_data_plane_credential(req) {
+            return Some(&self.data_plane_credential);
         }
         // Otherwise NOT a re-route: the request is served by the operation the generated
         // table's own protocol resolves for it — the AUDITED operation wrapped in

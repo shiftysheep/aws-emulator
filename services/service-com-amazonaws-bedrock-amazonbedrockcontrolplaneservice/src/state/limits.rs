@@ -1214,12 +1214,16 @@ pub const EVALUATION_MODEL_RESOURCES: &[&str] = &[
 /// ([`EVALUATION_MODEL_RESOURCES`]) — the reading [`UnresolvedModel::UnreadableIdentifier`]
 /// stands for.
 ///
-/// RECORDED: the EVALUATION surface words that class exactly as every other model-identifying
-/// member of this service words it — [`INVALID_MODEL_IDENTIFIER_MESSAGE`], one sentence stating
-/// the class with NO variable part, the offending identifier not echoed back. So there is no
-/// evaluation-specific wording at all, and this names the one sentence for the surface that
-/// reads it.
-pub const EVALUATION_MODEL_IDENTIFIER_INVALID_MESSAGE: &str = INVALID_MODEL_IDENTIFIER_MESSAGE;
+/// RECORDED: the EVALUATION surface states the same sentence as every other model-identifying
+/// member of this service — the identifier provided is invalid — and NAMES the offending value
+/// in it, because an evaluation's configuration carries several model-identifying members at
+/// once (`crate::state::evaluation_model_identifiers`) and a caller reading the refusal has to
+/// know WHICH of them the service could not read. Stated once here so every member of that
+/// configuration is refused the same way.
+#[must_use]
+pub fn evaluation_model_identifier_invalid_message(identifier: &str) -> String {
+    format!("The provided model identifier {identifier} is invalid.")
+}
 
 /// What a create whose artifacts are named by a `modelSourceConfig` answers as its
 /// `ValidationException` message when the request names no role Amazon Bedrock can read

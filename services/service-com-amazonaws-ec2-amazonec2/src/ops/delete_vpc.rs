@@ -2,7 +2,8 @@
 
 //! @op DeleteVpc
 //! IMPLEMENTED: removes a stored VPC once nothing is associated with it any more, taking
-//! the default security group the VPC came with along with it.
+//! the default security group the VPC came with — and the VPC Encryption Control
+//! configuration in force for it — along with it.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -198,6 +199,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "the VPC checked a moment ago could not be removed",
             ));
         }
+        // The main store is finished with before the VPC Encryption Control store is taken:
+        // the two are never held at once, so they have no lock order to invert.
+        drop(store);
+        // The VPC Encryption Control configuration of that VPC goes with it: a configuration
+        // is of ONE VPC, so a deleted VPC leaves none behind for a later reader to report
+        // ([`crate::ops::create_vpc_encryption_control::vpc_encryption_controls::VpcEncryptionControls::remove_governing`]).
+        let configurations =
+            crate::ops::create_vpc_encryption_control::vpc_encryption_controls::
+                require_vpc_encryption_controls(&*self.engine)?;
+        configurations.lock().remove_governing(&input.vpc_id);
         Ok(DeleteVpcOutput)
     }
 }

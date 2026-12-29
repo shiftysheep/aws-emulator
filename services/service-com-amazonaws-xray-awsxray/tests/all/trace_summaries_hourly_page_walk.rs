@@ -3,45 +3,48 @@
 //! Walking a `GetTraceSummaries` query over a window that spans several hours,
 //! end to end over the wire (the `Xray` harness in [`super::xray_wire`]).
 //!
-//! RULE: a page of this read is one page-length BUCKET OF THE CLOCK inside the
-//! requested window — "the start time of this page of results" and "the first page
+//! RULE: a page of this read is one page-length STRETCH of the requested window,
+//! measured back from the window's own `EndTime` — "the start time of this page of
+//! results" and "the first page
 //! contains the most recent results, closest to the end of the time frame"
 //! (`smithy_query(query="shape",shape="GetTraceSummariesResult",
 //! model_path="services/service-com-amazonaws-xray-awsxray/smithy-model/com-amazonaws-xray-awsxray.json")`)
-//! — so a walk of a window reaching back through several buckets serves them
-//! newest first, a trace of an older bucket NEVER shares a page with a trace of a
+//! — so a walk of a window several page-lengths wide serves them
+//! newest first, a trace of an older stretch NEVER shares a page with a trace of a
 //! newer one, and each trace the window holds comes back exactly once. A window
-//! holding no whole bucket reaches back through no boundary a page could be cut
+//! no longer than one stretch reaches back through no boundary of its own a page
+//! could be cut
 //! at, so it is answered in ONE page carrying everything it holds, whichever
 //! boundaries it happens to straddle.
 //!
-//! The rows differ along what the rule generalises over: how many buckets the
-//! window reaches back through, where its `EndTime` sits inside its own bucket
-//! (just past the boundary, mid-bucket, a second short of the next one, exactly on
-//! one), and how many traces one bucket holds.
+//! The rows differ along what the rule generalises over: how many stretches the
+//! window reaches back through, where its `EndTime` sits relative to the clock's
+//! own hour grid (just past a boundary, mid-hour, a second short of the next one,
+//! exactly on one), and how many traces one stretch holds.
 //!
 //! The paging rule itself is written out once, in
 //! [`super::trace_summaries_reported_instant`], and imported here, so no two
 //! suites drift apart on the arithmetic.
 
-use super::trace_summaries_reported_instant::{bucket_start, page_count, reported_instant, step_of};
+use super::trace_summaries_reported_instant::{page_count, reported_instant, step_of};
 use super::xray_wire::{
-    close, reported, reported_trace_ids, root_document, summaries_body, trace_id, Answer, Xray,
-    ALIGNED, HOUR,
+    close, next_token, reported, reported_trace_ids, root_document, summaries_body, trace_id,
+    Answer, Xray, ALIGNED, HOUR,
 };
 
-/// Half an hour: where inside its own hour of the clock a seeded trace sits, so
-/// every trace is well clear of both boundaries of the hour it falls in.
-const MID_HOUR: f64 = 1_800.0;
+/// Half a page-length: where inside its own stretch of the window a seeded trace
+/// sits, so every trace is well clear of both boundaries of the stretch it falls
+/// in.
+const MID_STEP: f64 = 1_800.0;
 
-/// One window walked page by page: how many whole buckets of the clock it covers
-/// and where its `EndTime` sits inside the bucket it ends in, as an offset from
+/// One window walked page by page: how many page-length stretches it covers and
+/// where its `EndTime` sits relative to the absolute hour grid, as an offset from
 /// the hour boundary [`ALIGNED`].
 struct Walk {
     label: &'static str,
     hours: usize,
     end_offset: f64,
-    /// How many traces the window's NEWEST bucket holds; every older bucket it
+    /// How many traces the window's NEWEST stretch holds; every older stretch it
     /// covers holds one.
     newest_holds: usize,
 }
@@ -73,7 +76,7 @@ fn walks() -> Vec<Walk> {
             newest_holds: 1,
         },
         Walk {
-            label: "three hours whose newest hour holds three traces",
+            label: "three hours whose newest stretch holds three traces",
             hours: 3,
             end_offset: 1_200.0,
             newest_holds: 3,
@@ -83,26 +86,24 @@ fn walks() -> Vec<Walk> {
 
 /// Store the traces `walk` describes and answer their ids, NEWEST FIRST.
 ///
-/// Each trace is anchored to the CLOCK rather than to the window: one in the
-/// middle of each hour the window reaches back through, and the newest part way
-/// into the hour the window ends in. That is what tells the rule apart from one
-/// that cut the window into page-length steps measured from its own `EndTime`:
-/// under such a cut, two traces an hour apart on the clock can fall in one step.
-/// The newest hour holds `walk.newest_holds` of them, a minute apart, so their
-/// order inside that hour is decided by time rather than by their ids.
+/// Each trace is anchored to the WINDOW: one in the middle of each page-length
+/// stretch the window reaches back through from its own `EndTime`, and the newest
+/// ones close to that end. That is what tells the rule apart from one that cut the
+/// window on the absolute hour grid: under such a cut, where the window's own end
+/// sits inside an hour decides which page a trace recorded just before it lands
+/// on. The newest stretch holds `walk.newest_holds` of them, a minute apart, so
+/// their order inside that stretch is decided by time rather than by their ids.
 async fn seed(xray: &Xray, walk: &Walk, end: f64) -> Vec<String> {
-    let hour_top = bucket_start(end);
-    let newest = hour_top + ((end - hour_top) / 2.0).min(MID_HOUR);
     let mut instants: Vec<f64> = Vec::new();
-    for held in (0..walk.newest_holds).rev() {
+    for held in 0..walk.newest_holds {
         #[allow(clippy::cast_precision_loss)]
         let held = held as f64;
-        instants.push(newest + held * 60.0);
+        instants.push(end - 30.0 - held * 60.0);
     }
-    for hour in 1..walk.hours {
+    for step in 1..walk.hours {
         #[allow(clippy::cast_precision_loss)]
-        let hour = hour as f64;
-        instants.push(hour_top - hour * HOUR + MID_HOUR);
+        let step = step as f64;
+        instants.push(end - step * HOUR - MID_STEP);
     }
 
     let mut stored = Vec::new();
@@ -137,11 +138,6 @@ fn approximate_time(answer: &Answer) -> Option<f64> {
     answer.get("ApproximateTime").as_f64()
 }
 
-/// The `NextToken` of one answer.
-fn next_token(answer: &Answer) -> Option<String> {
-    answer.get("NextToken").as_str().map(str::to_string)
-}
-
 /// Which page of `pages` reports `trace`.
 fn page_of(pages: &[Answer], trace: &str) -> Option<usize> {
     pages
@@ -149,9 +145,9 @@ fn page_of(pages: &[Answer], trace: &str) -> Option<usize> {
         .position(|page| reported(page).iter().any(|id| id == trace))
 }
 
-/// RULE: the walk of a multi-hour window serves one bucket of the clock per page,
-/// newest first, so each older hour's trace comes back on a strictly later page
-/// than every newer one's, each trace exactly once.
+/// RULE: the walk of a multi-hour window serves one page-length stretch of it per
+/// page, newest first, so each older stretch's trace comes back on a strictly
+/// later page than every newer one's, each trace exactly once.
 #[tokio::test]
 async fn an_older_hours_trace_comes_on_a_later_page_than_a_newer_hours() {
     for walk in walks() {
@@ -166,8 +162,8 @@ async fn an_older_hours_trace_comes_on_a_later_page_than_a_newer_hours() {
         assert_eq!(
             pages.len(),
             page_count(start, end),
-            "case {label:?}: the window must be served in one page per bucket of the clock it \
-             reaches back through, got {} pages",
+            "case {label:?}: the window must be served in one page per page-length it reaches \
+             back through, got {} pages",
             pages.len()
         );
 
@@ -179,8 +175,8 @@ async fn an_older_hours_trace_comes_on_a_later_page_than_a_newer_hours() {
              first, got {seen:?}"
         );
 
-        // The hours' own traces — the newest bucket's last one and one per older
-        // bucket — come back on strictly increasing pages.
+        // The stretches' own traces — the newest stretch's last one and one per
+        // older stretch — come back on strictly increasing pages.
         let hourly: Vec<&String> = stored.iter().skip(walk.newest_holds - 1).collect();
         let positions: Vec<usize> = hourly
             .iter()
@@ -191,14 +187,14 @@ async fn an_older_hours_trace_comes_on_a_later_page_than_a_newer_hours() {
             .collect();
         assert!(
             positions.windows(2).all(|pair| pair[0] < pair[1]),
-            "case {label:?}: each older hour's trace must come on a later page than the newer \
+            "case {label:?}: each older stretch's trace must come on a later page than the newer \
              ones, pages for the newest-to-oldest traces were {positions:?} of {}",
             pages.len()
         );
 
         for (index, page) in pages.iter().enumerate() {
             // The page's own stretch of time: everything it carries falls inside
-            // it, which is what makes the partition the clock's buckets.
+            // it, which is what makes the pages a partition of the window.
             let (step_start, step_end) = step_of(start, end, index);
             let at = approximate_time(page);
             let expected = reported_instant(start, end, index);
@@ -236,8 +232,9 @@ async fn an_older_hours_trace_comes_on_a_later_page_than_a_newer_hours() {
     }
 }
 
-/// RULE, at the boundary the rule turns on: a window holding no whole bucket of
-/// the clock reaches back through no boundary a page could be cut at, so it is
+/// RULE, at the boundary the rule turns on: a window no longer than one
+/// page-length reaches back through no boundary of its own a page could be cut at,
+/// so it is
 /// answered in ONE page carrying everything it holds — including a window that
 /// straddles the top of an hour, whose traces then sit in two different hours.
 ///

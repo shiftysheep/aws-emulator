@@ -87,7 +87,13 @@
 //!
 //! * a request naming one repository in `repositoryName` is judged against that
 //!   repository's ARN;
-//! * a request naming SEVERAL (`repositoryNames`, which the batch reads carry) is
+//! * a RENAME, which names the repository it moves in `oldName` rather than in
+//!   `repositoryName`, is judged against the ARN that name carries — the one the
+//!   repository has at the instant of the call. The ARN is built from the name, so the
+//!   SAME repository under its new name is a different resource afterwards: a grant
+//!   naming the old ARN stops covering it, and one naming the new ARN starts;
+//! * a request naming SEVERAL (`repositoryNames`, which the batch reads carry, and the
+//!   `targets` of a pull-request creation, each naming its own repository) is
 //!   judged against each of them in the order the request lists them, because a batch
 //!   is a call on every repository it names: the first one the policies do not cover
 //!   refuses the whole call and is the resource the refusal names;
@@ -161,8 +167,18 @@ pub const ANY_RESOURCE: &str = "*";
 /// The member a request names the one repository it addresses by.
 const REPOSITORY_NAME_MEMBER: &str = "repositoryName";
 
+/// The member a RENAME names the repository it addresses by: the name that repository
+/// carries at the instant of the call, which is the one its current ARN is built from.
+/// The name the rename moves it TO (`newName`) is what the repository will be addressed
+/// by AFTERWARDS, so it is no part of what this call addresses.
+const OLD_NAME_MEMBER: &str = "oldName";
+
 /// The member a batch read names the repositories it addresses by.
 const REPOSITORY_NAMES_MEMBER: &str = "repositoryNames";
+
+/// The member a pull-request creation names the repositories it addresses by — a list of
+/// targets, each naming its repository in [`REPOSITORY_NAME_MEMBER`].
+const TARGETS_MEMBER: &str = "targets";
 
 /// The member a tagging call names the repository it addresses by, as that
 /// repository's ARN.
@@ -497,23 +513,47 @@ fn addressed_in(submitted: Option<&::serde_json::Value>, region: &str) -> Vec<St
     if let Some(name) = member(REPOSITORY_NAME_MEMBER) {
         return vec![repository_resource(region, name)];
     }
+    // A rename addresses the repository it is MOVING, which the request names in
+    // `oldName`: the ARN that repository carries right now, and so the one a grant
+    // scoped to it has to name for the rename to be permitted.
+    if let Some(name) = member(OLD_NAME_MEMBER) {
+        return vec![repository_resource(region, name)];
+    }
     // A tagging call addresses the repository its `resourceArn` names, judged as
     // carried: the ARN is what the caller asked about, and a statement's `Resource`
     // names a repository in exactly that spelling.
     if let Some(resource) = member(RESOURCE_ARN_MEMBER) {
         return vec![resource.to_string()];
     }
-    let named: Vec<String> = submitted
-        .and_then(|body| body.get(REPOSITORY_NAMES_MEMBER))
-        .and_then(::serde_json::Value::as_array)
-        .map(|names| {
-            names
-                .iter()
-                .filter_map(::serde_json::Value::as_str)
-                .filter(|name| !name.is_empty())
-                .take(MOST_REPOSITORIES_A_REQUEST_MAY_NAME)
-                .map(|name| repository_resource(region, name))
-                .collect()
+    let listed = |entries: &::serde_json::Value,
+                  name_of: fn(&::serde_json::Value) -> Option<&str>| {
+        entries
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(name_of)
+                    .filter(|name| !name.is_empty())
+                    .take(MOST_REPOSITORIES_A_REQUEST_MAY_NAME)
+                    .map(|name| repository_resource(region, name))
+                    .collect::<Vec<String>>()
+            })
+            .unwrap_or_default()
+    };
+    // A pull-request creation names its repository inside each TARGET rather than beside
+    // them, so the repositories such a call addresses are read one level down — a target
+    // naming none addresses none, as every other member that carries no name does.
+    let listed_member = |name: &str| submitted.and_then(|body| body.get(name));
+    let named: Vec<String> = listed_member(REPOSITORY_NAMES_MEMBER)
+        .map(|names| listed(names, ::serde_json::Value::as_str))
+        .or_else(|| {
+            listed_member(TARGETS_MEMBER).map(|targets| {
+                listed(targets, |target| {
+                    target
+                        .get(REPOSITORY_NAME_MEMBER)
+                        .and_then(::serde_json::Value::as_str)
+                })
+            })
         })
         .unwrap_or_default();
     if named.is_empty() {
@@ -677,6 +717,37 @@ mod tests {
                 "a batch read naming two",
                 json!({ "repositoryNames": ["ledger", "payments"] }),
                 vec![repository("ledger"), repository("payments")],
+            ),
+            (
+                "a rename, which names the repository it moves in oldName",
+                json!({ "oldName": "ledger", "newName": "ledger-archive" }),
+                vec![repository("ledger")],
+            ),
+            (
+                "a pull request creation, whose target names the repository",
+                json!({
+                    "title": "a change",
+                    "targets": [{
+                        "repositoryName": "ledger",
+                        "sourceReference": "feature",
+                    }],
+                }),
+                vec![repository("ledger")],
+            ),
+            (
+                "a pull request creation whose targets name two repositories",
+                json!({
+                    "targets": [
+                        { "repositoryName": "ledger" },
+                        { "repositoryName": "payments" },
+                    ],
+                }),
+                vec![repository("ledger"), repository("payments")],
+            ),
+            (
+                "a pull request creation whose target names no repository",
+                json!({ "targets": [{ "sourceReference": "feature" }] }),
+                vec![ANY_RESOURCE.to_string()],
             ),
             (
                 "a tagging call addressed by the repository's ARN",

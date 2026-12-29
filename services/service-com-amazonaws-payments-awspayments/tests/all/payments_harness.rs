@@ -83,6 +83,25 @@ impl Emulator {
         act(&mut held)
     }
 
+    /// What this emulator's clock reads — the instant its date-dependent answers are
+    /// decided against.
+    pub fn clock_now(&self) -> aws_smithy_types::DateTime {
+        payments::state::clock_now(&*self.engine)
+    }
+
+    /// Stop this emulator's clock where it stands, so a case can observe both sides
+    /// of a calendar date without waiting for it.
+    pub fn stop_clock(&self) -> std::time::Instant {
+        service_common::clock::stop(&*self.engine).expect("the in-memory engine holds a clock")
+    }
+
+    /// Move this emulator's clock on by `span`, which is how a case crosses a date
+    /// rather than waiting for it.
+    pub fn advance_clock(&self, span: std::time::Duration) -> std::time::Instant {
+        service_common::clock::advance(&*self.engine, span)
+            .expect("the in-memory engine holds a clock")
+    }
+
     /// Install financial records through the state seam.
     pub fn seed_records(&self, records: Vec<FinancialRecordRecord>) {
         self.with_state(|state| state.financial_records.seed(records));
@@ -114,7 +133,12 @@ impl Emulator {
 
     /// The facts about each held financial record a case computes its expectation
     /// from, read off the STORE rather than off a response.
+    ///
+    /// `due_status` is not a stored member but a comparison against an instant, so it
+    /// is read for the instant the emulator's clock stands at — the same instant the
+    /// operations answer for.
     pub fn held_records(&self) -> Vec<HeldRecord> {
+        let now = payments::state::clock_now(&*self.engine);
         self.with_state(|state| {
             state
                 .financial_records
@@ -126,7 +150,7 @@ impl Emulator {
                     record_type: record.record_type().as_str().to_string(),
                     settlement_status: record.settlement_status().as_str().to_string(),
                     status: record.status.as_str().to_string(),
-                    due_status: record.details.due_status().map(|due| due.as_str().to_string()),
+                    due_status: record.due_status(now).map(|due| due.as_str().to_string()),
                     merchant_of_record: record.business_unit.merchant_of_record.clone(),
                     currency: record.balances.outstanding.currency.clone(),
                     outstanding: record.balances.outstanding.value.to_string(),
@@ -254,7 +278,14 @@ pub fn a_billing_period(end_secs: i64) -> BillingPeriodRange {
     }
 }
 
-/// An invoice held for the account, with the balances and status a case needs.
+/// An invoice held for the account, with the balances and status a case needs, whose
+/// due date falls on the side of the current day the requested `due_status` names.
+///
+/// A due status is not a stored member: it is the comparison of the invoice's due
+/// date against the instant of the read, so a case that wants an invoice to read as
+/// `DUE` or `PAST_DUE` gets one whose due date is [`DUE_WINDOW_DAYS`] ahead of or
+/// behind today. A case that needs an exact due date states one with
+/// [`invoice_due_on`].
 ///
 /// `outstanding_minor` and `settled_minor` are minor units of `currency`, so the
 /// amount this record reports is their sum.
@@ -267,6 +298,55 @@ pub fn invoice(
     balances: (i64, i64, i64, i64),
     status: FinancialRecordStatus,
     due_status: Option<DueStatus>,
+    issued_secs: i64,
+) -> FinancialRecordRecord {
+    invoice_due_on(
+        id,
+        invoice_id,
+        merchant_of_record,
+        currency,
+        balances,
+        status,
+        due_date_reading_as(due_status),
+        issued_secs,
+    )
+}
+
+/// How far from today the due date of an invoice a case asks for by due status falls
+/// — far enough either way that no case is near the boundary between the two.
+const DUE_WINDOW_DAYS: i64 = 30;
+
+/// 00:00:00 UTC of the day `days` from today, the form
+/// `InvoiceDetails$dueDate` carries a calendar date in.
+fn due_date_in_days(days: i64) -> i64 {
+    let today = ::std::time::SystemTime::now()
+        .duration_since(::std::time::UNIX_EPOCH)
+        .map(|since| i64::try_from(since.as_secs()).unwrap_or(0))
+        .unwrap_or(0);
+    today - today.rem_euclid(86_400) + days * 86_400
+}
+
+/// A due date an OUTSTANDING invoice reads as `due_status` at: ahead of today for
+/// `DUE`, behind it for `PAST_DUE`. An invoice in any other status carries no due
+/// status whatever its due date, so `None` takes the same date as `DUE`.
+fn due_date_reading_as(due_status: Option<DueStatus>) -> i64 {
+    match due_status {
+        Some(DueStatus::PastDue) => due_date_in_days(-DUE_WINDOW_DAYS),
+        Some(DueStatus::Due) | None => due_date_in_days(DUE_WINDOW_DAYS),
+    }
+}
+
+/// An invoice held for the account whose due date is exactly `due_date_secs` — what a
+/// case that reasons about the due date itself states.
+#[allow(clippy::too_many_arguments)]
+pub fn invoice_due_on(
+    id: &str,
+    invoice_id: &str,
+    merchant_of_record: &str,
+    currency: &str,
+    balances: (i64, i64, i64, i64),
+    status: FinancialRecordStatus,
+    due_date_secs: i64,
     issued_secs: i64,
 ) -> FinancialRecordRecord {
     let (outstanding, processing, settled, canceled) = balances;
@@ -282,9 +362,8 @@ pub fn invoice(
         closed_at: closed_at(status, issued_secs),
         details: RecordDetails::Invoice(InvoiceInfo {
             invoice_id: invoice_id.to_string(),
-            due_status,
             billing_period: a_billing_period(issued_secs),
-            due_date: aws_smithy_types::DateTime::from_secs(issued_secs + 30 * 86_400),
+            due_date: aws_smithy_types::DateTime::from_secs(due_date_secs),
             payment_terms: Some("Net30".to_string()),
             invoice_frequency: InvoiceFrequency::Recurring,
         }),

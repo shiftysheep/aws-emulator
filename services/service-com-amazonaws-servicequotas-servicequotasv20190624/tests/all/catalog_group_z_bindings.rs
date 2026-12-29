@@ -401,11 +401,6 @@ const DISPLACED: &[(&str, &str, &str)] = &[
         "L-038DA0E0",
         "CheckIfPhoneNumberIsOptedOut Transactions per Second",
     ),
-    (
-        "sns",
-        "L-4659BFC2",
-        "GetDataProtectionPolicy Transactions per Second",
-    ),
     ("vpc-lattice", "L-D64E952E", "Targets per target group"),
     (
         "vpc-lattice",
@@ -418,7 +413,10 @@ const DISPLACED: &[(&str, &str, &str)] = &[
 /// displaced that no source available here gives a code for. Minting one would publish a
 /// quota under an identity AWS never assigned it.
 const UNCITED: &[(&str, &str)] = &[
-    ("sns", "ListSubscriptions Transactions per Second"),
+    // The `GetDataProtectionPolicy` rate, which `L-21C7FFA6` carried until the recorded
+    // listing bound that code to the `ListSubscriptions` rate: that binding vacated no code,
+    // so the rate is left with none of its own.
+    ("sns", "GetDataProtectionPolicy Transactions per Second"),
     // The `DescribeEndpoints` rate, which `L-FA296006` carried until the recorded listing bound
     // that code to the `DeleteScheduledQuery` rate: that binding vacated no code, so the rate is
     // left with none of its own.

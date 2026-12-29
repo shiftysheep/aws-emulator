@@ -382,7 +382,7 @@ const ATTRIBUTE_VALUE_LIMIT: usize = 2_000;
 
 /// RULE: a lookup whose attribute value is AT the published maximum or under it is served,
 /// answering HTTP 200 whose `Events` list is present and empty when nothing satisfies it.
-/// What a value PAST that maximum is refused with is asserted in
+/// What a value PAST that maximum answers is asserted in
 /// `tests/all/lookup_attribute_value_measure.rs`.
 ///
 /// The rows span how a value reaches that length: plain characters alone, each of the

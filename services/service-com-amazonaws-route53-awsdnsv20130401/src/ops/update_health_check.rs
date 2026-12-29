@@ -486,6 +486,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             let config = configuration_after(&input, &existing.config);
 
+            // The address the update would leave behind goes through the same
+            // gate the create applies, so an update cannot repoint a health check
+            // at an address the create would have refused. It is asked BEFORE the
+            // configuration's own member combination below, because the class an
+            // ADDRESS belongs to is a property of that value alone: a request
+            // naming an address no public endpoint can carry is told THAT, whatever
+            // else about the configuration it also got wrong. The refusal states
+            // the whole sentence for its class, so it is not prefixed here.
+            if let Some(refusal) = public_endpoint_address::refusal(&config) {
+                return Err(UpdateHealthCheckErrorModeled::InvalidInput(InvalidInput {
+                    message: Some(refusal),
+                })
+                .into());
+            }
+
             // What the update would leave behind has to hold together as a
             // configuration in its own right: the type's members are as
             // conditional on each other after an update as they are on a create,
@@ -521,16 +536,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(UpdateHealthCheckErrorModeled::InvalidInput(InvalidInput {
                     message: Some(message),
-                })
-                .into());
-            }
-            // The address the update would leave behind goes through the same
-            // gate the create applies, so an update cannot repoint a health check
-            // at an address the create would have refused. The refusal states the
-            // whole sentence for its class, so it is not prefixed here.
-            if let Some(refusal) = public_endpoint_address::refusal(&config) {
-                return Err(UpdateHealthCheckErrorModeled::InvalidInput(InvalidInput {
-                    message: Some(refusal),
                 })
                 .into());
             }

@@ -194,20 +194,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let sort_order = input
             .sort_order
             .unwrap_or_else(|| "DESCENDING".to_string());
-        if !SORT_ORDER_VALUES.contains(&sort_order.as_str()) {
-            return Err(bad_request(format!(
-                "SortOrder must be one of {SORT_ORDER_VALUES:?}; got {sort_order:?}"
-            )));
-        }
-        // `MaxResults` is modelled `range 1..50`; an omitted page size takes that
-        // maximum, so a caller that asks for no size still gets a bounded page.
-        let requested = input.max_results.unwrap_or(MAX_RESULTS_MAX);
-        if !(1..=MAX_RESULTS_MAX).contains(&requested) {
-            return Err(bad_request(format!(
-                "MaxResults must be between 1 and {MAX_RESULTS_MAX}; got {requested}"
-            )));
-        }
-        let page_size = usize::try_from(requested).unwrap_or(0);
+        // How many rows this page holds is the one page-size reading every paginated
+        // listing of this service shares ([`crate::state::page_size`]).
+        let page_size = crate::state::page_size(input.max_results);
 
         let not_before = input.not_before.as_ref().map(crate::state::millis_of);
         let not_after = input.not_after.as_ref().map(crate::state::millis_of);
@@ -329,9 +318,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
-const MAX_RESULTS_MAX: i32 = 50;
 
 /// Refuse a listing that addresses no sub-channel of the resolved channel: the modelled 400
 /// with the sentence that refusal owes, or the 501 an elastic channel's unserved sub-channels

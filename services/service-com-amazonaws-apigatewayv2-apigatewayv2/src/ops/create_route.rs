@@ -403,6 +403,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(bad_request(&message));
         }
+        // And the scopes that authorization is decided from: a scope is a claim of a TOKEN,
+        // so a route whose authorization type makes its decision without one can evaluate
+        // none (`crate::state::validate_route_authorization_scopes`, the one place both
+        // writers of a route read the rule from). Checked BEFORE an id is minted, so a
+        // refused create mints no route.
+        if let Err(message) = crate::state::validate_route_authorization_scopes(
+            &authorization_type,
+            input.authorization_scopes.as_deref().unwrap_or(&[]),
+        ) {
+            return Err(bad_request(message));
+        }
 
         let route_id = api.mint_route_id();
 

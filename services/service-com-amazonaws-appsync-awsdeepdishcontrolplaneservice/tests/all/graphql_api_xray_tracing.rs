@@ -14,7 +14,10 @@
 //! > sampling decision is the caller's where it took one and the API's own where it did not;
 //! > and the work of a recorded request is submitted to X-Ray as the API's own segment,
 //! > hanging from the caller's span where the caller named one, carrying one subsegment per
-//! > field a resolver of the API resolved. An API whose flag is NOT set names no chain on its
+//! > field a resolver of the API resolved, each named `<ParentType>.<fieldName>` and describing
+//! > THAT RESOLVER in its own `aws.app_sync` block — the type that declares the field, the
+//! > field, which kind of resolver ran and the data source it names, read off the API's own
+//! > resolver and data-source records. An API whose flag is NOT set names no chain on its
 //! > answers and records nothing.
 //!
 //! The rows differ along what the rule generalises over: what the caller supplied (a sampled
@@ -54,6 +57,19 @@ const GREETING: &str = "hello from a local resolver";
 /// The data source the field's resolver resolves against: `NONE` is "there is no data source",
 /// so the resolver's own code decides the field.
 const DATA_SOURCE: &str = "local";
+
+/// The fields the resolver-describing case selects, one per resolver its API holds, and the
+/// schema declaring them.
+const DESCRIBED_FIELDS: [&str; 4] = ["greeting", "invoked", "fetched", "composed"];
+const DESCRIBED_SCHEMA: &str = "schema { query: Query }\n\ntype Query {\n  greeting: String\n  \
+                                invoked: String\n  fetched: String\n  composed: String\n}\n";
+
+/// The data sources that API holds, one per `DataSourceType` a row describes a resolver over.
+/// Source: the `DataSourceType` value set and the per-type configuration members of
+/// `CreateDataSourceRequest` (`smithy_query(query="shape",shape="DataSourceType")`).
+const LOCAL_SOURCE: &str = "local";
+const LAMBDA_SOURCE: &str = "publisher";
+const HTTP_SOURCE: &str = "endpointed";
 
 /// The `runtime` the resolver is defined by. Source: `AppSyncRuntime`'s own members
 /// (`smithy_query(query="shape",shape="AppSyncRuntime,RuntimeName")`).
@@ -293,26 +309,130 @@ async fn a_tracing_api_records_the_request_with_a_subsegment_for_the_resolver() 
             (
                 subsegments[0]["parent_id"].as_str(),
                 subsegments[0]["error"].as_bool(),
-                subsegments[0]["aws"]["app_sync"]["graphql_api_id"].as_str(),
-                subsegments[0]["aws"]["app_sync"]["field_name"].as_str(),
-                subsegments[0]["aws"]["app_sync"]["parent_type"].as_str(),
-                subsegments[0]["aws"]["app_sync"]["operation"].as_str(),
+                &subsegments[0]["aws"]["app_sync"],
             ),
             (
                 segment["id"].as_str(),
                 Some(false),
-                Some(api.api_id.as_str()),
-                Some(FIELD),
-                Some("Query"),
-                Some("QUERY"),
+                // The resolver's OWN block: where the field sits, which kind of resolver ran
+                // and the data source it names — and nothing of the segment's own block.
+                &json!({
+                    "type_name": "Query",
+                    "field_name": FIELD,
+                    "resolver_type": "UNIT",
+                    "resolver_datasource_type": "NONE",
+                    "resolver_datasource_name": DATA_SOURCE,
+                }),
             ),
-            "case {case:?}: the resolver's span hangs from the API's own and names the field it \
-             resolved, got {segment}"
+            "case {case:?}: the resolver's span hangs from the API's own and describes the \
+             resolver that resolved the field, got {segment}"
         );
         assert!(
             subsegments[0]["start_time"].as_f64().is_some()
                 && subsegments[0]["end_time"].as_f64().is_some(),
             "case {case:?}: expected the span the resolver ran over, got {segment}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn each_resolver_subsegment_describes_the_resolver_that_resolved_its_field() {
+    // One tracing API, one query selecting every field it declares, and one subsegment per
+    // resolver that ran: each names the resolver it covers rather than the request.
+    let router = emulator();
+    let api = create_described_api(&router, "described").await;
+    let root = "1-5759e988-ad862e3fe1be46a994272711";
+    let case = "a query selecting a field of each resolver the api holds";
+    let (status, _, document) = query_document(
+        case,
+        &api,
+        &json!({"query": format!("{{ {} }}", DESCRIBED_FIELDS.join(" "))}),
+        Some(&format!("Root={root};Sampled=1")),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the request must be answered, got {status} and {document}"
+    );
+    let segment = awaited_segment(&router, case, root).await;
+    let subsegments = segment["subsegments"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+
+    /// One row: a field of the query, and the block the subsegment of its resolver carries.
+    ///
+    /// The rows differ along what the rule generalises over: the kind of resolver that ran
+    /// (`ResolverKind`'s two values) and the type of the data source it names
+    /// (`smithy_query(query="shape",shape="DataSourceType")`), including a resolver that names
+    /// no data source at all.
+    struct Row<'a> {
+        case: &'a str,
+        field: &'a str,
+        described: Value,
+    }
+    let rows: &[Row] = &[
+        Row {
+            case: "a unit resolver over a data source with no backend",
+            field: "greeting",
+            described: json!({
+                "type_name": "Query",
+                "field_name": "greeting",
+                "resolver_type": "UNIT",
+                "resolver_datasource_type": "NONE",
+                "resolver_datasource_name": LOCAL_SOURCE,
+            }),
+        },
+        Row {
+            case: "a unit resolver over a function",
+            field: "invoked",
+            described: json!({
+                "type_name": "Query",
+                "field_name": "invoked",
+                "resolver_type": "UNIT",
+                "resolver_datasource_type": "AWS_LAMBDA",
+                "resolver_datasource_name": LAMBDA_SOURCE,
+            }),
+        },
+        Row {
+            case: "a unit resolver over an http endpoint",
+            field: "fetched",
+            described: json!({
+                "type_name": "Query",
+                "field_name": "fetched",
+                "resolver_type": "UNIT",
+                "resolver_datasource_type": "HTTP",
+                "resolver_datasource_name": HTTP_SOURCE,
+            }),
+        },
+        Row {
+            case: "a pipeline resolver, which names no data source of its own",
+            field: "composed",
+            described: json!({
+                "type_name": "Query",
+                "field_name": "composed",
+                "resolver_type": "PIPELINE",
+            }),
+        },
+    ];
+    assert_eq!(
+        subsegments.len(),
+        rows.len(),
+        "case {case:?}: expected one subsegment per resolver that ran, got {segment}"
+    );
+    for row in rows {
+        let case = row.case;
+        let named = format!("Query.{}", row.field);
+        let subsegment = subsegments
+            .iter()
+            .find(|subsegment| subsegment["name"].as_str() == Some(named.as_str()))
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the span {named:?}, got {segment}")
+            });
+        assert_eq!(
+            &subsegment["aws"]["app_sync"], &row.described,
+            "case {case:?}: expected the resolver's own block {}, got {subsegment}",
+            row.described
         );
     }
 }
@@ -397,25 +517,35 @@ async fn query(
     api: &TracingApi,
     supplied: Option<&str>,
 ) -> (u16, Vec<(String, String)>, Value) {
+    query_document(
+        case,
+        api,
+        &json!({"query": format!("{{ {FIELD} }}")}),
+        supplied,
+    )
+    .await
+}
+
+/// POST one GraphQL `body` to the address `api` published, carrying its API key and the tracing
+/// header `supplied` where a row supplies one.
+async fn query_document(
+    case: &str,
+    api: &TracingApi,
+    body: &Value,
+    supplied: Option<&str>,
+) -> (u16, Vec<(String, String)>, Value) {
     let mut fields: Vec<(&str, &str)> = vec![("x-api-key", api.api_key.as_str())];
     if let Some(supplied) = supplied {
         fields.push(("X-Amzn-Trace-Id", supplied));
     }
-    try_post_answer(
-        case,
-        &api.graphql,
-        GRAPHQL_PATH,
-        "POST",
-        &json!({"query": format!("{{ {FIELD} }}")}),
-        &fields,
-    )
-    .await
-    .unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: the published GraphQL endpoint {:?} must answer this request",
-            api.graphql
-        )
-    })
+    try_post_answer(case, &api.graphql, GRAPHQL_PATH, "POST", body, &fields)
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the published GraphQL endpoint {:?} must answer this request",
+                api.graphql
+            )
+        })
 }
 
 /// The response field `name` an answer carries, or `None` where it carries none.
@@ -567,6 +697,142 @@ async fn create_api(router: &MultiServiceRouter, name: &str, xray_enabled: bool)
     assert_eq!(
         status, 200,
         "CreateResolver must answer 200, got {resolver}"
+    );
+    TracingApi {
+        api_id,
+        name,
+        graphql,
+        api_key: key["apiKey"]["id"].as_str().unwrap_or_default().to_string(),
+    }
+}
+
+/// Create one tracing GraphQL API holding a resolver per row of the resolver-describing case:
+/// a UNIT resolver over a data source of each type named there and a PIPELINE resolver over one
+/// function, every one of them ending its own step with a value so no backend is called.
+async fn create_described_api(router: &MultiServiceRouter, name: &str) -> TracingApi {
+    let name = format!("traced-{name}");
+    let (status, created) = appsync(
+        router,
+        "POST",
+        "/v1/apis",
+        Some(json!({
+            "name": name,
+            "authenticationType": "API_KEY",
+            "xrayEnabled": true,
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "CreateGraphqlApi must answer 200, got {created}");
+    let api = &created["graphqlApi"];
+    let api_id = api["apiId"].as_str().unwrap_or_default().to_string();
+    let graphql = crate::graphql_api_endpoint_dns_records::published_authority(api, "GRAPHQL");
+    let (status, key) = appsync(
+        router,
+        "POST",
+        &format!("/v1/apis/{api_id}/apikeys"),
+        Some(json!({"description": "the suite's key"})),
+    )
+    .await;
+    assert_eq!(status, 200, "CreateApiKey must answer 200, got {key}");
+    install_schema(router, &api_id, DESCRIBED_SCHEMA).await;
+    // One data source per type a row describes a resolver over, each with the configuration
+    // its own type takes.
+    let sources = [
+        json!({"name": LOCAL_SOURCE, "type": "NONE"}),
+        json!({
+            "name": LAMBDA_SOURCE,
+            "type": "AWS_LAMBDA",
+            "lambdaConfig": {
+                "lambdaFunctionArn":
+                    format!("arn:aws:lambda:{REGION}:000000000000:function:{LAMBDA_SOURCE}"),
+            },
+            "serviceRoleArn": "arn:aws:iam::000000000000:role/appsync-data-source",
+        }),
+        json!({
+            "name": HTTP_SOURCE,
+            "type": "HTTP",
+            "httpConfig": {"endpoint": "https://127.0.0.1:1"},
+        }),
+    ];
+    for body in &sources {
+        let (status, source) = appsync(
+            router,
+            "POST",
+            &format!("/v1/apis/{api_id}/datasources"),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "CreateDataSource {body} must answer 200, got {source}"
+        );
+    }
+    // A UNIT resolver per data source: the definition ends its own step with the field's value,
+    // so the backend the data source names is never called and only WHICH data source the
+    // resolver names is under test.
+    for (field, source) in [
+        ("greeting", LOCAL_SOURCE),
+        ("invoked", LAMBDA_SOURCE),
+        ("fetched", HTTP_SOURCE),
+    ] {
+        let (status, resolver) = appsync(
+            router,
+            "POST",
+            &format!("/v1/apis/{api_id}/types/Query/resolvers"),
+            Some(json!({
+                "fieldName": field,
+                "kind": "UNIT",
+                "dataSourceName": source,
+                "code": format!(
+                    "export function request(ctx) {{ runtime.earlyReturn(\"{field}\"); }}\n\
+                     export function response(ctx) {{ return ctx.result; }}\n"
+                ),
+                "runtime": {"name": RUNTIME.0, "runtimeVersion": RUNTIME.1},
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "CreateResolver for {field} must answer 200, got {resolver}"
+        );
+    }
+    // And one PIPELINE resolver, which is "composed of" the functions it invokes
+    // (`Resolver$kind`) rather than of a data source of its own.
+    let (status, function) = appsync(
+        router,
+        "POST",
+        &format!("/v1/apis/{api_id}/functions"),
+        Some(json!({
+            "name": "step",
+            "dataSourceName": LOCAL_SOURCE,
+            "code": "export function request(ctx) { return {}; }\n\
+                     export function response(ctx) { return ctx.result; }\n",
+            "runtime": {"name": RUNTIME.0, "runtimeVersion": RUNTIME.1},
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "CreateFunction must answer 200, got {function}");
+    let function_id = function["functionConfiguration"]["functionId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let (status, resolver) = appsync(
+        router,
+        "POST",
+        &format!("/v1/apis/{api_id}/types/Query/resolvers"),
+        Some(json!({
+            "fieldName": "composed",
+            "kind": "PIPELINE",
+            "pipelineConfig": {"functions": [function_id]},
+            "code": "export function request(ctx) { runtime.earlyReturn(\"composed\"); }\n\
+                     export function response(ctx) { return ctx.result; }\n",
+            "runtime": {"name": RUNTIME.0, "runtimeVersion": RUNTIME.1},
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "CreateResolver for the pipeline must answer 200, got {resolver}"
     );
     TracingApi {
         api_id,

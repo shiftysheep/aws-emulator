@@ -68,37 +68,48 @@ pub fn validate_key_pair_name<E>(key_name: &str) -> Result<(), Scaffolded<E>> {
         )));
     }
     if key_name.chars().count() > MAX_KEY_PAIR_NAME_CHARS {
-        // EC2's own sentence for a name past that maximum: the member as AWS capitalises it in
-        // this refusal and the length it publishes, with nothing of the request in it — the
+        // EC2's own sentence for a name past that maximum, through the ONE place this crate
+        // builds it ([`length_exceeded_parameter_message`]): the member as AWS capitalises it
+        // in this refusal and the length it publishes, with nothing of the request in it — the
         // name the caller sent is already in the request, and stating it back would make the
         // refusal as long as the name.
-        return Err(invalid_parameter_value(format!(
-            "Value for parameter {KEY_PAIR_NAME_MEMBER} is invalid. \
-             Length exceeds maximum of {MAX_KEY_PAIR_NAME_CHARS}."
+        return Err(invalid_parameter_value(length_exceeded_parameter_message(
+            KEY_PAIR_NAME_MEMBER,
+            None,
+            MAX_KEY_PAIR_NAME_CHARS,
         )));
     }
     if !key_name.is_ascii() {
         // The characters beyond ASCII are a refusal of the PARAMETER, worded the one way
         // this crate words that class ([`beyond_ascii_parameter_message`]) — the same
         // sentence the front door answers for a blob parameter carrying them — so a caller
-        // reads one wording whichever member carried them. The member is named as the
-        // recorded refusal of THIS parameter names it, by its wire name.
+        // reads one wording whichever member carried them. The member is named as the model
+        // DECLARES it and the name the caller sent is NOT stated back, which is how AWS's
+        // recorded refusal of this parameter reads: it is the same sentence as the LENGTH
+        // clause above, which names the same member the same way for the same reason — a name
+        // the request already carries is not worth repeating, and a refusal of a name may not
+        // grow with it.
         return Err(invalid_parameter_value(beyond_ascii_parameter_message(
-            KEY_PAIR_NAME_PARAMETER,
-            Some(key_name),
+            KEY_PAIR_NAME_MEMBER,
+            None,
         )));
     }
     Ok(())
 }
 
-/// The parameter a key pair name arrives under, as the recorded refusals of it name it: the
-/// member's wire name in lowerCamel (`CreateKeyPairRequest$KeyName`).
+/// The member a key pair name arrives under as the ec2Query WIRE spells it: the model's
+/// member name in lowerCamel (`CreateKeyPairRequest$KeyName`).
+///
+/// Not what the refusals above name it by — those spell it as the model DECLARES it
+/// ([`KEY_PAIR_NAME_MEMBER`]) — but the spelling a request carries the name under, which is
+/// what another surface naming this member in its OWN wording reads from here rather than
+/// writing out a second time.
 pub const KEY_PAIR_NAME_PARAMETER: &str = "keyName";
 
-/// How the LENGTH refusal above names that same member: as the model DECLARES it
-/// (`CreateKeyPairRequest$KeyName`), which is the capitalisation AWS's recorded sentence for a
-/// name past the published maximum carries — where the refusals of its other two clauses name
-/// it in the lowerCamel the wire spells it ([`KEY_PAIR_NAME_PARAMETER`]).
+/// How both refusals above name the member a key pair name arrives under: as the model
+/// DECLARES it (`CreateKeyPairRequest$KeyName`), which is the capitalisation AWS's recorded
+/// sentences for a name past the published maximum and for one carrying characters beyond
+/// ASCII both carry — neither of which states the name the request sent back to it.
 pub const KEY_PAIR_NAME_MEMBER: &str = "KeyName";
 
 /// Is `allowed` one of the catalogs that name the TYPE or the FORMAT of a key pair — the

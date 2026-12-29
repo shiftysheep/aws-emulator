@@ -315,14 +315,13 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
 
     // Each row: the case, the operation, a request whose `ConditionalOperator` is outside the
     // published set, and the WHOLE message it earns. The combining member is read by the
-    // service's own check, which states the requirement alone on the table WALK and on the
-    // single-item PUT — bare on the walk and counted in the envelope on the write — while the
-    // single-item DELETE names the member and the value it refused inside that envelope.
+    // service's own check, which states the requirement alone on the table WALK — bare, since a
+    // read narrows a result rather than stating an intent — while the single-item PUT and the
+    // single-item DELETE name the member and the value they refused inside their own envelope.
     let requirement = format!(
         "Failed to satisfy constraint: Member must satisfy enum value set: \
          {CONDITIONAL_OPERATOR_REQUIREMENT_SET}"
     );
-    let counted_requirement = format!("{ENVELOPE}{requirement}");
     let named = format!(
         "{ENVELOPE}Value 'XOR' at 'conditionalOperator' failed to satisfy constraint: \
          Member must satisfy enum value set: {CONDITIONAL_OPERATOR_SET}"
@@ -343,7 +342,7 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
             json!({"TableName": TABLE, "Item": {"pk": {"S": "k3"}},
                    "ConditionalOperator": "XOR",
                    "Expected": {"a": {"Exists": false}, "b": {"Exists": false}}}),
-            counted_requirement,
+            named.clone(),
         ),
         (
             "a single-item delete",
@@ -389,7 +388,7 @@ async fn a_transactional_action_list_past_its_cap_quotes_the_list_at_its_member_
                 }
             })
             .collect();
-        let expected = crate::transact_items_cap_refusal::expected_cap_message();
+        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
         let (status, body) = call(
             &router,
             operation,

@@ -301,6 +301,12 @@ pub struct CrawlPlan {
     /// How the candidate tables behind one Amazon S3 include path are grouped into tables,
     /// read off the crawler's `Configuration` ([`TableGrouping::of_configuration`]).
     pub table_grouping: TableGrouping,
+    /// Whether this crawl reads its data with the credentials LAKE FORMATION vends for the
+    /// registered location rather than with the crawler's own role credentials: the crawler's
+    /// `LakeFormationConfiguration$UseLakeFormationCredentials` is in force
+    /// ([`super::crawl_uses_lake_formation_credentials`]). What it decides is WHICH records
+    /// authorize the reads the walk makes ([`super::CrawlReadAuthorization`]).
+    pub uses_lake_formation_credentials: bool,
     /// Whether this crawl is crawled FROM its targets' event queues: the crawler's
     /// `RecrawlPolicy$RecrawlBehavior` in force is [`RECRAWL_BEHAVIOR_CRAWL_EVENT_MODE`], so
     /// the notifications waiting on each `EventQueueArn` it names are consumed
@@ -362,6 +368,9 @@ impl CrawlPlan {
                 .delete_behavior
                 .unwrap_or_else(|| DELETE_BEHAVIOR_DEPRECATE_IN_DATABASE.to_string()),
             table_grouping: TableGrouping::of_configuration(crawler.configuration.as_deref()),
+            uses_lake_formation_credentials: super::crawl_uses_lake_formation_credentials(
+                crawler.lake_formation_configuration.as_ref(),
+            ),
             consumes_event_queues,
             incremental: consumes_event_queues && names_event_queue && crawled_before,
         }

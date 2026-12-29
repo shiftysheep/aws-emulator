@@ -78,6 +78,7 @@ pub struct Contact {
     pub global_resiliency_metadata: Option<GlobalResiliencyMetadata>,
     pub contact_lens: Option<ContactLens>,
     pub voicemail_info: Option<VoicemailInfo>,
+    pub agent_contact_handling_config: Option<AgentContactHandlingConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#QueueInfo")]

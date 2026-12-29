@@ -180,7 +180,7 @@ const ROWS: &[Row] = &[
         health_check_config: || {
             json!({
                 "Type": "HTTP",
-                "IPAddress": "192.0.2.10",
+                "IPAddress": "8.8.8.10",
                 "Port": 80,
                 "ResourcePath": "/ping",
                 "RequestInterval": 10,

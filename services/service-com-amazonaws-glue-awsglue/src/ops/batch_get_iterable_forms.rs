@@ -14,18 +14,26 @@
 //!   `InvalidInputException` and this surface's one wording for a repeated identifier
 //!   ([`crate::state::duplicate_item_identifier_message`]) — exactly where the glossary term
 //!   association judges its own request shape before resolving the asset
-//!   (`src/ops/associate_glossary_terms.rs`).
+//!   (`src/ops/associate_glossary_terms.rs`). The member that NAMES the asset is judged there
+//!   too where it carries no value at all, because a value-less member names no asset
+//!   ([`crate::state::asset_identifier_required_refusal`]).
 //! * `AssetIdentifier` is the asset the form lives on, resolved the way every operation of
 //!   this surface resolves one ([`crate::state::ComAmazonawsGlueAwsglueState::holds_asset`]):
 //!   the asset a put stored under it, or the Data Catalog entity the business catalog indexes
 //!   as an asset under its own ARN. An identifier this catalog holds nothing under is refused
 //!   with the modelled `EntityNotFoundException`, in the one wording the asset surface words a
 //!   miss with ([`crate::state::asset_not_found_message`]).
-//! * `IterableFormName` is the form on that asset the items are read from, and `ItemIdentifiers`
-//!   the items inside it. Neither addresses the request's resource — the asset does — so
-//!   neither refuses the call: a BATCH read reports what it retrieved in `Items` and what it
-//!   could not retrieve in `Errors`, so every identifier the request named comes back exactly
-//!   once, in the order the request listed them — the item the asset's iterable form holds
+//! * `IterableFormName` is the form on that asset the items are read from, and it is drawn
+//!   from the set this catalog supports ([`crate::state::SUPPORTED_ITERABLE_FORMS`]): a name
+//!   outside that set names no iterable form at all, so the request is unservable and is
+//!   refused with the modelled `InvalidInputException` naming the set
+//!   ([`crate::state::unknown_iterable_form_message`]) — the one way every operation of this
+//!   surface that reads the member answers an unsupported name.
+//! * `ItemIdentifiers` names the items inside that form. An item identifier addresses no
+//!   resource of the request — the asset and the form do — so it never refuses the call: a
+//!   BATCH read reports what it retrieved in `Items` and what it could not retrieve in
+//!   `Errors`, so every identifier the request named comes back exactly once, in the order the
+//!   request listed them — the item the asset's iterable form holds
 //!   under it ([`crate::state::AssetEntry::iterable_form_items`]), or a per-item entry carrying
 //!   the HTTP-style status of the miss and its fixed sentence
 //!   ([`crate::state::ITEM_NOT_FOUND_ERROR_CODE`], [`crate::state::item_not_found_message`]),
@@ -36,9 +44,9 @@
 //!
 //! That last point is what separates this read from the operations that TARGET an item inside
 //! an iterable form — the attachment write, the attachment delete and the two glossary term
-//! operations — which address that item as the resource they act on and so refuse a form the
-//! asset does not carry: this one is handed a list of identifiers to report on and a member to
-//! report each miss in.
+//! operations — which address that item as the resource they act on and so refuse a SUPPORTED
+//! form the asset does not carry: this one is handed a list of identifiers to report on and a
+//! member to report each miss in.
 //!
 //! No asset carries an iterable form yet: the model binds no operation that WRITES one, which
 //! is why [`crate::state::AssetEntry::iterable_forms`] is empty for every asset this store
@@ -196,6 +204,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // "The unique identifier of the asset" is how the request names the resource it
+        // addresses, so a member carrying NO VALUE names no asset at all: a property of the
+        // request itself, judged here with the modelled `InvalidInputException` stating the
+        // parameter's requirement (`crate::state::asset_identifier_required_refusal`) rather
+        // than resolved and answered as an asset that does not exist.
+        if let Some(message) = crate::state::asset_identifier_required_refusal(
+            crate::state::ASSET_IDENTIFIER_MEMBER,
+            &input.asset_identifier,
+        ) {
+            return Err(BatchGetIterableFormsErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         // "The list of item identifiers to retrieve. Each identifier can be an item ID or item
         // name" (`ItemIdentifiers`): one identifier names one item, so a list naming one twice
         // asks twice for the same item and names no second one. That is a property of the
@@ -240,17 +266,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The form the items are read from has to be one this catalog HAS an iterable form
+        // for: `IterableFormName` is drawn from the set this catalog supports
+        // (`crate::state::SUPPORTED_ITERABLE_FORMS`), so a name outside it names no iterable
+        // form at all — however well it fits the member's own grammar — and makes the request
+        // unservable rather than naming a form that could appear later. It is refused with the
+        // modelled `InvalidInputException` naming the supported set
+        // (`crate::state::unknown_iterable_form_message`), the one way every operation of this
+        // surface that reads the member answers an unsupported name (`src/ops/put_attachment.rs`,
+        // `src/ops/delete_attachment.rs`). The form is resolved AFTER the asset, because the
+        // asset is the resource the request addresses.
+        if !crate::state::is_supported_iterable_form(&input.iterable_form_name) {
+            return Err(BatchGetIterableFormsErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::unknown_iterable_form_message(
+                        &input.iterable_form_name,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         // The items the request named, read out of the iterable form that asset carries under
         // the requested name (`crate::state::AssetEntry::iterable_form_items`): a BATCH read
         // answers with what it RETRIEVED (`Items`) and what it could not retrieve (`Errors`)
-        // rather than refusing, so neither the form name nor an item identifier the asset holds
-        // nothing under makes the call fail — only the asset the request addresses does, which
-        // is why the resolution above is the one refusal here. That is what separates this read
-        // from the operations that TARGET an item inside an iterable form — the attachment
-        // write, the attachment delete and the two glossary term operations — which address that
-        // item as the resource they act on and so refuse a form the asset does not carry
-        // (`crate::state::iterable_form_not_found_message`): this one is handed a list of
-        // identifiers to report on and a member to report each miss in.
+        // rather than refusing, so an item identifier the asset holds nothing under does not
+        // make the call fail — only the asset it addresses and the form name it asks for do.
+        // A SUPPORTED form name the asset carries nothing under is no refusal here either, which
+        // is what separates this read from the operations that TARGET an item inside an iterable
+        // form — the attachment write, the attachment delete and the two glossary term
+        // operations — which address that item as the resource they act on and so refuse a form
+        // the asset does not carry (`crate::state::iterable_form_not_found_message`): this one is
+        // handed a list of identifiers to report on and a member to report each miss in.
         //
         // An identifier that names no item of that form is reported in `Errors` — "the list of
         // errors for items that could not be retrieved"

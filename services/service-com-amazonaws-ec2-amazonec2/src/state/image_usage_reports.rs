@@ -244,38 +244,17 @@ fn same_resource_types(stored: &[ImageUsageResourceType], asked: &[ImageUsageRes
 /// Both operations that filter on it document the value the same way — "the time when the
 /// report was created, in the ISO 8601 format in the UTC time zone (YYYY-MM-DDThh:mm:ss.sssZ)"
 /// (`DescribeImageUsageReportsRequest$Filters`,
-/// `DescribeImageUsageReportEntriesRequest$Filters`) — while the response carries the same
-/// instant in the rendering the wire uses, which drops a zero fraction. So an instant holds
-/// BOTH renderings for the filter to match: the millisecond form the member documents, and the
-/// form the caller was shown. A member that is not set carries no value for the filter to
-/// match, like any other absent attribute.
+/// `DescribeImageUsageReportEntriesRequest$Filters`) — which is the millisecond form this
+/// service reports every instant in, so the rendering is the one every other timestamp filter
+/// of this service compares against ([`super::filter_timestamp_values`], which carries that
+/// documented form beside the spelling with no fractional component).
 ///
 /// Beside the reports themselves, because two copies of this rendering — one per describe —
 /// could drift, and the instant they render is the same report's.
 pub fn image_usage_report_creation_time_values(
     at: Option<::aws_smithy_types::DateTime>,
 ) -> Vec<::std::borrow::Cow<'static, str>> {
-    use ::std::borrow::Cow;
-
-    let Some(at) = at else {
-        return Vec::new();
-    };
-    let Ok(on_the_wire) = at.fmt(::aws_smithy_types::date_time::Format::DateTime) else {
-        return Vec::new();
-    };
-    let to_the_second = on_the_wire
-        .strip_suffix('Z')
-        .unwrap_or(&on_the_wire)
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_string();
-    let milliseconds = at.subsec_nanos() / 1_000_000;
-    let documented = format!("{to_the_second}.{milliseconds:03}Z");
-    if documented == on_the_wire {
-        return vec![Cow::Owned(documented)];
-    }
-    vec![Cow::Owned(documented), Cow::Owned(on_the_wire)]
+    super::filter_timestamp_values(at)
 }
 
 /// What one AMI usage report is created from: the members the request chooses, every documented

@@ -74,7 +74,15 @@ pub fn names_a_notification_rule(value: &str) -> bool {
 /// resource the decision was about and the only thing of the request the sentence carries:
 /// no rule, id, account or instant of this emulator's state enters it, because the refusal
 /// is taken before anything is looked up.
+///
+/// What the slot holds is held to the ceiling this service quotes a request's value under
+/// ([`crate::service::validation::quoted_submitted_value`]), the one the sibling branch's
+/// constraint clause quotes the very same string under
+/// ([`crate::service::validation::pattern_refusal`]): the member carries `skip_validation`
+/// and `NotificationRuleArn` declares no `@length`, so nothing ahead of this bounds the
+/// value a caller puts there.
 pub fn insufficient_permissions(arn: &str) -> String {
+    let arn = crate::service::validation::quoted_submitted_value(arn);
     format!(
         "You don't have sufficient permissions to perform operations on the following \
          resource: {arn}. For more information, see the notifications feature documentation \

@@ -414,7 +414,7 @@ async fn listing_the_health_checks_leaves_the_account_exactly_as_it_was() {
     let added = create_health_check(
         &router,
         "reported-after-the-listing",
-        "<Type>HTTP</Type><IPAddress>192.0.2.99</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.99</IPAddress><Port>80</Port>",
     )
     .await;
     let added_id = health_check_id(&added, "a health check created after the listing");

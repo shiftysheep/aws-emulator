@@ -99,6 +99,11 @@ pub mod error_type_locator;
 /// in. See [`Service::override_refusal`] below.
 pub(crate) mod validation;
 
+/// WHICH class this service holds a member to for each modelled `@pattern` the framework's
+/// boundary declares and does not apply as the model reads it — the one choice the shared
+/// walk that applies them takes from this service.
+pub(crate) mod applied_patterns;
+
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse};
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{ProtocolError, ServerProtocol};

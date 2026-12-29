@@ -92,27 +92,96 @@ fn reachability(address: IpAddr) -> Reachability {
     }
 }
 
+/// Every IPv4 block the member's own documentation points at as one a public
+/// health check cannot be created for: the special-use blocks RFC 5735 § 4
+/// registers, with the shared address space RFC 6598 reserves, each as its
+/// network address and the length of its prefix.
+///
+/// The PRIVATE-use blocks of that registry are the [`Reachability::Private`]
+/// class instead (`Ipv4Addr::is_private`), because the member's documentation
+/// gives them a refusal of their own; everything below is registered for
+/// something other than globally routable unicast, so no endpoint a checker out
+/// on the internet could reach carries one of these addresses — not the
+/// infrastructure blocks ("this" network, loopback, the link, the protocol
+/// assignments, the relay anycast, multicast, the reserved block with the
+/// limited-broadcast address among it, the shared space), and not the blocks
+/// reserved for writing about addresses rather than for using them (the
+/// benchmarking block and the three TEST-NET blocks, whose addresses are what
+/// documentation and test material name).
+const RESERVED_IPV4_BLOCKS: &[(Ipv4Addr, u32)] = &[
+    // "This" network, the unspecified address among it.
+    (Ipv4Addr::new(0, 0, 0, 0), 8),
+    // Shared address space (RFC 6598).
+    (Ipv4Addr::new(100, 64, 0, 0), 10),
+    // Loopback.
+    (Ipv4Addr::new(127, 0, 0, 0), 8),
+    // Link local.
+    (Ipv4Addr::new(169, 254, 0, 0), 16),
+    // IETF protocol assignments.
+    (Ipv4Addr::new(192, 0, 0, 0), 24),
+    // TEST-NET-1.
+    (Ipv4Addr::new(192, 0, 2, 0), 24),
+    // 6to4 relay anycast.
+    (Ipv4Addr::new(192, 88, 99, 0), 24),
+    // Network interconnect device benchmark testing.
+    (Ipv4Addr::new(198, 18, 0, 0), 15),
+    // TEST-NET-2.
+    (Ipv4Addr::new(198, 51, 100, 0), 24),
+    // TEST-NET-3.
+    (Ipv4Addr::new(203, 0, 113, 0), 24),
+    // Multicast.
+    (Ipv4Addr::new(224, 0, 0, 0), 4),
+    // Reserved, the limited-broadcast address among it.
+    (Ipv4Addr::new(240, 0, 0, 0), 4),
+];
+
+/// The same registry for IPv6: the special-use addresses RFC 5156 lists that are
+/// not globally routable unicast, each as its prefix and that prefix's length.
+///
+/// The unique-local prefix is the [`Reachability::Private`] class instead, as
+/// RFC 1918's blocks are on the IPv4 side. The IPv4-mapped block is not here
+/// because such an address names an IPv4 endpoint and is judged as one
+/// ([`ipv6_reachability`]).
+const RESERVED_IPV6_BLOCKS: &[(Ipv6Addr, u32)] = &[
+    // The unspecified address, and loopback.
+    (Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0), 127),
+    // Teredo.
+    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
+    // ORCHID.
+    (Ipv6Addr::new(0x2001, 0x10, 0, 0, 0, 0, 0, 0), 28),
+    // Documentation.
+    (Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0), 32),
+    // 6to4.
+    (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),
+    // The deprecated 6bone block.
+    (Ipv6Addr::new(0x3ffe, 0, 0, 0, 0, 0, 0, 0), 16),
+    // Link local unicast.
+    (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
+    // Multicast.
+    (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
+];
+
+/// Whether `address` lies in the block `network/prefix` names.
+fn in_ipv4_block(address: Ipv4Addr, network: Ipv4Addr, prefix: u32) -> bool {
+    let mask = u32::MAX.checked_shl(u32::BITS - prefix).unwrap_or(0);
+    (address.to_bits() & mask) == network.to_bits()
+}
+
+/// Whether `address` lies in the block `network/prefix` names.
+fn in_ipv6_block(address: Ipv6Addr, network: Ipv6Addr, prefix: u32) -> bool {
+    let mask = u128::MAX.checked_shl(u128::BITS - prefix).unwrap_or(0);
+    (address.to_bits() & mask) == network.to_bits()
+}
+
 /// The IPv4 half: RFC 1918 private use, and the RFC 5735 / RFC 6598 blocks that
-/// are not globally routable unicast.
+/// are not globally routable unicast ([`RESERVED_IPV4_BLOCKS`]).
 fn ipv4_reachability(address: Ipv4Addr) -> Reachability {
     if address.is_private() {
         return Reachability::Private;
     }
-    let octets = address.octets();
-    // "This network" (0.0.0.0/8, the unspecified address among it), the shared
-    // address space (100.64.0.0/10) and the reserved block (240.0.0.0/4, the
-    // broadcast address among it) have no predicate of their own in the standard
-    // library yet, so each is read off the leading octets.
-    let this_network = octets[0] == 0;
-    let shared = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
-    let reserved = (octets[0] & 0xf0) == 240;
-    if address.is_loopback()
-        || address.is_link_local()
-        || address.is_multicast()
-        || address.is_broadcast()
-        || this_network
-        || shared
-        || reserved
+    if RESERVED_IPV4_BLOCKS
+        .iter()
+        .any(|(network, prefix)| in_ipv4_block(address, *network, *prefix))
     {
         return Reachability::Forbidden;
     }
@@ -120,7 +189,7 @@ fn ipv4_reachability(address: Ipv4Addr) -> Reachability {
 }
 
 /// The IPv6 half: the RFC 4193 unique-local prefix, and the RFC 5156 addresses
-/// that are not globally routable unicast.
+/// that are not globally routable unicast ([`RESERVED_IPV6_BLOCKS`]).
 fn ipv6_reachability(address: Ipv6Addr) -> Reachability {
     // An IPv4-mapped address (`::ffff:10.0.0.1`), which the member's pattern
     // spells out, names an IPv4 endpoint: the range it lies in is the IPv4 one.
@@ -132,9 +201,10 @@ fn ipv6_reachability(address: Ipv6Addr) -> Reachability {
     if (segments[0] & 0xfe00) == 0xfc00 {
         return Reachability::Private;
     }
-    // fe80::/10, link-local unicast, likewise.
-    let link_local = (segments[0] & 0xffc0) == 0xfe80;
-    if address.is_loopback() || address.is_multicast() || address.is_unspecified() || link_local {
+    if RESERVED_IPV6_BLOCKS
+        .iter()
+        .any(|(network, prefix)| in_ipv6_block(address, *network, *prefix))
+    {
         return Reachability::Forbidden;
     }
     Reachability::Routable

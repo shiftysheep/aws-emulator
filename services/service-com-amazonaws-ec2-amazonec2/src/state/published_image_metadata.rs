@@ -149,7 +149,9 @@ const ECS_AL2_ARM64_SOURCE_IMAGE: &str = "amzn2-ami-hvm-2.0.20241113.1-arm64-gp2
 /// the `image_version` the hierarchies publish.
 const BOTTLEROCKET_VERSION: &str = "1.46.0";
 
-/// The `CreationDate` of those images.
+/// The `CreationDate` of those images: the project builds every variant of a release at once,
+/// so one instant for all of them — the instant this whole published catalogue was taken, which
+/// is the one every other row of it carries.
 const BOTTLEROCKET_CREATION_DATE: &str = "2025-10-28T09:03:51.000Z";
 
 /// The leaf the container AGENT version is published under, in the ECS-optimized hierarchies
@@ -417,7 +419,10 @@ const PUBLISHED_IMAGE_METADATA: &[ImageMetadataHierarchy] = &[
     // The Kubernetes variants of the same release: ONE ROW PER (Kubernetes minor, accelerator,
     // architecture), which is the shape of the namespace that project publishes a node image
     // under — a variant with no row here is a cluster whose node group resolves no image, and
-    // a build nothing in the snapshot inventory is published with.
+    // a build nothing in the snapshot inventory is published with. The minors are the ones a
+    // cluster can be given nodes at
+    // ([`super::published_eks_node_images::PUBLISHED_KUBERNETES_MINORS`]), since a cluster of a
+    // given minor resolves its node image from either namespace.
     ImageMetadataHierarchy {
         path: "/aws/service/bottlerocket/aws-k8s-1.32/x86_64/latest",
         image: PublishedImage {
@@ -579,6 +584,174 @@ const PUBLISHED_IMAGE_METADATA: &[ImageMetadataHierarchy] = &[
         image: PublishedImage {
             name: "bottlerocket-aws-k8s-1.34-nvidia-aarch64-v1.46.0-7f7f0a6c",
             description: "Bottlerocket OS 1.46.0 (aws-k8s-1.34-nvidia) aarch64",
+            architecture: "arm64",
+            creation_date: BOTTLEROCKET_CREATION_DATE,
+            boot_mode: BOOT_MODE_UEFI,
+            requires_imdsv2: true,
+        },
+        publishes_image_name: false,
+        publishes_manifest: false,
+        facts: BOTTLEROCKET_FACTS,
+    },
+    ImageMetadataHierarchy {
+        path: "/aws/service/bottlerocket/aws-k8s-1.35/x86_64/latest",
+        image: PublishedImage {
+            name: "bottlerocket-aws-k8s-1.35-x86_64-v1.46.0-7f7f0a6c",
+            description: "Bottlerocket OS 1.46.0 (aws-k8s-1.35) x86_64",
+            architecture: "x86_64",
+            creation_date: BOTTLEROCKET_CREATION_DATE,
+            boot_mode: BOOT_MODE_UEFI_PREFERRED,
+            requires_imdsv2: true,
+        },
+        publishes_image_name: false,
+        publishes_manifest: false,
+        facts: BOTTLEROCKET_FACTS,
+    },
+    ImageMetadataHierarchy {
+        path: "/aws/service/bottlerocket/aws-k8s-1.35/arm64/latest",
+        image: PublishedImage {
+            name: "bottlerocket-aws-k8s-1.35-aarch64-v1.46.0-7f7f0a6c",
+            description: "Bottlerocket OS 1.46.0 (aws-k8s-1.35) aarch64",
+            architecture: "arm64",
+            creation_date: BOTTLEROCKET_CREATION_DATE,
+            boot_mode: BOOT_MODE_UEFI,
+            requires_imdsv2: true,
+        },
+        publishes_image_name: false,
+        publishes_manifest: false,
+        facts: BOTTLEROCKET_FACTS,
+    },
+    ImageMetadataHierarchy {
+        path: "/aws/service/bottlerocket/aws-k8s-1.35-nvidia/x86_64/latest",
+        image: PublishedImage {
+            name: "bottlerocket-aws-k8s-1.35-nvidia-x86_64-v1.46.0-7f7f0a6c",
+            description: "Bottlerocket OS 1.46.0 (aws-k8s-1.35-nvidia) x86_64",
+            architecture: "x86_64",
+            creation_date: BOTTLEROCKET_CREATION_DATE,
+            boot_mode: BOOT_MODE_UEFI_PREFERRED,
+            requires_imdsv2: true,
+        },
+        publishes_image_name: false,
+        publishes_manifest: false,
+        facts: BOTTLEROCKET_FACTS,
+    },
+    ImageMetadataHierarchy {
+        path: "/aws/service/bottlerocket/aws-k8s-1.35-nvidia/arm64/latest",
+        image: PublishedImage {
+            name: "bottlerocket-aws-k8s-1.35-nvidia-aarch64-v1.46.0-7f7f0a6c",
+            description: "Bottlerocket OS 1.46.0 (aws-k8s-1.35-nvidia) aarch64",
+            architecture: "arm64",
+            creation_date: BOTTLEROCKET_CREATION_DATE,
+            boot_mode: BOOT_MODE_UEFI,
+            requires_imdsv2: true,
+        },
+        publishes_image_name: false,
+        publishes_manifest: false,
+        facts: BOTTLEROCKET_FACTS,
+    },
+    ImageMetadataHierarchy {
+        path: "/aws/service/bottlerocket/aws-k8s-1.36/x86_64/latest",
+        image: PublishedImage {
+            name: "bottlerocket-aws-k8s-1.36-x86_64-v1.46.0-7f7f0a6c",
+            description: "Bottlerocket OS 1.46.0 (aws-k8s-1.36) x86_64",
+            architecture: "x86_64",
+            creation_date: BOTTLEROCKET_CREATION_DATE,
+            boot_mode: BOOT_MODE_UEFI_PREFERRED,
+            requires_imdsv2: true,
+        },
+        publishes_image_name: false,
+        publishes_manifest: false,
+        facts: BOTTLEROCKET_FACTS,
+    },
+    ImageMetadataHierarchy {
+        path: "/aws/service/bottlerocket/aws-k8s-1.36/arm64/latest",
+        image: PublishedImage {
+            name: "bottlerocket-aws-k8s-1.36-aarch64-v1.46.0-7f7f0a6c",
+            description: "Bottlerocket OS 1.46.0 (aws-k8s-1.36) aarch64",
+            architecture: "arm64",
+            creation_date: BOTTLEROCKET_CREATION_DATE,
+            boot_mode: BOOT_MODE_UEFI,
+            requires_imdsv2: true,
+        },
+        publishes_image_name: false,
+        publishes_manifest: false,
+        facts: BOTTLEROCKET_FACTS,
+    },
+    ImageMetadataHierarchy {
+        path: "/aws/service/bottlerocket/aws-k8s-1.36-nvidia/x86_64/latest",
+        image: PublishedImage {
+            name: "bottlerocket-aws-k8s-1.36-nvidia-x86_64-v1.46.0-7f7f0a6c",
+            description: "Bottlerocket OS 1.46.0 (aws-k8s-1.36-nvidia) x86_64",
+            architecture: "x86_64",
+            creation_date: BOTTLEROCKET_CREATION_DATE,
+            boot_mode: BOOT_MODE_UEFI_PREFERRED,
+            requires_imdsv2: true,
+        },
+        publishes_image_name: false,
+        publishes_manifest: false,
+        facts: BOTTLEROCKET_FACTS,
+    },
+    ImageMetadataHierarchy {
+        path: "/aws/service/bottlerocket/aws-k8s-1.36-nvidia/arm64/latest",
+        image: PublishedImage {
+            name: "bottlerocket-aws-k8s-1.36-nvidia-aarch64-v1.46.0-7f7f0a6c",
+            description: "Bottlerocket OS 1.46.0 (aws-k8s-1.36-nvidia) aarch64",
+            architecture: "arm64",
+            creation_date: BOTTLEROCKET_CREATION_DATE,
+            boot_mode: BOOT_MODE_UEFI,
+            requires_imdsv2: true,
+        },
+        publishes_image_name: false,
+        publishes_manifest: false,
+        facts: BOTTLEROCKET_FACTS,
+    },
+    ImageMetadataHierarchy {
+        path: "/aws/service/bottlerocket/aws-k8s-1.37/x86_64/latest",
+        image: PublishedImage {
+            name: "bottlerocket-aws-k8s-1.37-x86_64-v1.46.0-7f7f0a6c",
+            description: "Bottlerocket OS 1.46.0 (aws-k8s-1.37) x86_64",
+            architecture: "x86_64",
+            creation_date: BOTTLEROCKET_CREATION_DATE,
+            boot_mode: BOOT_MODE_UEFI_PREFERRED,
+            requires_imdsv2: true,
+        },
+        publishes_image_name: false,
+        publishes_manifest: false,
+        facts: BOTTLEROCKET_FACTS,
+    },
+    ImageMetadataHierarchy {
+        path: "/aws/service/bottlerocket/aws-k8s-1.37/arm64/latest",
+        image: PublishedImage {
+            name: "bottlerocket-aws-k8s-1.37-aarch64-v1.46.0-7f7f0a6c",
+            description: "Bottlerocket OS 1.46.0 (aws-k8s-1.37) aarch64",
+            architecture: "arm64",
+            creation_date: BOTTLEROCKET_CREATION_DATE,
+            boot_mode: BOOT_MODE_UEFI,
+            requires_imdsv2: true,
+        },
+        publishes_image_name: false,
+        publishes_manifest: false,
+        facts: BOTTLEROCKET_FACTS,
+    },
+    ImageMetadataHierarchy {
+        path: "/aws/service/bottlerocket/aws-k8s-1.37-nvidia/x86_64/latest",
+        image: PublishedImage {
+            name: "bottlerocket-aws-k8s-1.37-nvidia-x86_64-v1.46.0-7f7f0a6c",
+            description: "Bottlerocket OS 1.46.0 (aws-k8s-1.37-nvidia) x86_64",
+            architecture: "x86_64",
+            creation_date: BOTTLEROCKET_CREATION_DATE,
+            boot_mode: BOOT_MODE_UEFI_PREFERRED,
+            requires_imdsv2: true,
+        },
+        publishes_image_name: false,
+        publishes_manifest: false,
+        facts: BOTTLEROCKET_FACTS,
+    },
+    ImageMetadataHierarchy {
+        path: "/aws/service/bottlerocket/aws-k8s-1.37-nvidia/arm64/latest",
+        image: PublishedImage {
+            name: "bottlerocket-aws-k8s-1.37-nvidia-aarch64-v1.46.0-7f7f0a6c",
+            description: "Bottlerocket OS 1.46.0 (aws-k8s-1.37-nvidia) aarch64",
             architecture: "arm64",
             creation_date: BOTTLEROCKET_CREATION_DATE,
             boot_mode: BOOT_MODE_UEFI,

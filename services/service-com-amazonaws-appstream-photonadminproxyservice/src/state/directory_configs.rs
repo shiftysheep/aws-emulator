@@ -38,6 +38,21 @@ pub fn directory_config_in_use_message(directory_name: &str) -> String {
     format!("The {DIRECTORY_CONFIG_KIND} {directory_name} is currently in use.")
 }
 
+/// AWS's `ResourceNotFoundException` sentence for a directory name the account holds no
+/// Directory Config object under: `Directory config with directory name <directory name> was
+/// not found.`
+///
+/// A Directory Config object is addressed by its directory name alone — it carries no ARN and
+/// no account-scoped identifier — so the sentence AWS words for this resource kind names the
+/// member the request supplied the name in and nothing else: no account id, and the
+/// "was not found" verb rather than the "does not exist" of the account-shaped template
+/// ([`super::resource_not_found_message`]) the ARN-bearing resources of this service use. The
+/// only variable part is the directory name the request asked about, taken verbatim from the
+/// call.
+pub fn directory_config_not_found_message(directory_name: &str) -> String {
+    format!("Directory config with directory name {directory_name} was not found.")
+}
+
 /// A persisted AppStream Directory Config object: the directory a streaming resource joins,
 /// the organizational units computer accounts are created in, and the credentials used to
 /// join.

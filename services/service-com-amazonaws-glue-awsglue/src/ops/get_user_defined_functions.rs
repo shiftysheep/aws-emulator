@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetUserDefinedFunctions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetUserDefinedFunctions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetUserDefinedFunctions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! "Retrieves multiple function definitions from the Data Catalog": the records
+//! `CreateUserDefinedFunction` wrote onto [`crate::state::DatabaseEntry::functions`], listed in
+//! the ONE order the catalog keeps them in — by the database that holds each and then by the
+//! function's own name — so two reads of one catalog agree about where a page ends.
+//!
+//! `DatabaseName` is optional: with one, only that database's functions are listed; without
+//! one, "functions from all the databases across the catalog will be returned". `Pattern` is
+//! "an optional function-name pattern string that filters the function definitions returned",
+//! matched against the WHOLE function name through the ONE pattern language every listing of
+//! this catalog shares ([`crate::state::compile_name_pattern`]), and `FunctionType` narrows the
+//! listing to the functions of that type.
+//!
+//! A read, so nothing is written. The page is cut out of that enumeration and resumed against
+//! an opaque token this store minted for THIS listing ([`crate::state::pagination`]).
 //!
 //! ## Shape of an operation
 //!
@@ -102,9 +110,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // here — hence the `GetUserDefinedFunctionsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#GetUserDefinedFunctions")]
+// `AccessDeniedException` is carried as an EXTRA error, for the reason the catalog's other
+// listings carry it (`get_tables`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.glue#GetUserDefinedFunctions",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum GetUserDefinedFunctionsErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     EntityNotFoundException(EntityNotFoundException),
     GlueEncryptionException(GlueEncryptionException),
     InternalServiceException(InternalServiceException),
@@ -163,18 +177,198 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetUserDefinedFunctions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetUserDefinedFunctionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetUserDefinedFunctions"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetUserDefinedFunctionsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue Data Catalog store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
+        // The CATALOG the request addresses is resolved and judged BEFORE anything inside it is
+        // enumerated (`crate::state::catalog_refusal`).
+        if let Some(refusal) =
+            crate::state::catalog_refusal(&state.lock(), &catalog_id, &region, Self::NAME)
+        {
+            return Err(catalog_refused(refusal));
+        }
+        // "An optional function-name pattern string that filters the function definitions
+        // returned": a value that is no pattern at all is refused rather than silently selecting
+        // nothing.
+        let filter = match crate::state::compile_name_pattern(&input.pattern) {
+            Ok(matcher) => matcher,
+            Err(fault) => {
+                let stated = fault.alternative();
+                let message = crate::state::messages::expression_syntax_fault(stated)
+                    .unwrap_or_else(|| crate::state::messages::expression_not_matchable(stated));
+                return Err(GetUserDefinedFunctionsErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
+        };
+        // The scope this listing's continuation tokens are bound to: the set being paged is the
+        // functions of ONE database of ONE catalog, or of every database of it, so a token
+        // minted while listing one resolves against nothing else
+        // ([`crate::state::listing_scope`]).
+        let scoped_database = input
+            .database_name
+            .as_deref()
+            .map(crate::state::fold_name)
+            .unwrap_or_default();
+        let token_scope = crate::state::listing_scope(Self::NAME, &[&catalog_id, &scoped_database]);
+
+        let store = state.lock();
+        // The functions this listing ENUMERATES, as `(database, function)` pairs in the one
+        // order the catalog keeps them in. A `DatabaseName` the catalog does not hold holds no
+        // function, which is that database's own miss rather than an empty page.
+        let databases: Vec<&crate::state::DatabaseEntry> = match input.database_name.as_deref() {
+            Some(database_name) => {
+                let Some(database) = store.database(&region, &catalog_id, database_name) else {
+                    return Err(
+                        GetUserDefinedFunctionsErrorModeled::EntityNotFoundException(
+                            EntityNotFoundException {
+                                message: Some(crate::state::messages::database_not_found(
+                                    database_name,
+                                )),
+                                from_federation_source: None,
+                            },
+                        )
+                        .into(),
+                    );
+                };
+                vec![database]
+            }
+            None => store
+                .catalogs
+                .get(&catalog_id)
+                .map(|catalog| catalog.databases_ordered(&region))
+                .unwrap_or_default(),
+        };
+        let enumerated: Vec<(&str, &crate::state::UserDefinedFunctionEntry)> = databases
+            .iter()
+            .flat_map(|database| {
+                database
+                    .functions_ordered()
+                    .into_iter()
+                    .map(|function| (database.name.as_str(), function))
+            })
+            .filter(|(_, function)| {
+                // "An optional function-type pattern string": a listing that names one reports
+                // only the functions of that type, and a stored function that carries no type
+                // at all is of none of them.
+                input.function_type.as_deref().is_none_or(|wanted| {
+                    function.function_type.as_deref() == Some(wanted)
+                })
+            })
+            .collect();
+
+        // The token names the last function the previous page READ, so this page resumes at the
+        // first enumerated position strictly after it — which stays correct across functions
+        // created or deleted between two calls. A value this store did not mint for this listing
+        // names no position and is refused.
+        let mut listing_page_size = input.max_results;
+        let start = match input.next_token.as_deref() {
+            Some(token) => {
+                let Some(position) =
+                    crate::state::decode_page_position(&store.page_tokens, &token_scope, token)
+                else {
+                    return Err(GetUserDefinedFunctionsErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(
+                                crate::state::messages::INVALID_TOKEN_VALUE.to_string(),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into());
+                };
+                // The size the listing was STARTED with goes on being served while the caller
+                // just hands the token back; a continuation naming a size of its own asks for
+                // that one instead.
+                listing_page_size = listing_page_size.or(position.page_size);
+                enumerated.partition_point(|(database, function)| {
+                    page_cursor(database, &function.name) <= position.cursor
+                })
+            }
+            None => 0,
+        };
+        let page_size =
+            usize::try_from(listing_page_size.unwrap_or(DEFAULT_PAGE_SIZE)).unwrap_or(usize::MAX);
+        // The WINDOW one response reads: the next `MaxResults` functions of the enumeration.
+        let window_to = start.saturating_add(page_size).min(enumerated.len());
+        let window = &enumerated[start..window_to];
+        // The page: the functions of that window the caller's `Pattern` selects, which is why a
+        // filtered page can be shorter than the window and even empty.
+        let user_defined_functions: Vec<UserDefinedFunction> = window
+            .iter()
+            .filter(|(_, function)| filter.is_match(&function.name))
+            .map(|(database, function)| {
+                function.to_user_defined_function(&catalog_id, database)
+            })
+            .collect();
+        // The token names the last function the response READ — taken from the window itself, so
+        // there is no index arithmetic to underflow on an empty one. A response whose window
+        // reached the end of the enumeration continues nothing, so it carries no token.
+        let next_token = if window_to < enumerated.len() {
+            window.last().map(|(database, function)| {
+                crate::state::encode_page_token_for_page(
+                    &store.page_tokens,
+                    &token_scope,
+                    &page_cursor(database, &function.name),
+                    listing_page_size,
+                )
+            })
+        } else {
+            None
+        };
+
+        Ok(GetUserDefinedFunctionsOutput {
+            // Definite, and EMPTY for a catalog holding no function the listing selects: the
+            // answer to "which functions are there" is the empty list, not an absent member.
+            user_defined_functions: Some(user_defined_functions),
+            next_token,
+        })
     }
+}
+
+/// The page a request that names no `MaxResults` is served, which is the top of the modelled
+/// `CatalogGetterPageSize` range (1..100) every catalog getter's page size targets.
+const DEFAULT_PAGE_SIZE: i32 = 100;
+
+/// One function's place in this listing, as the continuation token renders it: the database that
+/// holds it and then its own name, which together are what the functions are ordered by.
+fn page_cursor(database_name: &str, function_name: &str) -> String {
+    format!("{database_name}\u{1f}{function_name}")
+}
+
+/// The catalog's own refusal, raised as the modelled exception its kind names.
+fn catalog_refused(refusal: crate::state::CatalogRefusal) -> GetUserDefinedFunctionsError {
+    match refusal {
+        crate::state::CatalogRefusal::Invalid(message) => {
+            GetUserDefinedFunctionsErrorModeled::InvalidInputException(InvalidInputException {
+                message: Some(message),
+                from_federation_source: None,
+            })
+        }
+        crate::state::CatalogRefusal::NotFound(message) => {
+            GetUserDefinedFunctionsErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+        }
+        crate::state::CatalogRefusal::NotAuthorized(message) => {
+            GetUserDefinedFunctionsErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: Some(message),
+            })
+        }
+    }
+    .into()
 }

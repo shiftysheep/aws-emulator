@@ -14,12 +14,11 @@
 //! variable parts the builder chooses, each a property of the builder rather than of one
 //! operation or one member:
 //!
-//! 1. ORDER. Where ONE input breaks a `@length` bound and its `@pattern`, WHICH of the two
-//!    clauses opens that input's clauses is decided by the bound the value broke: a value past
-//!    its CEILING is reported as too long and then as the wrong shape — the ceiling measures the
-//!    value the expression is then read over — while a value under its FLOOR is reported as the
-//!    wrong shape and then as too short, there being no value for the expression to be read over
-//!    until the floor is met. The inputs themselves stay in the order the validating walk
+//! 1. ORDER. Where ONE input breaks a `@length` bound and its `@pattern`, the BOUND the value
+//!    broke opens that input's clauses and the expression read over the value follows it: a
+//!    bound measures the value the expression is then read over, so a value past its CEILING is
+//!    reported as too long and then as the wrong shape, and a value under its FLOOR as too short
+//!    and then as the wrong shape. The inputs themselves stay in the order the validating walk
 //!    reports them.
 //! 2. MEMBER NAME. A clause names the input as this service PUBLISHES it. That is the model's
 //!    member name for every input but the package name, which the model declares `package`
@@ -134,17 +133,12 @@ fn at_least(min: usize) -> String {
 const LENGTH_FLOOR: &str = "Member must have length greater than or equal to ";
 
 /// The two clauses ONE value that breaks both a `@length` bound and its `@pattern` earns, in
-/// the order this service states them: a value past its CEILING states the bound first and the
-/// expression behind it, and a value under its FLOOR states the expression first and the bound
-/// behind it.
+/// the order this service states them: the BOUND the value broke opens that input's clauses and
+/// the expression read over the value follows it, whichever of the two bounds it is.
 fn bound_and_pattern(value: &str, member: &str, pattern: &str, bound: &str) -> Vec<String> {
     let bound_clause = clause(value, member, bound);
     let pattern_clause = clause(value, member, &pattern_requirement(pattern));
-    if bound.starts_with(LENGTH_FLOOR) {
-        vec![pattern_clause, bound_clause]
-    } else {
-        vec![bound_clause, pattern_clause]
-    }
+    vec![bound_clause, pattern_clause]
 }
 
 /// The counted envelope over `clauses`, joined the way AWS joins them.
@@ -193,9 +187,8 @@ async fn run(router: &MultiServiceRouter, cases: &[Case]) {
     }
 }
 
-/// RULE 1: a member that breaks a `@length` bound and its `@pattern` is refused with the
-/// CEILING clause ahead of the expression and the FLOOR clause behind it — the bound the value
-/// broke decides which of the two opens that member's clauses.
+/// RULE 1: a member that breaks a `@length` bound and its `@pattern` is refused with the BOUND
+/// clause ahead of the expression, whichever of the two bounds the value broke.
 ///
 /// Rows differ along the operation and its method (DELETE, GET, POST), the member that
 /// carries the value (`domain`, `repository`, `repositoryPrefix`, `administratorAccount`,
@@ -1275,8 +1268,8 @@ async fn the_delete_operations_order_an_inputs_clauses_by_the_bound_it_broke() {
             &at_most(50),
         ))
     };
-    // The two clauses a `domain` under its floor earns, in the order the rule requires for a
-    // floor — which is the reverse of the ceiling rows above.
+    // The two clauses a `domain` under its floor earns, in the order the rule requires — the
+    // bound it broke first, exactly as the ceiling rows above.
     let domain_floor = |value: &str| {
         envelope(&bound_and_pattern(
             value,

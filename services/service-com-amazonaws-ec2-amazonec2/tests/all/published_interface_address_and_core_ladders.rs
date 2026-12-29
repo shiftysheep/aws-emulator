@@ -239,6 +239,15 @@ enum PublishedCores {
     },
     /// Every EVEN count from four up to the type's cores.
     PairsUpTo(i32),
+    /// The even counts of ONE domain from four up, and the multiples of a whole domain above
+    /// that: the ladder of a size whose domain is wide enough for its cores to be configured a
+    /// pair at a time.
+    InPairedDomainsOf {
+        /// The type's own cores.
+        cores: i32,
+        /// The cores of one of those domains.
+        domain: i32,
+    },
 }
 
 impl PublishedCores {
@@ -255,6 +264,12 @@ impl PublishedCores {
             Self::PairsUpTo(cores) => (2..=*cores / 2)
                 .map(|pairs| (pairs * 2).to_string())
                 .collect(),
+            Self::InPairedDomainsOf { cores, domain } => {
+                ec2_query::paired_core_counts_in_domains_of(i64::from(*cores), i64::from(*domain))
+                    .iter()
+                    .map(|count| count.to_string())
+                    .collect()
+            }
         }
     }
 }
@@ -316,9 +331,9 @@ async fn a_type_serves_the_core_counts_published_for_it() {
             },
         ),
         (
-            "the size that holds the whole host",
+            "the size that holds the whole host, whose domain is configured a pair at a time",
             "c8a.48xlarge",
-            PublishedCores::InDomainsOf {
+            PublishedCores::InPairedDomainsOf {
                 cores: 192,
                 domain: 24,
             },

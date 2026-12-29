@@ -23,14 +23,20 @@
 //! `StartConfigurationChecks$ConfigurationCheckIds` (stored with the operation record each
 //! started run files).
 //!
-//! The rows span what the rule generalises over: the size of the catalogue (one, three and
-//! eight values), the FORM the member takes (a scalar member, a member of a structure
-//! carried in a list, an entry of a list of enum values), the position of an off-catalogue
-//! entry within such a list (first, middle, last), how many entries the member carries
-//! (none, one, every value the catalogue holds), and the form of the offending value (one
-//! no catalogue of this service holds, the empty value, a catalogued value in the wrong
-//! case, every value of another member's catalogue, and the whole catalogue sent as one
-//! value).
+//! The rows span what the rule generalises over: the size of the catalogue (the sizes
+//! [`CATALOGUE_SIZES_SPANNED`] names, which are read off the rows themselves and held
+//! against them by [`the_rows_span_the_catalogue_sizes_this_suite_claims`] rather than
+//! counted in prose here, so narrowing or widening a catalogue a row is driven over cannot
+//! leave this census behind; the whole range of catalogue sizes this service checks a
+//! member against — up to the seven-value filter-name catalogues — is spanned by
+//! `tests/all/catalogue_refusal_wording.rs`, which drives the one refusal over EVERY
+//! catalogue this service checks a member against), the FORM the member takes (a scalar
+//! member, a member of a structure carried in a list, an entry of a list of enum values),
+//! the position of an off-catalogue entry within such a list (first, middle, last), how
+//! many entries the member carries (none, one, every value the catalogue holds), and the
+//! form of the offending value (one no catalogue of this service holds, the empty value, a
+//! catalogued value in the wrong case, every value of another member's catalogue, and the
+//! whole catalogue sent as one value).
 
 use serde_json::{json, Value};
 
@@ -41,6 +47,7 @@ use service_com_amazonaws_ssmsap_ssmsap::ops::types::{
 use service_com_amazonaws_ssmsap_ssmsap::state::{
     component_types_declarable, credential_types_within_catalogue, permission_policy_action,
     value_within_catalogue, values_within_catalogue, DECLARABLE_COMPONENT_TYPE_VALUES,
+    MAX_DECLARED_COMPONENTS,
 };
 
 use crate::application_lifecycle::{
@@ -143,6 +150,12 @@ fn check_action_types(values: &[String]) -> Result<(), ValidationException> {
     Ok(())
 }
 
+/// The distinct catalogue SIZES the rows span, smallest first: the census this suite makes
+/// of the catalogue-size dimension of the rule, stated once and in code so a catalogue that
+/// changes size fails [`the_rows_span_the_catalogue_sizes_this_suite_claims`] instead of
+/// leaving a count beside the rows that no row drives.
+const CATALOGUE_SIZES_SPANNED: &[usize] = &[1, 3];
+
 /// The check a configuration-check run makes, over the checks the request names.
 fn check_configuration_check_ids(values: &[String]) -> Result<(), ValidationException> {
     values_within_catalogue(
@@ -194,9 +207,83 @@ pub(crate) fn refused_values(catalogue: &[&str]) -> Vec<String> {
     values
 }
 
+/// Assert that `claimed` is exactly the census of catalogue SIZES the named rows span:
+/// every row is driven over a catalogue whose size the census names, and every size the
+/// census names is the size of a catalogue some row is driven over.
+///
+/// `pub(crate)` so the suite that drives the same members through the handlers
+/// (`tests/all/persisted_enum_handler_recheck.rs`) states its own census against ONE
+/// definition of what spanning a catalogue size means.
+pub(crate) fn assert_catalogue_sizes_spanned(claimed: &[usize], rows: &[(&str, &[&str])]) {
+    for (name, catalogue) in rows {
+        assert!(
+            !catalogue.is_empty(),
+            "case {name:?}: a member is checked against a catalogue of at least one value, \
+             got {catalogue:?}"
+        );
+        let size = catalogue.len();
+        assert!(
+            claimed.contains(&size),
+            "case {name:?}: a row is driven over a catalogue of {size} values \
+             ({catalogue:?}), which the census {claimed:?} does not name"
+        );
+    }
+
+    let mut spanned: Vec<usize> = rows.iter().map(|(_, catalogue)| catalogue.len()).collect();
+    spanned.sort_unstable();
+    spanned.dedup();
+    assert_eq!(
+        spanned, claimed,
+        "expected the rows to span the catalogue sizes the census names, got {spanned:?} \
+         against {claimed:?}"
+    );
+}
+
 /// Every value `catalogue` holds, as owned values a member can carry.
 fn catalogued(catalogue: &[&str]) -> Vec<String> {
     catalogue.iter().map(|value| (*value).to_string()).collect()
+}
+
+/// RULE: the census this suite makes of the catalogue sizes its rows span is the span the
+/// rows really drive, and the rule is driven at each size that census names — so a
+/// catalogue narrowed or widened where it is defined fails this suite rather than leaving
+/// the census advertising coverage no row reaches.
+#[test]
+fn the_rows_span_the_catalogue_sizes_this_suite_claims() {
+    let members = members();
+    let rows: Vec<(&str, &[&str])> = members
+        .iter()
+        .map(|member| (member.name, member.catalogue))
+        .collect();
+    assert_catalogue_sizes_spanned(CATALOGUE_SIZES_SPANNED, &rows);
+
+    // And at each size the census names, the rule is what is driven rather than merely
+    // counted: a member checked against a catalogue of that size takes every value it holds
+    // and refuses one it does not.
+    for size in CATALOGUE_SIZES_SPANNED {
+        let member = members
+            .iter()
+            .find(|member| member.catalogue.len() == *size)
+            .unwrap_or_else(|| panic!("case {size}: no row drives a catalogue of {size} values"));
+        let case = format!("{} over {size} values", member.name);
+
+        let whole = catalogued(member.catalogue);
+        let accepted = (member.check)(&whole);
+        assert!(
+            accepted.is_ok(),
+            "case {case:?}: expected the whole catalogue {whole:?} to be accepted, got \
+             {accepted:?}"
+        );
+
+        let expected = expected_refusal(member.name, member.catalogue, UNCATALOGUED);
+        let refusal = (member.check)(&[UNCATALOGUED.to_string()])
+            .expect_err("a value outside the catalogue is refused");
+        let actual = refusal.message.unwrap_or_default();
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+    }
 }
 
 /// RULE: a value the catalogue holds is stored — the check accepts every catalogued value,
@@ -426,16 +513,25 @@ async fn read_policy(emulator: &Emulator, resource: &str, action: Option<&str>) 
 async fn every_catalogued_value_is_served_and_read_back() {
     let emulator = Emulator::new();
 
-    // `ComponentType`, through RegisterApplication: the model admits at most five
-    // `ComponentsInfo` entries (`ComponentInfoList` is `@length(min: 0, max: 5)`), so the
-    // set that member accepts is declared across as many registrations as that takes.
-    for (chunk, component_types) in DECLARABLE_COMPONENT_TYPE_VALUES.chunks(5).enumerate() {
-        let application_id = format!("catalogued-components-{chunk}");
+    // `ComponentType`, through RegisterApplication: the set that member accepts is declared
+    // in ONE registration, which it fits in because a declaration admits at most
+    // `MAX_DECLARED_COMPONENTS` `ComponentsInfo` entries (`ComponentInfoList` is
+    // `@length(min: 0, max: 5)`) — an accepted set wider than that bound fails here, where
+    // it says what has to change, rather than as a refusal of the registration below.
+    let component_types = DECLARABLE_COMPONENT_TYPE_VALUES;
+    assert!(
+        component_types.len() <= MAX_DECLARED_COMPONENTS,
+        "the set ComponentInfo$ComponentType accepts ({component_types:?}) no longer fits the \
+         {MAX_DECLARED_COMPONENTS} entries one declaration admits, so it has to be declared \
+         across several registrations"
+    );
+    {
+        let application_id = "catalogued-components";
         let case = format!("ComponentsInfo {component_types:?}");
         let registered = emulator
             .send(
                 "/register-application",
-                registration(&application_id, SID, CREDENTIAL_TYPE_VALUES[0], component_types),
+                registration(application_id, SID, CREDENTIAL_TYPE_VALUES[0], component_types),
             )
             .await;
         assert_eq!(
@@ -443,7 +539,7 @@ async fn every_catalogued_value_is_served_and_read_back() {
             "case {case:?}: expected 200 from RegisterApplication, got {registered:?}"
         );
         settle().await;
-        let listed = listed_component_types(&emulator, &case, &application_id).await;
+        let listed = listed_component_types(&emulator, &case, application_id).await;
         for component_type in component_types {
             assert!(
                 listed.iter().any(|listed| listed == component_type),

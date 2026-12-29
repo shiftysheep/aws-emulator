@@ -391,20 +391,19 @@ async fn a_repository_minted_under_a_cache_rule_is_published_on_its_registrys_se
              {path:?}"
         );
 
-        // The ADDRESS half: a registry DNS name of AWS's layout is never what is published, since
-        // nothing on this machine resolves one; `assert_published_registry_authority` holds the
-        // host and the port to an address this emulator answers at. The labels are spelled out
-        // here rather than read through this service's own reader, so a value carrying them fails
-        // this row even where that reader were taught to accept it.
+        // The LABEL half: the registry host layout AWS publishes is exactly what is published, for
+        // the registry holding the cached repository. The labels are spelled out
+        // here rather than read through this service's own reader, so a value spelling them
+        // differently fails this row even where that reader were taught to accept it.
         let host = ::service_common::data_plane_addressing::host_only(&authority).to_string();
         let registry_layout = format!(
             "{REGISTRY_ID}.{}.{}.{}.",
             FIXED_REGISTRY_LABELS[0], FIXED_REGISTRY_LABELS[1], row.region
         );
         assert!(
-            !host.starts_with(&registry_layout),
-            "case {case:?}: expected an address this emulator answers at ahead of {cached:?} in \
-             {uri:?} rather than the registry DNS layout {registry_layout:?}, got {host:?}"
+            host.starts_with(&registry_layout),
+            "case {case:?}: expected the registry host layout {registry_layout:?} ahead of \
+             {cached:?} in {uri:?}, got {host:?}"
         );
         assert_published_registry_authority(&case, &authority);
         assert_eq!(

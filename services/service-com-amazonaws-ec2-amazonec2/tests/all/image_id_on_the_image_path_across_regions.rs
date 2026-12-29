@@ -109,10 +109,11 @@ fn seed_image(engine: &engine::InMemoryEngine, region: &str, name: &str) -> Stri
         })
 }
 
-/// A long-form AMI id whose identifier the AMI mint never allotted, derived from the mint's own
-/// run rather than written here: one SPACING above the highest identifier the store has spent on
-/// an image, which is past the top of the block it last allotted from and far above the counter
-/// every other kind of resource is numbered from.
+/// A long-form AMI id whose identifier NO mint of this store ever allotted, derived from the
+/// mints' own runs and the ceiling they allot under rather than written here: past the top of
+/// the block the AMI mint last allotted from AND past the whole space the mints allot out of
+/// ([`ec2::state::HIGHEST_ALLOTTED_IDENTIFIER`]), so no later allotment of this suite's own
+/// fixtures can climb onto it either.
 fn never_allotted_image_id(engine: &engine::InMemoryEngine) -> String {
     let state = engine.state::<Ec2State>();
     let store = state.lock();
@@ -122,9 +123,11 @@ fn never_allotted_image_id(engine: &engine::InMemoryEngine) -> String {
         .filter_map(|image_id| ec2::state::long_form_identifier(image_id))
         .max()
         .expect("the store must hold at least one image to read the mint's run off");
+    let past_the_image_run = highest + u128::from(IMAGE_IDENTIFIER_SPACING);
+    let past_every_run = u128::from(ec2::state::HIGHEST_ALLOTTED_IDENTIFIER) + 1;
     format!(
         "ami-{:0width$x}",
-        highest + u128::from(IMAGE_IDENTIFIER_SPACING),
+        past_the_image_run.max(past_every_run),
         width = LONG_RESOURCE_ID_DIGITS
     )
 }

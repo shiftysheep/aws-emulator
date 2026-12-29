@@ -22,17 +22,28 @@
 //!
 //! # Which rows are the catalog's own words
 //!
-//! Two kinds of text live in the table below, and a later reader should not have to guess
-//! which is which:
+//! `RuleConfigurationProperty$description` is "[t]he description of the action configuration
+//! property that is displayed to users", and what a row of this table publishes there is the
+//! CATALOG's own text for that one parameter:
 //!
-//! * the `LambdaInvoke` entry carries the sentences the published catalog is observed to
-//!   report for that provider's parameters, verbatim;
-//! * every other entry describes a parameter with the DISPLAY TEXT of its field — the
-//!   parameter's own name read as words (`ProjectName` as "Project Name",
-//!   `EnvironmentVariables` as "Environment Variables", the two rows the published catalog
-//!   is observed to report that way) — which is what
-//!   `RuleConfigurationProperty$description` is for: "[t]he description of the action
-//!   configuration property that is displayed to users".
+//! * the explanation the parameter's own provider documents, where it documents one — what
+//!   the field accepts or what the rule does with it (both parameters of `LambdaInvoke` and
+//!   the four overrides of `CodeBuild` the provider explains are published that way);
+//! * the field's LABEL alone, only where the provider documents nothing beyond the label
+//!   (`ProjectName` as "Project Name", `TimeZone` as "Time Zone").
+//!
+//! Never a string composed HERE by reading the parameter's name as words: such a string is
+//! this emulator's rendering of the field rather than the text the catalog publishes, and a
+//! client that renders or validates a rule declaration from the catalog is then told nothing
+//! about what the parameter accepts beyond its own name, which is the one thing it already
+//! has.
+//!
+//! Two entries' text is NOT established: the alarm rule's and the variable check's parameters
+//! stand here with their field labels, which a read of the published catalog shows is not what
+//! it publishes for them. Those rows are left as they stand rather than filled with prose
+//! written here, because prose written here would be the same defect in a longer form — a
+//! string the catalog never published. They are to be corrected from a read of the published
+//! catalog's own text for those six parameters.
 //!
 //! # What every entry of this catalog states
 //!
@@ -111,7 +122,8 @@ pub struct BuiltInRuleConfigurationProperty {
     /// `configuration` map keys it.
     pub name: &'static str,
     /// `RuleConfigurationProperty$description`: what this parameter is, as the rule's
-    /// reference entry states it, for a console to display beside the field.
+    /// reference entry states it, for a console to display beside the field (see this
+    /// module's note on where the text comes from).
     pub description: &'static str,
     /// Whether the rule reference documents the parameter as required — which is what
     /// makes a declaration omitting it one the rule could not be evaluated from.
@@ -329,9 +341,10 @@ pub const BUILT_IN_RULE_TYPES: [BuiltInRuleType; 6] = [
         // ([`CODEBUILD_RULE_PROJECT_PAGE`], [`CODEBUILD_RULE_BUILD_PAGE`]).
         //
         // Its parameters are the build project's own overrides, in the order the catalog
-        // publishes them, each carrying the provider's own display text for the field (the
-        // two the catalog is observed to report, `ProjectName` and `EnvironmentVariables`,
-        // read that way, and the rest follow the same provider's wording).
+        // publishes them, each carrying the text the provider publishes for that field: the
+        // sentence the provider documents for the four overrides whose accepted values it
+        // explains (the buildspec, the two batch flags and the service-role override), and
+        // the field's label for the four it documents nothing beyond the label for.
         input_artifacts: (1, MAX_RULE_INPUT_ARTIFACTS),
         entity_url_template: Some(CODEBUILD_RULE_PROJECT_PAGE),
         execution_url_template: Some(CODEBUILD_RULE_BUILD_PAGE),
@@ -344,11 +357,21 @@ pub const BUILT_IN_RULE_TYPES: [BuiltInRuleType; 6] = [
                     "EnvironmentExportedVariables",
                     "Environment Exported Variables",
                 ),
-                optional_property("BuildspecOverride", "Buildspec Override"),
+                optional_property(
+                    "BuildspecOverride",
+                    "it can be either an inline buildspec definition, the path to an \
+                     alternate buildspec file, or to an S3 bucket",
+                ),
                 optional_property("PrimarySource", "Primary Source"),
-                optional_property("BatchEnabled", "Batch Enabled"),
-                optional_property("CombineArtifacts", "Combine Artifacts"),
-                optional_property("ServiceRoleArnOverride", "Service Role Arn Override"),
+                optional_property("BatchEnabled", "Batch enabled boolean flag"),
+                optional_property(
+                    "CombineArtifacts",
+                    "Combine artifacts boolean flag for batch build",
+                ),
+                optional_property(
+                    "ServiceRoleArnOverride",
+                    "The ARN for the CodeBuild service role override",
+                ),
             ],
         )
     },
@@ -358,6 +381,10 @@ pub const BUILT_IN_RULE_TYPES: [BuiltInRuleType; 6] = [
         // publishes none: a page named here would be one composed by this table rather than
         // the link the provider publishes, which this module's note rules out. Its `settings`
         // is therefore empty, like every other rule that names no page.
+        //
+        // Its three parameters stand with their field labels, which this module's note
+        // records as text the published catalog does not report for them: the catalog's own
+        // text for them is not established here, and a sentence written here would not be it.
         "CloudWatchAlarm",
         &[
             required_property("AlarmName", "Alarm Name"),
@@ -377,7 +404,9 @@ pub const BUILT_IN_RULE_TYPES: [BuiltInRuleType; 6] = [
     },
     entry(
         // The window is a cron expression the pipeline plane reads itself: no resource of
-        // another system, so no deep link.
+        // another system, so no deep link. The reference documents nothing beyond the field
+        // for either parameter — the expression itself and the zone it is read in — so the
+        // label is what this entry publishes (this module's note).
         "DeploymentWindow",
         &[
             required_property("Cron", "Cron"),
@@ -388,6 +417,10 @@ pub const BUILT_IN_RULE_TYPES: [BuiltInRuleType; 6] = [
         // The provider the condition plane evaluates itself, with the three configuration
         // keys that plane reads (`super::rules`): what this table publishes a client must
         // fill in and what the evaluation looks up are named once, so they cannot drift.
+        //
+        // Its three parameters stand with their field labels for the same reason the alarm
+        // rule's do: the catalog's own text for them is not established here (this module's
+        // note).
         super::rules::PROVIDER_VARIABLE_CHECK,
         &[
             required_property(super::rules::CONFIG_VARIABLE, "Variable"),

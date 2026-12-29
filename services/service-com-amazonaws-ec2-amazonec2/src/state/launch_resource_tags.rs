@@ -27,8 +27,9 @@ use crate::ops::types::{
     Tag, TagSpecification,
 };
 use crate::state::{
-    tag_bytes, tag_limit_exceeded_message, tag_size_problem, MAX_TAGS_PER_RESOURCE,
-    RESOURCE_TYPE_INSTANCE, RESOURCE_TYPE_NETWORK_INTERFACE, RESOURCE_TYPE_VOLUME,
+    tag_bytes, tag_limit_exceeded_message, tag_size_problem, LAUNCH_TEMPLATE_ID_TAG,
+    LAUNCH_TEMPLATE_VERSION_TAG, MAX_TAGS_PER_RESOURCE, RESOURCE_TYPE_INSTANCE,
+    RESOURCE_TYPE_NETWORK_INTERFACE, RESOURCE_TYPE_VOLUME,
 };
 
 /// The tags ONE launch applies to the resources it creates, read per resource type.
@@ -103,6 +104,21 @@ impl LaunchTags {
         self
     }
 
+    /// These tags with the system tags a launch FROM A LAUNCH TEMPLATE VERSION adds to the
+    /// instance it creates, stamped on the instance's own set through the one writer of that
+    /// pair ([`apply_launch_template_system_tags`]).
+    ///
+    /// Applied AFTER [`Self::validate`]: the pair is the SERVICE's own, so it is neither part
+    /// of what a caller may ask a resource to carry nor something a request can overwrite.
+    pub fn with_launch_template_system_tags(
+        mut self,
+        launch_template_id: &str,
+        version: i64,
+    ) -> Self {
+        apply_launch_template_system_tags(&mut self.instance, launch_template_id, version);
+        self
+    }
+
     /// Refuse a launch source that asks a resource to carry more tags than it may, or a tag
     /// whose key or value is longer than EC2 documents.
     ///
@@ -153,6 +169,35 @@ impl LaunchTags {
             .map(tag_bytes)
             .fold(0usize, usize::saturating_add)
     }
+}
+
+/// Stamp onto `tags` the system tags Amazon EC2 itself puts on an instance launched FROM a
+/// launch template: the template's id and the NUMBER of the version the launch resolved
+/// ([`LAUNCH_TEMPLATE_ID_TAG`] and [`LAUNCH_TEMPLATE_VERSION_TAG`]).
+///
+/// The ONE writer of that pair, so every launch that reads a version leaves the same two tags
+/// behind — a caller's own `RunInstances` naming a template, an EC2 Fleet's pool and a Spot
+/// Fleet's — and the version named is the one the launch RAN rather than the `$Latest` or
+/// `$Default` alias that selected it, which is what makes the instance's own record say which
+/// version produced it.
+///
+/// They are the SERVICE's tags: written over any key of the same name, since a request may not
+/// set a tag under the reserved `aws:` prefix, and nothing caller-chosen is stored by them —
+/// the keys are fixed and the values are an id this store minted and a version number — so
+/// they make no byte charge of their own.
+pub fn apply_launch_template_system_tags(
+    tags: &mut BTreeMap<String, String>,
+    launch_template_id: &str,
+    version: i64,
+) {
+    tags.insert(
+        LAUNCH_TEMPLATE_ID_TAG.to_string(),
+        launch_template_id.to_string(),
+    );
+    tags.insert(
+        LAUNCH_TEMPLATE_VERSION_TAG.to_string(),
+        version.to_string(),
+    );
 }
 
 /// The tags `specifications` names for the resources of `resource_type`, as the stored tag

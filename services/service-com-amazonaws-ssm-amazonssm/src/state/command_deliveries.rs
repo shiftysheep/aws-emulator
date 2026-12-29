@@ -105,6 +105,15 @@ struct OwedDelivery {
 /// one request can make this process do is the product of the nodes it delivers to and the
 /// bound on one run, and this caps the first factor. A delivery past the cap stays owed and is
 /// performed by the next read.
+///
+/// The cap is spent on the deliveries this read CAN perform. An agent takes its command once
+/// the guest it is in is up ([`guest_comes_up_at`]), so a delivery whose node has no guest up —
+/// a machine still coming up, and one this emulator holds none for at all — is passed over
+/// here: performing it would answer nothing and record nothing anyway
+/// ([`super::guest_execution::perform_delivery`]), and it stays owed exactly as before, for the
+/// instant that guest does come up. That is what keeps an endpoint holding many such
+/// invocations from spending every read's cap on them: a command accepted for a node whose
+/// guest IS up is delivered on the next read of it however many of those the endpoint holds.
 pub async fn settle_due_deliveries<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -123,6 +132,21 @@ pub async fn settle_due_deliveries<Eng: Send + Sync + 'static>(
         store.dispatch_due_association_commands(SystemTime::now());
         owed_deliveries(&store, region)
     };
+    // The ones whose node has a guest to run in, up to the cap: the read spends its cap on
+    // work it can do, with no guard of this store held while the owning store is asked.
+    //
+    // An agent takes its command once the guest it is in is up ([`guest_is_up`]), so a delivery
+    // whose node has none is waiting for that guest and for nothing a read could do — it stays
+    // owed exactly as before. The moves the service that owns those machines already owed them —
+    // a launch reaching `running`, a guest's first boot — were due at their own instants whether
+    // or not anybody called, so they are materialised through that service's own one-stop
+    // materialiser first ([`settle_guest_transitions`]), exactly as performing one delivery does.
+    settle_guest_transitions(engine);
+    let owed: Vec<OwedDelivery> = owed
+        .into_iter()
+        .filter(|owed| guest_is_up(engine, &owed.instance_id))
+        .take(MAX_GUEST_DELIVERIES_PER_SEND)
+        .collect();
     if owed.is_empty() {
         return;
     }
@@ -592,6 +616,39 @@ pub const MAX_ARMED_DELIVERY_TASKS: usize = 64;
 /// the delivery is performed rather than a sliver before it.
 const DUE_SLACK: ::std::time::Duration = ::std::time::Duration::from_millis(250);
 
+/// Materialise the moves the service that owns the machines already owes them, so a read of
+/// when a node's guest comes up sees what the clock has already made due.
+///
+/// That service's own one-stop materialiser ([`ec2_store::ComAmazonawsEc2Amazonec2State::
+/// materialize_due_transitions`]), which performing a delivery takes as well
+/// ([`super::guest_execution::perform_delivery`]): the launch reaching `running` and the guest's
+/// first boot were owed at their own instants whether or not anybody called, so making them due
+/// here brings nothing forward. Takes that store's guard and gives it up; call it with NO guard
+/// of this service's store held.
+fn settle_guest_transitions<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) {
+    if let Some(ec2) = ::service_com_amazonaws_ec2_amazonec2::state::service_state(&**engine) {
+        ec2.lock().materialize_due_transitions();
+    }
+}
+
+/// Whether the node `instance_id` names has a guest a script can run in NOW, as the service
+/// that owns that machine answers it
+/// ([`ec2_store::ComAmazonawsEc2Amazonec2State::instance_guest_is_up`]): the machine is running
+/// and its operating system has come up.
+///
+/// The same reading performing the delivery makes of it
+/// ([`ec2_store::ComAmazonawsEc2Amazonec2State::prepare_instance_guest_run`], which answers
+/// nothing for a machine that is not), asked through that service's own accessor so the two
+/// cannot disagree — and asked AFTER the moves that service owed have been made due
+/// ([`settle_guest_transitions`]).
+///
+/// LOCK ORDER: this takes that store's guard and gives it up; call it with NO guard of this
+/// service's store held.
+fn guest_is_up<Eng: Send + Sync + 'static>(engine: &Arc<Eng>, instance_id: &str) -> bool {
+    ::service_com_amazonaws_ec2_amazonec2::state::service_state(&**engine)
+        .is_some_and(|ec2| ec2.lock().instance_guest_is_up(instance_id))
+}
+
 /// WHEN the machine of the node `instance_id` names has a guest a script can run in, as the
 /// service that owns that machine holds it: the instant its FIRST BOOT falls due for one that
 /// is still coming up, the present instant for one whose guest is already up, and `None` for a
@@ -770,6 +827,12 @@ impl Drop for Armed {
 ///
 /// A READ of the store, so the walk that writes above takes the guard again rather than
 /// holding one while it reaches another service's state.
+///
+/// Bounded by what this process WALKS rather than by what one read performs
+/// ([`MAX_OWED_DELIVERIES_WALKED`]): which of them a read performs, and how many, is decided
+/// once the store that owns each node's guest has been asked
+/// ([`settle_due_deliveries`]) — so an endpoint holding many invocations whose guest is not up
+/// does not fill a read's cap with them.
 fn owed_deliveries(store: &ComAmazonawsSsmAmazonssmState, region: &str) -> Vec<OwedDelivery> {
     store
         .commands_in_region(region)
@@ -797,6 +860,16 @@ fn owed_deliveries(store: &ComAmazonawsSsmAmazonssmState, region: &str) -> Vec<O
                 })
                 .collect::<Vec<OwedDelivery>>()
         })
-        .take(MAX_GUEST_DELIVERIES_PER_SEND)
+        .take(MAX_OWED_DELIVERIES_WALKED)
         .collect()
 }
+
+/// How many owed deliveries ONE read walks before it decides which of them to perform.
+///
+/// The emulator's own guard, NOT an AWS quota, and a guard on the WALK rather than on the work:
+/// reading one owed delivery off the store costs a copy of the script it is waiting to deliver,
+/// while performing one runs a caller's script in a guest, so this stands far above the cap on
+/// what a read performs ([`MAX_GUEST_DELIVERIES_PER_SEND`]). It is what keeps the walk finite in
+/// an endpoint that holds a great many commands at once, while leaving room for every invocation
+/// whose guest is up to be found among those waiting for one that is not.
+const MAX_OWED_DELIVERIES_WALKED: usize = 4_096;

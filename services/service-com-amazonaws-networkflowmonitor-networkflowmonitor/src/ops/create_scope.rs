@@ -237,15 +237,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // could be sidestepped by creating the oversized scope instead of growing
         // one into it — and the record that resulted could never be edited again,
         // because the update decides the same ceiling on the list it would leave
-        // behind, even for a request that only removes targets.
-        if targets.len() > crate::state::MAX_SCOPE_TARGETS {
-            return Err(CreateScopeErrorModeled::ValidationException(
-                crate::state::field_validation(
-                    "targets",
-                    crate::state::too_many_targets(targets.len()),
-                ),
-            )
-            .into());
+        // behind, even for a request that only removes targets. Both of them refuse
+        // it in the one place this service holds a list to a ceiling
+        // (`state::list_overflow`).
+        if let Some(refusal) = crate::state::list_overflow(
+            &[("targets", targets.len())],
+            crate::state::MAX_SCOPE_TARGETS,
+            crate::state::too_many_targets,
+        ) {
+            return Err(CreateScopeErrorModeled::ValidationException(refusal).into());
         }
 
         // Then the Region rule: Network Flow Monitor generates metrics for the

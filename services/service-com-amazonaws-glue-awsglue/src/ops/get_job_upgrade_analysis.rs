@@ -190,26 +190,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialised before the read
         // ([`crate::state::JobEntry::settle_due_upgrade_analysis`]).
         store.settle_due_job_upgrade_analyses(&region, ::std::time::SystemTime::now());
-        // The analysis OUTLIVES the definition it observed: a delete ends it, and this read
-        // then reports the status that end left.
-        let Some(job) = store.job_upgrade_analyses_mut(&region, &input.job_name) else {
-            return Err(GetJobUpgradeAnalysisErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::JOB_NOT_FOUND.to_string()),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
         // The analysis is addressed BY THE JOB it belongs to, so an id another job's analysis
         // carries names no analysis of this one.
-        let Some(analysis) = job.upgrade_analysis(&input.analysis_id) else {
+        let held = store
+            .job_upgrade_analyses_mut(&region, &input.job_name)
+            .and_then(|job| {
+                job.upgrade_analysis(&input.analysis_id)
+                    .map(|analysis| (job.name.clone(), analysis.clone()))
+            });
+        // The analysis OUTLIVES the definition it observed: a delete STOPS it, and this read
+        // then reports the status that stop left — under the same job name and analysis id,
+        // including once a create has taken that name again, so a client can tell an analysis
+        // the delete stopped from one that never existed
+        // ([`crate::state::ComAmazonawsGlueAwsglueState::retired_job_upgrade_analysis`]).
+        let retired = || {
+            store
+                .retired_job_upgrade_analysis(&region, &input.job_name, &input.analysis_id)
+                .map(|retired| (retired.job_name.clone(), retired.analysis.clone()))
+        };
+        let Some((job_name, analysis)) = held.or_else(retired) else {
+            // Whether this endpoint holds no such job or that job holds no such analysis, the
+            // pairing resolves to nothing and the service answers its one fixed sentence for
+            // that ([`crate::state::messages::JOB_UPGRADE_ANALYSIS_NOT_FOUND`]).
             return Err(GetJobUpgradeAnalysisErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
-                    message: Some(crate::state::messages::job_upgrade_analysis_not_found(
-                        &input.job_name,
-                        &input.analysis_id,
-                    )),
+                    message: Some(
+                        crate::state::messages::JOB_UPGRADE_ANALYSIS_NOT_FOUND.to_string(),
+                    ),
                     from_federation_source: None,
                 },
             )
@@ -219,7 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetJobUpgradeAnalysisOutput {
             // Read off the stored record rather than echoed from the request, so the answer
             // names what the store holds.
-            job_name: job.name.clone(),
+            job_name,
             analysis_id: analysis.analysis_id.clone(),
             status: analysis.status.clone(),
             source_version: analysis.source_version.clone(),

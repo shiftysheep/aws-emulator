@@ -11,8 +11,8 @@
 //! dispatches every task registered with the window, records one task execution per task and
 //! one invocation per target that task was dispatched against, and drives all three levels to
 //! a terminal `MaintenanceWindowExecutionStatus`. A window that will run at no occurrence the
-//! clock has reached — one with nothing registered to run, one whose next occurrence is still
-//! ahead, one whose inactivation has passed, a disabled one — opens no run, which
+//! clock has reached — one whose next occurrence is still ahead, one whose inactivation has
+//! passed, a disabled one — opens no run, which
 //! `all/maintenance_window_first_run.rs` and `all/maintenance_window_activation_lead.rs` pin for
 //! the occurrence and the activation a client is still waiting for.
 //!
@@ -676,12 +676,15 @@ fn one_hour_ago_local() -> String {
 
 /// RULE: the same rule in the negative — a window that will run at NO occurrence at all opens
 /// no run, so its execution history stays empty with HTTP 200 rather than being refused. The
-/// rows differ along WHY the window will not run: it has no task to run, or its inactivation
-/// already passed; the suite closes on a disabled window.
+/// rows differ along WHY the window will not run: its schedule's next instant is still ahead,
+/// or its inactivation already passed; the suite closes on a disabled window.
 ///
-/// A schedule whose next instant is merely still AHEAD is one of them too, and so is an
-/// ACTIVATION still ahead: a run records an occurrence that has BEGUN, which is what
-/// `all/maintenance_window_first_run.rs` and `all/maintenance_window_activation_lead.rs` pin.
+/// What is REGISTERED with the window is not one of those reasons: a window registered with no
+/// task opens its run at its own occurrence and dispatches nothing
+/// (`all/maintenance_window_first_run_lead.rs` pins that), so every row here is about the
+/// window's own series instead. An ACTIVATION still ahead is a reason too: a run records an
+/// occurrence that has BEGUN, which is what `all/maintenance_window_first_run.rs` and
+/// `all/maintenance_window_activation_lead.rs` pin.
 #[tokio::test]
 async fn a_window_that_will_run_at_no_occurrence_opens_no_run() {
     let (router, engine) = router_with_engine();
@@ -689,19 +692,12 @@ async fn a_window_that_will_run_at_no_occurrence_opens_no_run() {
 
     // (case, the schedule, the members the create adds, whether a task is registered, how
     // long the window has been scheduled for)
-    let rows: [(&str, &str, Value, bool, Duration); 3] = [
+    let rows: [(&str, &str, Value, bool, Duration); 2] = [
         (
-            "a window with no task to run",
-            "rate(30 minutes)",
-            json!({}),
-            false,
-            Duration::from_secs(2 * 3_600),
-        ),
-        (
-            "a window with no task to run, on a schedule whose next instant is still ahead",
+            "a window on a schedule whose next instant is still ahead",
             "rate(30 days)",
             json!({}),
-            false,
+            true,
             Duration::from_secs(60),
         ),
         (

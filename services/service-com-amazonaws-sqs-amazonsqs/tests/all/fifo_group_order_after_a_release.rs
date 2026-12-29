@@ -14,9 +14,17 @@
 //!
 //! The rows span what the rule generalises over: HOW the release happened (a receive that
 //! asks for a zero-length window, a `ChangeMessageVisibility` to zero, and a window the
-//! CLOCK ran out), how many messages the group holds (2, 3 and 5), and whether the queue
-//! holds one group or several — order is defined within a group, so a second group must not
-//! change which member of the first one comes over.
+//! CLOCK ran out), how many messages the group holds (2, 3 and 5), HOW the group was written
+//! (one `SendMessage` per message, one `SendMessageBatch`, or several — a batch send records
+//! its entries in the order the request lists them, so either form leaves the same send order
+//! to keep), how many messages one receive may carry (its head alone, or the group's whole
+//! run), and whether the queue holds one group or several — order is defined within a group,
+//! so a second group must not change which member of the first one comes over.
+//!
+//! A receive that carries the whole run is asserted POSITION by position: each element must
+//! carry the `MD5OfBody` and the `ApproximateReceiveCount` of the body in its own position,
+//! which is what tells the released head leading its group from the same set of bodies handed
+//! over rotated.
 //!
 //! A visibility window is a documented duration measured in seconds at the shortest, so no
 //! row sleeps for one: the row that lets a window lapse moves the instant the message stays
@@ -26,6 +34,7 @@
 
 use std::time::SystemTime;
 
+use md5::{Digest, Md5};
 use serde_json::{json, Value};
 use service_com_amazonaws_sqs_amazonsqs::state::{
     queue_name_from_url, ComAmazonawsSqsAmazonsqsState,
@@ -54,14 +63,35 @@ enum Release {
     WindowLapsing,
 }
 
-/// One delivery: the group it came from, the body handed over, the receipt handle minted for
-/// it and how many deliveries the queue has counted against it.
+/// How a row's producer wrote its group: one `SendMessage` per message, one
+/// `SendMessageBatch` carrying them all, or two batches — a batch records its entries in the
+/// order the request lists them, so every form leaves the same send order to keep.
+#[derive(Debug, Clone, Copy)]
+enum SendForm {
+    /// One `SendMessage` request per message.
+    OneAtATime,
+    /// One `SendMessageBatch` carrying the whole group.
+    OneBatch,
+    /// Two `SendMessageBatch` requests, the group split between them.
+    TwoBatches,
+}
+
+/// One delivery: the group it came from, the body handed over, the digest that body came
+/// over with, the receipt handle minted for it and how many deliveries the queue has counted
+/// against it.
 #[derive(Debug, Clone)]
 struct Delivered {
     group: String,
     body: String,
+    md5_of_body: String,
     receipt_handle: String,
     receive_count: String,
+}
+
+/// The MD5 hex digest of `body`, derived here from the member's own rule — "an MD5 digest of
+/// the non-URL-encoded message body string" — rather than from the emulator's helper.
+fn md5_of(body: &str) -> String {
+    hex::encode(Md5::digest(body.as_bytes()))
 }
 
 /// Receive at most `max` messages from the queue at `url` under a window of
@@ -97,6 +127,10 @@ async fn receive(
             Delivered {
                 group: attribute("MessageGroupId"),
                 body: message["Body"].as_str().unwrap_or_default().to_string(),
+                md5_of_body: message["MD5OfBody"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
                 receipt_handle: message["ReceiptHandle"]
                     .as_str()
                     .unwrap_or_default()
@@ -180,6 +214,56 @@ async fn send_each(router: &MultiServiceRouter, url: &str, group: &str, bodies: 
             }),
         )
         .await;
+    }
+}
+
+/// Send `bodies` to `group` of the FIFO queue at `url` as one `SendMessageBatch`, in order.
+async fn send_batch(router: &MultiServiceRouter, url: &str, group: &str, bodies: &[String]) {
+    let entries: Vec<Value> = bodies
+        .iter()
+        .enumerate()
+        .map(|(index, body)| {
+            json!({
+                "Id": format!("e{index}"),
+                "MessageBody": body,
+                "MessageGroupId": group,
+                "MessageDeduplicationId": body,
+            })
+        })
+        .collect();
+    let reply = ok(
+        router,
+        "SendMessageBatch",
+        json!({ "QueueUrl": url, "Entries": entries }),
+    )
+    .await;
+    let failed = reply
+        .get("Failed")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        failed.is_empty(),
+        "case batch send of {bodies:?} to {group}: every entry must be accepted, got {reply}"
+    );
+}
+
+/// Write `bodies` to `group` of the FIFO queue at `url` the way `form` writes them.
+async fn send_as(
+    router: &MultiServiceRouter,
+    url: &str,
+    group: &str,
+    bodies: &[String],
+    form: SendForm,
+) {
+    match form {
+        SendForm::OneAtATime => send_each(router, url, group, bodies).await,
+        SendForm::OneBatch => send_batch(router, url, group, bodies).await,
+        SendForm::TwoBatches => {
+            let split = bodies.len().div_ceil(2);
+            send_batch(router, url, group, &bodies[..split]).await;
+            send_batch(router, url, group, &bodies[split..]).await;
+        }
     }
 }
 
@@ -318,6 +402,100 @@ async fn a_released_message_is_redelivered_at_the_head_of_its_group() {
             "case {case}: once the head is deleted the member behind it must come over, got \
              {third:?}"
         );
+    }
+}
+
+/// RULE over a receive that may carry the group's WHOLE run: the run comes over in send order
+/// with the released message at position 0 and every member sent after it behind it, and each
+/// element carries the `MD5OfBody` and the `ApproximateReceiveCount` of the body in its own
+/// position — one more delivery counted against the released head, one against each member
+/// waiting for its first.
+///
+/// The rows span how the group was written (one message at a time, one batch, two batches),
+/// how many messages it holds, and how the head was released.
+#[tokio::test]
+async fn a_released_head_leads_the_whole_run_its_group_hands_over() {
+    // (case, messages in the group, how they were sent, release)
+    let rows: &[(&str, usize, SendForm, Release)] = &[
+        (
+            "three sent in one batch, released by a visibility change",
+            3,
+            SendForm::OneBatch,
+            Release::VisibilityChange,
+        ),
+        (
+            "three sent in one batch, released by the window lapsing",
+            3,
+            SendForm::OneBatch,
+            Release::WindowLapsing,
+        ),
+        (
+            "two sent in one batch, released by a zero-length window",
+            2,
+            SendForm::OneBatch,
+            Release::ZeroLengthWindow,
+        ),
+        (
+            "five sent in two batches, released by a visibility change",
+            5,
+            SendForm::TwoBatches,
+            Release::VisibilityChange,
+        ),
+        (
+            "four sent one at a time, released by the window lapsing",
+            4,
+            SendForm::OneAtATime,
+            Release::WindowLapsing,
+        ),
+    ];
+
+    for (index, (case, held, form, how)) in rows.iter().copied().enumerate() {
+        let (router, engine) = emulator_over_engine();
+        let url = create_ok(
+            &router,
+            &format!("group-run-{index}.fifo"),
+            &fifo_attributes(&[("VisibilityTimeout", HELD_FOR_SECONDS)]),
+        )
+        .await;
+        let bodies = group_bodies(UNDER_TEST, held);
+        send_as(&router, &url, UNDER_TEST, &bodies, form).await;
+
+        // The head alone is taken, and handed back the way this row hands one back.
+        let first = receive(&router, &url, 1, window(how)).await;
+        assert_eq!(
+            first.first().map(|message| message.body.clone()),
+            Some(bodies[0].clone()),
+            "case {case}: the first poll must hand over the group's head, got {first:?}"
+        );
+        release(&router, &engine, &url, how, &first).await;
+
+        // One receive may now carry the group's whole run, which must be its send order with
+        // the released head first.
+        let whole = receive(&router, &url, 10, 600).await;
+        let run = under_test(&whole);
+        let handed: Vec<String> = run.iter().map(|message| message.body.clone()).collect();
+        assert_eq!(
+            handed, bodies,
+            "case {case}: the group's run must come over in send order with the released head \
+             first, got {whole:?}"
+        );
+        // Position by position: the digest and the delivery count belong to the body in that
+        // position, so a run handed over rotated cannot pass by carrying the same set.
+        for (position, message) in run.iter().enumerate() {
+            let body = &bodies[position];
+            let digest = md5_of(body);
+            assert_eq!(
+                message.md5_of_body, digest,
+                "case {case}: position {position} ({body}) must carry MD5OfBody {digest}, got \
+                 {message:?}"
+            );
+            let counted = if position == 0 { "2" } else { "1" };
+            assert_eq!(
+                message.receive_count, counted,
+                "case {case}: position {position} ({body}) must carry ApproximateReceiveCount \
+                 {counted}, got {message:?}"
+            );
+        }
     }
 }
 

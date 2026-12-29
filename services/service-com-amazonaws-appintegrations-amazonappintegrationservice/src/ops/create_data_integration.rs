@@ -506,26 +506,30 @@ fn quota_exceeded(
 /// duplicate: a token that minted an integration under another name is not a retry of
 /// this request, so it is refused rather than answered with a resource the caller did not
 /// ask about (the same rule `CreateDataIntegrationAssociation` applies to its parent).
+/// The lookup, the resolution and the scope check are the ONE body every create of this
+/// service shares ([`crate::state::minted_resource_replay`]); only the answer and the
+/// error variant below are this operation's own.
 fn idempotent_replay(
     state: &crate::state::ComAmazonawsAppintegrationsAmazonappintegrationserviceState,
     input: &CreateDataIntegrationInput,
 ) -> Option<Result<CreateDataIntegrationOutput, CreateDataIntegrationError>> {
-    let record = state
-        .data_integration_idempotency
-        .get(input.client_token.as_deref()?)
-        .and_then(|id| state.data_integrations.get(id))?;
-    if record.name != input.name {
-        return Some(Err(
+    match crate::state::minted_resource_replay(
+        &state.data_integration_idempotency,
+        &state.data_integrations,
+        input.client_token.as_deref(),
+        &|minted: &crate::state::DataIntegrationRecord| minted.name == input.name,
+        crate::state::DATA_INTEGRATION_RESOURCE,
+        &[(crate::state::NAME_MEMBER, &input.name)],
+    ) {
+        Err(message) => Some(Err(
             CreateDataIntegrationErrorModeled::InvalidRequestException(InvalidRequestException {
-                message: Some(crate::state::client_token_minted_other_resource(
-                    crate::state::DATA_INTEGRATION_RESOURCE,
-                    &[(crate::state::NAME_MEMBER, &input.name)],
-                )),
+                message: Some(message),
             })
             .into(),
-        ));
+        )),
+        Ok(Some(record)) => Some(Ok(created_response(record))),
+        Ok(None) => None,
     }
-    Some(Ok(created_response(record)))
 }
 
 /// The modelled refusal for a name this account already holds a DataIntegration under:

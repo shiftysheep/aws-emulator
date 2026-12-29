@@ -656,23 +656,20 @@ async fn refuses_what_it_cannot_modify() {
                 p("UserGroup.1", "everyone"),
             ],
             status: 400,
-            code: "InvalidParameterValue",
-            message: "Value (everyone) for parameter group is invalid. Valid values are all"
-                .to_string(),
+            code: "InvalidAMIAttributeItemValue",
+            message: "UserGroup everyone".to_string(),
         },
         Refusal {
             // The structured form's `Group` member IS the modelled `PermissionGroup` enum, so the
-            // request walk refuses a word outside it before this handler runs — with the
-            // validator's own code and the member path it failed at.
+            // request walk refuses a word outside it before this handler runs — with the code and
+            // the sentence EC2 answers that parameter with, which is what the flat form above is
+            // refused with too (`crate::state::member_catalog_refusal`).
             case: "a group outside the modelled PermissionGroup catalog, in the structured form",
             image_id: own.clone(),
             params: vec![p("LaunchPermission.Add.1.Group", "everyone")],
             status: 400,
-            code: "ValidationError",
-            message: "1 validation error detected: Value 'everyone' at \
-                      'launchPermission.add.1.member.group' failed to satisfy constraint: \
-                      Member must satisfy enum value set: [all]"
-                .to_string(),
+            code: "InvalidAMIAttributeItemValue",
+            message: "UserGroup everyone".to_string(),
         },
         Refusal {
             case: "an organization ARN that names another service's resource",

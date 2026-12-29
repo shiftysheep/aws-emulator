@@ -226,7 +226,7 @@ const BOUND: &[Bound] = &[
             "ResourceCount",
             "Maximum",
             "Resource",
-            "GraphicsG6fLargeWorkSpace",
+            "GraphicsG6flargeWorkSpace",
         )),
     },
 ];

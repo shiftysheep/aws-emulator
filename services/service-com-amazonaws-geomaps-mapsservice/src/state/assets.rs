@@ -887,7 +887,7 @@ fn layer_object(
                 .land_cover_fill(spec.id)
                 .and_then(PaintValue::from_stops)
                 .unwrap_or(PaintValue::Flat(color));
-            paint.insert("fill-color".to_string(), paint_value(&fill));
+            paint.insert("fill-color".to_string(), class_paint(palette, spec, &fill));
             // A published fill states how its EDGE is drawn — smoothed, in the
             // outline colour of the surface — and the frame its translation is
             // measured in, which is the map rather than the viewport.
@@ -909,7 +909,7 @@ fn layer_object(
             );
         }
         LayerRole::Way | LayerRole::Casing | LayerRole::Shadow => {
-            paint.insert("line-color".to_string(), color.css().into());
+            paint.insert("line-color".to_string(), line_color(spec, color));
             paint.insert("line-width".to_string(), line_width_value(spec, options));
             // A casing is the margin drawn on either side of a GAP the width of
             // the way it outlines, which is what makes it an outline.
@@ -1140,16 +1140,18 @@ const ICON_TEXT_OFFSET: [f64; 2] = [0.0, 0.8];
 ///
 /// The clauses, in this order:
 ///
+/// * the GRADE of a way ([`style_layers::draws_graded_ways`]): the alignment
+///   carried under the ground requires the tunnel attribute, the one over it the
+///   bridge attribute, and the one on it requires neither, so the three layers
+///   of one family draw three disjoint sets of ways. A published filter states
+///   the grade BEFORE the class, because the grade is what decides which of the
+///   family's layers draws the feature at all;
 /// * what the layer draws. A layer that draws a feature CLASS selects it on the
 ///   class attribute the tiles carry, in the operator form a published filter
 ///   states that selection with ([`selects`]): an `==` comparison against the
 ///   one class it draws, and a `match` over the value list where it draws
 ///   several; a symbol layer places the point features of its tile layer, so it
 ///   selects them on their role;
-/// * the GRADE of a network layer: the alignment carried under the ground
-///   requires the tunnel attribute, the one over it the bridge attribute, and
-///   the one on it requires neither, so the three layers of one network draw
-///   three disjoint sets of ways;
 /// * the exclusions a published network layer carries: the serviced ways, which
 ///   only the layer that draws them selects, and the grade whose qualifier
 ///   marks it as no longer in use;
@@ -1170,6 +1172,24 @@ fn geometry_filter(spec: &StyleLayerSpec, options: &StyleOptions) -> serde_json:
         LayerRole::Label | LayerRole::Icon => (POINT_ROLE, "Point"),
     };
     let mut clauses: Vec<serde_json::Value> = vec![serde_json::json!("all")];
+    // The GRADE the way is carried at, stated before the class it draws: the
+    // alignment carried under the ground requires the tunnel attribute, the one
+    // over it the bridge attribute, and the one on it requires neither, so the
+    // three layers of one family draw three disjoint sets of ways.
+    if style_layers::draws_graded_ways(spec) {
+        match style_layers::grade(spec) {
+            style_layers::LayerGrade::Tunnel => {
+                clauses.push(serde_json::json!(["has", TUNNEL_ATTRIBUTE]));
+            }
+            style_layers::LayerGrade::Bridge => {
+                clauses.push(serde_json::json!(["has", BRIDGE_ATTRIBUTE]));
+            }
+            style_layers::LayerGrade::Surface => {
+                clauses.push(serde_json::json!(["!", ["has", TUNNEL_ATTRIBUTE]]));
+                clauses.push(serde_json::json!(["!", ["has", BRIDGE_ATTRIBUTE]]));
+            }
+        }
+    }
     // The clauses the layer's OWN published definition states, which come
     // before the class it selects.
     for clause in style_layers::published_clauses(spec) {
@@ -1184,18 +1204,6 @@ fn geometry_filter(spec: &StyleLayerSpec, options: &StyleOptions) -> serde_json:
         ));
     }
     if !spec.role.is_symbol() && style_layers::is_network(spec) {
-        match style_layers::grade(spec) {
-            style_layers::LayerGrade::Tunnel => {
-                clauses.push(serde_json::json!(["has", TUNNEL_ATTRIBUTE]));
-            }
-            style_layers::LayerGrade::Bridge => {
-                clauses.push(serde_json::json!(["has", BRIDGE_ATTRIBUTE]));
-            }
-            style_layers::LayerGrade::Surface => {
-                clauses.push(serde_json::json!(["!", ["has", TUNNEL_ATTRIBUTE]]));
-                clauses.push(serde_json::json!(["!", ["has", BRIDGE_ATTRIBUTE]]));
-            }
-        }
         if !style_layers::draws_service(spec) {
             clauses.push(serde_json::json!(["!", ["has", SERVICE_ATTRIBUTE]]));
         }
@@ -1273,6 +1281,84 @@ fn selects(attribute: &str, values: &[&str]) -> serde_json::Value {
     }
 }
 
+/// The surface colour of a layer whose published definition tells its own
+/// feature CLASSES apart, as the data-driven value a published document states
+/// it with: a `match` over the class attribute whose branches carry the colour
+/// of each class the release distinguishes and whose fallback carries the
+/// layer's own surface.
+///
+/// A published surface layer draws several classes at once, and a release does
+/// not paint them all alike — a military reservation and a hospital campus
+/// carry their own tone, and a commercial parcel is drawn deeper than the
+/// working ground around it (see [`crate::state::Palette::class_tints`]). A
+/// document that painted the layer one constant would collapse exactly the
+/// distinctions a reader of the map is meant to see, so the value is an
+/// expression evaluated per feature rather than a colour literal.
+///
+/// A layer whose scheme tells no class apart keeps its own value, literal or
+/// interpolation, which is what a release states for it.
+fn class_paint(palette: &Palette, spec: &StyleLayerSpec, fill: &PaintValue) -> serde_json::Value {
+    let tints = palette.class_tints(spec.id);
+    if tints.is_empty() {
+        return paint_value(fill);
+    }
+    // The surface the tints are derived from: the colour the layer is drawn at
+    // where it is drawn at one, and the colour it comes in at where it is
+    // stated over zoom.
+    let surface = match fill {
+        PaintValue::Flat(color) => *color,
+        PaintValue::ZoomRamp(stops) => stops.first().map_or(palette.land, |(_, color)| *color),
+    };
+    let mut expression = vec![
+        serde_json::json!("match"),
+        serde_json::json!(["get", KIND_ATTRIBUTE]),
+    ];
+    for tint in tints {
+        // A branch over ONE class names it as the scalar it is; a branch over
+        // several carries the value list, exactly as a class selection does.
+        expression.push(match tint.classes {
+            [only] => serde_json::json!(only),
+            classes => serde_json::json!(classes),
+        });
+        expression.push(tint.over(surface).css().into());
+    }
+    // The fallback: every class the release does not tell apart is drawn in the
+    // layer's own surface colour.
+    expression.push(paint_value(fill));
+    serde_json::Value::Array(expression)
+}
+
+/// The stroke colour of a published line layer: an interpolation over zoom for
+/// a layer whose own definition states its colour at several zooms, and the
+/// layer's colour literal for one drawn the same at every zoom.
+///
+/// An administrative boundary is the family a release states over zoom: the line
+/// is drawn in the scheme's detail colour where the boundary comes in and
+/// deepens as the map closes in on it, so a continental view and a city view do
+/// not carry the same weight of boundary. The stops are the layer's own lowest
+/// zoom and the two bands after it ([`BOUNDARY_HOLD`], [`BOUNDARY_DEEPEN`]),
+/// because the zoom a layer is drawn from is where its colour is first stated.
+fn line_color(spec: &StyleLayerSpec, color: Hsla) -> serde_json::Value {
+    if !style_layers::is_boundary(spec) || style_layers::is_mask(spec) {
+        return color.css().into();
+    }
+    let from = f64::from(style_layers::published_min_zoom(spec).unwrap_or_default());
+    let stops = [
+        (from, color),
+        (from + BOUNDARY_HOLD, color),
+        (from + BOUNDARY_HOLD + BOUNDARY_DEEPEN, color.darker(BOUNDARY_DARKEN)),
+    ];
+    paint_value(&PaintValue::ZoomRamp(stops.to_vec()))
+}
+
+/// How a published boundary's colour is stated over zoom: it is held for
+/// [`BOUNDARY_HOLD`] zoom levels from the zoom the boundary comes in at, then
+/// deepens by [`BOUNDARY_DARKEN`] percentage points over the [`BOUNDARY_DEEPEN`]
+/// levels after that.
+const BOUNDARY_HOLD: f64 = 2.0;
+const BOUNDARY_DEEPEN: f64 = 2.0;
+const BOUNDARY_DARKEN: u8 = 5;
+
 /// The palette entry a style layer is painted from, and how its role shades it.
 ///
 /// WHICH entry is decided by the TILE LAYER the style layer reads — the data
@@ -1294,7 +1380,9 @@ fn layer_color(palette: &Palette, spec: &StyleLayerSpec) -> Hsla {
         ROAD_LAYER | TRAFFIC_FLOW_LAYER => palette.road,
         BUILDING_LAYER => palette.building,
         POI_LAYER | TRAFFIC_INCIDENT_LAYER => palette.marker,
-        ADMIN_LAYER => palette.label,
+        // A boundary is a DETAIL line of the map, drawn in the scheme's detail
+        // colour; the administrative NAME is what the label colour paints.
+        ADMIN_LAYER => palette.graticule,
         // Land use and the derived thin families (contours, hillshading) are
         // drawn in the palette's detail colour.
         _ => palette.graticule,

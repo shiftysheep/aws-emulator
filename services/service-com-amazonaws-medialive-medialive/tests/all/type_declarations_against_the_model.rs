@@ -48,18 +48,18 @@ const GENERATED_MARKER: &str = "//! @generated";
 
 /// One shape declaration found in this crate's source.
 #[derive(Debug)]
-struct Declaration {
+pub(crate) struct Declaration {
     /// The type module's file name, as a failure reports it.
-    module: String,
+    pub(crate) module: String,
     /// The shape id the declaration names.
-    shape: String,
+    pub(crate) shape: String,
     /// The model document the module's `smithy_model!` names.
-    model_file: String,
+    pub(crate) model_file: String,
     /// Whether the module carries the generator's marker.
-    generated: bool,
+    pub(crate) generated: bool,
     /// The declared fields of a structure; `None` for an enum or union, whose variants are
     /// named for the member they carry rather than being one member each.
-    fields: Option<Vec<String>>,
+    pub(crate) fields: Option<Vec<String>>,
 }
 
 /// The shapes one model document declares, by shape id.
@@ -109,7 +109,7 @@ fn normalised(name: &str) -> String {
 /// The modules are the rows: `mod.rs` declares no shape and is skipped, and every other
 /// module names exactly one model document in a `smithy_model!` invocation and declares its
 /// shapes with `#[smithy_macros::smithy(shape = …)]`.
-fn declarations() -> Vec<Declaration> {
+pub(crate) fn declarations() -> Vec<Declaration> {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ops/types");
     let mut modules: Vec<std::path::PathBuf> = std::fs::read_dir(&directory)
         .unwrap_or_else(|error| {

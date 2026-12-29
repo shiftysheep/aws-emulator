@@ -174,21 +174,21 @@ const PUBLISHED_HOSTED_ZONE_IDS: &[(&str, &str)] = &[
     ("ap-southeast-2", "Z1GM3OXH4ZPM65"),
 ];
 
-/// The published `DNSName` is the ONE address a Classic client is handed: the `host:port` of
-/// the socket this emulator opened for THAT load balancer, which the client that received it
-/// can dial as it stands, and never a host in a zone AWS serves, which resolves nowhere near
-/// this process. The alias target reported beside it carries the NAME minted for the load
-/// balancer ([`assert_hosted_zone_name`]), and that the address is served, over a real
-/// connection to it as well, is pinned in `classic_data_plane.rs`.
+/// The published `DNSName` is the ONE value a Classic client is handed: the NAME Elastic Load
+/// Balancing's own form gives THAT load balancer, which the client that received it resolves and
+/// carries as the `Host` of its traffic as it stands, and never a host in a zone AWS serves,
+/// which resolves nowhere near this process. The alias target reported beside it carries the same
+/// name ([`assert_hosted_zone_name`]), and that the name is served, over a real connection to
+/// the load balancer's own socket as well, is pinned in `classic_data_plane.rs`.
 fn assert_dns_name(case: &Case, dns_name: &str) {
     assert_published_address(case.name, dns_name);
 }
 
 /// `CanonicalHostedZoneName` is "the DNS name of the load balancer" as a Route 53 alias
-/// record points at it: the NAME minted beside the address the load balancer publishes, since
-/// an alias target is a name rather than an address. It is reported only for a load balancer
-/// that has such an alias target — an internet-facing one; an `internal` load balancer
-/// reports no `CanonicalHostedZoneName` at all.
+/// record points at it: the NAME the load balancer publishes, which is the value its `DNSName`
+/// carries too, since an alias target is a name rather than an address. It is reported only for a
+/// load balancer that has such an alias target — an internet-facing one; an `internal` load
+/// balancer reports no `CanonicalHostedZoneName` at all.
 fn assert_hosted_zone_name(case: &Case, hosted_zone_name: Option<&str>, dns_name: &str) {
     let internal = case.scheme == Some("internal");
     assert_eq!(
@@ -200,9 +200,9 @@ fn assert_hosted_zone_name(case: &Case, hosted_zone_name: Option<&str>, dns_name
     );
     if let Some(hosted_zone_name) = hosted_zone_name {
         assert_published_name(case.name, hosted_zone_name, case.name, internal);
-        assert_ne!(
+        assert_eq!(
             hosted_zone_name, dns_name,
-            "case {:?}: the alias target is the minted name, not the published address",
+            "case {:?}: the alias target is the name the load balancer publishes",
             case.name
         );
     }
@@ -1778,13 +1778,13 @@ async fn published_dns_names_are_served_addresses_and_carry_an_alias_target_only
                     case.what
                 );
                 if let Some(alias_target) = &alias_target {
-                    // The alias target carries the NAME minted for the load balancer, so a
-                    // Route 53 record can be pointed at it, and never the published address.
+                    // The alias target carries the NAME of the load balancer, so a Route 53
+                    // record can be pointed at it — the same name its `DNSName` publishes.
                     assert_published_name(case.what, alias_target, case.name, internal);
-                    assert_ne!(
+                    assert_eq!(
                         alias_target, &published,
-                        "case {:?} ({read}, pass {pass}): the alias target is the minted name, \
-                         not the published address",
+                        "case {:?} ({read}, pass {pass}): the alias target is the name the load \
+                         balancer publishes",
                         case.what
                     );
                 }

@@ -6,8 +6,10 @@
 //! refuses the call, before any write, for a status that does not admit a delete — a
 //! cluster that has been stopped, or one on its way to stopped, has to be started again
 //! first — while a cluster in any other status is deleted.** The refusal is
-//! `ValidationException` (HTTP 400), the client refusal `DeleteCluster` models
-//! (`smithy_query(query="operation", operation="DeleteCluster")`), stated as one sentence
+//! `ValidationException` (HTTP 400), the refusal the service answers a delete it will not
+//! act on — not the only client refusal `DeleteCluster` models, since it models
+//! `ConflictException` (HTTP 409) as well (`smithy_query(query="operation",
+//! operation="DeleteCluster")`) and answers it for no status — stated as one sentence
 //! whose only variable part is the status the cluster is stored in; a refused delete
 //! removes nothing, so the cluster is still readable through `GetCluster` and still
 //! listed.

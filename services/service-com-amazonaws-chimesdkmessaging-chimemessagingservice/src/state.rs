@@ -60,7 +60,7 @@ use crate::ops::types::{
     ChannelMessageStatusStructure, ChannelMessageSummary, ChannelModerator,
     ChannelModeratorSummary, ChannelSummary, ElasticChannelConfiguration, ExpirationSettings,
     Identity, MessageAttributeValue, Processor, StreamingConfiguration, SubChannelSummary,
-    Target, FALLBACK_ACTION_VALUES, INVOCATION_TYPE_VALUES,
+    Target,
 };
 
 /// How many `CreateChannel` idempotency records this emulator keeps.
@@ -254,11 +254,14 @@ pub const MAX_DELETED_CHANNEL_FLOW_RECORDS: usize = 256;
 
 /// How many channels this emulator stores at once.
 ///
-/// `CreateChannel` is the only way to add one and `DeleteChannel` the only way to remove
-/// one, and that reclamation is the CALLER's option — so without a cap of its own the
-/// map grows with the request stream. Past this many live channels `CreateChannel`
-/// answers the modelled `ResourceLimitExceededException` instead of minting another,
-/// which is also how the real service reports a quota it will not exceed.
+/// `CreateChannel` is the only way to add one; a channel leaves the store when
+/// `DeleteChannel` reclaims it, or when the deletion its own `ExpirationSettings` owe falls
+/// due and the clock materialises it ([`delete_expired_channels`]). A channel carrying no
+/// expiration settings therefore leaves only when a CALLER asks, and asking is the caller's
+/// option — so without a cap of its own the map grows with the request stream. Past this
+/// many live channels `CreateChannel` answers the modelled
+/// `ResourceLimitExceededException` instead of minting another, which is also how the real
+/// service reports a quota it will not exceed.
 ///
 /// Memory: a `ChannelRecord`'s own members are at most `Name` 256 + `Metadata` 1024 +
 /// `ChannelId` 64 + three `ChimeArn`s (3 x 1600), so on the order of 6 KiB; 256 channels
@@ -284,12 +287,16 @@ pub const MAX_STREAMING_CONFIGURED_APP_INSTANCES: usize = 256;
 
 /// How many memberships one channel keeps.
 ///
-/// `CreateChannelMembership` is the only way to add one and `DeleteChannelMembership` /
-/// `CreateChannelBan` the only ways to remove one, and that reclamation is the CALLER's
-/// option — so the collection needs a bound of its own. Past this many members
-/// `CreateChannelMembership` answers the modelled `ResourceLimitExceededException`
-/// instead of adding another, which is also how the real service reports a quota it will
-/// not exceed. This emulator's own choice, not a modelled or documented service limit.
+/// A membership is added by `CreateChannelMembership`, by each member of a
+/// `BatchCreateChannelMembership` and by each member `CreateChannel` seeds — the three
+/// callers of [`ChannelRecord::add_membership`] — and removed by `DeleteChannelMembership`
+/// / `CreateChannelBan`, and that reclamation is the CALLER's option — so the collection
+/// needs a bound of its own. Past this many members the channel takes no more: an add of
+/// ONE member fails with the modelled `ResourceLimitExceededException`, and a batch add
+/// reports that same limit against each member it could not take
+/// ([`MembershipRefusal::ChannelAtCapacity`]), which is also how the real service reports a
+/// quota it will not exceed. This emulator's own choice, not a modelled or documented
+/// service limit.
 pub const MAX_MEMBERSHIPS_PER_CHANNEL: usize = 256;
 
 /// How many bans one channel keeps, for the same reason and with the same refusal as
@@ -297,14 +304,20 @@ pub const MAX_MEMBERSHIPS_PER_CHANNEL: usize = 256;
 pub const MAX_BANS_PER_CHANNEL: usize = 256;
 
 /// How many moderators one channel keeps, for the same reason and with the same refusal
-/// as [`MAX_MEMBERSHIPS_PER_CHANNEL`] — `DeleteChannelModerator` is the only way one
-/// leaves.
+/// as [`MAX_MEMBERSHIPS_PER_CHANNEL`] — a moderation is granted by
+/// `CreateChannelModerator` and by `CreateChannel` (its bearer, plus each moderator the
+/// create seeds), and leaves either when `DeleteChannelModerator` withdraws it or when
+/// `CreateChannelBan` takes the identity out of the channel altogether
+/// ([`ChannelRecord::ban_out`]).
 pub const MAX_MODERATORS_PER_CHANNEL: usize = 64;
 
 /// How many messages one channel keeps.
 ///
-/// `SendChannelMessage` appends one record per request and this slice implements no
-/// message delete, so the Vec needs a bound of its own: past this many the OLDEST
+/// `SendChannelMessage` appends one record per request, and a message leaves the channel
+/// only when a caller asks — `DeleteChannelMessage`, or the denial a channel flow's
+/// `ChannelFlowCallback` carries (`DeleteResource`), the two callers of
+/// [`ChannelRecord::remove_message`] — so the Vec needs a bound of its own: past this many
+/// the OLDEST
 /// message is dropped, together with the `message_idempotency` record that named it — so
 /// that map can never outgrow the messages it points at. An evicted message is simply no
 /// longer there: `GetChannelMessage` answers its modelled 404 for it.
@@ -471,7 +484,7 @@ pub fn message_payload_refusal(
 /// message would report back to every later read — is refused; a `STANDARD` message's
 /// metadata is arbitrary and bounded only by the modelled `Metadata` length. A
 /// `message_type` outside the modelled `ChannelMessageType` catalog is refused by the
-/// catalog check first.
+/// request boundary first.
 ///
 /// Private, so [`message_payload_refusal`] is the only way in and no writer can enforce
 /// one half of the rule by reaching for this half alone.
@@ -486,7 +499,7 @@ fn metadata_refusal(message_type: &str, metadata: Option<&str>) -> Option<&'stat
 /// `str::len` is the count the ceiling is stated in: the number of UTF-8 BYTES the content
 /// encodes to, so a body short in characters and long in bytes is over the limit. A
 /// `message_type` outside the modelled `ChannelMessageType` catalog carries no ceiling
-/// here — the catalog check refuses it first.
+/// here — the request boundary refuses it first.
 ///
 /// One function so every operation that stores a message's content — the send and the
 /// edit — holds it to the same ceiling; reached through [`message_payload_refusal`], which
@@ -511,7 +524,9 @@ pub fn content_size_refusal(message_type: &str, content: &str) -> Option<&'stati
 #[derive(Debug, Default)]
 pub struct ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     /// Every live channel, keyed by its `ChannelArn`. Channels and the messages they own
-    /// are emulated RESOURCES, reclaimed by `DeleteChannel`; because that reclamation is
+    /// are emulated RESOURCES, reclaimed by `DeleteChannel` and by the deletion a channel's
+    /// own `ExpirationSettings` owe ([`delete_expired_channels`]); because a
+    /// channel carrying no expiration settings is reclaimed at
     /// the caller's option, the map is additionally capped at [`MAX_STORED_CHANNELS`]
     /// and each channel's messages at [`MAX_MESSAGES_PER_CHANNEL`] /
     /// [`MAX_MESSAGE_BYTES_PER_CHANNEL`], so the store cannot grow with the request
@@ -1492,11 +1507,11 @@ pub struct ChannelRecord {
     pub channel_flow_arn: Option<String>,
     /// Messages in the order they were accepted, which is ASCENDING `CreatedTimestamp`.
     pub messages: Vec<ChannelMessageRecord>,
-    /// `ClientRequestToken -> what the send it was first carried on produced` for this
-    /// channel's `SendChannelMessage` calls: the `MessageId` a replay is answered with, and
-    /// the fingerprint of that first send, so the same token carrying a DIFFERENT message
-    /// is told from a replay of the first one ([`RememberedRequest`]).
-    pub message_idempotency: HashMap<String, RememberedRequest>,
+    /// `ClientRequestToken -> what the send it was first carried on answered with` for this
+    /// channel's `SendChannelMessage` calls: the answer a replay is given, and the
+    /// fingerprint of that first send, so the same token carrying a DIFFERENT message is
+    /// told from a replay of the first one ([`RememberedSend`]).
+    pub message_idempotency: MessageIdempotencyLedger,
     /// The channel's members, in the order they were added — the set `SendChannelMessage`
     /// and the privacy rule read, `ListChannelMemberships` pages and `SearchChannels`
     /// matches on.
@@ -2067,8 +2082,7 @@ impl ChannelRecord {
         if self.messages.len() == before {
             return false;
         }
-        self.message_idempotency
-            .retain(|_, remembered| remembered.result != message_id);
+        self.message_idempotency.forget_message(message_id);
         true
     }
 
@@ -2366,15 +2380,45 @@ impl ChannelRecord {
         request_fingerprint: String,
     ) {
         let message_id = message.message_id.clone();
+        let sub_channel_id = message.sub_channel_id.clone();
         self.messages.push(message);
-        self.message_idempotency.insert(
+        self.message_idempotency.remember(
             client_request_token,
-            RememberedRequest {
-                result: message_id.clone(),
+            RememberedSend {
+                message_id: message_id.clone(),
                 fingerprint: request_fingerprint,
+                sub_channel_id,
+                persisted: true,
             },
         );
         self.enforce_message_retention_bounds(&message_id);
+    }
+
+    /// Record `client_request_token` as the token that produced `message`, for a send this
+    /// channel does NOT keep the message of.
+    ///
+    /// An `@idempotencyToken` stands for the REQUEST it was first carried on, so every
+    /// ACCEPTED send records one — the rule this crate's other token-bearing operations
+    /// keep — whatever `Persistence` says about keeping the message itself: a replay is
+    /// answered with the `MessageId`, `Status` and `SubChannelId` the first send answered
+    /// with, and the same token carrying a different message is the conflict. The whole
+    /// answer is held on the record, because there is no stored message to read it back
+    /// from ([`RememberedSend`]).
+    pub fn remember_unpersisted_message(
+        &mut self,
+        message: &ChannelMessageRecord,
+        client_request_token: String,
+        request_fingerprint: String,
+    ) {
+        self.message_idempotency.remember(
+            client_request_token,
+            RememberedSend {
+                message_id: message.message_id.clone(),
+                fingerprint: request_fingerprint,
+                sub_channel_id: message.sub_channel_id.clone(),
+                persisted: false,
+            },
+        );
     }
 
     /// Drop the OLDEST messages OTHER than the one `just_written` names until this channel is
@@ -2412,7 +2456,7 @@ impl ChannelRecord {
             };
             let evicted = self.messages.remove(oldest);
             self.message_idempotency
-                .retain(|_, remembered| remembered.result != evicted.message_id);
+                .forget_message(&evicted.message_id);
         }
     }
 
@@ -3041,7 +3085,7 @@ pub use channel_flow_processing::{
 mod paged_views;
 pub use paged_views::{
     not_in_view_message, not_this_view_message, ordered_by_cursor, page_of, page_refusal_error,
-    view_identity, Page, PageRefusal,
+    page_size, view_identity, Page, PageRefusal, MAX_RESULTS_MAX,
 };
 
 /// The ONE refusal a tagging call earns for an ARN of this service that names no resource it
@@ -3070,6 +3114,14 @@ mod channel_expiry;
 pub use channel_expiry::{
     delete_expired_channels, CREATED_TIMESTAMP_CRITERION, DELETION_WINDOW_MILLIS,
     MILLIS_PER_EXPIRATION_DAY,
+};
+
+/// What one channel remembers about the `SendChannelMessage` calls its `ClientRequestToken`s
+/// stood for, so a replay of one is answered with what its first send answered — see
+/// [`message_idempotency`].
+mod message_idempotency;
+pub use message_idempotency::{
+    MessageIdempotencyLedger, RememberedSend, MAX_MESSAGE_IDEMPOTENCY_RECORDS_PER_CHANNEL,
 };
 
 /// The ADDRESS a messaging session is opened on, which `GetMessagingSessionEndpoint`
@@ -3628,34 +3680,6 @@ const LAMBDA_ARN_VENDOR: &str = "lambda";
 /// channel flow's processors — so the two sides of one rule cannot drift.
 pub const UNINVOKABLE_PROCESSOR_LAMBDA: &str =
     "One or more resource Arn provided in the request are invalid as lambda function cannot be invoked";
-
-/// Why a channel flow cannot carry these processors as declared, or `None` when every one
-/// of them names only values the model declares.
-///
-/// `FallbackAction` and `InvocationType` are modelled as enums but arrive as plain strings,
-/// so the catalog the model declares for each is checked here rather than by the boundary
-/// validator — the same reading `CreateChannel` applies to `Mode` and `Privacy`. Both
-/// operations that declare a channel flow's processors (`CreateChannelFlow` and
-/// `UpdateChannelFlow`) refuse on this with the modelled `BadRequestException`, so the two
-/// writes of one resource accept exactly the same processor lists.
-pub fn unmodelled_processor_value(processors: &[Processor]) -> Option<String> {
-    for processor in processors {
-        if !FALLBACK_ACTION_VALUES.contains(&processor.fallback_action.as_str()) {
-            return Some(format!(
-                "Processors[{}].FallbackAction must be one of {FALLBACK_ACTION_VALUES:?}; got {:?}",
-                processor.name, processor.fallback_action
-            ));
-        }
-        let invocation_type = &processor.configuration.lambda.invocation_type;
-        if !INVOCATION_TYPE_VALUES.contains(&invocation_type.as_str()) {
-            return Some(format!(
-                "Processors[{}].Configuration.Lambda.InvocationType must be one of {INVOCATION_TYPE_VALUES:?}; got {invocation_type:?}",
-                processor.name
-            ));
-        }
-    }
-    None
-}
 
 /// Why a channel flow's processors cannot be stored because one of their Lambda functions
 /// cannot be resolved, or `None` when the flow may be written.

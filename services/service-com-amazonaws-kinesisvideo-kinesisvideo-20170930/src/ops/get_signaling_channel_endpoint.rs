@@ -10,7 +10,12 @@
 //! reachable: a client takes it and connects back here — the address this process answers
 //! on for the `HTTPS` and `WEBRTC` protocols
 //! ([`crate::state::announced_channel_endpoint_authority`]), and the socket the channels'
-//! WebSocket data plane is served on for `WSS`. `WEBRTC` is refused with the
+//! WebSocket data plane is served on for `WSS`. WHICH socket that is depends on the
+//! `Role` the request names: "a MASTER role results in this API generating an endpoint that
+//! a client can use to communicate with any of the viewers on the channel. A VIEWER role
+//! results in this API generating an endpoint that a client can use to communicate only
+//! with a MASTER", so the signaling plane is served at one address per role and the one
+//! announced here is the role's own. `WEBRTC` is refused with the
 //! modeled `InvalidArgumentException` on a channel that is not configured for ingestion,
 //! as the operation's docs state. A channel that is NOT in `ACTIVE` status has no endpoint
 //! to announce — nothing is dialable while the clock still owes the record its move out of
@@ -101,6 +106,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use ::service_com_amazonaws_kinesisvideosignaling_awsacuitysignalingservice::state::AnnouncedRole;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -268,7 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        if configuration.role.is_none() {
+        let Some(role) = configuration.role else {
             // "Role … is used to determine messaging permissions in this SINGLE_MASTER
             // signaling channel": the endpoint a protocol resolves to is the one for the
             // caller's role, so the role cannot be inferred from the protocol. The
@@ -286,7 +293,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
-        }
+        };
+        // WHICH side of the channel the endpoints are resolved for. `ChannelRole` is a
+        // modeled enum, so the boundary already refuses a value outside its set; this
+        // re-states the same rule from the one list the model publishes, as the protocol
+        // check below does, and is what the announced address is then read for.
+        let Some(announced_role) = announced_role_of(&role) else {
+            return Err(
+                GetSignalingChannelEndpointErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(format!(
+                            "Role must be one of {}.",
+                            CHANNEL_ROLE_VALUES.join(", ")
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
 
         // Whether the channel can be acted on at all is read AFTER the members of the
         // request itself, which name no endpoint to resolve whatever the stored record
@@ -313,9 +337,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `uniqueItems`, so a legal request may name the same `ChannelProtocol` more than
         // once, and what it names either way is the SET of protocols to resolve an
         // endpoint for. Collecting the elements into a set is therefore what the answer is
-        // built from, so the answer depends on that set alone and an address is resolved
-        // once per protocol. The protocols are checked first, and the store's guard is
-        // dropped before any address is resolved, because the `WSS` one opens a listener.
+        // built from, so WHICH endpoints are announced depends on that set alone — each
+        // one's address being the one for the role resolved above — and an address is
+        // resolved once per protocol. The protocols are checked first, and the store's
+        // guard is dropped before any address is resolved, because the `WSS` one opens a
+        // listener.
         let requested: ::std::collections::BTreeSet<String> = protocols.into_iter().collect();
         for protocol in &requested {
             // `ChannelProtocol` is a modeled enum, so the boundary already refuses a
@@ -367,12 +393,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // endpoint": a WebSocket upgrade is what a peer makes to it, which the
             // emulator's own front door does not serve, so the announced address is the
             // channels' WebSocket data plane — a socket of its own, served by the
-            // signaling service's crate. A plane that could not be opened announces
-            // nothing: the caller is told to retry rather than handed an address nothing
-            // answers.
+            // signaling service's crate, and one socket per ROLE, because "a MASTER role
+            // results in this API generating an endpoint that a client can use to
+            // communicate with any of the viewers on the channel" while a `VIEWER` one is
+            // for communicating "only with a MASTER": the two sides are handed addresses
+            // of their own, each served for the side it was announced for. A plane that
+            // could not be opened announces nothing: the caller is told to retry rather
+            // than handed an address nothing answers.
             let resource_endpoint = if protocol == PROTOCOL_WSS {
                 let Some(announced) = ::service_com_amazonaws_kinesisvideosignaling_awsacuitysignalingservice::state::ensure_wss_endpoint(
                     &*self.engine,
+                    announced_role,
                 )
                 .await
                 else {
@@ -391,6 +422,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 };
                 announced
             } else {
+                // The `HTTPS` and `WEBRTC` protocols are addressed at this process's own
+                // front door — the one address it answers modeled requests at, and the one
+                // a client of either role reaches those planes at, each of whose calls
+                // names its own client and channel in its body — so both roles are
+                // announced that address: a role-specific variant of it would be an
+                // address nothing here answers on.
                 format!("{}://{authority}", scheme_of(&protocol))
             };
             endpoints.push(ResourceEndpointListItem {
@@ -432,6 +469,30 @@ const PROTOCOLS_MEMBER: &str = "Protocols";
 /// one a master and a viewer complete an opening handshake against. From
 /// [`crate::ops::types::CHANNEL_PROTOCOL_VALUES`].
 const PROTOCOL_WSS: &str = "WSS";
+
+/// The `ChannelRole` the master's endpoint is resolved for, and the one a viewer's is.
+/// From [`crate::ops::types::CHANNEL_ROLE_VALUES`], the one list the model publishes for
+/// `SingleMasterChannelEndpointConfiguration$Role`.
+const ROLE_MASTER: &str = "MASTER";
+/// See [`ROLE_MASTER`].
+const ROLE_VIEWER: &str = "VIEWER";
+
+/// The side of the channel an endpoint is announced for, as the signaling service's data
+/// plane names it ([`AnnouncedRole`]): the request's modeled `ChannelRole`, which is what
+/// decides WHICH of that plane's addresses is announced — "a MASTER role results in this
+/// API generating an endpoint that a client can use to communicate with any of the viewers
+/// on the channel. A VIEWER role results in this API generating an endpoint that a client
+/// can use to communicate only with a MASTER".
+///
+/// `None` for a value outside the modeled set, which the boundary already refuses; the
+/// caller then answers the same bad-argument failure the protocol set does.
+fn announced_role_of(role: &str) -> Option<AnnouncedRole> {
+    match role {
+        ROLE_MASTER => Some(AnnouncedRole::Master),
+        ROLE_VIEWER => Some(AnnouncedRole::Viewer),
+        _ => None,
+    }
+}
 
 /// The URI scheme a `ChannelProtocol` is addressed over.
 ///

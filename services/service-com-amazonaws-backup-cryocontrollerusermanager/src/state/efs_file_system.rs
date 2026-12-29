@@ -20,13 +20,18 @@
 //! step every other restore reads its metadata with ([`super::metadata_value`]), so a client
 //! that hands the metadata back unchanged restores the file system it was handed.
 //!
-//! The one value the restore does NOT take from the metadata is the creation token it creates
-//! with: that token "ensures the uniqueness (idempotency) of the request" (Amazon EFS's doc for
-//! `CreateFileSystem$CreationToken`), and the request here is THIS restore — every restore
-//! creates a file system of its own, so two restores of one recovery point, and a restore of a
-//! file system that still exists, each create their own rather than colliding on the token the
-//! source carried. The source's token stays in the metadata, where it describes the resource the
-//! backup was taken of.
+//! The creation token is one of those values, and it is an INPUT to the file system a restore
+//! produces rather than a description of the source: it "ensures the uniqueness (idempotency) of
+//! the request" (Amazon EFS's doc for `CreateFileSystem$CreationToken`), and the request a
+//! restore makes of Amazon EFS is the one the client asked for. So the file system a restore
+//! creates carries the `CreationToken` the restore metadata names, and a client that restores
+//! with a token of its own finds what it restored by reading Amazon EFS for that token. A token
+//! that names a file system this account already holds is answered the way Amazon EFS answers
+//! every other repeat of one — "this operation returns a FileSystemAlreadyExists error with the
+//! ID of the existing file system" (its doc for `CreateFileSystem`) — which ends the restore in
+//! the modelled failure status rather than reporting a resource it did not create. Metadata that
+//! names no token leaves the restore with one to choose, since Amazon EFS requires one: it
+//! creates with this restore's own identifier, which no second restore repeats.
 
 use std::collections::BTreeMap;
 
@@ -165,10 +170,16 @@ pub async fn restore_file_system(
         ));
     };
     let client = efs_client(callback, restore.region);
+    // The token the restore was ASKED to create with, for the reason given in the module docs; a
+    // restore that was given none creates with one of its own.
+    let creation_token = super::metadata_value(restore.metadata, METADATA_CREATION_TOKEN)
+        .map_or_else(
+            || restore_creation_token(restore.restore_job_id),
+            ToString::to_string,
+        );
     let mut create = client
         .create_file_system()
-        // Unique to THIS restore, for the reason given in the module docs.
-        .creation_token(restore_creation_token(restore.restore_job_id))
+        .creation_token(creation_token)
         .encrypted(
             super::metadata_value(restore.metadata, METADATA_ENCRYPTED)
                 .is_some_and(|encrypted| encrypted.eq_ignore_ascii_case(METADATA_TRUE)),
@@ -207,8 +218,8 @@ pub async fn restore_file_system(
     }
 }
 
-/// The `CreationToken` a restore creates its file system with: this restore's own identifier,
-/// which is unique to it — see the module docs for why it is not the source's.
+/// The `CreationToken` a restore whose metadata names none creates its file system with: this
+/// restore's own identifier, which is unique to it — see the module docs.
 fn restore_creation_token(restore_job_id: &str) -> String {
     format!("aws-backup-restore-{restore_job_id}")
 }
@@ -295,8 +306,9 @@ mod tests {
         }
     }
 
-    /// Two restores never create with one token, and the token is not the source's: a token is
-    /// derived from the restore that uses it.
+    /// A restore whose metadata names no token still creates with one, and no two restores
+    /// create with the same: the token such a restore falls back on is derived from the restore
+    /// that uses it.
     #[test]
     fn each_restore_creates_with_a_token_of_its_own() {
         let first = restore_creation_token("18f4b000-0000-4000-8000-000000000001");

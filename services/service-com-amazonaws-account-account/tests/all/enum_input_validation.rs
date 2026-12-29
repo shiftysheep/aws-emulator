@@ -11,21 +11,29 @@
 //! never served a success, whatever else the request carries. An admitted value,
 //! conversely, always reaches the handler.
 //!
-//! This service models two such members
-//! (`smithy_query(query="operation", operation="…")` over its eighteen
+//! This service models three such members
+//! (`smithy_query(query="operation", operation="…")` over its twenty-one
 //! operations): `AlternateContactType`, which targets the `AlternateContactType`
 //! enum (`BILLING | OPERATIONS | SECURITY`) on `GetAlternateContact`,
-//! `PutAlternateContact` and `DeleteAlternateContact`, and
+//! `PutAlternateContact` and `DeleteAlternateContact`,
 //! `RegionOptStatusContains`, which targets `RegionOptStatusList` whose member is
 //! the `RegionOptStatus` enum (`ENABLED | ENABLING | DISABLING | DISABLED |
-//! ENABLED_BY_DEFAULT`) on `ListRegions`. The table below spans both: its rows
-//! differ along the member, the operation carrying it, the enum behind it, the
-//! form of the inadmissible value (an unknown token, an admitted value in the
-//! wrong case, one padded with spaces, the empty string, a near-miss spelling, an
-//! admitted value with a character appended, a value belonging to the OTHER enum
-//! this service models, and a token past the length any enum value has) and — for
-//! the list-valued member — the number of elements and the position of the
-//! offending one.
+//! ENABLED_BY_DEFAULT`) on `ListRegions`, and `ProtectedActionsVersion`, which
+//! targets the `ProtectedActionsVersion` enum (`V1`) on `PutMpaConfiguration`.
+//! The table below spans all three: its rows differ along the member, the
+//! operation carrying it, the enum behind it, the number of values that enum
+//! admits, the form of the inadmissible value (an unknown token, an admitted
+//! value in the wrong case, one padded with spaces, the empty string, a
+//! near-miss spelling, an admitted value with a character appended, a value
+//! belonging to ANOTHER enum this service models, and a token past the length
+//! any enum value has) and — for the list-valued member — the number of elements
+//! and the position of the offending one.
+//!
+//! Nothing about the rest of the request changes the answer, and nothing about
+//! the operation does either: the member on `PutMpaConfiguration` is `@required`
+//! on an `@idempotent` operation whose success is a `202`, and a value outside
+//! its value set is still refused `400` rather than recorded as a pending
+//! configuration request and reported back by `GetMpaConfiguration`.
 //!
 //! Each value set is spelled out here rather than imported from the crate, so an
 //! implementation that admits the wrong set cannot make this suite pass. The
@@ -59,6 +67,22 @@ const REGION_OPT_STATUSES: [&str; 5] = [
 /// The values `AlternateContactType` admits, in the order the model declares
 /// them, from `smithy_query(query="shape", shape="AlternateContactType")`.
 const ALTERNATE_CONTACT_TYPES: [&str; 3] = ["BILLING", "OPERATIONS", "SECURITY"];
+
+/// The values `ProtectedActionsVersion` admits, in the order the model declares
+/// them, from `smithy_query(query="shape", shape="ProtectedActionsVersion")` —
+/// a single-valued enum, which is still a value SET and not a free string.
+const PROTECTED_ACTIONS_VERSIONS: [&str; 1] = ["V1"];
+
+/// Approval team ARNs the `MpaApprovalTeamArn` `@pattern`
+/// (`^arn:aws(-[^:]+)?:mpa:[a-z0-9-]{1,20}:[0-9]{12}:approval-team/[a-zA-Z0-9._-]+$`,
+/// from `smithy_query(query="operation", operation="PutMpaConfiguration")`)
+/// admits, so a refusal of a request carrying one is a refusal of the
+/// protected-actions version alone.
+const APPROVAL_TEAMS: [&str; 3] = [
+    "arn:aws:mpa:us-east-1:000000000000:approval-team/root-access",
+    "arn:aws:mpa:eu-west-2:123456789012:approval-team/Team.One_2",
+    "arn:aws-us-gov:mpa:us-gov-west-1:999999999999:approval-team/a",
+];
 
 /// The wire error code `ValidationException` renders under, from
 /// `smithy_query(query="operation", operation="ListRegions")`
@@ -148,6 +172,16 @@ fn contact_request(contact_type: &str) -> Value {
         "Title": "CFO",
         "EmailAddress": "ada@example.com",
         "PhoneNumber": "+1 206-555-0100",
+    })
+}
+
+/// A `PutMpaConfiguration` request whose every member but the protected-actions
+/// version is valid, so a refusal of it is a refusal of `ProtectedActionsVersion`
+/// alone.
+fn configuration_request(team_arn: &str, version: &str) -> Value {
+    json!({
+        "MpaApprovalTeamArn": team_arn,
+        "ProtectedActionsVersion": version,
     })
 }
 
@@ -384,6 +418,100 @@ async fn the_alternate_contact_type_refuses_a_value_the_enum_does_not_admit() {
     }
 }
 
+/// `ProtectedActionsVersion` refuses a value the enum does not admit — the same
+/// rule as the two members above, for the service's third enum-valued input
+/// member, the one on an `@idempotent` operation whose success is a `202`. A
+/// refused value is never recorded as a configuration request, so
+/// `GetMpaConfiguration` never reports it back; the one value the enum does admit
+/// is accepted on the very same request.
+#[tokio::test]
+async fn the_protected_actions_version_refuses_a_value_the_enum_does_not_admit() {
+    let router = emulator();
+    let forms = inadmissible_values(&PROTECTED_ACTIONS_VERSIONS, ALTERNATE_CONTACT_TYPES[0]);
+
+    for (index, (label, value)) in forms.iter().enumerate() {
+        // Each row asks for a different team and carries a different rest of the
+        // request — an idempotency token, a requester comment — so none of those
+        // can be what the refusal is about.
+        let mut request = configuration_request(APPROVAL_TEAMS[index % APPROVAL_TEAMS.len()], value);
+        if index % 2 == 0 {
+            request["ClientToken"] = json!(format!("client-token-{index}"));
+        }
+        if index % 3 == 0 {
+            request["RequesterComment"] = json!("enabling multi-party approval");
+        }
+        let case = format!("PutMpaConfiguration for {label}");
+
+        let answer = call(&router, "/putMpaConfiguration", request).await;
+        assert_refused(
+            &case,
+            &answer,
+            value,
+            &member_path("ProtectedActionsVersion"),
+            &PROTECTED_ACTIONS_VERSIONS,
+        );
+        assert!(
+            answer.body["NewTeamSessionArn"].is_null()
+                && answer.body["CurrentTeamSessionArn"].is_null(),
+            "case {case:?}: a refused request starts no approval session, got {:?}",
+            answer.body
+        );
+    }
+
+    // None of those refusals was recorded: the configuration still reports no
+    // team, no version and no request, so no inadmissible value can be read back.
+    let reported = call(&router, "/getMpaConfiguration", json!({})).await;
+    assert_eq!(
+        reported.status, 200,
+        "case \"after the refusals\": GetMpaConfiguration must answer 200, got {} with {:?}",
+        reported.status, reported.body
+    );
+    assert!(
+        reported.body["MpaApprovalTeamArn"].is_null()
+            && reported.body["ProtectedActionsVersion"].is_null()
+            && reported.body["ConfigurationRequest"].is_null(),
+        "case \"after the refusals\": a refused version must leave no configuration and no \
+         request behind, got {:?}",
+        reported.body
+    );
+
+    // And the value set is what is enforced, not the operation: every value the
+    // enum admits is accepted on the same request, answered the modelled 202 with
+    // the new team's approval session started, and reported back by
+    // `GetMpaConfiguration` as the version the request asks for.
+    for (index, version) in PROTECTED_ACTIONS_VERSIONS.iter().enumerate() {
+        // One emulator per row: an account holds one configuration request.
+        let fresh = emulator();
+        let team = APPROVAL_TEAMS[index % APPROVAL_TEAMS.len()];
+        let accepted = call(
+            &fresh,
+            "/putMpaConfiguration",
+            configuration_request(team, version),
+        )
+        .await;
+        assert_eq!(
+            accepted.status, 202,
+            "case {version:?}: an admitted version must answer 202, got {} with {:?}",
+            accepted.status, accepted.body
+        );
+        assert!(
+            accepted.body["NewTeamSessionArn"]
+                .as_str()
+                .is_some_and(|arn| arn.contains(":mpa:") && arn.contains(":session/")),
+            "case {version:?}: an accepted request starts the new team's session, got {:?}",
+            accepted.body
+        );
+
+        let recorded = call(&fresh, "/getMpaConfiguration", json!({})).await;
+        assert_eq!(
+            recorded.body["ConfigurationRequest"]["RequestedProtectedActionsVersion"].as_str(),
+            Some(*version),
+            "case {version:?}: the request must report the version it asked for, got {:?}",
+            recorded.body
+        );
+    }
+}
+
 /// The refusals above are the modelled value set and not a blanket rejection:
 /// every value each enum admits reaches the handler, and the Region status filter
 /// still keeps exactly the Regions carrying the listed statuses.
@@ -505,6 +633,19 @@ async fn a_refused_enum_value_changes_nothing() {
             refused.status, refused.body
         );
     }
+    for value in ["V2", "v1", ""] {
+        let refused = call(
+            &router,
+            "/putMpaConfiguration",
+            configuration_request(APPROVAL_TEAMS[0], value),
+        )
+        .await;
+        assert_eq!(
+            refused.status, VALIDATION_STATUS,
+            "case {value:?}: expected {VALIDATION_STATUS}, got {} with {:?}",
+            refused.status, refused.body
+        );
+    }
 
     let after = call(&router, "/listRegions", json!({})).await;
     assert_eq!(
@@ -525,6 +666,15 @@ async fn a_refused_enum_value_changes_nothing() {
             answer.status, answer.body
         );
     }
+    let configuration = call(&router, "/getMpaConfiguration", json!({})).await;
+    assert!(
+        configuration.body["MpaApprovalTeamArn"].is_null()
+            && configuration.body["ProtectedActionsVersion"].is_null()
+            && configuration.body["ConfigurationRequest"].is_null(),
+        "case \"after the refusals\": a refused version must record no configuration request, \
+         got {:?}",
+        configuration.body
+    );
 }
 
 // --- the one decision behind the contact-type member -------------------------

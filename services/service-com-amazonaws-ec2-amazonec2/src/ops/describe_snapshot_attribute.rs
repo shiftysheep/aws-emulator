@@ -10,6 +10,11 @@
 //! ([`crate::state::ComAmazonawsEc2Amazonec2State::snapshot_product_codes`]). A pure read: it
 //! writes nothing, so two calls in a row report the same thing.
 //!
+//! An attribute outside that catalog is refused `InvalidRequest` with the sentence that
+//! discloses no reason ([`crate::state::attribute_request_is_invalid`]) — the answer this
+//! surface and the AMI attribute read were both recorded giving, where the snapshot attribute
+//! WRITERS quote their own sentence instead.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -74,9 +79,9 @@ use super::types::*;
 
 use crate::state::{
     SNAPSHOT_ATTRIBUTE_CREATE_VOLUME_PERMISSION, SNAPSHOT_ATTRIBUTE_PRODUCT_CODES,
-    dry_run_operation, invalid_snapshot_id_not_found, require_service_state,
-    snapshot_id_is_not_an_issued_id, snapshot_id_is_well_formed,
-    unknown_attribute_parameter_value, visible_snapshot,
+    attribute_request_is_invalid, dry_run_operation, invalid_snapshot_id_not_found,
+    require_service_state, snapshot_id_is_not_an_issued_id, snapshot_id_is_well_formed,
+    visible_snapshot,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -153,13 +158,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "You can specify only one attribute at a time" — `Attribute` is one
         // `SnapshotAttributeName`, and the response carries only the member it names. A value
         // outside that catalog corresponds to no member of the result, and it is THIS handler
-        // that refuses it, in EC2's own sentence for an `attribute` parameter the action cannot
-        // act on: the boundary walk is told to leave this member alone
+        // that refuses it, in the sentence THIS SURFACE words for an `attribute` parameter the
+        // action cannot act on: the generic invalid-request refusal, which discloses no reason
+        // at all ([`crate::state::attribute_request_is_invalid`], the answer the AMI attribute
+        // READ gives for the same cause — the writers beside this read quote their own sentence
+        // instead). The boundary walk is told to leave this member alone
         // (`crate::ops::types::DescribeSnapshotAttributeInput`'s `skip_validation`, and
         // `crate::service::attribute_parameter_refusals` for the rule).
         let attribute = input.attribute.as_str();
         if !SNAPSHOT_ATTRIBUTE_NAME_VALUES.contains(&attribute) {
-            return Err(unknown_attribute_parameter_value(attribute));
+            return Err(attribute_request_is_invalid());
         }
 
         // A value that is no snapshot id EC2 could have ISSUED is refused BEFORE the inventory

@@ -26,8 +26,9 @@ fn published(properties: AMQPProperties, body: &str) -> Message {
 }
 
 /// A target consuming `queue` in `virtual_host`, with everything else at what a mapping
-/// configuring nothing has.
-fn target(queue: &str, virtual_host: &str, filters: Vec<String>) -> BrokerTarget {
+/// configuring nothing has — `filters` being the patterns its criteria state, and `None` the
+/// mapping that carries no criteria at all.
+fn target(queue: &str, virtual_host: &str, filters: Option<Vec<String>>) -> BrokerTarget {
     BrokerTarget {
         uuid: "a8f7e2b1-0000-4000-8000-000000000001".to_string(),
         broker_arn: "arn:aws:mq:us-east-1:000000000000:broker:orders:b-1111".to_string(),
@@ -234,7 +235,7 @@ fn the_event_keys_its_records_by_the_queue_and_its_virtual_host() {
             .iter()
             .map(|body| published(AMQPProperties::default(), body))
             .collect();
-        let event = rabbitmq_event(&target(queue, virtual_host, Vec::new()), &batch);
+        let event = rabbitmq_event(&target(queue, virtual_host, None), &batch);
         assert_eq!(
             event["eventSource"],
             json!("aws:rmq"),
@@ -377,7 +378,7 @@ fn a_structured_body_is_matched_as_the_document_it_spells() {
     for (case, body, pattern, expected) in rows {
         let criteria = crate::state::event_source_filter::Filters::of(
             case,
-            &[pattern.to_string()],
+            Some(&[pattern.to_string()]),
         );
         let mut budget = crate::state::event_source_filter::budget();
         let message = published(AMQPProperties::default(), body);

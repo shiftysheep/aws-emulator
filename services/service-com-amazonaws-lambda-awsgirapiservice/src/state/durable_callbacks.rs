@@ -94,9 +94,15 @@ pub const CALLBACK_STATE_TIMED_OUT: &str = "TIMED_OUT";
 /// the same thing.
 pub const CALLBACK_CLOSED_MESSAGE: &str = "The callback is either timed out or already completed";
 
-/// The error a callback that TIMED OUT carries, which is what the waiting handler is told and
-/// what `CallbackTimedOutDetails$Error` reports.
-pub const CALLBACK_TIMED_OUT_ERROR_TYPE: &str = "CallbackTimeout";
+/// The `ErrorType` a callback that TIMED OUT carries, which is what the waiting handler is told
+/// and what `CallbackTimedOutDetails$Error` reports: the SERVICE's own name for that failure
+/// class — the operation family and the way it ended — rather than anything a client sent.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.durable-history-reports-callback-timeout-error-type`, where the event of a wait whose
+/// window closed with nothing signalled carries this type and NO message, the service naming the
+/// class rather than wording a sentence about it.
+pub const CALLBACK_TIMED_OUT_ERROR_TYPE: &str = "Callback.Timeout";
 
 /// What one CALLBACK of a durable execution is: the operation it belongs to, the window it is
 /// open for, and what it came to.
@@ -250,9 +256,10 @@ impl DurableExecutionRecord {
             })
             .collect();
         for (id, due) in closed {
+            // The error the closed window IS: the service's own type for the class and nothing
+            // else, so the event reports the failure rather than a sentence about it.
             let error = ErrorObject {
                 error_type: Some(CALLBACK_TIMED_OUT_ERROR_TYPE.to_string()),
-                error_message: Some(CALLBACK_CLOSED_MESSAGE.to_string()),
                 ..ErrorObject::default()
             };
             let Some(callback) = self.callbacks.get_mut(&id) else {
@@ -476,7 +483,14 @@ pub fn open_callback(
             operation_id: opening.operation_id.clone(),
             parent_id: opening.parent_id.clone(),
             name: opening.name.clone(),
-            sub_type: opening.sub_type.clone(),
+            // The further categorization the operation carries: the subtype the update that
+            // opened it named, and otherwise the one the programming model names a wait for
+            // callback with — the operation's own fact, so every event of this callback and
+            // every read of it as an `Operation` report the same one.
+            sub_type: opening
+                .sub_type
+                .clone()
+                .or_else(|| durable_steps::model_sub_type(CALLBACK_TYPE).map(str::to_string)),
             started: now,
             ended: None,
             reported: false,

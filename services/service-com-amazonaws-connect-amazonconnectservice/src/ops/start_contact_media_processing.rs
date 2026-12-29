@@ -8,14 +8,16 @@
 //!
 //! RULE: this operation RESOLVES the contact its members name — reporting the TYPE of what it
 //! could not resolve as a 404 `ResourceNotFoundException` (`Resource not found of Type:
-//! <type>`), exactly as its sibling `StopContactMediaProcessing` does, each member judged in
-//! the order the resource it names is NESTED: the INSTANCE first, so an `InstanceId` that
-//! resolves to no instance this account holds — one carrying a resource NAME rather than an
-//! identifier (`crate::state::carries_an_arn`; this operation's member publishes no ARN form)
-//! as much as one of the minted form naming an instance that is not there — is reported as that
-//! MEMBER, and the contact only inside the instance that resolved, where a `ContactId` outside
-//! the identifier form this service mints is reported as its own member and a contact a lookup
-//! did not find reports the KIND of resource — and RECORDS
+//! <type>`), exactly as its sibling `StopContactMediaProcessing` does, each member judged in the
+//! order the resource it names is NESTED. The INSTANCE is resolved first, so an `InstanceId`
+//! that resolves to no instance this account holds — one carrying a resource NAME rather than an
+//! identifier (`crate::state::carries_an_arn`; neither member of this operation publishes an ARN
+//! form), any other value outside the identifier form this service mints
+//! (`crate::state::is_resource_id`), and one of the minted form naming an instance that is not
+//! there alike — is reported as that MEMBER, the contact inside it never being reached. The
+//! contact is resolved only inside the instance that resolved, where a `ContactId` outside that
+//! minted form is reported as its own member and a contact of the minted form the instance does
+//! not hold reports the KIND of resource — and RECORDS
 //! the processing on that contact, publishing it
 //! onto the chat session the Connect Participant Service serves, because the call that sends a
 //! message of that chat is THAT service's.
@@ -236,20 +238,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The CONTACT the request names, resolved inside the instance that holds it, with the
         // TYPE of what could not be resolved reported and never the identifier the caller sent —
         // the rule `crate::ops::stop_contact_media_processing` states for the same two members of
-        // the same contact: each member is resolved in the order the resource they name is
-        // NESTED, so the INSTANCE the request names is resolved first and the contact only
-        // inside it.
+        // the same contact, each judged in the order the resource it names is NESTED:
         //
-        // * an `InstanceId` that resolves to no instance this account holds — a value that is no
-        //   identifier at all, one carrying a resource NAME rather than an identifier
-        //   (`crate::state::carries_an_arn`; this operation's member publishes no ARN form), and
-        //   one of the minted form naming an instance that is not there — is reported as THAT
-        //   member, because the instance is the resource the request got wrong;
-        // * inside an instance that resolved, a `ContactId` outside the identifier form this
-        //   service mints (`crate::state::is_resource_id`) is reported as that member, since no
-        //   contact could carry such a value, and a contact of the minted form the instance does
-        //   not hold reports the KIND of resource, the contact being what this operation
-        //   addressed.
+        // * the INSTANCE is RESOLVED against the instances this account holds first, so a value
+        //   that names none of them is reported as THAT member — a value carrying a resource NAME
+        //   rather than an identifier (`crate::state::carries_an_arn`; neither member of this
+        //   operation publishes an ARN form), any other value outside the form this service mints
+        //   (`crate::state::is_resource_id`) and one of the minted form naming an instance that
+        //   is not there alike — since the contact inside an instance that does not resolve is
+        //   never reached;
+        // * inside an instance that DID resolve, a `ContactId` outside that minted form is
+        //   reported as its own member, no contact being able to carry such a value, and a
+        //   contact of the minted form the instance does not hold reports the KIND of resource,
+        //   the contact being what this operation addressed.
+        //
+        // LOCK ORDER: this service's store first, the chat-session store second — the order
+        // `crate::state::chat_session_state` documents. Both are held for the whole write, so
+        // the contact and what the service serving its messages is handed land together.
         let mut store = contacts.lock();
         if !store.instances.contains_key(instance_id) {
             return Err(
@@ -268,9 +273,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // LOCK ORDER: this service's store first, the chat-session store second — the order
-        // `crate::state::chat_session_state` documents. Both are held for the whole write, so
-        // the contact and what the service serving its messages is handed land together.
         let mut sessions = chats.lock();
         let contact = store
             .instances
@@ -316,11 +318,14 @@ fn store_unavailable(store: &str) -> StartContactMediaProcessingError {
 
 /// The resource type this operation reports for an `InstanceId` that resolves to no instance
 /// this account holds — a value carrying a resource NAME rather than an identifier
-/// (`crate::state::carries_an_arn`), which this operation's member publishes no form for, as
-/// much as one of the minted form naming an instance that is not there: the name of the shape
-/// that member targets
+/// (`crate::state::carries_an_arn`), which this operation's member publishes no form for, any
+/// other value outside the form this service mints, and one of the minted form naming an
+/// instance that is not there: the name of the shape that member targets
 /// (`smithy_query(query="operation",operation="StartContactMediaProcessing")` -> `InstanceId`).
 /// It is also the member name a missing-parameter refusal spells, in the model's own casing.
+///
+/// The instance CONTAINS the contact, so it is resolved first and this is the answer for every
+/// value that does not name one: the contact inside it is never reached.
 const INSTANCE_ID_MEMBER_TYPE: &str = "InstanceId";
 
 /// The resource type this operation reports for a `ContactId` the service could not read as one
@@ -331,5 +336,5 @@ const CONTACT_ID_MEMBER_TYPE: &str = "ContactId";
 
 /// The resource type this operation reports for a contact a LOOKUP did not find INSIDE an
 /// instance that resolved: the KIND of resource, because the contact is what this operation
-/// addressed and the instance it is looked for in was there.
+/// addressed and the instance it was looked for in was there.
 const CONTACT_RESOURCE_TYPE: &str = "CONTACT";

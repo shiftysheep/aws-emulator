@@ -113,6 +113,19 @@ use crate::ops::types::Target;
 /// settles.
 pub const RUN_STEP: Duration = Duration::from_secs(3);
 
+/// How long after a window first has work to run the run of a FIRST occurrence still ahead of
+/// the clock is owed ([`first_run_owed_at`]).
+///
+/// CHOSEN, and the whole of what a brought-forward occurrence waits for: the lead-in to a
+/// window's first occurrence is the gap this emulator compresses, and compressing it to NOTHING
+/// would report a run of a window that has never run — a client reading
+/// `DescribeMaintenanceWindowExecutions` right after creating a window and registering a task
+/// would be handed a `WindowExecutionId` for a run that had not begun, and could not tell a
+/// window whose occurrence has come round from one that has merely been created. So the gap is
+/// given the span this emulator gives any transition it owes ([`RUN_STEP`]): a window has no run
+/// at all until it has passed, and from there the run is a real one the clock carries on.
+pub const FIRST_RUN_LEAD_IN: Duration = RUN_STEP;
+
 /// How many runs of ONE window this store keeps.
 ///
 /// This is the EMULATOR's own ceiling rather than a retention Systems Manager publishes: a
@@ -436,7 +449,7 @@ fn dispatch_progress(
 
 /// When the run of `window`'s FIRST occurrence — one the clock has not reached at `now` — is owed
 /// all the same, because the lead-in to it is the gap this emulator compresses; `None` for a
-/// window that is owed no run of it at all.
+/// window that is owed no run of it YET, or none at all.
 ///
 /// The gap between creating a window and the first instant its `Schedule` names is the
 /// provisioning span of the work the window was created for: a client that creates a window,
@@ -449,10 +462,17 @@ fn dispatch_progress(
 /// a window that has already run waits for its next occurrence (the caller only asks about a
 /// window no run has been opened of).
 ///
-/// `work_from` is the instant the window first had work to run, which is when such a run opens:
-/// a window with nothing registered runs nothing, so the run of a brought-forward occurrence
-/// starts where the work did and not where a caller happened to read. A window that is not
-/// active yet runs nothing either — "`StartDate` allows you to delay activation of the
+/// The compressed lead-in is still a SPAN ([`FIRST_RUN_LEAD_IN`]) and never nothing: "describes
+/// the information about an execution of a maintenance window"
+/// (`DescribeMaintenanceWindowExecutions`) reports runs that have BEGUN, so a window whose
+/// brought-forward occurrence has not come round yet has no run to report — a client reading
+/// right after the create is told what is true, that the window has not run — and one waiting for
+/// its first run sees it open a span later and settle from there.
+///
+/// `work_from` is the instant the window first had work to run, which is what that span is
+/// counted from: a window with nothing registered runs nothing, so the run of a brought-forward
+/// occurrence starts where the work did and not where a caller happened to read. A window that is
+/// not active yet runs nothing either — "`StartDate` allows you to delay activation of the
 /// maintenance window until the specified future date"
 /// (`CreateMaintenanceWindowRequest$StartDate`) is a wait the client asked for — so a run owed
 /// before that activation is owed AT it, and one owed while the window is still inactive is not
@@ -470,7 +490,8 @@ fn first_run_owed_at(
         }
         opens_at = opens_at.max(active_from);
     }
-    Some(opens_at.min(now))
+    let opens_at = opens_at.checked_add(FIRST_RUN_LEAD_IN)?;
+    (opens_at <= now).then_some(opens_at)
 }
 
 /// Where the RUN itself stands at `now`, as `(status, when it ended)`.
@@ -785,6 +806,10 @@ impl ComAmazonawsSsmAmazonssmState {
     /// recorded against
     /// ([`super::maintenance_window_executions::MaintenanceWindowExecutionRecord::occurrence`]),
     /// so the same occurrence is never opened twice.
+    ///
+    /// What is registered with the window decides what the run DISPATCHES and not whether it
+    /// opens: a window registered with no task opens its run at its own occurrence like any
+    /// other, dispatches nothing and settles with no task execution of its own.
     fn open_due_maintenance_window_runs(&mut self, now: SystemTime) {
         let windows: Vec<(String, String)> = self.maintenance_windows.keys().cloned().collect();
         for (region, window_id) in windows {
@@ -793,16 +818,17 @@ impl ComAmazonawsSsmAmazonssmState {
                     continue;
                 };
                 let created_date = window.created_date;
-                // A run exists to run the window's tasks, so a window registered with none
-                // has nothing to open a run for.
+                // The tasks this run DISPATCHES, which may be none: a run records that the
+                // window OPENED at an occurrence of its own schedule, and a window registered
+                // with no task opens at its occurrences exactly as one registered with tasks
+                // does — it simply dispatches nothing, so its run holds no task execution and
+                // settles on its own progression alone
+                // ([`Self::settle_maintenance_window_runs`]).
                 let mut tasks: Vec<MaintenanceWindowTaskRecord> = self
                     .maintenance_window_tasks_of(&region, &window_id)
                     .into_iter()
                     .cloned()
                     .collect();
-                if tasks.is_empty() {
-                    continue;
-                }
                 // "The priority of the task in the maintenance window […] the lower the
                 // number the higher the priority" (`MaintenanceWindowTask$Priority`), with
                 // the order they were registered in breaking a tie.
@@ -840,10 +866,12 @@ impl ComAmazonawsSsmAmazonssmState {
                     .map(|at| (at, at.max(created_date)))
                     .collect();
                 // The window's FIRST occurrence, when the clock has not reached it, opens its run
-                // at the instant the window really had work to run ([`first_run_owed_at`]) — the
-                // lead-in to it is the gap this emulator compresses — recorded against the
-                // occurrence it was brought forward from, so that occurrence opens no second run
-                // and the window's upcoming executions start past it.
+                // a span after the instant the window really had work to run
+                // ([`first_run_owed_at`]) — the lead-in to it is the gap this emulator compresses,
+                // to that span rather than to nothing — recorded against the occurrence it was
+                // brought forward from, so that occurrence opens no second run and the window's
+                // upcoming executions start past it. Until that span has passed the window has no
+                // run at all, so a client reading one it has just created is told what is true.
                 if occurrences.is_empty() && last_opened.is_none() {
                     let work_from = tasks
                         .iter()
@@ -2106,51 +2134,60 @@ mod tests {
 
     /// RULE: the lead-in this emulator compresses is the gap between a window's CREATION and the
     /// first instant its schedule names, whatever that gap is — so the run of a window's first
-    /// occurrence is owed before the clock reaches that occurrence, from the instant the window
-    /// first had work to run. The one wait that still stands is the one the client asked for: a
+    /// occurrence is owed before the clock reaches that occurrence, a span
+    /// ([`FIRST_RUN_LEAD_IN`]) after the instant the window first had work to run, and not before
+    /// that span has passed. The one wait that still stands is the one the client asked for: a
     /// window the clock has not activated yet is owed nothing, while one activated after its work
-    /// was registered is owed its run AT that activation. The rows differ along the activation the
-    /// window states and along where it stands against the work and the clock.
+    /// was registered counts the span from that activation. The rows differ along the activation
+    /// the window states and along where it stands against the work and the clock.
     #[test]
-    fn the_first_run_is_owed_from_the_instant_the_window_had_work() {
+    fn the_first_run_is_owed_a_span_after_the_window_had_work() {
         let created = epoch(1_893_456_000);
         // The clock, and the instant the window's one task was registered at: both after the
         // create, and both behind every occurrence the window's own schedule names.
-        let now = created + Duration::from_secs(10);
+        let now = created + Duration::from_secs(20);
         let work_from = created + Duration::from_secs(5);
+        let lead = FIRST_RUN_LEAD_IN.as_secs();
 
         // (case, the stated activation, how far after the create the run is owed from — `None` for
         // a run that is not owed)
-        let rows: [(&str, Option<&str>, Option<u64>); 6] = [
-            ("a window stating no activation at all", None, Some(5)),
+        let rows: [(&str, Option<&str>, Option<u64>); 7] = [
+            ("a window stating no activation at all", None, Some(5 + lead)),
             (
                 // "StartDate allows you to delay activation of the maintenance window until the
                 // specified future date": a window that is not active yet runs nothing.
                 "a window not active yet",
-                Some("2030-01-01T00:00:30Z"),
+                Some("2030-01-01T00:00:40Z"),
                 None,
             ),
             (
                 "a window active one second from now",
-                Some("2030-01-01T00:00:11Z"),
+                Some("2030-01-01T00:00:21Z"),
                 None,
             ),
             (
-                // The window became active after its work was registered, so the run of it is
-                // owed from that activation rather than from the registration before it.
+                // The window became active after its work was registered, so the span is counted
+                // from that activation rather than from the registration before it.
                 "a window activated after its work was registered",
                 Some("2030-01-01T00:00:08Z"),
-                Some(8),
+                Some(8 + lead),
             ),
             (
                 "a window activated before its work was registered",
                 Some("2030-01-01T00:00:02Z"),
-                Some(5),
+                Some(5 + lead),
             ),
             (
                 "a window activated at the instant the clock stands at",
-                Some("2030-01-01T00:00:10Z"),
-                Some(10),
+                Some("2030-01-01T00:00:20Z"),
+                None,
+            ),
+            (
+                // The lead-in has not passed yet, so the window has no run at all: a client
+                // reading it is told what is true, that it has not run.
+                "a window activated inside the lead-in of its own first run",
+                Some("2030-01-01T00:00:19Z"),
+                None,
             ),
         ];
 

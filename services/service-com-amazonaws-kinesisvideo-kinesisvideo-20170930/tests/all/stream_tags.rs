@@ -23,7 +23,8 @@
 //! The suites at the end of this file state how the two tagging surfaces this service
 //! models relate: a resource carries ONE tag map, the trio keyed on the open
 //! `ResourceARN` addresses whichever resource kind that ARN's resource segment names,
-//! and the trio keyed on `StreamName`/`StreamARN` resolves streams only — and then that
+//! and the trio keyed on `StreamName`/`StreamARN` addresses streams only, refusing an ARN
+//! of any other resource kind as a `StreamARN` whose format is invalid — and then that
 //! a tag key or value this service stores is one the shape the model targets admits, its
 //! `@pattern` included, wherever the string reaches a handler.
 
@@ -1179,11 +1180,19 @@ async fn the_resource_arn_surface_keeps_the_two_resource_kinds_of_one_name_apart
     );
 }
 
-/// RULE: an operation keyed on a `StreamARN` resolves STREAMS only, so an ARN naming a
-/// resource of another kind this service mints resolves to no stream and is the
-/// modelled `ResourceNotFoundException` (HTTP 404) worded for a stream — while the
-/// trio keyed on the open `ResourceARN` addresses that same ARN's own kind and serves
-/// it.
+/// RULE: an operation keyed on a `StreamARN` addresses STREAMS only, so an ARN whose
+/// resource segment names any other kind is a `StreamARN` whose FORMAT is invalid and is
+/// refused with the modelled `InvalidResourceFormatException` (HTTP 400), whatever the
+/// store holds — while an ARN that does name the stream kind and matches no stored stream
+/// stays the absent-stream `ResourceNotFoundException` (HTTP 404), and the trio keyed on
+/// the open `ResourceARN` addresses that same ARN's own kind and serves it.
+///
+/// The rows below are the KINDS of ARN `ResourceARN`'s modelled `@pattern`
+/// (`^arn:[a-z\d-]+:kinesisvideo:[a-z0-9-]+:[0-9]+:[a-z]+/[a-zA-Z0-9_.-]+/[0-9]+$`, from
+/// `smithy_query(query="operation", operation="TagStream")`) admits where a stream's was
+/// asked for — this service's own channel ARNs, a kind it never mints, a kind whose name
+/// merely begins with the stream kind's, another partition — crossed with all three
+/// operations of the trio, rather than one spelling of one ARN.
 #[tokio::test]
 async fn the_stream_keyed_surface_refuses_an_arn_of_another_resource_kind() {
     let router = harness();
@@ -1211,44 +1220,119 @@ async fn the_stream_keyed_surface_refuses_an_arn_of_another_resource_kind() {
         })
         .to_string();
 
-    // (case, path, the rest of the request) — the three operations of the stream-keyed
-    // trio, each handed the channel's ARN in its `StreamARN`.
-    let rows: Vec<(&str, &str, serde_json::Value)> = vec![
+    // The three operations keyed on the `StreamName`/`StreamARN` pair, each as
+    // (operation, path, the rest of the request that operation requires).
+    let operations: [(&str, &str, serde_json::Value); 3] = [
         (
-            "ListTagsForStream handed a channel ARN",
+            "ListTagsForStream",
             "/listTagsForStream",
             serde_json::json!({}),
         ),
         (
-            "TagStream handed a channel ARN",
+            "TagStream",
             "/tagStream",
             serde_json::json!({ "Tags": { "owner": "team" } }),
         ),
         (
-            "UntagStream handed a channel ARN",
+            "UntagStream",
             "/untagStream",
             serde_json::json!({ "TagKeyList": ["owner"] }),
         ),
     ];
-    for (case, path, extra) in rows {
-        let reply = call(
-            &router,
-            path,
-            with(
-                serde_json::json!({ "StreamARN": channel_arn.clone() }),
-                extra,
-            ),
-        )
-        .await;
-        assert_modeled_failure(case, &reply, 404, "ResourceNotFoundException");
-        let actual = message(&reply.body);
-        assert_eq!(
-            actual,
+
+    // (case, the `StreamARN` sent, the expected status, code and sentence) — one row per
+    // KIND of ARN, not per spelling. Only the last row names the stream kind, so only it
+    // is read as an identifier of a stream at all.
+    let arns: Vec<(&str, String, u16, &str, &str)> = vec![
+        (
+            "a signaling channel's own ARN, minted by this service",
+            channel_arn.clone(),
+            400,
+            "InvalidResourceFormatException",
+            kvs::state::INVALID_STREAM_ARN_FORMAT_MESSAGE,
+        ),
+        (
+            "a channel ARN for a channel nobody created",
+            "arn:aws:kinesisvideo:us-east-1:000000000000:channel/absent-channel/1".to_string(),
+            400,
+            "InvalidResourceFormatException",
+            kvs::state::INVALID_STREAM_ARN_FORMAT_MESSAGE,
+        ),
+        (
+            "a resource kind this service never mints",
+            "arn:aws:kinesisvideo:us-east-1:000000000000:fragment/kind-scoped/1".to_string(),
+            400,
+            "InvalidResourceFormatException",
+            kvs::state::INVALID_STREAM_ARN_FORMAT_MESSAGE,
+        ),
+        (
+            "a kind whose name merely begins with the stream kind's",
+            "arn:aws:kinesisvideo:us-east-1:000000000000:streaming/kind-scoped/1".to_string(),
+            400,
+            "InvalidResourceFormatException",
+            kvs::state::INVALID_STREAM_ARN_FORMAT_MESSAGE,
+        ),
+        (
+            "a channel ARN of another partition and region",
+            "arn:aws-us-gov:kinesisvideo:us-gov-west-1:000000000000:channel/kind-scoped/1"
+                .to_string(),
+            400,
+            "InvalidResourceFormatException",
+            kvs::state::INVALID_STREAM_ARN_FORMAT_MESSAGE,
+        ),
+        (
+            "the stream kind, for a stream nobody created",
+            UNKNOWN_ARN.to_string(),
+            404,
+            "ResourceNotFoundException",
             kvs::state::STREAM_NOT_FOUND_MESSAGE,
-            "case {case:?}: expected the stream not-found sentence {:?}, got {actual:?}",
-            kvs::state::STREAM_NOT_FOUND_MESSAGE
-        );
+        ),
+    ];
+
+    for (arn_case, stream_arn, status, code, sentence) in arns {
+        for (operation, path, extra) in &operations {
+            let case = format!("{operation} handed {arn_case}");
+            let reply = call(
+                &router,
+                path,
+                with(
+                    serde_json::json!({ "StreamARN": stream_arn.clone() }),
+                    extra.clone(),
+                ),
+            )
+            .await;
+            assert_modeled_failure(&case, &reply, status, code);
+            let actual = message(&reply.body);
+            assert_eq!(
+                actual, sentence,
+                "case {case:?}: expected the sentence {sentence:?}, got {actual:?}"
+            );
+            assert!(
+                !actual.contains(&stream_arn),
+                "case {case:?}: a refusal of a value quotes none of it, got {actual:?}"
+            );
+        }
     }
+
+    // A `StreamARN` that DOES name a stream of this region is served, so the refusal
+    // above is about the ARN's resource kind and not about every ARN.
+    let stream_arn = create_stream(&router, "kind-scoped").await;
+    write_one_tag(
+        &router,
+        Surface::Stream,
+        "the stream's own ARN",
+        &stream_arn,
+        "owner",
+        "team",
+    )
+    .await;
+    let observed = read_tags_of(&router, Surface::Stream, "the stream's own ARN", &stream_arn).await;
+    let expected = one_tag("owner", "team");
+    assert_eq!(
+        observed, expected,
+        "case \"the stream's own ARN\": the stream-keyed trio must serve a stream ARN, \
+         expected {expected:?}, got {observed:?}"
+    );
 
     // The same ARN, on the surface whose key leaves the resource type open, names the
     // channel it was minted for and is served.

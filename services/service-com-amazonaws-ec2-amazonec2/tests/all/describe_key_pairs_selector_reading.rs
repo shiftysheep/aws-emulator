@@ -296,9 +296,10 @@ async fn describe_key_pairs_reads_a_key_name_against_the_published_bounds() {
         (
             "a name outside ASCII",
             "clé-de-déploiement".to_string(),
-            // EC2's own sentence for a parameter carrying characters beyond ASCII
-            // (`ec2::state::beyond_ascii_parameter_message`).
-            "Value (clé-de-déploiement) for parameter keyName is invalid. Character sets \
+            // EC2's own sentence for a key pair name carrying characters beyond ASCII
+            // (`ec2::state::beyond_ascii_parameter_message` asked without a value): the
+            // member as the model declares it, and no part of the name stated back.
+            "Value for parameter KeyName is invalid. Character sets \
              beyond ASCII are not supported."
                 .to_string(),
         ),

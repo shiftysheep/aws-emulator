@@ -9,8 +9,9 @@
 //! asserted over a TABLE of inputs rather than one request:
 //!
 //! RULE A — a resume token the read cannot place in the schema being paged is refused with
-//! the invalid-token sentence, and a token that is no key of that schema states that sentence
-//! ALONE: the whole message is fixed text, with no reason clause and nothing of the token in
+//! the invalid-token lead-in, and a token that is no key of that schema states behind it the
+//! clause the key schema states for a key that is not the one it declares: the whole message is
+//! fixed text for that class, with nothing of the token in
 //! it. The rows span HOW the token
 //! fails to be that key, the schema being paged and the read carrying it.
 //!
@@ -73,11 +74,12 @@ const INVALID_PARAMETER: &str = "One or more parameter values were invalid";
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// The whole message a token that is no key of the schema being paged AT ALL earns: that
-/// sentence alone, with no reason clause behind it.
-const START_KEY_NOT_THE_SCHEMA: &str = START_KEY_INVALID;
+/// lead-in over the clause the key schema states for a key that is not the one it declares.
+const START_KEY_NOT_THE_SCHEMA: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
-/// The clause the schema states for a key member that is not the table's primary key, which a
-/// resume token's refusal never carries: a cursor earns the invalid-token sentence alone.
+/// The clause the schema states for a key that is not the one it declares, which is the REASON
+/// half of that message.
 const NOT_THE_SCHEMA: &str = "The provided key element does not match the schema";
 
 
@@ -135,7 +137,7 @@ async fn refused(router: &MultiServiceRouter, case: &str, operation: &str, body:
 // ===========================================================================
 
 #[tokio::test]
-async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
+async fn an_unusable_resume_token_states_the_schema_mismatch_behind_the_lead_in() {
     let router = seeded().await;
 
     // Each row: HOW the token fails to be a key of the schema being paged, and the index the
@@ -213,9 +215,9 @@ async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
                  sentence, got {stated:?}"
             );
             assert!(
-                !stated.contains(NOT_THE_SCHEMA),
-                "case {case:?}: the key-schema clause belongs to a `Key` member rather than \
-                 behind that sentence, got {stated:?}"
+                stated.ends_with(NOT_THE_SCHEMA),
+                "case {case:?}: the key-schema clause is the reason behind that lead-in, got \
+                 {stated:?}"
             );
         }
     }
@@ -299,7 +301,7 @@ async fn a_capped_action_list_quotes_the_rejected_list_at_its_member_and_bound()
 
     for (case, count, element) in rows {
         let actions: Vec<Value> = (0..count).map(element).collect();
-        let expected = crate::transact_items_cap_refusal::expected_cap_message();
+        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
         let stated = refused(
             &router,
             case,
@@ -309,7 +311,7 @@ async fn a_capped_action_list_quotes_the_rejected_list_at_its_member_and_bound()
         .await;
         assert_eq!(
             stated, expected,
-            "case {case:?}: expected the member and the bound, got {stated:?}"
+            "case {case:?}: expected the quoted list at its member and bound, got {stated:?}"
         );
     }
 

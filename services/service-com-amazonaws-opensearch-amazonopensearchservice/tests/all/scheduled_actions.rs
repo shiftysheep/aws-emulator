@@ -237,7 +237,11 @@ pub(crate) fn seed(emulator: &Emulator, name: &str, base: SystemTime) {
 }
 
 /// `GET /2021-01-01/opensearch/domain/{name}/scheduledActions[?query]`.
-async fn list(emulator: &Emulator, name: &str, query: &str) -> Answer {
+///
+/// `pub(crate)` because the URI shape of this listing is stated ONCE: a sibling suite about
+/// the listing of a domain that holds no change drives THIS wrapper rather than growing
+/// another copy of the path.
+pub(crate) async fn list(emulator: &Emulator, name: &str, query: &str) -> Answer {
     let uri = if query.is_empty() {
         format!("{PREFIX}/opensearch/domain/{name}/scheduledActions")
     } else {
@@ -246,8 +250,9 @@ async fn list(emulator: &Emulator, name: &str, query: &str) -> Answer {
     emulator.call("GET", &uri, None).await
 }
 
-/// The `ScheduledActions` of an accepted listing.
-fn actions(answer: &Answer, case: &str) -> Vec<Value> {
+/// The `ScheduledActions` of an accepted listing; see [`list`] for why it is reachable from
+/// the crate's other suites.
+pub(crate) fn actions(answer: &Answer, case: &str) -> Vec<Value> {
     assert_eq!(
         answer.status, 200,
         "case {case}: expected 200, got {} with {:?}",

@@ -27,9 +27,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::service::RESPONSE_MEDIA_TYPE;
 
-use super::common::{
-    call_with_headers, create_campaign_with, describe_campaign, onboard_instance, router, Harness,
-};
+use super::common::{a_tagged_campaign, announced, call_with_headers, router};
 
 /// The region every case here signs for; the announced media type is a property of the
 /// service and not of a region, so one is enough.
@@ -41,15 +39,6 @@ const INSTANCE: &str = "media-type-instance";
 /// The `{arn}` path label of `/v2/tags/{arn}`, percent-encoded as a single segment.
 fn encoded(arn: &str) -> String {
     arn.replace(':', "%3A").replace('/', "%2F")
-}
-
-/// The `content-type` `headers` announce, or a marker when the reply carries none.
-fn announced(headers: &http::HeaderMap) -> String {
-    headers
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("<no content-type>")
-        .to_string()
 }
 
 /// The media type this service's own front door announces on what it answers.
@@ -239,31 +228,20 @@ fn rows(stored: &str, stored_arn: &str) -> Vec<Row> {
     ]
 }
 
-/// Create the fixture's campaign, with its instance onboarded first, and answer its id and
-/// the ARN it was minted with — the ARN the tag rows address it by.
-async fn a_stored_campaign(router: &Harness) -> (String, String) {
-    onboard_instance(router, REGION, INSTANCE).await;
-    // Created WITH a tag, so the tag plane's success row has a tag map to answer with.
-    let id = create_campaign_with(
-        router,
-        REGION,
-        INSTANCE,
-        "media-type-campaign",
-        json!({"tags": {"owner": "media-type"}}),
-    )
-    .await;
-    let campaign = describe_campaign(router, REGION, &id, "the media-type fixture").await;
-    let arn = campaign["arn"]
-        .as_str()
-        .unwrap_or_else(|| panic!("the stored campaign carries its minted arn: {campaign}"))
-        .to_string();
-    (id, arn)
-}
-
 #[tokio::test]
 async fn every_reply_announces_the_media_type_of_the_layer_that_answered_it() {
     let router = router();
-    let (stored, stored_arn) = a_stored_campaign(&router).await;
+    // Created WITH a tag, so the tag plane's success row has a tag map to answer with; the
+    // fixture is the shared one, so this suite and the suite about which announcer answered
+    // drive the same campaign.
+    let (stored, stored_arn) = a_tagged_campaign(
+        &router,
+        REGION,
+        INSTANCE,
+        "media-type-campaign",
+        json!({"owner": "media-type"}),
+    )
+    .await;
 
     for row in rows(&stored, &stored_arn) {
         let (status, headers, body) =

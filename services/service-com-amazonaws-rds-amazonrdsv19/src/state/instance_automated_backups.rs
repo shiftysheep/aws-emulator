@@ -434,9 +434,10 @@ fn automated_backup_id(region: &str, dbi_resource_id: &str) -> String {
 /// resource's id carries, and `source_resource_id` that id.
 ///
 /// The form belongs to the DB INSTANCE plane ([`instance_automated_backups_arn`]), whose ARN
-/// names the backup by an id of its OWN rather than by the source instance's; a DB CLUSTER's
-/// automated backup is named by the SOURCE CLUSTER's resource id instead
-/// ([`super::cluster_automated_backups::cluster_automated_backup_arn`]), so each plane's ARN
+/// names the backup by an id of its OWN, written in that plane's `ab-` prefix and base32
+/// alphabet; a DB CLUSTER's automated backup is named by an id of its own too, written in the
+/// cluster plane's own prefix and alphabet
+/// ([`super::cluster_automated_backups::cluster_automated_backup_id`]), so each plane's ARN
 /// carries the id that plane publishes. The source's own id reads back out of an id of this
 /// form ([`source_resource_id_in_automated_backup_id`]). The resource type goes into the
 /// digest's seed, so backups of different resource types whose source tokens happen to agree

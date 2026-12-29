@@ -89,12 +89,18 @@ fn register(engine: &InMemoryEngine, arn: &str, message_ttl_secs: i32) {
 }
 
 /// The `wss://host:port` every channel of this emulator's signaling data plane is reached
-/// at, opening the socket on first use — the value `GetSignalingChannelEndpoint` announces
-/// for the `WSS` protocol.
-async fn announced(engine: &InMemoryEngine) -> String {
-    signaling::state::ensure_wss_endpoint(engine)
+/// at by the side of a channel `role` names, opening that socket on first use — the value
+/// `GetSignalingChannelEndpoint` announces for the `WSS` protocol to that `Role`.
+async fn announced_for(engine: &InMemoryEngine, role: signaling::state::AnnouncedRole) -> String {
+    signaling::state::ensure_wss_endpoint(engine, role)
         .await
         .expect("the signaling data plane's socket must open")
+}
+
+/// [`announced_for`] for the channel's master, which is the address a case that attaches a
+/// master dials.
+async fn announced(engine: &InMemoryEngine) -> String {
+    announced_for(engine, signaling::state::AnnouncedRole::Master).await
 }
 
 /// The loopback host the core binds a resource listener on by default, and so the only
@@ -444,6 +450,165 @@ async fn a_channels_sockets_route_signaling_messages_between_its_peers() {
     }
 }
 
+/// RULE: the signaling plane is served at ONE ADDRESS PER SIDE of a channel — the address
+/// `GetSignalingChannelEndpoint` announces for a `Role` — and each of those addresses
+/// serves the side it was announced for: a viewer that dialled the address announced for
+/// `VIEWER` is attached as that viewer and its frames route to the master attached at the
+/// address announced for `MASTER`, while a handshake at the viewer's address that names no
+/// viewer is refused `400` — that address is one "a client can use only to send offers to
+/// another `MASTER` client"
+/// (`smithy_query(query="shape", shape="SingleMasterChannelEndpointConfiguration")`, member
+/// `Role`).
+///
+/// The rows differ along the client-id forms a viewer names itself by, the message types
+/// the channel brokers and the payload sizes.
+#[tokio::test]
+async fn each_announced_address_serves_the_side_of_a_channel_it_was_announced_for() {
+    const ARN: &str =
+        "arn:aws:kinesisvideo:eu-west-1:210987654321:channel/role-addresses/1700000001";
+
+    // (case, the viewer's client id, what it sends, what the master sends back)
+    let rows: Vec<(&str, &str, &str, String, &str, String)> = vec![
+        (
+            "an offer from a viewer dialling its own address",
+            "viewer-1",
+            SDP_OFFER,
+            b64("v=0\r\no=- 1 1 IN IP4 203.0.113.1\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n"),
+            SDP_ANSWER,
+            b64("v=0\r\no=- 2 2 IN IP4 198.51.100.7\r\na=recvonly\r\n"),
+        ),
+        (
+            "candidates both ways under a dotted client id",
+            "viewer.2_b-C",
+            ICE_CANDIDATE,
+            b64("candidate:1 1 udp 2130706431 192.0.2.4 51820 typ host"),
+            ICE_CANDIDATE,
+            b64("candidate:2 1 udp 2130706431 198.51.100.9 51821 typ host"),
+        ),
+        (
+            "a one-character client id and a long payload",
+            "a",
+            SDP_OFFER,
+            b64(&"a=candidate:1 1 udp 2130706431 192.0.2.4 51820 typ host\r\n".repeat(60)),
+            SDP_ANSWER,
+            b64(&"a=recvonly\r\n".repeat(80)),
+        ),
+    ];
+
+    let (engine, _router) = emulator();
+    register(&engine, ARN, 5);
+    let master_address = announced_for(&engine, signaling::state::AnnouncedRole::Master).await;
+    let viewer_address = announced_for(&engine, signaling::state::AnnouncedRole::Viewer).await;
+    assert_ne!(
+        master_address, viewer_address,
+        "the two sides of a channel must be served at addresses of their own, got \
+         {master_address:?} for both"
+    );
+
+    let mut master = handshake("the channel's master", &master_address, ARN, None)
+        .await
+        .unwrap_or_else(|status| {
+            panic!(
+                "the master's handshake at {master_address:?} must be completed, got {status}"
+            )
+        });
+
+    for (case, client_id, to_master, offer, to_viewer, answer) in &rows {
+        let mut viewer = handshake(case, &viewer_address, ARN, Some(client_id))
+            .await
+            .unwrap_or_else(|status| {
+                panic!(
+                    "case {case:?}: a viewer's handshake at {viewer_address:?} must be \
+                     completed, got {status}"
+                )
+            });
+
+        send(
+            case,
+            &mut viewer,
+            &json!({ "action": to_master, "messagePayload": offer }),
+        )
+        .await;
+        let delivered = next_frame(case, &mut master).await.unwrap_or_else(|| {
+            panic!("case {case:?}: the master must be delivered the viewer's message")
+        });
+        assert_eq!(
+            member(&delivered, "senderClientId").as_deref(),
+            Some(*client_id),
+            "case {case:?}: expected the viewer that dialled the viewer's address, got \
+             {delivered}"
+        );
+        assert_eq!(
+            member(&delivered, "messagePayload").as_deref(),
+            Some(offer.as_str()),
+            "case {case:?}: expected the payload as sent, got {delivered}"
+        );
+
+        send(
+            case,
+            &mut master,
+            &json!({
+                "action": to_viewer,
+                "recipientClientId": client_id,
+                "messagePayload": answer,
+            }),
+        )
+        .await;
+        let answered = next_frame(case, &mut viewer)
+            .await
+            .unwrap_or_else(|| panic!("case {case:?}: the viewer must be delivered the answer"));
+        assert_eq!(
+            member(&answered, "messagePayload").as_deref(),
+            Some(answer.as_str()),
+            "case {case:?}: expected the master's payload at the viewer's own socket, got \
+             {answered}"
+        );
+    }
+
+    // The viewer's address holds no master: a handshake there that names no viewer names no
+    // peer the master could answer, whichever channel it addresses.
+    for (case, arn) in [
+        ("the registered channel", ARN),
+        (
+            "another registered channel",
+            "arn:aws:kinesisvideo:eu-west-1:210987654321:channel/role-addresses-2/1700000002",
+        ),
+    ] {
+        register(&engine, arn, 5);
+        let refused = handshake(case, &viewer_address, arn, None).await.err();
+        assert_eq!(
+            refused,
+            Some(400),
+            "case {case:?}: a handshake naming no viewer at {viewer_address:?} must be \
+             refused 400, got {refused:?}"
+        );
+    }
+
+    // And the master's own address still holds the master it attached: a viewer that dials
+    // the viewer's address after those refusals still reaches it.
+    let case = "a viewer after the refusals";
+    let mut late = handshake(case, &viewer_address, ARN, Some("viewer-late"))
+        .await
+        .unwrap_or_else(|status| {
+            panic!("case {case:?}: the viewer's handshake must be completed, got {status}")
+        });
+    let payload = b64("candidate:3 1 udp 2130706431 192.0.2.9 51822 typ host");
+    send(
+        case,
+        &mut late,
+        &json!({ "action": ICE_CANDIDATE, "messagePayload": payload }),
+    )
+    .await;
+    let delivered = next_frame(case, &mut master)
+        .await
+        .unwrap_or_else(|| panic!("case {case:?}: the master must still be attached"));
+    assert_eq!(
+        member(&delivered, "senderClientId").as_deref(),
+        Some("viewer-late"),
+        "case {case:?}: expected the late viewer's own id, got {delivered}"
+    );
+}
+
 /// The handshake's own answer, for every state the channel it names can be in.
 #[tokio::test]
 async fn the_announced_socket_answers_a_handshake_from_the_channel_registry() {
@@ -499,6 +664,14 @@ async fn the_announced_socket_answers_a_handshake_from_the_channel_registry() {
             "no channel named at all",
             "X-Amz-Algorithm=AWS4-HMAC-SHA256".to_string(),
             Err(400),
+        ),
+        (
+            // The socket is reached with a presigned signaling URL, so a handshake that
+            // presents no credential at all is refused before anything of the channel is
+            // read, however well it names one.
+            "a handshake presenting no credential",
+            format!("X-Amz-ChannelARN={}", encoded(REGISTERED)),
+            Err(403),
         ),
     ];
 

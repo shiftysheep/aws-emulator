@@ -348,6 +348,15 @@ pub fn fleet_template_pools<E>(
             // held to before anything retains a copy of them.
             let launch_tags = LaunchTags::of_launch_template(&data);
             launch_tags.validate()?;
+            // ...and the two system tags Amazon EC2 puts on an instance launched FROM a launch
+            // template, naming this template and the version NUMBER this pool resolved —
+            // never the `$Latest` or `$Default` alias that selected it, since the instance ran
+            // one version — through the one writer of that pair
+            // ([`crate::state::apply_launch_template_system_tags`]), which a caller's own
+            // `RunInstances` from the same version leaves behind as well. Stamped AFTER the
+            // bound above: they are the SERVICE's own rather than part of what the caller asked
+            // a resource to carry.
+            let launch_tags = launch_tags.with_launch_template_system_tags(&template_id, number);
             // The type this pool's instances are PLACED as has to be one the catalog holds.
             // An override names it on the request, where the model's own value set holds it to
             // the catalog, but a type the pool took from the template VERSION reached here

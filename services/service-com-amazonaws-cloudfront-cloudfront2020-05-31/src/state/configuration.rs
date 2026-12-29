@@ -3796,11 +3796,12 @@ pub fn public_key_name_illegal_characters_message() -> String {
 /// This is the answer a route ADDRESSED by a public key `Id` gives an `Id` that could have been
 /// issued as a public key's and that the store holds no key under
 /// ([`public_key_id_is_resolvable`]): WHICH identifier was ever issued is a property
-/// of the STORE rather than of the value, so the key is simply not there. A value no public key
-/// could ever have answered to — one claiming a namespace of this mint a public key does not own,
-/// or one written as the UUID this service's OTHER mint keys its records by, which is how an
-/// identifier CloudFront issued for another of this service's kinds (a key group's UUID, a
-/// distribution's entity id) arrives on such a route — is the identifier the route reports it
+/// of the STORE rather than of the value, so the key is simply not there — and so it is for an
+/// identifier of this service's OTHER mint (a key group's or a policy's UUID), which claims no
+/// namespace of the mint a public key is issued from and therefore names no public key, a lookup
+/// that MISSES. A value claiming a namespace of the letter mint a public key does not own — how an
+/// identifier CloudFront issued for a distribution or either field-level encryption record arrives
+/// on such a route — is the identifier the route reports it
 /// cannot READ instead
 /// ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]), under this same
 /// code and status, whether or not this account holds that other kind's record. A public key id

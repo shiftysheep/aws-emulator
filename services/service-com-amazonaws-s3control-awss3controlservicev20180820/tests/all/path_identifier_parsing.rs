@@ -30,7 +30,7 @@ use crate::access_grants_data_plane::{create_grant, create_instance, create_loca
 use crate::access_grants_refusal_identities::assert_names_the_request;
 use crate::access_point_lifecycle::{call_in_region, Emulator, Reply, ACCOUNT, REGION};
 use crate::multi_region_access_point_lifecycle::{create as create_mrap, CreateCase};
-use crate::unparsable_uri_echo::Reading;
+use crate::unparsable_uri_echo::echoed;
 
 use service_com_amazonaws_s3control_awss3controlservicev20180820::state::path_identifiers::ADDRESSABLE_ASYNC_REQUEST_TOKEN_LEN;
 use service_com_amazonaws_s3control_awss3controlservicev20180820::state::{
@@ -176,23 +176,14 @@ struct Call {
     body: String,
 }
 
-/// The path space the S3 Access Grants ids are addressed in, whose labels are
-/// held to the FORM this service assigns them in.
-const ACCESS_GRANTS_PATH: &str = "/v20180820/accessgrantsinstance/";
-
 impl Call {
-    /// The path this call's refusal echoes, decided by the reading that leaves
-    /// its label unaddressable: an Access Grants location or grant id is held to
-    /// the form the service assigns it in, so that refusal is about the resource
-    /// the label names and echoes the resource path; a Multi-Region Access Point
-    /// name and an asynchronous request token are held to a LENGTH alone, so a
-    /// label past it was never read as an identity and the refusal echoes the
-    /// request target as received.
+    /// The path this call's refusal echoes: the resource path the label
+    /// addresses under the service root, whichever reading left the label
+    /// unaddressable — an Access Grants location or grant id held to the form
+    /// this service assigns it in, a Multi-Region Access Point name or an
+    /// asynchronous request token held to a length.
     fn expected_echo(&self) -> String {
-        match self.path.starts_with(ACCESS_GRANTS_PATH) {
-            true => Reading::Form.echoed(&self.path),
-            false => Reading::Length.echoed(&self.path),
-        }
+        echoed(&self.path)
     }
 }
 
@@ -565,7 +556,7 @@ async fn an_escaped_identifier_is_read_and_named_as_the_codec_reads_it() {
         (
             "an escaped scheme separator inside a request token",
             async_request_calls(&escaped_token).remove(0),
-            format!("/v20180820/async-requests/mrap/{token}"),
+            format!("async-requests/mrap/{token}"),
         ),
     ] {
         let reply = send(&fixture.emulator, &call).await;

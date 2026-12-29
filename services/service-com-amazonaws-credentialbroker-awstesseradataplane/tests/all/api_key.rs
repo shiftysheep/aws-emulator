@@ -15,6 +15,10 @@
 //!   nor holds a token;
 //! * a provider that holds no API key has no key to retrieve, which is the modelled
 //!   `ResourceNotFoundException` echoing the identifier from the request;
+//! * a provider whose secret reference leads to no readable key — a secret nothing holds, a
+//!   value carrying no string, a value that is no JSON document, a document stating nothing
+//!   under the reference's own JSON key — is the modelled `ValidationException` carrying
+//!   `INVALID_SECRET_REFERENCE`, never a retryable server error;
 //! * a `credentialProviderArn` the plane that OWNS credential providers holds no `READY`
 //!   provider under — one never created, one it is still creating, one it has deleted — is
 //!   the modelled 404, worded as AWS words it.
@@ -160,56 +164,177 @@ async fn a_rotated_secret_is_what_the_next_call_answers() {
     }
 }
 
-/// RULE: no key is invented for a provider whose secret holds none — a secret nothing holds,
-/// and a secret whose document states no value under the provider's own JSON key, each leave
-/// the call with no key to answer.
+/// RULE: a provider whose secret reference leads to no readable key is refused as the modelled
+/// invalid reference — the 400 `ValidationException` carrying `INVALID_SECRET_REFERENCE` — for
+/// every way that reference can fail: a secret nothing holds, a value carrying no string at
+/// all, a value that is no JSON document, and a document stating nothing under the JSON key the
+/// reference names. Nothing about it is retryable, so it is never the 500.
 #[tokio::test]
-async fn a_provider_whose_secret_holds_no_key_answers_none() {
+async fn a_provider_whose_secret_holds_no_key_is_refused_as_an_invalid_reference() {
     let broker = Broker::new().await;
+    let mut cases: Vec<(&str, String, String)> = Vec::new();
 
     // A provider referencing a secret this emulator does not hold at all.
     let absent = provider_arn("pool6", "absent");
+    let absent_secret = format!(
+        "arn:aws:secretsmanager:us-east-1:{}:secret:held-by-nobody-AbCdEf",
+        ::engine::emulator_account_id()
+    );
     broker.hold_api_key_secret(
         absent.clone(),
-        control::ops::types::ApiKeySecretOutput {
-            api_key_secret_arn: format!(
-                "arn:aws:secretsmanager:us-east-1:{}:secret:held-by-nobody-AbCdEf",
-                ::engine::emulator_account_id()
-            ),
-            api_key_secret_source: control::state::managed_secrets::SECRET_SOURCE_EXTERNAL
-                .to_string(),
-            api_key_secret_json_key: Some(API_KEY_JSON_KEY.to_string()),
-        },
+        external_secret(absent_secret.clone(), API_KEY_JSON_KEY),
     );
+    cases.push((
+        "a secret this emulator does not hold",
+        absent,
+        format!(
+            "The API key of credential provider {} cannot be read from the AWS Secrets Manager \
+             secret {absent_secret}: AWS Secrets Manager holds no such secret in this account \
+             and Region.",
+            provider_arn("pool6", "absent")
+        ),
+    ));
 
-    // One whose secret exists but states nothing under the JSON key the provider records.
-    let other_member = provider_arn("pool6", "othermember");
-    let secret_arn = broker
-        .owned_secret("held/other-member", "someOtherMember", "not-the-key")
+    // Rows whose secret this emulator DOES hold, each with a value that carries no key: the
+    // ways a secret's own value fails to state one.
+    for (case, provider, json_key, value, stated) in [
+        (
+            "a secret stating no value under that key",
+            "othermember",
+            API_KEY_JSON_KEY,
+            serde_json::json!({ "someOtherMember": "not-the-key" }).to_string(),
+            format!("the secret's value states no value under the JSON key {API_KEY_JSON_KEY}"),
+        ),
+        (
+            "a secret stating an empty value under that key",
+            "emptyvalue",
+            API_KEY_JSON_KEY,
+            serde_json::json!({ API_KEY_JSON_KEY: "" }).to_string(),
+            format!("the secret's value states no value under the JSON key {API_KEY_JSON_KEY}"),
+        ),
+        (
+            "a secret whose value under that key is no string",
+            "nestedvalue",
+            API_KEY_JSON_KEY,
+            serde_json::json!({ API_KEY_JSON_KEY: { "nested": "x" } }).to_string(),
+            format!("the secret's value states no value under the JSON key {API_KEY_JSON_KEY}"),
+        ),
+        (
+            "a secret whose value is no JSON document",
+            "notjson",
+            API_KEY_JSON_KEY,
+            "not-a-json-document".to_string(),
+            "the secret's value is not valid JSON".to_string(),
+        ),
+        (
+            "a secret whose value is a JSON array",
+            "jsonarray",
+            API_KEY_JSON_KEY,
+            "[\"fixtureKey\"]".to_string(),
+            format!("the secret's value states no value under the JSON key {API_KEY_JSON_KEY}"),
+        ),
+        (
+            // A secret the SERVICE manages reports no `jsonKey`, so the key is looked for
+            // under that layout's own member — which this document does not state.
+            "a managed secret stating another member",
+            "managedother",
+            MANAGED_JSON_KEY_ABSENT,
+            serde_json::json!({ "someOtherMember": "not-the-key" }).to_string(),
+            format!(
+                "the secret's value states no value under the JSON key {}",
+                control::state::managed_secrets::MANAGED_API_KEY_JSON_KEY
+            ),
+        ),
+    ] {
+        let arn = provider_arn("pool6", provider);
+        let secret_arn = broker
+            .raw_secret(&format!("held/{provider}"), Some(value), None)
+            .await;
+        let secret = if json_key == MANAGED_JSON_KEY_ABSENT {
+            control::ops::types::ApiKeySecretOutput {
+                api_key_secret_arn: secret_arn.clone(),
+                api_key_secret_source: control::state::managed_secrets::SECRET_SOURCE_MANAGED
+                    .to_string(),
+                api_key_secret_json_key: None,
+            }
+        } else {
+            external_secret(secret_arn.clone(), json_key)
+        };
+        broker.hold_api_key_secret(arn.clone(), secret);
+        cases.push((
+            case,
+            arn.clone(),
+            format!(
+                "The API key of credential provider {arn} cannot be read from the AWS Secrets \
+                 Manager secret {secret_arn}: {stated}."
+            ),
+        ));
+    }
+
+    // One secret holding only binary content, so its value carries no string for a key to sit
+    // in at all.
+    let binary = provider_arn("pool6", "binaryonly");
+    let binary_secret = broker
+        .raw_secret(
+            "held/binaryonly",
+            None,
+            Some("ZmFrZS1iaW5hcnktY29udGVudA=="),
+        )
         .await;
     broker.hold_api_key_secret(
-        other_member.clone(),
-        control::ops::types::ApiKeySecretOutput {
-            api_key_secret_arn: secret_arn,
-            api_key_secret_source: control::state::managed_secrets::SECRET_SOURCE_EXTERNAL
-                .to_string(),
-            api_key_secret_json_key: Some(API_KEY_JSON_KEY.to_string()),
-        },
+        binary.clone(),
+        external_secret(binary_secret.clone(), API_KEY_JSON_KEY),
     );
+    cases.push((
+        "a secret holding only binary content",
+        binary.clone(),
+        format!(
+            "The API key of credential provider {binary} cannot be read from the AWS Secrets \
+             Manager secret {binary_secret}: the secret holds no string value."
+        ),
+    ));
 
-    for (case, arn) in [
-        ("a secret this emulator does not hold", absent),
-        ("a secret stating no value under that key", other_member),
-    ] {
-        let answered = broker.get_api_key(&arn).await;
-        assert_ne!(
-            answered.status, 200,
-            "case {case:?}: no key may be answered when none is held, got {answered:?}"
+    for (case, arn, expected_message) in cases {
+        let refused = broker.get_api_key(&arn).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: an unreadable secret reference must be refused with 400, got \
+             {refused:?}"
+        );
+        assert_eq!(
+            refused.error_code(),
+            "ValidationException",
+            "case {case:?}: must be a ValidationException, got {refused:?}"
+        );
+        assert_eq!(
+            refused.text("reason"),
+            "INVALID_SECRET_REFERENCE",
+            "case {case:?}: must carry the reason the model declares for a secret reference \
+             that cannot be read, got {refused:?}"
+        );
+        assert_eq!(
+            refused.text("message"),
+            expected_message,
+            "case {case:?}: expected {expected_message:?}, got {refused:?}"
         );
         assert!(
-            !answered.has("apiKey"),
-            "case {case:?}: no key may be invented, got {answered:?}"
+            !refused.has("apiKey"),
+            "case {case:?}: no key may be invented, got {refused:?}"
         );
+    }
+}
+
+/// Marks the row whose provider records a secret the SERVICE manages, which names no JSON key
+/// of its own: not a JSON key any secret is read under.
+const MANAGED_JSON_KEY_ABSENT: &str = "";
+
+/// An API key secret reference of the `EXTERNAL` source — a secret the caller owns, read under
+/// the JSON key the reference names.
+fn external_secret(secret_arn: String, json_key: &str) -> control::ops::types::ApiKeySecretOutput {
+    control::ops::types::ApiKeySecretOutput {
+        api_key_secret_arn: secret_arn,
+        api_key_secret_source: control::state::managed_secrets::SECRET_SOURCE_EXTERNAL.to_string(),
+        api_key_secret_json_key: Some(json_key.to_string()),
     }
 }
 

@@ -16,9 +16,11 @@
 //! ([`crate::state::StoredEnvironment::start_dependent_deletions`]): its connectors are
 //! `DELETING` and then `DELETED`, and its entitlements stop tracking usage at once. The
 //! other half of that
-//! sentence, the "Amazon Web Services Secrets Manager secrets that Amazon EVS created",
-//! has nothing to delete: this emulator creates no VCF credential secret, which is why
-//! `Environment$credentials` is absent (see [`crate::state::StoredEnvironment`]).
+//! sentence, the "Amazon Web Services Secrets Manager secrets that Amazon EVS created", is
+//! carried out in the same step and in the same way: the VCF credential secrets this
+//! environment's creation wrote into the account's own Secrets Manager store are deleted
+//! from it ([`crate::state::vcf_credential_secrets::release_environment_secrets`]), so the
+//! account holds no installation credentials of an environment that is going away.
 //! An environment that still holds ESX hosts is not enabled for deletion: it is refused
 //! with `ValidationException` and nothing about it changes. `@idempotent`: deleting an
 //! environment that is already going away reports the record as it stands and starts
@@ -247,6 +249,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // id)` pairs — the VLAN subnet the address was bound to goes away with the
         // environment, so the association does too.
         let mut released_eips: Vec<(String, String)> = Vec::new();
+        // The Amazon EVS managed VCF credential secrets it deletes from the account's own
+        // Secrets Manager store — like the subnets, only on the call that starts the
+        // deletion.
+        let mut released_secret_arns: Vec<String> = Vec::new();
         if !already_going_away {
             // The instant the deletion was accepted, read once so the environment and
             // every resource of it that goes away with it carry one stamp.
@@ -307,6 +313,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .map(|vlan| vlan.subnet_id.clone())
                 .collect();
+            // "and Amazon Web Services Secrets Manager secrets that Amazon EVS created": the
+            // secrets created for this environment go with it, exactly as its VLAN subnets
+            // do. The record keeps naming them, as a VLAN keeps naming the subnet this
+            // deletion released, so a read of the deleted environment still reports the
+            // credentials it held.
+            released_secret_arns = environment.credential_secret_arns.clone();
         }
 
         let transition_due_at = environment.pending.as_ref().map(|pending| pending.due_at);
@@ -342,6 +354,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // using: the allocations remain the account's, but nothing is associated with a
         // VLAN subnet that is being deleted, so a later associate can use them again.
         crate::state::ec2_resources::release_elastic_ips(&*self.engine, &released_eips);
+        // And the other half of the sentence those two serve: the Amazon EVS managed VCF
+        // credential secrets of this environment are deleted from the account's own Secrets
+        // Manager store, so nothing is left holding the installation credentials of an
+        // environment that is being deleted. Written while this service's lock is held, the
+        // same order `CreateEnvironment` takes the two locks in.
+        crate::state::vcf_credential_secrets::release_environment_secrets(
+            &*self.engine,
+            &region,
+            &released_secret_arns,
+        );
 
         Ok(DeleteEnvironmentOutput {
             environment: Some(deleted),

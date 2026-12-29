@@ -69,7 +69,7 @@ const MAX_MESSAGE: usize = 1000;
 /// `member_path` is the member's wire name as a constraint clause states it (lowerCamel),
 /// and `value` the rejected value exactly as the request carried it; everything else is
 /// fixed text.
-fn expected_report(member_path: &str, value: &str) -> String {
+pub(crate) fn expected_report(member_path: &str, value: &str) -> String {
     format!(
         "1 validation error detected: Value '{value}' at '{member_path}' failed to satisfy \
          constraint: Member must satisfy regular expression pattern: {REPORTED_PATTERN}"

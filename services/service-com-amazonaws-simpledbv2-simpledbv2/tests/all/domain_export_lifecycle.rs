@@ -133,6 +133,37 @@ pub(crate) fn emulator_over(engine: Arc<engine::InMemoryEngine>) -> MultiService
     router
 }
 
+/// One emulator whose account already holds `domains`, handed back WITH the engine behind
+/// it — what a case that has to reach this service's own store needs.
+pub(crate) fn emulator_and_engine_with_domains(
+    domains: &[&str],
+) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    declare_domains(&engine, domains);
+    (emulator_over(Arc::clone(&engine)), engine)
+}
+
+/// Answer the run of the export `export_arn` the way an object store that TOOK the export's
+/// data answers it.
+///
+/// A single-service router has no Amazon S3 to write into, so nothing answers an export's
+/// write at all, which establishes nothing about the bucket and therefore leaves the export
+/// no terminal status to be owed (`StoredExport::settle`, and
+/// `crate::export_write_nothing_answered`, which pins exactly that). A case about what a
+/// COMPLETED export publishes reaches the answer through this service's own store seam here,
+/// exactly as [`declare_domains`] declares a domain no modelled operation of this service
+/// creates; what a run really answers against an object store is pinned by
+/// `core/router/tests/all/simpledb_domain_export_writes_its_items_to_s3.rs`.
+pub(crate) fn answer_export_run_as_written(
+    engine: &Arc<engine::InMemoryEngine>,
+    export_arn: &str,
+) {
+    let state = engine.state::<ComAmazonawsSimpledbv2Simpledbv2State>();
+    state
+        .lock()
+        .record_export_run_outcome(export_arn, ExportRunOutcome::Written);
+}
+
 /// Call one operation and return `(http status, parsed body)`.
 pub(crate) async fn call(
     router: &MultiServiceRouter,
@@ -1048,10 +1079,14 @@ async fn a_next_token_from_another_enumeration_is_refused() {
 /// members appear exactly when it reaches `SUCCEEDED`.
 #[tokio::test]
 async fn export_status_advances_on_the_clock() {
-    let router = emulator_with_domains(&["clocked"]);
+    // The engine beside the router: a single-service router has no Amazon S3, so nothing
+    // answers an export's write and the answer a COMPLETED export is settled off is recorded
+    // through the store's own seam ([`answer_export_run_as_written`]).
+    let (router, engine) = emulator_and_engine_with_domains(&["clocked"]);
     let case = StartCase::new("clock", "clocked", "clock-bucket").prefix("snapshots/");
     let started = ok_call(&router, "StartDomainExport", &case.body(None)).await;
     let export_arn = member(&started, "exportArn").expect("the start minted an ARN");
+    answer_export_run_as_written(&engine, &export_arn);
     let get = json!({ "exportArn": export_arn.clone() });
 
     // Straight after the call the transient status is still observable: the span is

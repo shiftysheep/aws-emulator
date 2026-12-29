@@ -805,7 +805,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                     rejection,
                     crate::state::OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER,
                     crate::state::OBJECT_LOCK_MODE_HEADER,
-                    input.object_lock_retain_until_date.as_ref(),
+                    // The TEXT that header carried, as the request spelled it: what S3's
+                    // `<ArgumentValue>` echoes for a value refused in a header, read off the
+                    // request itself because the bound member holds an instant and no longer
+                    // the spelling the caller sent.
+                    crate::service::wire::header_as_sent(
+                        ctx.parts(),
+                        crate::state::OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER,
+                    )
+                    .as_deref(),
                 )
                 .unwrap_or_else(|| {
                     PutObjectErrorModeled::InvalidRequest(InvalidRequest {}).into()

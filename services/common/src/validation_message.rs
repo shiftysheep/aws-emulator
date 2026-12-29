@@ -1201,6 +1201,62 @@ pub fn tabled_order_by_key<'s>(declared: &[&'s str], key: impl Fn(&str) -> Strin
     stated
 }
 
+/// `violation` with an enumerated type's value set stated in the order the table
+/// [`in_tabled_enum_order`] walks is walked when that table was FILLED FROM THE VALUES
+/// THEMSELVES, and any other violation returned unchanged.
+///
+/// The same table as [`in_tabled_enum_order`] — the same width
+/// ([`crate::submitted_collections::map_entry_table_buckets`]), the same folded bucket
+/// ([`crate::submitted_collections::map_entry_bucket`]) and the same forward walk — differing
+/// in ONE thing: the order a bucket's chain carries two values that collide. A chain is filled
+/// in the order the values were put into the table, so a front door that builds its table from
+/// the admissible values IN THEIR OWN ORDER chains them that way rather than in the order the
+/// model declares them — which is exactly how a submitted map's entries are stated
+/// ([`crate::submitted_collections::hashed_entry_order`], the same `(bucket, key)` reading).
+///
+/// That direction is shown by a recorded refusal of a set that HAS collisions:
+/// `com.amazonaws.applicationautoscaling#ServiceNamespace`, declared `ecs, elasticmapreduce,
+/// ec2, appstream, dynamodb, rds, sagemaker, custom-resource, comprehend, lambda, cassandra,
+/// kafka, elasticache, neptune, workspaces`, is stated `comprehend, rds, sagemaker, appstream,
+/// elasticmapreduce, dynamodb, lambda, ecs, cassandra, ec2, neptune, kafka, workspaces,
+/// custom-resource, elasticache`: `comprehend`, `rds` and `sagemaker` share one bucket and
+/// `cassandra` and `ec2` another, and each bucket is read in VALUE order, which the
+/// declaration-first chain of [`in_tabled_enum_order`] does not produce.
+///
+/// The order is computed from the declared values and their count alone, so it belongs to the
+/// enumerated TYPE and not to a member, an operation or a depth, and a type a model gains needs
+/// no row anywhere. The CLAUSE stays the framework's: this only re-orders what goes into it.
+#[must_use]
+pub fn in_tabled_enum_order_by_value(violation: &Violation) -> Violation {
+    let ViolationKind::EnumValue(declared) = &violation.kind else {
+        return violation.clone();
+    };
+    Violation {
+        path: violation.path.clone(),
+        kind: ViolationKind::EnumValue(
+            tabled_enum_order_by_value(declared)
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        ),
+        value: violation.value.clone(),
+        sensitive: violation.sensitive,
+    }
+}
+
+/// `declared` — an enumerated type's admissible values, in any order — in the order
+/// [`in_tabled_enum_order_by_value`] states them, for a caller holding the values rather than a
+/// [`Violation`].
+///
+/// The values are put into the table in their own order, so the order they arrived in does not
+/// reach the result: this is [`tabled_enum_order`] over the same values sorted.
+#[must_use]
+pub fn tabled_enum_order_by_value<S: AsRef<str>>(declared: &[S]) -> Vec<&str> {
+    let mut filled: Vec<&str> = declared.iter().map(AsRef::as_ref).collect();
+    filled.sort_unstable();
+    tabled_order_by_key(&filled, |value| value.to_owned())
+}
+
 /// The clause a front door states a violation with by NAMING the member, where the
 /// requirement sentence `requirement` names none: `Member <member> must satisfy <what it
 /// had to satisfy>`.

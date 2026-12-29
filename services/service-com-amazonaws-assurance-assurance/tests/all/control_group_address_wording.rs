@@ -168,8 +168,9 @@ async fn delete_framework(
         .await
 }
 
-/// Every refusal about a control group the framework version does not hold names the group by
-/// `<framework>/<controlId>`, both halves from the request.
+/// A READ of a control group the framework version does not hold names the group by
+/// `<framework>/<controlId>`, both halves from the request, where a request that merely NAMES the
+/// group as part of what it asks about reports the identifier it named alone.
 #[tokio::test]
 async fn a_control_group_that_is_not_found_is_named_by_its_framework_and_identifier() {
     let emulator = Assurance::new();
@@ -223,8 +224,16 @@ async fn a_control_group_that_is_not_found_is_named_by_its_framework_and_identif
             &expected,
         );
 
-        // The create that addresses the same group as the parent of a leaf control: the group
-        // is the resource that is missing, so it is the group that the message names.
+        // The create that NAMES the same group as the parent of a leaf control: the group is the
+        // resource that is missing, and the create named it by its identifier alone, so that
+        // identifier is what the message reports.
+        let named = format!("Control group not found: {control_id}");
+        assert_eq!(
+            state::named_control_group_not_found_message(control_id),
+            named,
+            "case {case:?}: expected the message {named:?}, got {:?}",
+            state::named_control_group_not_found_message(control_id)
+        );
         assert_worded(
             case,
             &create_control(
@@ -238,7 +247,7 @@ async fn a_control_group_that_is_not_found_is_named_by_its_framework_and_identif
             .await,
             404,
             NOT_FOUND,
-            &expected,
+            &named,
         );
 
         // A group the framework version DOES hold is not reported as missing, so the refusal

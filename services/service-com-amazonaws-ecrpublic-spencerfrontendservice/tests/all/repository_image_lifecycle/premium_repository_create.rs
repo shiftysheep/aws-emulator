@@ -39,7 +39,9 @@
 //! a `MarketplaceProductId` takes (`^[A-Za-z0-9_-]+$` with `@length(1..255)`: hyphen,
 //! underscore, both letter cases, and the longest the length admits), the forms
 //! `RepositoryName`'s pattern admits, and a request with and without catalog data and tags.
-//! Rule 3's rows span where the repeat sits in the list and how many entries repeat; two ids
+//! Rule 3's rows span where the repeat sits in the list, how many entries repeat, and the
+//! forms the repeated id takes (punctuation, both letter cases, the longest `@length`
+//! admits) — the clause names the member and nothing of the ids either way; two ids
 //! differing only in letter case are two products, which rule 1's table carries.
 //!
 //! Every call goes through the front door a client uses, and what the registry HOLDS is read
@@ -72,11 +74,12 @@ const DRAFT: &str = ecr_state::REPOSITORY_STATE_DRAFT;
 /// The clause a product list naming one product twice is refused with, written out here
 /// rather than asked of the code under test, so a later edit to the wording fails this suite
 /// instead of passing it. The member is the one the request spelled
-/// (`CreatePremiumRepositoryRequest$marketplaceProducts`); the rule is the one its
-/// documentation states.
+/// (`CreatePremiumRepositoryRequest$marketplaceProducts`); everything after it is fixed text,
+/// the rule the list did not satisfy together with the remediation stated with it, and no id
+/// the request listed appears anywhere in it.
 const DUPLICATE_PRODUCTS_MESSAGE: &str =
-    "Invalid parameter at 'marketplaceProducts' failed to satisfy constraint: 'Member must \
-     not contain duplicate product IDs'";
+    "Invalid parameter at 'marketplaceProducts' failed to satisfy constraint: 'must not \
+     contain duplicates. Remove the duplicate product IDs and retry.'";
 
 /// What a create against a registry that does not hold the premium standing is refused with,
 /// written out here rather than asked of the code under test. The requirement is the
@@ -383,6 +386,20 @@ async fn a_product_list_naming_one_product_twice_is_refused_and_creates_nothing(
             "every entry naming the same product",
             "vendor/dup-all",
             products(&["p1", "p1", "p1", "p1", "p1"]),
+        ),
+        // The id forms `MarketplaceProductId` admits (`^[A-Za-z0-9_-]+$`,
+        // `@length(1..255)`): the repeated id is quoted back nowhere, whatever it looks
+        // like, so the clause is the same for an id carrying punctuation, mixed case, or
+        // the longest the length admits.
+        (
+            "a repeated id carrying both punctuation characters and both letter cases",
+            "vendor/dup-punctuated",
+            products(&["Prod_ID-9", "other", "Prod_ID-9"]),
+        ),
+        (
+            "a repeated id of the longest length the member admits",
+            "vendor/dup-longest",
+            products(&[&"a".repeat(255), &"a".repeat(255)]),
         ),
     ];
 

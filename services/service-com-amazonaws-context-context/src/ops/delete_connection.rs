@@ -155,7 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A connection whose cleanup the clock has already finished is gone before
         // this request reads the store.
-        store.purge_deleted_connections(now);
+        store.advance_connections(now);
 
         // `connectionId` accepts a bare id or the full ARN form (its pattern makes
         // the `arn:…:connection/` prefix optional), so both address the one stored

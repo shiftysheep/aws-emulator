@@ -8,9 +8,9 @@
 //! cannot recover a page position from — a value of another form, or a position no page
 //! of this list ever handed out — is refused as a client error whose message is the fixed
 //! text `Failed to decrypt or deserialize the token: ` followed by the rejected
-//! `nextToken` exactly as the request carried it, while each operation keeps the error
-//! shape its own model binds. A token the service DID issue is still honoured and resumes
-//! the walk.
+//! `nextToken` exactly as the request carried it, under the error code this SERVICE models
+//! for a request carrying an invalid argument. A token the service DID issue is still
+//! honoured and resumes the walk.
 //!
 //! Every case drives the emulator through the same `MultiServiceRouter::dispatch` the
 //! router serves on a socket, so what these tests observe is what an SDK observes:
@@ -259,8 +259,8 @@ fn unissued_tokens() -> Vec<(&'static str, String)> {
 }
 
 /// Every paginated operation of this service refuses a `nextToken` it did not issue with
-/// the same message — the fixed text and the rejected value, verbatim — and with the
-/// error shape its own model binds.
+/// the same message — the fixed text and the rejected value, verbatim — and under the one
+/// error code this service models for an invalid argument.
 #[tokio::test]
 async fn an_unissued_next_token_is_refused_with_the_services_token_wording() {
     let emulator = Emulator::new();
@@ -268,45 +268,45 @@ async fn an_unissued_next_token_is_refused_with_the_services_token_wording() {
     let plan_arn = &fixture.plan_arn;
     let execution_id = &fixture.execution_ids[0];
 
-    // One row per operation the model marks `@paginated` and this emulator serves, with
-    // the client error its own model binds for a refused argument: the operations whose
-    // model binds none answer the service-common `ValidationException`, and the Route 53
-    // health check reads bind `IllegalArgumentException` (both HTTP 400).
+    // One row per operation the model marks `@paginated` and this emulator serves. Every
+    // one of them answers the shape this SERVICE models for a request carrying an invalid
+    // argument, `IllegalArgumentException` (HTTP 400) — the operations whose own model
+    // binds it, and the ones it is widened into alike.
     let operations: Vec<(&str, Value, &str)> = vec![
-        ("ListPlans", json!({}), "ValidationException"),
+        ("ListPlans", json!({}), "IllegalArgumentException"),
         (
             // The fixture's plan covers the Region this suite's requests are scoped to, so
             // the Region-scoped listing reports it and reaches its token check.
             "ListPlansInRegion",
             json!({}),
-            "ValidationException",
+            "IllegalArgumentException",
         ),
         (
             "ListPlanExecutions",
             json!({"planArn": plan_arn}),
-            "ValidationException",
+            "IllegalArgumentException",
         ),
         (
             "ListPlanExecutionEvents",
             json!({"planArn": plan_arn, "executionId": execution_id}),
-            "ValidationException",
+            "IllegalArgumentException",
         ),
         (
             "GetPlanExecution",
             json!({"planArn": plan_arn, "executionId": execution_id}),
-            "ValidationException",
+            "IllegalArgumentException",
         ),
         (
             "GetPlanEvaluationStatus",
             json!({"planArn": plan_arn}),
-            "ValidationException",
+            "IllegalArgumentException",
         ),
         (
             // The account-wide quota-warning listing names no plan, so it reaches its
             // token check whatever the fixture's plans carry.
             "ListServiceQuotaWarnings",
             json!({}),
-            "ValidationException",
+            "IllegalArgumentException",
         ),
         (
             "ListRoute53HealthChecks",

@@ -25,7 +25,8 @@
 //!   `ResourceNotFoundException` (404).
 //!
 //! A read: it reports what the store holds and changes nothing a later caller sees,
-//! beyond the clock-owed changes `materialize_due` materialises for every handler.
+//! beyond the clock-owed changes `materialize_due` applies under the rule [`crate::state`]
+//! states once ("The clock, and who materialises it").
 //!
 //! `NextToken` is this listing's own ([`crate::state::position_token`]): it names this
 //! listing — this operation, for THIS resource — and the attachment position the previous

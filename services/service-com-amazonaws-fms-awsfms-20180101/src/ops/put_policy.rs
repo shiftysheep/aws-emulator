@@ -220,13 +220,16 @@ const MAX_POLICIES: usize = 250;
 type CustomerPolicyScopeMap = ::std::collections::HashMap<String, Vec<String>>;
 
 /// The `ResourceType` value that says "this policy's scope is the resource types
-/// in `ResourceTypeList`" rather than naming a resource type itself.
+/// in `ResourceTypeList`" rather than naming a resource type itself, and the one
+/// reader of the two members a policy document states its scope in.
 ///
-/// `Policy$ResourceType`'s own documentation: "To apply this policy to multiple
-/// resource types, specify a resource type of `ResourceTypeList` and then specify
-/// the resource types in a `ResourceTypeList`." So the sentinel is not checked
-/// against the catalog below — the entries of `ResourceTypeList` are.
-const RESOURCE_TYPE_LIST_SENTINEL: &str = "ResourceTypeList";
+/// Both are the STORE's ([`crate::state::policy_resource_types`]), not this
+/// operation's: which resource types a document puts in the policy's scope is
+/// one fact, and the reader that decides which attacks the policy's resources
+/// were subject to answers it from the same two members this writer validates.
+/// So the sentinel is not checked against the catalog below — the entries of
+/// `ResourceTypeList` are.
+use crate::state::{policy_resource_types, RESOURCE_TYPE_LIST_SENTINEL};
 
 /// The resource types a policy may be scoped to, per
 /// `SecurityServicePolicyData.Type`.
@@ -320,18 +323,6 @@ fn permitted_resource_types(security_service_type: &str) -> Option<&'static [&'s
         .map(|(_, resource_types)| *resource_types)
 }
 
-/// Every resource type this policy document puts in the policy's scope: the
-/// `ResourceType` member unless it is the [`RESOURCE_TYPE_LIST_SENTINEL`], plus
-/// every entry of `ResourceTypeList`.
-fn scoped_resource_types(policy: &Policy) -> Vec<&str> {
-    let mut scoped: Vec<&str> = Vec::new();
-    if policy.resource_type != RESOURCE_TYPE_LIST_SENTINEL {
-        scoped.push(policy.resource_type.as_str());
-    }
-    scoped.extend(policy.resource_type_list.iter().flatten().map(String::as_str));
-    scoped
-}
-
 /// Whether a `CustomerPolicyScopeMap` member actually scopes the policy to
 /// anything: a map with no entry, or whose every entry is an empty id list,
 /// names no account and no organizational unit, so it does not.
@@ -381,8 +372,8 @@ fn validate_policy_document(policy: &Policy) -> Result<(), PutPolicyError> {
         .into());
     }
     if let Some(permitted) = permitted_resource_types(security_service_type) {
-        for resource_type in scoped_resource_types(policy) {
-            if !permitted.contains(&resource_type) {
+        for resource_type in policy_resource_types(policy) {
+            if !permitted.contains(&resource_type.as_str()) {
                 return Err(PutPolicyErrorModeled::InvalidTypeException(
                     InvalidTypeException {
                         message: Some(format!(

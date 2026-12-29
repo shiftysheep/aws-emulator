@@ -111,18 +111,16 @@ struct Row {
     spacing: Duration,
 }
 
-/// The `HealthyThresholdCount` every row's group is created with, which is the other run the
-/// ceiling on the spacing is shared out over ([`effective_spacing`]).
+/// The `HealthyThresholdCount` every row's group is created with, the other threshold a verdict
+/// of these groups could be counted to.
 const HEALTHY_THRESHOLD: i32 = 2;
 
-/// The spacing one row's checks really come at: the cadence it asked for, held so that the whole
-/// run of checks either of its thresholds counts falls inside the span this emulator holds a
-/// client's poll at (`elb::spacing_ceiling`) — the crate's own ceiling, read from the crate rather
-/// than re-derived, so a row states its CONFIGURATION and the rule's arithmetic stays the rule's.
+/// The spacing one row's checks really come at: the cadence it asked for, at the value its create
+/// carries — nothing shortens a duration the caller configured, so a row states its CONFIGURATION
+/// and the floor below is that configuration's own arithmetic. A row that asked for no cadence is
+/// checked at the span this emulator owes a transition of its own in.
 fn effective_spacing(row: &Row) -> Duration {
-    let unhealthy = i32::try_from(row.unhealthy_threshold).unwrap_or(1);
     row.spacing
-        .min(elb::spacing_ceiling(HEALTHY_THRESHOLD, unhealthy))
 }
 
 /// The rows: both configurations the rule crosses — the cadence a group carries and the run its

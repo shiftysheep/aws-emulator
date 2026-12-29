@@ -11,6 +11,12 @@
 //! delivery, or turns one off and on again, therefore waits ONE span per call it made and
 //! never one span per member it polls.
 //!
+//! The configuration's own span is the done-in-call one, because its status gates no call of
+//! this service (`crate::log_delivery_settles_on_the_first_report`), so it settles no LATER
+//! than its cache and in practice on the report before it. What this suite pins is the half
+//! that matters to a client either way: the body that answers the cache settled answers the
+//! configuration settled too, so polling the cache out is the only wait there is.
+//!
 //! Why this is a suite of its own: a configuration whose span began only once its cache had
 //! settled would still reach `active` — every status this service reports would look right —
 //! while costing a client that polls both members a second wait it cannot see the reason for.

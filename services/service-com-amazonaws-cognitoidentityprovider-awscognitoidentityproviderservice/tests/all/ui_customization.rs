@@ -438,9 +438,8 @@ fn assert_rendered(
 }
 
 /// `rendered` with its `CSSUrl` left out, for comparing a write's answer with a
-/// read's: the two locate one level's style sheet, and the version segment is
-/// the one thing they differ in — a write publishes the TEMPLATE a client
-/// substitutes into, a read the revision it answered ([`assert_css_locators`]).
+/// read's member for member while [`assert_css_locators`] compares the locator
+/// itself.
 fn without_css_url(rendered: &Value) -> Value {
     let mut copy = rendered.clone();
     if let Some(members) = copy.as_object_mut() {
@@ -450,29 +449,31 @@ fn without_css_url(rendered: &Value) -> Value {
 }
 
 /// Assert the `CSSUrl` a write published and the one a read of the same level
-/// published are the same locator: the write's carries the literal
-/// `{{css_version}}` token and the read's is that template with the `CSSVersion`
-/// in force substituted into it; a level holding no style sheet publishes
-/// neither.
+/// published are one locator: both name the revision stored for that level,
+/// under the `CSSVersion` the answer reports beside it, with no segment left for
+/// a client to substitute; a level holding no style sheet publishes neither.
 fn assert_css_locators(label: &str, written: &Value, read: &Value) {
-    let template = written.get("CSSUrl").and_then(Value::as_str);
+    let published = written.get("CSSUrl").and_then(Value::as_str);
     let located = read.get("CSSUrl").and_then(Value::as_str);
-    let Some(template) = template else {
+    let Some(published) = published else {
         assert_eq!(
             located, None,
             "case {label:?}: a level holding no style sheet publishes no CSSUrl, got {read}"
         );
         return;
     };
+    let version = read["CSSVersion"].as_str().unwrap_or_else(|| {
+        panic!("case {label:?}: a stored customization reports its CSS version, got {read}")
+    });
     assert!(
-        template.contains("{{css_version}}"),
-        "case {label:?}: a write publishes the locator as a template, got {template}"
+        !published.contains("{{css_version}}") && published.contains(&format!("/{version}/")),
+        "case {label:?}: a published locator names the version in force ({version}) and no \
+         template token, got {published}"
     );
-    let version = read["CSSVersion"].as_str().unwrap_or_default();
     assert_eq!(
         located,
-        Some(template.replace("{{css_version}}", version).as_str()),
-        "case {label:?}: the read must locate the revision it answered, got {read}"
+        Some(published),
+        "case {label:?}: the read must locate the revision the write published, got {read}"
     );
 }
 

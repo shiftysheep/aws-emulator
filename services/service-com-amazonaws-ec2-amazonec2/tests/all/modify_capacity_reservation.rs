@@ -53,7 +53,7 @@ use ec2::state::{
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{as_timestamp, element, error_code, indexed};
+use super::ec2_query::{element, error_code, indexed};
 
 /// The Region every call here is signed for.
 const REGION: &str = "us-east-1";
@@ -412,17 +412,23 @@ async fn a_modification_is_applied_and_read_back() {
             row.expects_end_date
         );
         // The end date the request named, as the reservation now reports it: the same
-        // instant, read back through the describe.
+        // instant, read back through the describe, in the millisecond form EC2 reports every
+        // timestamp member in — so a request that named a finer instant reads back at that
+        // resolution.
         if let Some(wanted) = row
             .modification
             .iter()
             .find(|(name, _)| name == "EndDate")
             .map(|(_, value)| value.clone())
         {
-            let reported = end_date.as_deref().and_then(as_timestamp);
+            let wanted_as_reported = ::aws_smithy_types::DateTime::from_str(
+                &wanted,
+                ::aws_smithy_types::date_time::Format::DateTime,
+            )
+            .ok()
+            .map(super::ec2_query::reported_instant);
             assert_eq!(
-                reported,
-                as_timestamp(&wanted),
+                end_date, wanted_as_reported,
                 "case {case:?}: expected the end date {wanted:?} to be reported, got \
                  {end_date:?}"
             );

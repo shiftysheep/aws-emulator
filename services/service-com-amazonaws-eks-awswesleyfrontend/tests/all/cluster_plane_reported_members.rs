@@ -12,11 +12,11 @@
 //!   Kubernetes assigns service addresses from — the one the member names first —
 //!   whatever network the cluster is placed in; the VPC's own ranges bound only a block
 //!   a CALLER names, which `cluster_admission_rules` is what drives.
-//! * `identity.oidc.issuer` is a URL every reader consumes VERBATIM — IAM keys an
-//!   OpenID Connect provider on its `<host><path>` and an IRSA trust policy embeds the
-//!   same — so its authority is exactly the `oidc.` label and the service endpoint's
-//!   host, with no port, userinfo, query or fragment, under the `/id/<resource id>`
-//!   path Amazon EKS publishes a cluster's issuer at.
+//! * `identity.oidc.issuer` is a URL every reader FETCHES — IAM reads it to register the
+//!   cluster's OpenID Connect provider and a token holder reads it to verify a token — so
+//!   its authority is the address THIS emulator is reached at, its port included, with no
+//!   userinfo, query or fragment and no label composed onto the host, under the
+//!   `/id/<resource id>` path Amazon EKS publishes a cluster's issuer at.
 //! * a list member a STORED resource reports is reported as the list it is, EMPTY
 //!   rather than absent: `computeConfig.nodePools` on a cluster that runs no node
 //!   pools, and `update.errors` on an update nothing has failed. The call that
@@ -145,11 +145,11 @@ async fn a_cluster_reports_the_service_cidr_it_was_assigned() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the OIDC issuer a cluster publishes carries an authority that is exactly the
-// `oidc.` label and the service endpoint's host and nothing else — no port, no
-// userinfo, no query, no fragment — followed by the `/id/<32 hex characters>` path EKS
-// publishes a cluster's issuer at, because every reader of the member keys an OpenID
-// Connect provider on `<host><path>` verbatim.
+// RULE: the OIDC issuer a cluster publishes carries the address THIS emulator is reached
+// at — its host and the port it answers on, with no userinfo, no query and no fragment,
+// and no label composed onto the host — followed by the `/id/<32 hex characters>` path EKS
+// publishes a cluster's issuer at, because the member is an address whoever reads it
+// FETCHES the provider's documents at.
 // ---------------------------------------------------------------------------
 
 /// One `CreateCluster` addressed at `host`, which is the endpoint the creating client
@@ -181,20 +181,17 @@ async fn the_oidc_issuer_names_the_endpoint_the_create_reached() {
     let router = emulator();
 
     // The rows span how a client addresses this emulator: a loopback literal with a
-    // port, a loopback NAME on another port, a bracketed IPv6 literal (no name a client
-    // can dial a NAME at, so the label sits on the zone reserved for the loopback
-    // interface) and, as the boundary, a client that resolves AWS's own hostnames and
-    // reached this service's regional endpoint, where the host AWS itself labels stands.
-    // Whatever the port the request arrived on, the published authority carries none.
+    // port, a loopback NAME on another port, a bracketed IPv6 literal (which no client
+    // dials a name at, so the name reserved for the loopback interface carries its port)
+    // and, as the boundary, a client that resolves AWS's own hostnames and reached this
+    // service's regional endpoint, which names no address of this emulator at all, so the
+    // host a deployment served nowhere reports for itself stands.
     // (case, the host addressed, the issuer authority it publishes)
     let rows: [(&str, &str); 4] = [
-        ("127.0.0.1:45923", "oidc.127.0.0.1"),
-        ("localhost:9297", "oidc.localhost"),
-        ("[::1]:9297", "oidc.localhost"),
-        (
-            "eks.us-west-2.amazonaws.com",
-            "oidc.eks.us-west-2.amazonaws.com",
-        ),
+        ("127.0.0.1:45923", "127.0.0.1:45923"),
+        ("localhost:9297", "localhost:9297"),
+        ("[::1]:9297", "localhost:9297"),
+        ("eks.us-west-2.amazonaws.com", "emulator.invalid"),
     ];
 
     for (index, (host, issuer_host)) in rows.iter().enumerate() {
@@ -228,10 +225,9 @@ async fn the_oidc_issuer_names_the_endpoint_the_create_reached() {
             "case {host:?}: the issuer's last segment must be the cluster's 32-hex \
              resource id, got {resource_id:?}"
         );
-        // The published authority carries NO port, userinfo, query or fragment: a
-        // consumer keys an OpenID Connect provider on `<host><path>` verbatim, and a port
-        // inside the authority is one no such reader splits off. The prefix asserted
-        // above is the whole authority, so the absent port is pinned by it too.
+        // The published authority carries no userinfo, query or fragment: a URL a relying
+        // party dials carries an address and a path and nothing else. The prefix asserted
+        // above is the whole authority, so the port it publishes is pinned by it too.
         for forbidden in ['@', '?', '#'] {
             assert!(
                 !issuer.contains(forbidden),

@@ -478,6 +478,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         for id in released {
             let _ = ctx.credential_store().delete(&id);
+            // And the register every OTHER service reads to resolve a presented credential
+            // forgets it too, so a released session leaves no record of a credential that no
+            // longer exists (see the register write below).
+            ::service_common::data_plane_session_credentials::forget(&*self.engine, &id);
         }
         if !recorded {
             // The credential this vend had already minted is forgotten again, so a refused
@@ -492,6 +496,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::MAX_VENDED_SESSIONS,
                 input.bucket
             )));
+        }
+
+        // WHAT the vended credential is, recorded where every service that resolves a
+        // presented credential reads it
+        // ([`::service_common::data_plane_session_credentials`]). These keys are not an
+        // account credential and no token service issued them: they carry "associated
+        // permissions to access the Zonal endpoint API operations" and are "scoped to the
+        // bucket" (this operation's own documentation), so they authenticate requests served
+        // under THIS service's signing names ([`crate::service::ZONAL_SESSION_SIGNING_NAMES`])
+        // and resolve to nobody at the endpoint of any other service. Which Zonal calls they
+        // then authorize on that bucket stays this service's own judgement
+        // (`crate::service::express_session`), which is why the record names the bucket.
+        //
+        // Written after the session is recorded, so nothing is published for a vend this
+        // emulator refused; a register that cannot take the record is reported rather than
+        // dropped, because the credential would then resolve at endpoints it is not scoped for
+        // — the line names no id and no secret.
+        let registered = ::service_common::data_plane_session_credentials::remember(
+            &*self.engine,
+            &minted.id,
+            ::service_common::data_plane_session_credentials::DataPlaneSession {
+                signing_names: crate::service::ZONAL_SESSION_SIGNING_NAMES
+                    .iter()
+                    .map(|name| (*name).to_string())
+                    .collect(),
+                scope: input.bucket.clone(),
+                expires_at,
+            },
+        );
+        if !registered {
+            ::tracing::warn!(
+                operation = Self::NAME,
+                bucket = %input.bucket,
+                "the session's credential could not be recorded as scoped to this bucket's \
+                 Zonal endpoint; other services will resolve it as an ordinary credential"
+            );
         }
 
         // The vend leaves a local record of what was done, the way every other operation

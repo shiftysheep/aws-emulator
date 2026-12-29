@@ -219,24 +219,31 @@ fn stated_overrides(target: &Target, payload: &str) -> Vec<(&'static str, Value)
 }
 
 /// Start the build this target describes, and answer what the call came to.
+///
+/// `signing` is the session of the schedule's execution role the call is made as
+/// ([`super::target_role_session`]): AWS CodeBuild resolves it as the caller, which is what it
+/// authorizes the start against and what the build it starts reports as the entity that
+/// started it. `None` leaves the call signed with this emulator's own credential.
 pub(crate) async fn start_build(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     target: &Target,
     payload: &str,
+    signing: Option<&super::RoleSession>,
 ) -> Attempt {
     let request = start_build_request(target, payload);
     let call = match integration::aws_sdk_call(CODEBUILD_SDK_SERVICE, START_BUILD_OPERATION) {
         Ok(call) => call,
         Err(why) => return Attempt::NotAttempted(why),
     };
-    let answered = match integration::call_answered(callback, region, &call, &request).await {
-        Ok(answered) => answered,
-        // The call was made and nothing came back: that establishes nothing about the
-        // request, so it is reported as a failure another attempt could still come to
-        // something else for.
-        Err(why) => return Attempt::Failed(unanswered(&why)),
-    };
+    let answered =
+        match integration::call_answered_as(callback, region, &call, &request, signing).await {
+            Ok(answered) => answered,
+            // The call was made and nothing came back: that establishes nothing about the
+            // request, so it is reported as a failure another attempt could still come to
+            // something else for.
+            Err(why) => return Attempt::Failed(unanswered(&why)),
+        };
     if ::service_common::in_process_refusal::is_transport_refusal(answered.payload()) {
         return Attempt::NotAttempted(
             "no service of this emulator served the build this CodeBuild target names".to_string(),

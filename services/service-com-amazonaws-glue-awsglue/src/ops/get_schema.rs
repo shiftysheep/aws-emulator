@@ -219,7 +219,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        let store = state.lock();
+        let mut store = state.lock();
+        // Everything the clock already owed the stored registries and schema sets is
+        // materialised first, so a set whose delete's removal has fallen due is gone rather than
+        // reported as still being deleted: this read answers against what the store still holds.
+        // ("To get the status of the delete operation, you can call the GetSchema API after the
+        // asynchronous call" — `DeleteSchema` — so this is the read that observes that span.)
+        store.settle_due_registry_removals(::std::time::SystemTime::now());
         // The registry is resolved before the schema set it would hold, so a reference into
         // a registry this endpoint holds none of is reported as the REGISTRY being absent
         // rather than as the schema being absent

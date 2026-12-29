@@ -4,9 +4,12 @@
 //!
 //! Describes one recipe of the catalog Amazon Personalize publishes
 //! ([`crate::state::pipeline::RECIPES`]) — the same catalog `ListRecipes` reports — so the
-//! `Recipe` this returns carries the name, status and timestamps the listing's summary
-//! carries for that entry, plus the members only a describe serves (the algorithm and
-//! feature transformation it trains with, its description and its type).
+//! `Recipe` this returns carries the name, status and publication instant the listing's
+//! summary carries for that entry, plus the members only a describe serves (the algorithm
+//! and feature transformation it trains with, its description and its type). Its
+//! `lastUpdatedDateTime` is no entry's date: like the listing's, it is stamped where the
+//! read is served
+//! ([`crate::state::pipeline::recipe_catalog_last_update_for_this_read`]).
 //!
 //! A pure read: a recipe is the SERVICE's resource, so nothing is written, and an ARN
 //! that names no recipe of the catalog is an invalid value for `recipeArn`
@@ -145,7 +148,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::pipeline::{recipe, recipe_of, unsupported_recipe_message};
+        use crate::state::pipeline::{
+            recipe, recipe_catalog_last_update_for_this_read, recipe_of,
+            unsupported_recipe_message,
+        };
 
         // The recipes are the SERVICE's catalog, so this read resolves nothing out of the
         // per-account store: the engine stays bound because it is this operation's
@@ -164,8 +170,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The catalog reports its last update as the instant the read is served, so this
+        // describe stamps it where it answers.
         Ok(DescribeRecipeOutput {
-            recipe: Some(recipe_of(entry)),
+            recipe: Some(recipe_of(entry, recipe_catalog_last_update_for_this_read())),
         })
     }
 }

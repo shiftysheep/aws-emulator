@@ -186,11 +186,9 @@ fn contract_summary(contract: &crate::state::PrivatePricingContract) -> Contract
     ContractSummary {
         contract_arn: contract.arn.clone(),
         // "The contract term period of the contract, expressed as an interval
-        // with an inclusive start date and an inclusive end date."
-        contract_term: Interval {
-            start_date_inclusive: crate::state::timestamp(contract.term_start),
-            end_date_inclusive: crate::state::timestamp(contract.term_end),
-        },
+        // with an inclusive start date and an inclusive end date" — the one
+        // interval projection of this crate.
+        contract_term: crate::state::interval(contract.term_start, contract.term_end),
         contract_type: contract.contract_type.clone(),
         association_status: contract.association_status().to_string(),
         last_updated_at: contract.last_associated_at.map(crate::state::timestamp),

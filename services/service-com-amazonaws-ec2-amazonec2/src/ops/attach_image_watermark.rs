@@ -13,10 +13,11 @@
 //! watermark and adds no second row.
 //!
 //! The refusals: something that is not an AMI id is `InvalidAMIID.Malformed`; a watermark
-//! name carrying a character the member's own constraints exclude is
-//! `InvalidParameterValue`; a `DryRun` request is `DryRunOperation`; an id the account can
-//! see no image for is `InvalidAMIID.NotFound`; and "only the AMI owner can attach
-//! watermarks. Watermarks cannot be added to public AMIs" — both of which are
+//! name outside the one rule the member publishes — its modelled length or the characters it
+//! documents — is `InvalidParameter` in the sentence that states that whole rule
+//! ([`crate::state::invalid_watermark_name`]); a `DryRun` request is `DryRunOperation`; an id
+//! the account can see no image for is `InvalidAMIID.NotFound`; and "only the AMI owner can
+//! attach watermarks. Watermarks cannot be added to public AMIs" — both of which are
 //! `OperationNotPermitted`, the code EC2 answers when the request is well formed and the
 //! resource exists but a property of it forbids the action.
 //!
@@ -153,10 +154,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            MAX_STORED_BYTES, MAX_WATERMARKS_PER_IMAGE, WATERMARK_NAME_PUNCTUATION,
+            MAX_STORED_BYTES, MAX_WATERMARKS_PER_IMAGE,
             dry_run_operation, image_creation_time, image_id_is_readable,
             image_id_is_well_formed, image_is_visible, image_watermark_key,
-            invalid_ami_id_not_found, unresolvable_image_id,
+            invalid_ami_id_not_found, invalid_watermark_name, unresolvable_image_id,
             request_region, require_service_state, resource_limit_exceeded,
             system_time_to_date_time, watermark_name_is_well_formed,
         };
@@ -173,15 +174,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !image_id_is_well_formed(&input.image_id) {
             return Err(unresolvable_image_id(&input.image_id));
         }
-        // The LENGTH of a watermark name is modelled and already refused; its character set
-        // is documented on the member but not modelled, so this is the only place it can be
-        // enforced.
+        // "Constraints: 3-128 alphanumeric characters, parentheses, square brackets, spaces,
+        // periods, slashes, dashes, single quotes, at-signs, or underscores" (`$WatermarkName`)
+        // is ONE rule, whose LENGTH half the model declares and the boundary's walk refuses
+        // before this handler runs; its character half is not modelled, so this is the only
+        // place that half can be read. Either half is answered with the one sentence EC2 states
+        // the whole rule in ([`crate::state::invalid_watermark_name`]), so a caller reads one
+        // code and one wording whichever side of dispatch refused the name.
         if !watermark_name_is_well_formed(&input.watermark_name) {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{}' for watermarkName. A watermark name carries alphanumeric \
-                 characters and the punctuation '{WATERMARK_NAME_PUNCTUATION}'",
-                input.watermark_name
-            )));
+            return Err(invalid_watermark_name());
         }
 
         // The permission question, answered before the resource one and before the write.

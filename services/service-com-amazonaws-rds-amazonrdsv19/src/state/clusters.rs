@@ -1092,8 +1092,8 @@ impl DbClusterRecord {
 
     /// `DBClusterAutomatedBackupsArn`. The resource type is `cluster-auto-backup`, the one
     /// AWS uses for a cluster's automated backup under this service's `rds` ARN namespace,
-    /// and it carries the cluster's immutable resource id rather than its identifier,
-    /// which can be renamed — the value the envelope also reports as `DbClusterResourceId`.
+    /// and the resource-id segment is the BACKUP's own id, derived from the cluster's
+    /// immutable resource id rather than from its identifier, which can be renamed.
     ///
     /// The ONE reading of that form ([`cluster_automated_backup_arn`]), shared with the
     /// RETAINED record a delete leaves behind, so the ARN a caller read before the cluster

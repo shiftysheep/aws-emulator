@@ -83,6 +83,43 @@ fn millicores(value: &serde_json::Value) -> i64 {
     }
 }
 
+/// Install the add-on that serves the metrics API on `cluster`, and wait for the control
+/// plane to report it ACTIVE — the way a client that needs that API installs it.
+///
+/// Here rather than in each suite that needs it: the metrics API is the add-on's and not
+/// the API server's, and the autoscaler controller reads its resource metrics from it, so
+/// every suite that drives an autoscaler puts the same add-on on its cluster the same way.
+/// The wait is for the CONDITION, looked at again until it holds or a generous deadline
+/// passes, so a loaded host only makes it slower.
+pub(crate) async fn serving_metrics_api(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    cluster: &str,
+) {
+    let created = create_addon(
+        router,
+        cluster,
+        &json!({ "addonName": METRICS_SERVER, "resolveConflicts": "OVERWRITE" }),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "setup: the metrics server add-on must be created on {cluster:?}, got {created:?}"
+    );
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let described = describe_addon(router, cluster, METRICS_SERVER).await;
+        if described.body["addon"]["status"] == json!("ACTIVE") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "setup: the add-on on {cluster:?} never reported ACTIVE; the last answer was \
+             {described:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 #[tokio::test]
 async fn the_metrics_api_is_served_by_the_add_on_that_serves_it() {
     let cluster = "k8s-metrics";

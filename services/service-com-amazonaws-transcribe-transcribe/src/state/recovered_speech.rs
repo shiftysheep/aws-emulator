@@ -25,7 +25,10 @@
 //! which is a transcription that recovered nothing rather than an invented one.
 //!
 //! WHAT IS RECOVERED AND WHAT IS NOT: the words, their order and the stretch of audio each
-//! is spoken over, because the samples carry exactly those. No speaker is told apart, no
+//! is spoken over, because the samples carry exactly those. The punctuation is not
+//! recovered — it is WRITTEN: a transcript is written text, so the end of an utterance is
+//! the end of a sentence and is written with the mark that closes one
+//! ([`SENTENCE_PUNCTUATION`]). No speaker is told apart, no
 //! entity is identified and no word is redacted here; those are layers over this word
 //! stream, and each belongs to the member of the request that asks for it.
 
@@ -109,8 +112,26 @@ pub use ::service_common::spoken_audio::{SpokenUtterance, SpokenWord};
 
 use super::{PiiRedaction, SpeakerPartition};
 
+/// The punctuation mark a transcript closes a sentence with.
+///
+/// The speech recovered from the media is divided into UTTERANCES — stretches of speech the
+/// audio itself bounds — and the end of one is the end of what was said, which a transcript
+/// writes as a full stop. ONE home for the mark, so the document a finished job serves
+/// ([`transcript_results`]), the captions written from the same speech
+/// ([`subtitle_cues`]) and the result the synchronous operation answers
+/// (`crate::ops::transcribe_audio`) all close a sentence alike.
+pub const SENTENCE_PUNCTUATION: &str = ".";
+
+/// The reading of one utterance as a transcript WRITES it: the words `spoken` in it,
+/// separated by single spaces, closed with the mark that ends a sentence
+/// ([`SENTENCE_PUNCTUATION`]).
+pub fn sentence_reading(spoken: &[String]) -> String {
+    format!("{}{SENTENCE_PUNCTUATION}", spoken.join(" "))
+}
+
 /// The text of `speech`: every word it carries, in audio order, separated by single
-/// spaces — what `results.transcripts[0].transcript` holds.
+/// spaces — the WORD STREAM, without the marks a transcript closes its sentences with
+/// ([`sentence_reading`], which is how the document writes the same speech).
 pub fn transcript_text(speech: &[SpokenUtterance]) -> String {
     speech
         .iter()
@@ -127,8 +148,19 @@ pub fn transcript_text(speech: &[SpokenUtterance]) -> String {
 const ITEM_CONFIDENCE: &str = "1.0";
 
 /// The `type` of an item standing for a spoken word, as a transcript document spells it
-/// beside `punctuation` (recorded behaviour: the document's schema is not modelled).
+/// beside [`PUNCTUATION_ITEM`] (recorded behaviour: the document's schema is not modelled).
 const PRONUNCIATION_ITEM: &str = "pronunciation";
+
+/// The `type` of an item standing for a punctuation mark, beside [`PRONUNCIATION_ITEM`].
+const PUNCTUATION_ITEM: &str = "punctuation";
+
+/// The confidence a PUNCTUATION item is reported with.
+///
+/// A mark is written by the transcript rather than recovered from the audio
+/// ([`SENTENCE_PUNCTUATION`]): no sound was recognised as it, so nothing about it was
+/// recognised with confidence — unlike a word, which is reported with
+/// [`ITEM_CONFIDENCE`].
+const PUNCTUATION_CONFIDENCE: &str = "0.0";
 
 /// How one job's transcript document is written: what the request asked the service to
 /// report about the speech it recovered, and which of the two copies of it this is.
@@ -171,15 +203,19 @@ impl TranscriptRendering {
 /// Three members, every one of them PRESENT whether or not a word was recovered, so a
 /// client that walks one finds a list it can read to its end:
 ///
-/// * `transcripts` — the one transcript of the job, holding the whole spoken text
-///   ([`transcript_text`]);
-/// * `items` — one entry per token, in audio order, each carrying the word and the stretch
-///   of audio it is spoken over; the times are seconds from the start of the media, which
-///   is what the samples the word was read out of say about it;
+/// * `transcripts` — the one transcript of the job, holding the whole spoken text: each
+///   utterance read as the sentence it is, closed with the mark that ends a sentence
+///   ([`sentence_reading`]);
+/// * `items` — one entry per token, in audio order. A TOKEN is a word or a punctuation
+///   mark: a word carries its content and the stretch of audio it is spoken over, in
+///   seconds from the start of the media, which is what the samples it was read out of say
+///   about it; the mark that closes an utterance is an item of its own
+///   ([`PUNCTUATION_ITEM`]) carrying no times, since no stretch of audio is spoken for a
+///   punctuation mark;
 /// * `audio_segments` — the segmentation over those items: one segment per UTTERANCE in the
-///   media, carrying its own text, its stretch and the ids of the items inside it, so a
-///   recording spliced together from several utterances reports them as the segments they
-///   are.
+///   media, carrying its own text, its stretch and the ids of the items inside it — its
+///   closing mark included — so a recording spliced together from several utterances
+///   reports them as the segments they are.
 ///
 /// A result of a job that reports a `LanguageCode` also names that language as its own
 /// `language_code`, so a client reading the document knows which language it is reading
@@ -201,7 +237,7 @@ pub fn transcript_results(
     let mut items = Vec::new();
     let mut segments = Vec::new();
     let mut speaker_segments = Vec::new();
-    let mut transcript: Vec<String> = Vec::new();
+    let mut sentences: Vec<String> = Vec::new();
     for (index, utterance) in speech.iter().enumerate() {
         let first = items.len();
         let speaker = partition
@@ -232,9 +268,32 @@ pub fn transcript_results(
             spoken.push(content);
             items.push(item);
         }
+        // The SENTENCE this utterance is, closed: an item is a word or a punctuation mark,
+        // and the mark that ends the sentence is one item of its own. It is spoken over no
+        // stretch of audio at all, so it carries no times — and it belongs to the speaker
+        // who spoke the utterance, so it names that speaker wherever the items do.
+        let reading = if spoken.is_empty() {
+            String::new()
+        } else {
+            let mut mark = ::serde_json::json!({
+                "id": items.len(),
+                "type": PUNCTUATION_ITEM,
+                "alternatives": [
+                    {"confidence": PUNCTUATION_CONFIDENCE, "content": SENTENCE_PUNCTUATION},
+                ],
+            });
+            if let (Some(speaker), Some(object)) = (speaker, mark.as_object_mut()) {
+                object.insert(
+                    "speaker_label".to_string(),
+                    ::serde_json::Value::String(speaker.to_string()),
+                );
+            }
+            items.push(mark);
+            sentence_reading(&spoken)
+        };
         let mut segment = ::serde_json::json!({
             "id": index,
-            "transcript": spoken.join(" "),
+            "transcript": &reading,
             "start_time": seconds(utterance.start_ms),
             "end_time": seconds(utterance.end_ms()),
             "items": (first..items.len()).collect::<Vec<usize>>(),
@@ -251,11 +310,13 @@ pub fn transcript_results(
                 "items": speaker_items,
             }));
         }
-        transcript.extend(spoken);
+        if !reading.is_empty() {
+            sentences.push(reading);
+        }
         segments.push(segment);
     }
     let mut results = ::serde_json::json!({
-        "transcripts": [{"transcript": transcript.join(" ")}],
+        "transcripts": [{"transcript": sentences.join(" ")}],
         "items": items,
         "audio_segments": segments,
     });
@@ -371,17 +432,44 @@ mod tests {
                 "case {case:?}: expected the spoken words, got {text:?}"
             );
             let results = transcript_results(&recovered, &TranscriptRendering::default());
+            // The document reads the utterance as the SENTENCE it is: the words, closed
+            // with the mark a transcript ends a sentence with. Media carrying no word is
+            // no sentence, so it closes with nothing.
+            let reading = if words.is_empty() {
+                String::new()
+            } else {
+                format!("{text}{SENTENCE_PUNCTUATION}")
+            };
             assert_eq!(
                 results["transcripts"][0]["transcript"].as_str(),
-                Some(text.as_str()),
-                "case {case:?}: the document carries the same text, got {results}"
+                Some(reading.as_str()),
+                "case {case:?}: the document reads the speech as a sentence, got {results}"
             );
             let items = results["items"].as_array().expect("items is a list");
             assert_eq!(
                 items.len(),
-                words.len(),
-                "case {case:?}: expected one item a word, got {items:?}"
+                words.len() + usize::from(!words.is_empty()),
+                "case {case:?}: expected one item a word and one for the closing mark, \
+                 got {items:?}"
             );
+            if let Some(mark) = items.last().filter(|_| !words.is_empty()) {
+                assert_eq!(
+                    (
+                        mark["type"].as_str(),
+                        mark["alternatives"][0]["content"].as_str(),
+                        mark.get("start_time"),
+                        mark.get("end_time"),
+                    ),
+                    (
+                        Some(PUNCTUATION_ITEM),
+                        Some(SENTENCE_PUNCTUATION),
+                        None,
+                        None
+                    ),
+                    "case {case:?}: the sentence closes with an untimed punctuation item, \
+                     got {mark}"
+                );
+            }
             for (item, word) in items.iter().zip(&words) {
                 assert_eq!(
                     item["alternatives"][0]["content"].as_str(),
@@ -405,7 +493,13 @@ mod tests {
         let recovered = speech_in_media(&wave(&samples, 16_000));
         let results = transcript_results(&recovered, &TranscriptRendering::default());
         let items = results["items"].as_array().expect("items is a list");
-        for (index, item) in items.iter().enumerate() {
+        // The WORDS are what the audio timed; the mark closing the sentence is spoken over
+        // no stretch of it, so it is not among them.
+        let spoken_items: Vec<&::serde_json::Value> = items
+            .iter()
+            .filter(|item| item["type"].as_str() == Some(PRONUNCIATION_ITEM))
+            .collect();
+        for (index, item) in spoken_items.iter().enumerate() {
             let start = item["start_time"]
                 .as_str()
                 .and_then(|value| value.parse::<f64>().ok())
@@ -426,6 +520,11 @@ mod tests {
         let segments = results["audio_segments"]
             .as_array()
             .expect("audio_segments is a list");
+        assert_eq!(
+            spoken_items.len(),
+            3,
+            "every spoken word is a timed item, got {items:?}"
+        );
         assert_eq!(
             segments.len(),
             1,

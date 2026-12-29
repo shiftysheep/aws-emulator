@@ -1155,11 +1155,14 @@ fn route_cases(integration_id: &str, authorizer_id: &str) -> Vec<RouteCase> {
         },
         RouteCase {
             label: "websocket connect key with every optional member",
+            // Every optional member a route of THIS api may carry: `AuthorizationScopes` is
+            // not one of them, because a scope is a claim of a token and this route's
+            // authorization is decided without one — the member belongs to a JWT-authorized
+            // route of an HTTP api (`crate::route_authorization_scopes`).
             request: json!({
                 "routeKey": "$connect",
                 "apiKeyRequired": true,
                 "authorizationType": "AWS_IAM",
-                "authorizationScopes": ["scope/one", "scope/two"],
                 "operationName": "connect",
                 "modelSelectionExpression": "$request.body.action",
                 "routeResponseSelectionExpression": "$default",
@@ -1216,7 +1219,7 @@ async fn create_route_persists_the_record_get_route_reports_back() {
         Some(json!({
             "name": "route-authorizer",
             "authorizerType": "REQUEST",
-            "identitySource": ["$request.header.Authorization"],
+            "identitySource": ["route.request.header.Authorization"],
             "authorizerUri": "arn:aws:apigateway:eu-west-1:lambda:path/2015-03-31/functions/arn:aws:lambda:eu-west-1:000000000000:function:route-authorizer/invocations"
         })),
     )

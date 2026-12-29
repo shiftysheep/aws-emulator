@@ -653,11 +653,11 @@ async fn a_snapshot_first_extension_is_bound_by_the_manual_snapshot_quota() {
 }
 
 /// RULE: the schema-extension inventory is read for ONE directory, and the `DirectoryId` is
-/// resolved against the ids this account was ISSUED — an id whose directory is gone (its
-/// teardown took the directory and the extension records with it) is one of those, so the
-/// listing is SERVED and reports no extension, exactly as a directory the account holds that
-/// has been through none does, while an id this account was never issued names no directory to
-/// list for and is refused with the not-found error the model declares.
+/// resolved against the directories this account HOLDS — an id it holds none under names no
+/// directory to list for and is refused with the not-found error the model declares, whether
+/// its directory was deleted (its teardown took the directory and the extension records with
+/// it) or no directory was ever minted under it, while a directory the account holds that has
+/// been through no extension is SERVED an empty list.
 ///
 /// The rows differ along what the rule generalises over: how many extensions the deleted
 /// directory had been through (none, one, several), how the page is asked for, and the forms a
@@ -685,13 +685,15 @@ async fn a_schema_extension_does_not_outlive_its_directory() {
     crate::harness::delete_directory_and_wait(&router, &first, "delete").await;
 
     // An extension is an extension OF a directory, so it does not outlive it: the listing for
-    // the id whose directory is gone is served and reports none. The other directory's
-    // extension is untouched.
-    let gone = list(&router, &first, "the deleted directory").await;
-    assert!(
-        gone.is_empty(),
-        "expected the deleted directory to report no extension, got {gone:?}"
-    );
+    // the id whose directory is gone is refused. The other directory's extension is untouched.
+    refused(
+        &router,
+        "ListSchemaExtensions",
+        json!({ "DirectoryId": &first }),
+        "EntityDoesNotExistException",
+        "the deleted directory",
+    )
+    .await;
     let found = list(&router, &second, "the surviving directory").await;
     assert_eq!(
         reported_ids(&found, "the surviving directory"),
@@ -738,18 +740,19 @@ async fn a_schema_extension_does_not_outlive_its_directory() {
             ),
         ] {
             let case = format!("{case}, {asked}");
-            let answer = ok(&router, "ListSchemaExtensions", body, &case).await;
-            assert_eq!(
-                answer["SchemaExtensionsInfo"],
-                json!([]),
-                "case {case:?}: expected the extensions of a directory that is gone to be \
-                 reported as none, got {answer}"
-            );
+            refused(
+                &router,
+                "ListSchemaExtensions",
+                body,
+                "EntityDoesNotExistException",
+                &case,
+            )
+            .await;
         }
     }
 
-    // An id this account NEVER held is the one refused: there is no directory to list for it
-    // at all. The rows span the forms the modelled `DirectoryId` pattern `^d-[0-9a-f]{10}$`
+    // An id this account NEVER held is refused the same way: there is no directory to list for
+    // it either. The rows span the forms the modelled `DirectoryId` pattern `^d-[0-9a-f]{10}$`
     // admits.
     for absent in [
         ABSENT_DIRECTORY_ID,
@@ -768,9 +771,9 @@ async fn a_schema_extension_does_not_outlive_its_directory() {
         .await;
     }
 
-    // A directory the account HOLDS that has been through none reports an empty list as well:
-    // the refusals above are about the id being one this account was never issued, not about
-    // there being no extension.
+    // A directory the account HOLDS that has been through none reports an empty list: the
+    // refusals above are about the account holding no directory under the id, not about there
+    // being no extension.
     let fresh = directory_in_service(&router, "fresh.example.net", "fresh").await;
     let found = list(&router, &fresh, "fresh").await;
     assert!(

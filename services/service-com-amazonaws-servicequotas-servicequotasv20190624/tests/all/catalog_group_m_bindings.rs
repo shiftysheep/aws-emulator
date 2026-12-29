@@ -455,7 +455,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             service_code: "workspaces",
-            quota_code: "L-011B3C20",
+            quota_code: "L-34278094",
             quota_name: "WorkSpaces",
             value: 1.0,
             unit: "None",
@@ -520,12 +520,11 @@ const MOVED_ONTO: &[(&str, &str, &str)] = &[
     ("sns", "L-9A72FF33", "GetSMSAttributes Transactions per Second"),
     (
         "sns",
-        "L-21C7FFA6",
-        "GetDataProtectionPolicy Transactions per Second",
+        "L-6635B4C9",
+        "PutDataProtectionPolicy Transactions per Second",
     ),
-    ("sns", "L-A30AD1BE", "FIFO Topics per Account"),
+    ("sns", "L-BCD4AAF3", "FIFO Topics per Account"),
     ("timestream", "L-8FD9593E", "UpdateTable request rate"),
-    ("workspaces", "L-34278094", "Rate of RebuildWorkspaces requests"),
 ];
 
 /// The quota NAMES these catalogs publish under NO code: the planes a sourced binding above

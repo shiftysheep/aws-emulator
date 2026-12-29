@@ -42,9 +42,10 @@ const INSTANCE_TYPE: &str = "t3.micro";
 const TEMPLATE_NAME: &str = "asg-fleet-template";
 
 /// A launch template name no row creates, and an id of the published form Amazon EC2's mint
-/// never issued: a specification naming either resolves to nothing.
+/// never issued — an identifier above the whole run that mint allots out of: a specification
+/// naming either resolves to nothing.
 const ABSENT_TEMPLATE_NAME: &str = "asg-fleet-template-never-created";
-const ABSENT_TEMPLATE_ID: &str = "lt-00000000000000999";
+const ABSENT_TEMPLATE_ID: &str = "lt-00099999000000000";
 
 /// Where the group names the launch template under test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

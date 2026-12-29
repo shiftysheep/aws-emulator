@@ -16,6 +16,12 @@
 //!   port out of a stack output and CONNECTS to them, so a value of another shape is an
 //!   address nothing answers on. `AWS::RDS::DBInstance` publishes `Endpoint.Address` and
 //!   `Endpoint.Port`, and `AWS::RDS::DBCluster` those two plus `ReadEndpoint.Address`.
+//! * **An endpoint a stack publishes is an address a client of this emulator can DIAL**: the
+//!   value is what a client opens a connection to, so the host it carries has to be a host of
+//!   this emulator's own — the interface the core bound the resource's listeners on — served on
+//!   the port published beside it. A name announced beneath a zone is answered by no resolver
+//!   on the machine a client runs on, so a stack that publishes one reports a database nothing
+//!   can reach while it answers `CREATE_COMPLETE`.
 //! * **A property the owning service REFUSES is the resource's own failure**, in that
 //!   service's words: a declared `AssociatedRoles` entry naming a role IAM holds nothing
 //!   under cannot be associated, so the DB instance fails with Amazon RDS's own sentence for
@@ -33,6 +39,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{block_of, blocks_of, element, elements, form_encode, opt_element};
+use crate::rds_cluster_one_database_behind_both_doors::{
+    dialable_pair, Session, ENGINE_VERSION as PLAINTEXT_ENGINE_VERSION,
+    MASTER_PASSWORD as ENGINE_PASSWORD, MASTER_USER as ENGINE_USER,
+};
 
 /// The Region every request here is signed for, and so the Region the estate lives in.
 const REGION: &str = "us-west-2";
@@ -400,6 +410,204 @@ async fn a_cfn_rds_resource_publishes_the_endpoint_amazon_rds_published() {
                  ({published:?}), got {in_output:?}"
             );
         }
+    }
+}
+
+/// The database the clusters below are declared with, which the sessions opened on their
+/// published endpoints log in on.
+const CLUSTER_DATABASE: &str = "stackdb";
+
+/// One cluster whose published endpoints are DIALLED, as the stack declares it.
+struct DialledCluster {
+    case: &'static str,
+    stack: &'static str,
+    /// The `Port` the declaration asks for, or `None` for a cluster declared without one —
+    /// which runs on the engine family's published default. It is reported as the cluster's
+    /// `Endpoint.Port` either way, that member being "the port that the database engine is
+    /// listening on", so the row states what the stack must publish.
+    declared_port: Option<&'static str>,
+    /// The `Endpoint.Port` the stack publishes: the port the declaration asked for, and the
+    /// Aurora PostgreSQL default ("RDS for PostgreSQL and Aurora PostgreSQL - 5432",
+    /// `CreateDBClusterMessage$Port`) for a declaration carrying none.
+    published_port: &'static str,
+    /// The class a member DB instance the same stack declares is offered with, or `None` for a
+    /// cluster the stack leaves with no member at all — a cluster mints its endpoints itself,
+    /// so both shapes publish a pair.
+    member_class: Option<&'static str>,
+    /// The table the session on the writer endpoint creates, which the one on the reader
+    /// endpoint reads back.
+    table: &'static str,
+}
+
+/// The rows span what the rule generalises over: the cluster's MEMBERSHIP (none, and one
+/// member DB instance the same stack declares), and the PORT its declaration names (none, so
+/// the engine family's default, and one of its own) — the pair a client composes out of the
+/// outputs has to be dialable in every one of them.
+const DIALLED_CLUSTERS: &[DialledCluster] = &[
+    DialledCluster {
+        case: "a cluster the stack declares with no member instance",
+        stack: "xsvc-rds-dialled-bare",
+        declared_port: None,
+        published_port: "5432",
+        member_class: None,
+        table: "bare_cluster_rows",
+    },
+    DialledCluster {
+        case: "a cluster with a member instance and a port of its own",
+        stack: "xsvc-rds-dialled-member",
+        declared_port: Some("5433"),
+        published_port: "5433",
+        member_class: Some("db.r5.large"),
+        table: "member_cluster_rows",
+    },
+];
+
+/// The address half of the rule: a published endpoint names a host of THIS emulator's — the
+/// interface the core bound the cluster's listeners on — rather than a name announced beneath a
+/// zone, which no resolver on the machine a client runs on answers.
+///
+/// Either an address literal in the loopback block (bracketed where it is an IPv6 one), which is
+/// where the core binds, or the single label a front door of this emulator is reached at. A name
+/// with a zone beneath it is a value no client can be told to dial.
+fn assert_own_host(case: &str, which: &str, host: &str) {
+    let literal = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>();
+    match literal {
+        Ok(address) => assert!(
+            address.is_loopback(),
+            "case {case:?}: expected the {which} endpoint to name the interface this emulator \
+             answers the cluster on, got {host:?}"
+        ),
+        Err(_) => assert!(
+            !host.contains('.'),
+            "case {case:?}: expected the {which} endpoint to be a host this emulator is reached \
+             at, not a name announced beneath a zone, got {host:?}"
+        ),
+    }
+}
+
+/// Rule: every endpoint a stack publishes for a DB cluster is an address a client of this
+/// emulator can open a connection to — a host of its own, served on the port published beside it
+/// — so a client that reads `Endpoint.Address`/`Endpoint.Port` or `ReadEndpoint.Address` out of
+/// the stack's outputs and dials them reaches the cluster's engine.
+///
+/// Asserted from the OUTPUTS ALONE, which is the position a client of the stack is in: nothing
+/// is read out of Amazon RDS's own store, the pair is dialled over a real TCP connection, and a
+/// row written through the writer endpoint is read back through the reader endpoint — which a
+/// host nothing on this machine resolves, or one nothing answers on, could not pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cfn_cluster_endpoint_output_is_dialled_by_a_client_of_the_stack() {
+    /// What the row the writer endpoint writes carries, and what the reader endpoint reads.
+    const ROW: &str = "dialled the stack output";
+
+    for cluster in DIALLED_CLUSTERS {
+        let case = cluster.case;
+        let router = build_router();
+        let identifier = format!("{}-cluster", cluster.stack);
+        let mut properties = json!({
+            "DBClusterIdentifier": identifier,
+            "Engine": "aurora-postgresql",
+            "EngineVersion": PLAINTEXT_ENGINE_VERSION,
+            "DatabaseName": CLUSTER_DATABASE,
+            "MasterUsername": ENGINE_USER,
+            "MasterUserPassword": ENGINE_PASSWORD,
+        });
+        if let Some(port) = cluster.declared_port {
+            properties["Port"] = Value::String(port.to_string());
+        }
+        let mut resources = serde_json::Map::new();
+        resources.insert(
+            "Cluster".to_string(),
+            json!({ "Type": "AWS::RDS::DBCluster", "Properties": properties }),
+        );
+        if let Some(class) = cluster.member_class {
+            resources.insert(
+                "Member".to_string(),
+                json!({
+                    "Type": "AWS::RDS::DBInstance",
+                    "Properties": {
+                        "DBInstanceIdentifier": format!("{identifier}-m1"),
+                        "DBClusterIdentifier": { "Ref": "Cluster" },
+                        "Engine": "aurora-postgresql",
+                        "DBInstanceClass": class,
+                    },
+                }),
+            );
+        }
+        let template = json!({
+            "AWSTemplateFormatVersion": "2010-09-09",
+            "Description": "a DB cluster whose connection endpoints the stack publishes",
+            "Resources": Value::Object(resources),
+            "Outputs": {
+                "EndpointAddress": { "Value": { "Fn::GetAtt": ["Cluster", "Endpoint.Address"] } },
+                "EndpointPort": { "Value": { "Fn::GetAtt": ["Cluster", "Endpoint.Port"] } },
+                "ReaderAddress": {
+                    "Value": { "Fn::GetAtt": ["Cluster", "ReadEndpoint.Address"] },
+                },
+            },
+        })
+        .to_string();
+
+        let (settled, answered) = deploy(&router, cluster.stack, &template).await;
+        assert_eq!(
+            settled,
+            CREATE_COMPLETE,
+            "case {case:?}: expected the stack to settle in {CREATE_COMPLETE}, got {settled:?} \
+             with resource failures {:?}",
+            failure_reasons(&router, cluster.stack).await
+        );
+
+        // The coordinates a client builds out of the outputs, and nothing else.
+        let published = |key: &str| {
+            output(&answered, key)
+                .unwrap_or_else(|| panic!("case {case:?}: expected the stack to publish {key}"))
+        };
+        let reported_port = published("EndpointPort");
+        assert_eq!(
+            reported_port, cluster.published_port,
+            "case {case:?}: expected the port the cluster's engine is listening on to be \
+             {:?}, got {reported_port:?}",
+            cluster.published_port
+        );
+        let port: u16 = reported_port.parse().unwrap_or_else(|_| {
+            panic!("case {case:?}: expected a port a client can dial, got {reported_port:?}")
+        });
+        let writer = published("EndpointAddress");
+        let reader = published("ReaderAddress");
+        let (writer_host, _) = dialable_pair(&writer, port);
+        let (reader_host, _) = dialable_pair(&reader, port);
+        assert_own_host(case, "writer", &writer_host);
+        assert_own_host(case, "reader", &reader_host);
+        assert_eq!(
+            writer_host, reader_host,
+            "case {case:?}: both paths are answered on one interface, so the reader's host is \
+             the writer's, got {writer:?} and {reader:?}"
+        );
+
+        // And the published pairs really are dialable by a client holding only these outputs:
+        // the write path takes the row, and the read path of the same cluster reads it back.
+        let table = cluster.table;
+        let mut writing = Session::open(case, &writer, port, CLUSTER_DATABASE).await;
+        let create = format!("CREATE TABLE {table} (id integer PRIMARY KEY, note varchar(64))");
+        writing.served(case, &create).await;
+        let insert = format!("INSERT INTO {table} (id, note) VALUES (1, '{ROW}')");
+        writing.served(case, &insert).await;
+        let mut reading = Session::open(case, &reader, port, CLUSTER_DATABASE).await;
+        let rows = reading
+            .served(case, &format!("SELECT note FROM {table} WHERE id = 1"))
+            .await;
+        let read = rows
+            .first()
+            .and_then(|row| row.first())
+            .and_then(Option::as_deref);
+        assert_eq!(
+            read,
+            Some(ROW),
+            "case {case:?}: expected the reader endpoint to read the row the writer endpoint \
+             wrote, got {rows:?}"
+        );
     }
 }
 

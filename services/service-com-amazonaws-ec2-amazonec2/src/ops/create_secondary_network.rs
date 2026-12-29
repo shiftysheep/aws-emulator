@@ -237,9 +237,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ))
             }
             (Some(_), Some(_)) => {
-                return Err(state::invalid_parameter_combination(
-                    "Either availabilityZone or availabilityZoneId may be specified, not both",
-                ))
+                // Named twice: the one sentence this crate words that pair's refusal with.
+                return Err(state::availability_zone_named_twice());
             }
             (zone_name, zone_id) => {
                 // ONE lookup for both spellings of a zone, and one sentence for a zone the

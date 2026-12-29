@@ -514,8 +514,8 @@ async fn upgrade_refuses_what_it_cannot_resolve_and_writes_nothing() {
 /// parameters replays the original empty success without recording a second milestone, and
 /// the same token with different parameters is the modelled 409. A request carrying no token
 /// is served on its own, so repeating its milestone name collides with the milestone the
-/// first one recorded exactly where that request still has a version to move and so records
-/// a milestone under the name.
+/// first one recorded — whether or not that request still has a version to move, because the
+/// name a request carries is metered either way.
 #[tokio::test]
 async fn upgrade_performs_one_token_once() {
     let client = Client::new();
@@ -605,10 +605,10 @@ async fn upgrade_performs_one_token_once() {
 
     // A request carrying NO token is not replayable, so it is served on its own — and the
     // association is now at the profile's version, so this request has nothing to move and
-    // records no milestone. A name is taken only by a milestone recorded under it, so even
-    // the name the first upgrade recorded — spelled the way this service compares a
-    // milestone name, which ignores capitalization and whitespace — is served rather than
-    // refused.
+    // records no milestone. The `MilestoneName` it carries is metered all the same, so the
+    // name the first upgrade recorded — spelled the way this service compares a milestone
+    // name, which ignores capitalization and whitespace — is refused as the conflict it is,
+    // and nothing is written.
     let settled = upgrade(
         &client,
         &workload_id,
@@ -617,9 +617,32 @@ async fn upgrade_performs_one_token_once() {
     )
     .await;
     assert_eq!(
-        settled.status, 200,
-        "case {case:?}: an upgrade with nothing to move records no milestone, so the name \
-         the first upgrade recorded is not a conflict, got {settled:?}"
+        settled.status, 409,
+        "case {case:?}: an upgrade meters the milestone name it carries whether or not it \
+         has a version to move, got {settled:?}"
+    );
+    assert_eq!(
+        member(&settled, "ResourceType"),
+        MILESTONE_TYPE,
+        "case {case:?}: that conflict names the milestone holding the name, got {settled:?}"
+    );
+    assert_eq!(
+        milestone_numbers(&client, &workload_id, case).await,
+        vec![1],
+        "case {case:?}: the refused upgrade records no milestone"
+    );
+    // A FREE name, with nothing to move: served, and it records no milestone either, because
+    // such a request writes nothing at all.
+    let settled_free = upgrade(
+        &client,
+        &workload_id,
+        &profile_arn,
+        json!({ "MilestoneName": "nothing left to move" }),
+    )
+    .await;
+    assert_eq!(
+        settled_free.status, 200,
+        "case {case:?}: an upgrade with nothing to move is still served, got {settled_free:?}"
     );
     assert_eq!(
         milestone_numbers(&client, &workload_id, case).await,

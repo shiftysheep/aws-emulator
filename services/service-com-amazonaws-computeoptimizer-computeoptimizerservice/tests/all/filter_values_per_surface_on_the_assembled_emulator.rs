@@ -6,11 +6,12 @@
 //!
 //! RULE: `Filter$values` states its valid values per filter name AND per resource type filtered,
 //! which is narrower than the whole enum each name selects on — a `Finding` filter admits the
-//! findings the analysis of the filtered resource type reaches, and a `RecommendationSourceType`
-//! filter admits the two resource types this filter shape filters the recommendations of. A
-//! value outside those sets is not a value of the parameter at all, so every reader and every
-//! export of the surface refuses it with the modelled `InvalidParameterValueException` instead of
-//! answering 200 with a selection of nothing.
+//! findings the analysis of the filtered resource type reaches, a `RecommendationSourceType`
+//! filter admits the two resource types this filter shape filters the recommendations of, and a
+//! `FindingReasonCodes` filter admits the reason codes the member enumerates as its options,
+//! which its enum has since outgrown. A value outside those sets is not a value of the parameter
+//! at all, so every reader and every export of the surface refuses it with the modelled
+//! `InvalidParameterValueException` instead of answering 200 with a selection of nothing.
 //!
 //! Driving the readers and the exports by one table takes two services: an
 //! `Export*Recommendations` writes to "an existing Amazon Simple Storage Service (Amazon S3)
@@ -23,8 +24,9 @@
 //! workspace into one binary whose compiled code has to stay inside the link budget.
 //!
 //! The rows span what the rule generalises over: both filtered surfaces, the WHOLE of each enum
-//! the model narrows (every `Finding`, every `RecommendationSourceType`), filters carrying one
-//! value and several, and the reader beside the export of the same recommendations.
+//! the model narrows (every `Finding`, every `RecommendationSourceType`, every
+//! `InstanceRecommendationFindingReasonCode`), filters carrying one value and several, and the
+//! reader beside the export of the same recommendations.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -45,6 +47,9 @@ const FINDING: &str = "Finding";
 
 /// The `FilterName` whose values are the resource types this filter shape filters.
 const SOURCE_TYPE: &str = "RecommendationSourceType";
+
+/// The `FilterName` whose values are the reason codes behind an instance's finding.
+const REASON_CODES: &str = "FindingReasonCodes";
 
 /// The whole `Finding` enum (`smithy_query(query="shape",shape="Finding")`), which on either
 /// surface is wider than what `Filter$values` admits for the `Finding` filter name.
@@ -81,6 +86,57 @@ const EVERY_SOURCE_TYPE: &[&str] = &[
 /// is being filtered: "Specify `Ec2Instance` or `AutoScalingGroup` if you specify the `name`
 /// parameter as `RecommendationSourceType`" (`Filter$values`).
 const ADMITTED_SOURCE_TYPES: &[&str] = &["Ec2Instance", "AutoScalingGroup"];
+
+/// The whole `InstanceRecommendationFindingReasonCode` enum
+/// (`smithy_query(query="shape",shape="InstanceRecommendationFindingReasonCode")`), of which
+/// `Filter$values` offers as options exactly the sixteen named by [`ADMITTED_REASON_CODES`] — the
+/// four GPU codes close the list and are not among them.
+const EVERY_INSTANCE_REASON_CODE: &[&str] = &[
+    "CPUOverprovisioned",
+    "CPUUnderprovisioned",
+    "MemoryOverprovisioned",
+    "MemoryUnderprovisioned",
+    "EBSThroughputOverprovisioned",
+    "EBSThroughputUnderprovisioned",
+    "EBSIOPSOverprovisioned",
+    "EBSIOPSUnderprovisioned",
+    "NetworkBandwidthOverprovisioned",
+    "NetworkBandwidthUnderprovisioned",
+    "NetworkPPSOverprovisioned",
+    "NetworkPPSUnderprovisioned",
+    "DiskIOPSOverprovisioned",
+    "DiskIOPSUnderprovisioned",
+    "DiskThroughputOverprovisioned",
+    "DiskThroughputUnderprovisioned",
+    "GPUUnderprovisioned",
+    "GPUOverprovisioned",
+    "GPUMemoryUnderprovisioned",
+    "GPUMemoryOverprovisioned",
+];
+
+/// The reason codes this filter name admits, whichever of the two surfaces is being filtered:
+/// "Specify one of the following options if you specify the `name` parameter as
+/// `FindingReasonCodes`" (`Filter$values`), which enumerates the instance's CPU, memory, EBS
+/// throughput, EBS IOPS, network bandwidth, network PPS, disk IOPS and disk throughput
+/// configuration, each over- and under-provisioned, and no GPU code at all.
+const ADMITTED_REASON_CODES: &[&str] = &[
+    "CPUOverprovisioned",
+    "CPUUnderprovisioned",
+    "MemoryOverprovisioned",
+    "MemoryUnderprovisioned",
+    "EBSThroughputOverprovisioned",
+    "EBSThroughputUnderprovisioned",
+    "EBSIOPSOverprovisioned",
+    "EBSIOPSUnderprovisioned",
+    "NetworkBandwidthOverprovisioned",
+    "NetworkBandwidthUnderprovisioned",
+    "NetworkPPSOverprovisioned",
+    "NetworkPPSUnderprovisioned",
+    "DiskIOPSOverprovisioned",
+    "DiskIOPSUnderprovisioned",
+    "DiskThroughputOverprovisioned",
+    "DiskThroughputUnderprovisioned",
+];
 
 /// One surface these `Filters` filter: the reader of its recommendations, the export of the same
 /// recommendations, the output member the reader reports its selection on, and the `Finding`
@@ -120,6 +176,7 @@ fn admitted_values(surface: &Surface, name: &str) -> &'static [&'static str] {
     match name {
         FINDING => surface.findings,
         SOURCE_TYPE => ADMITTED_SOURCE_TYPES,
+        REASON_CODES => ADMITTED_REASON_CODES,
         other => panic!("no such filter name in this table: {other}"),
     }
 }
@@ -153,6 +210,23 @@ async fn the_source_type_filter_admits_only_the_two_resource_types_it_filters() 
     }
 }
 
+/// A `FindingReasonCodes` filter admits the reason codes the member enumerates as the options of
+/// that filter name — on either surface, since the member declares them once for the whole filter
+/// shape — and refuses every other value the
+/// `InstanceRecommendationFindingReasonCode` enum declares: the whole enum is driven against both
+/// surfaces, so the four codes the enum adds beyond the member's options are asserted refused
+/// rather than answered with a selection of nothing.
+#[tokio::test]
+async fn the_finding_reason_codes_filter_admits_only_the_options_the_member_enumerates() {
+    let router = analysed_emulator().await;
+    for surface in SURFACES {
+        for &value in EVERY_INSTANCE_REASON_CODE {
+            let case = format!("{} with FindingReasonCodes={value}", surface.reader);
+            assert_reader_admits(&router, &case, surface, REASON_CODES, &[value]).await;
+        }
+    }
+}
+
 /// The values of one filter are a set the whole of which must be admitted: a filter carrying a
 /// value outside the surface's set is refused however many admitted values it carries beside it,
 /// and a filter every one of whose values the surface admits is served.
@@ -170,6 +244,16 @@ async fn a_filter_is_refused_when_any_one_of_its_values_is_outside_the_surfaces_
         (SOURCE_TYPE, &["Ec2Instance", "AutoScalingGroup"]),
         (SOURCE_TYPE, &["Ec2Instance", "WorkSpaces"]),
         (SOURCE_TYPE, &["EbsVolume", "AutoScalingGroup"]),
+        (REASON_CODES, &["DiskThroughputUnderprovisioned"]),
+        (
+            REASON_CODES,
+            &["NetworkPPSOverprovisioned", "EBSIOPSUnderprovisioned"],
+        ),
+        (REASON_CODES, &["CPUOverprovisioned", "GPUOverprovisioned"]),
+        (
+            REASON_CODES,
+            &["GPUMemoryUnderprovisioned", "MemoryUnderprovisioned"],
+        ),
     ];
     for surface in SURFACES {
         for &(name, values) in rows {
@@ -193,6 +277,8 @@ async fn the_export_admits_exactly_the_filter_values_its_reader_admits() {
         (SOURCE_TYPE, "Ec2Instance"),
         (SOURCE_TYPE, "AutoScalingGroup"),
         (SOURCE_TYPE, "WorkSpaces"),
+        (REASON_CODES, "NetworkBandwidthOverprovisioned"),
+        (REASON_CODES, "GPUMemoryOverprovisioned"),
     ];
     for surface in SURFACES {
         for &(name, value) in rows {

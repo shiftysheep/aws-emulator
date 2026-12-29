@@ -305,11 +305,12 @@ fn investment(stored: &crate::state::ContractualInvestment) -> Investment {
                 investment_id: stored.investment_id.clone(),
                 outcome_description: terms.outcome_description.clone(),
                 // "an interval with an inclusive start date and an inclusive
-                // end date": the window an outcome can be attested in.
-                attestation_window: Interval {
-                    start_date_inclusive: crate::state::timestamp(terms.attestation_window_start),
-                    end_date_inclusive: crate::state::timestamp(terms.attestation_window_end),
-                },
+                // end date": the window an outcome can be attested in, through
+                // the one interval projection of this crate.
+                attestation_window: crate::state::interval(
+                    terms.attestation_window_start,
+                    terms.attestation_window_end,
+                ),
                 // The model leaves `investmentRestrictions` and
                 // `investmentMultipliers` optional, so an investment carrying
                 // none reports neither member — the one reading of an

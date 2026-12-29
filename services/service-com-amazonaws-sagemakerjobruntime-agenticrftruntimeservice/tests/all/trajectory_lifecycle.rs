@@ -1216,6 +1216,251 @@ async fn simultaneous_marks_of_one_rollout_commit_exactly_once() {
     }
 }
 
+/// The reward list the submission numbered `submission` carries for a trajectory of `turns`
+/// captured turns: one score per turn, carrying the submission's own number, so the scores
+/// the store ends up holding name WHICH submission wrote them.
+fn racing_rewards(submission: usize, turns: usize) -> Vec<f64> {
+    let base = f64::from(u32::try_from(submission).expect("a small submission count"));
+    (0..turns)
+        .map(|turn| base + f64::from(u32::try_from(turn).expect("a small turn count")) / 100.0)
+        .collect()
+}
+
+/// RULE: recording the scores is ONE transition of the stored trajectory, applied under the
+/// lock that reads it, so however many submissions arrive at once exactly ONE commits and
+/// every other asks for a transition the status the winner established does not admit — and
+/// such a refusal is the modelled `400 ValidationException` carrying the transition sentence,
+/// whether the losing call raced the one that committed or followed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_reward_submissions_commit_exactly_once() {
+    // Rows differ along how many submissions race — a pair, five, and more submissions than
+    // the runtime has worker threads — and along how many turns the sealed rollout captured,
+    // which is how many scores each of them carries.
+    for (case, submissions, turns) in [
+        ("two simultaneous submissions, one turn", 2usize, 1usize),
+        ("five simultaneous submissions, two turns", 5, 2),
+        ("nine simultaneous submissions, three turns", 9, 3),
+    ] {
+        let (engine, router) = mounted_service();
+        let arn = job_arn(
+            "aws",
+            "us-east-1",
+            "123456789012",
+            "AgentRFT",
+            "reward-race-run",
+        );
+        create_job(&engine, &arn);
+        for turn in 0..turns {
+            // Alternate the two sampling operations, so a row's turns are not all served by
+            // the same one.
+            let served = sample(
+                &router,
+                &arn,
+                "traj-race",
+                &chat_payload("go"),
+                turn % 2 == 1,
+            )
+            .await;
+            assert_eq!(
+                served.status,
+                200,
+                "case {case:?}: expected the seeding turn {turn} to answer 200, got {} / {}",
+                served.status,
+                served.text()
+            );
+        }
+        let sealed = complete_rollout(&router, &arn, "traj-race", Some("ready"), "tok-seal").await;
+        assert_eq!(
+            sealed.status,
+            200,
+            "case {case:?}: expected the seal to answer 200, got {} / {}",
+            sealed.status,
+            sealed.text()
+        );
+
+        // Every submission waits at the barrier, so they are released together rather than
+        // one after another.
+        let barrier = Arc::new(tokio::sync::Barrier::new(submissions));
+        let mut tasks = Vec::with_capacity(submissions);
+        for submission in 0..submissions {
+            let router = router.clone();
+            let arn = arn.clone();
+            let barrier = Arc::clone(&barrier);
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                let reply = update_reward(
+                    &router,
+                    &arn,
+                    "traj-race",
+                    &racing_rewards(submission, turns),
+                    &format!("reward-tok-{submission}"),
+                )
+                .await;
+                (submission, reply)
+            }));
+        }
+
+        let mut accepted = Vec::new();
+        let mut refused = Vec::new();
+        for task in tasks {
+            let (submission, reply) = task.await.expect("a submission task to run to completion");
+            if reply.status == 200 {
+                accepted.push(submission);
+            } else {
+                refused.push(reply);
+            }
+        }
+
+        assert_eq!(
+            accepted.len(),
+            1,
+            "case {case:?}: expected exactly 1 of {submissions} simultaneous submissions to be \
+             accepted, got {} accepted and {} refused ({:?})",
+            accepted.len(),
+            refused.len(),
+            refused
+                .iter()
+                .map(|reply| (reply.status, reply.error_code()))
+                .collect::<Vec<_>>()
+        );
+        let sentence = transition_sentence("traj-race", "reward_received", "reward_received");
+        for reply in &refused {
+            assert_eq!(
+                (
+                    reply.status,
+                    reply.error_code().as_str(),
+                    reply.message().as_str()
+                ),
+                (400, "ValidationException", sentence.as_str()),
+                "case {case:?}: expected every losing submission to be refused 400 \
+                 ValidationException {sentence:?}, got {} {:?} / {}",
+                reply.status,
+                reply.error_type,
+                reply.text()
+            );
+        }
+
+        // The scores the ONE accepted submission carried, under the identifier that
+        // submission was made under, are what the next caller reads.
+        let winner = accepted[0];
+        {
+            let store = engine.state::<ServiceState>();
+            let guard = store.lock();
+            let trajectory = guard
+                .trajectory(&arn, "traj-race")
+                .unwrap_or_else(|| panic!("case {case:?}: expected the raced trajectory"));
+            assert_eq!(
+                (
+                    trajectory.status.as_str(),
+                    trajectory.rewards.clone(),
+                    trajectory.update_reward_token.clone(),
+                ),
+                (
+                    "reward_received",
+                    Some(racing_rewards(winner, turns)),
+                    Some(format!("reward-tok-{winner}")),
+                ),
+                "case {case:?}: expected the scores of submission {winner} alone, got \
+                 {trajectory:?}"
+            );
+        }
+    }
+}
+
+/// RULE (the same rule, reached through the other operation after a race): a rollout the
+/// race sealed `failed` has taken its one transition, so a reward submission that FOLLOWS
+/// the race asks for a transition the trajectory's current status does not admit and is
+/// refused the modelled `400 ValidationException` with the transition sentence naming the
+/// status the race left it in, writing nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reward_submission_following_a_failed_mark_race_is_refused_as_a_validation_error() {
+    // Rows differ along how many marks raced and how many scores the submission that follows
+    // them carries — neither changes what the status the race established admits.
+    for (case, marks, scores) in [
+        ("two racing marks, one score", 2usize, 1usize),
+        ("five racing marks, three scores", 5, 3),
+    ] {
+        let (engine, router) = mounted_service();
+        let arn = job_arn(
+            "aws",
+            "us-east-1",
+            "123456789012",
+            "AgentRFT",
+            "post-race-run",
+        );
+        create_job(&engine, &arn);
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(marks));
+        let mut tasks = Vec::with_capacity(marks);
+        for mark in 0..marks {
+            let router = router.clone();
+            let arn = arn.clone();
+            let barrier = Arc::clone(&barrier);
+            let token = format!("mark-tok-{mark}");
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                complete_rollout(&router, &arn, "traj-race", Some("failed"), &token).await
+            }));
+        }
+        let mut accepted = 0usize;
+        for task in tasks {
+            let reply = task.await.expect("a mark task to run to completion");
+            if reply.status == 200 {
+                accepted += 1;
+            }
+        }
+        assert_eq!(
+            accepted, 1,
+            "case {case:?}: expected exactly 1 of {marks} simultaneous marks to be accepted, got \
+             {accepted}"
+        );
+
+        let reply = update_reward(
+            &router,
+            &arn,
+            "traj-race",
+            &racing_rewards(0, scores),
+            "reward-after-the-race",
+        )
+        .await;
+        let sentence = transition_sentence("traj-race", "reward_received", "failed");
+        assert_eq!(
+            (
+                reply.status,
+                reply.error_code().as_str(),
+                reply.message().as_str()
+            ),
+            (400, "ValidationException", sentence.as_str()),
+            "case {case:?}: expected 400 ValidationException {sentence:?} for a submission \
+             following the race, got {} {:?} / {}",
+            reply.status,
+            reply.error_type,
+            reply.text()
+        );
+
+        // The refused submission recorded nothing: the trajectory is still the one the race
+        // sealed.
+        {
+            let store = engine.state::<ServiceState>();
+            let guard = store.lock();
+            let trajectory = guard
+                .trajectory(&arn, "traj-race")
+                .unwrap_or_else(|| panic!("case {case:?}: expected the raced trajectory"));
+            assert_eq!(
+                (
+                    trajectory.status.as_str(),
+                    trajectory.completion_status.map(state::CompletionStatus::as_str),
+                    trajectory.rewards.clone(),
+                    trajectory.update_reward_token.clone(),
+                ),
+                ("failed", Some("failed"), None, None),
+                "case {case:?}: expected the sealed trajectory to be left as the race left it, \
+                 got {trajectory:?}"
+            );
+        }
+    }
+}
+
 /// RULE: a trajectory the SEAL creates is held to the same store-wide bound a first
 /// captured turn is — this emulator keeps every trajectory in memory for the life of the
 /// process, so what a caller can create is bounded whichever call creates it — and the

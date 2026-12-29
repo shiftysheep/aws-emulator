@@ -20,8 +20,9 @@
 //! `crate::state::announced_registry_endpoint`), rather than the host AWS publishes its own
 //! registries at, which resolves nowhere near this process — and `crate::service`'s registry
 //! data plane is what answers there. A repository's `repositoryUri` is the registry's own NAME
-//! instead, in the zone that same endpoint announces, because it is read for the registry it
-//! names rather than dialled (`crate::state::registry_address`) — and this plane answers at
+//! instead, in the zone and on the port that registry's own socket is served at, because it is
+//! read for the registry it
+//! names as well as dialled (`crate::state::registry_address`) — and this plane answers at
 //! either address, for the same credential.
 //! WHICH registry the token speaks for is recorded with the issue, and a pull
 //! presenting it addresses that registry (`crate::state::registry_v2`).

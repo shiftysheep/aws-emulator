@@ -66,10 +66,32 @@ pub const NEURON_DEVICE_SINGLE_CONTAINER_MESSAGE: &str =
 /// `ResourceRequirement$value`: "This resource type is only supported on Managed Instances" —
 /// the devices are the instance's, and only that capacity presents them, so a revision
 /// `requiresCompatibilities` does not validate against it could never be placed where its
-/// containers' devices are. Worded as the sibling sentence above is: the kind of resource, and
-/// where it is supported.
-pub const NEURON_DEVICE_MANAGED_INSTANCES_MESSAGE: &str =
-    "NeuronDevice resource is only supported on Managed Instances.";
+/// containers' devices are. Amazon ECS words the refusal about the LAUNCH TYPE that does not
+/// present them rather than about the one that does: the fixed text states what tasks of a
+/// launch type do not support, and the launch type itself is the one variable part, taken from
+/// the `requiresCompatibilities` the request sent.
+pub fn neuron_device_launch_type_message(launch_type: &str) -> String {
+    format!(
+        "Tasks using the {launch_type} launch type do not support {RESOURCE_TYPE_NEURON_DEVICE} \
+         resource requirements."
+    )
+}
+
+/// The launch type a revision validated against `requires_compatibilities` is refused the Neuron
+/// devices FOR.
+///
+/// `TaskDefinition$requiresCompatibilities` is "the task launch type that Amazon ECS validates
+/// the task definition against", so the launch type named is the first one the revision is
+/// validated against that does not present those devices — the first entry the caller has to
+/// change. A registration that names none is validated against the account's own container
+/// instances, the same launch type a PLACEMENT naming none runs on ([`DEFAULT_LAUNCH_TYPE`]).
+fn neuron_device_launch_type(requires_compatibilities: &[String]) -> &str {
+    requires_compatibilities
+        .iter()
+        .map(String::as_str)
+        .find(|compatibility| *compatibility != LAUNCH_TYPE_MANAGED_INSTANCES)
+        .unwrap_or(DEFAULT_LAUNCH_TYPE)
+}
 
 /// `ClientException$message` for a `sharingStrategy` on an entry of a kind that has none.
 ///
@@ -184,14 +206,16 @@ pub fn neuron_device_container_violation(containers: &[ContainerDefinition]) -> 
 pub fn neuron_device_compatibility_violation(
     containers: &[ContainerDefinition],
     requires_compatibilities: &[String],
-) -> Option<&'static str> {
+) -> Option<String> {
     let reserves = containers.iter().any(|container| {
         reserves_a_neuron_device(container.resource_requirements.as_deref().unwrap_or_default())
     });
     let validated_on_managed_instances = requires_compatibilities
         .iter()
         .any(|compatibility| compatibility == LAUNCH_TYPE_MANAGED_INSTANCES);
-    (reserves && !validated_on_managed_instances).then_some(NEURON_DEVICE_MANAGED_INSTANCES_MESSAGE)
+    (reserves && !validated_on_managed_instances).then(|| {
+        neuron_device_launch_type_message(neuron_device_launch_type(requires_compatibilities))
+    })
 }
 
 #[cfg(test)]
@@ -331,7 +355,8 @@ mod tests {
     }
 
     /// RULE: a revision that reserves Neuron devices is validated against the capacity those
-    /// devices belong to, whatever else it is validated against.
+    /// devices belong to, whatever else it is validated against — and the refusal names the
+    /// launch type the revision IS validated against, which does not present them.
     ///
     /// The rows span every value `requiresCompatibilities` takes
     /// (`crate::ops::types::COMPATIBILITY_VALUES`) plus a revision that names none, against a
@@ -361,6 +386,10 @@ mod tests {
                 .map(|value| vec![(*value).to_string()]),
         );
         compatibility_sets.push(vec!["EC2".to_string(), LAUNCH_TYPE_MANAGED_INSTANCES.to_string()]);
+        compatibility_sets.push(vec![
+            LAUNCH_TYPE_MANAGED_INSTANCES.to_string(),
+            "FARGATE".to_string(),
+        ]);
         for compatibilities in &compatibility_sets {
             for reserves in [true, false] {
                 let containers = [container(reserves)];
@@ -369,8 +398,16 @@ mod tests {
                 let validated = compatibilities
                     .iter()
                     .any(|value| value == LAUNCH_TYPE_MANAGED_INSTANCES);
-                let expected =
-                    (reserves && !validated).then_some(NEURON_DEVICE_MANAGED_INSTANCES_MESSAGE);
+                // The launch type the sentence names: the first the revision is validated
+                // against that is not the capacity presenting the devices, and the default
+                // for a revision validated against nothing.
+                let named = compatibilities
+                    .iter()
+                    .map(String::as_str)
+                    .find(|value| *value != LAUNCH_TYPE_MANAGED_INSTANCES)
+                    .unwrap_or(DEFAULT_LAUNCH_TYPE);
+                let expected = (reserves && !validated)
+                    .then(|| neuron_device_launch_type_message(named));
                 assert_eq!(
                     answer, expected,
                     "case reserving {reserves} on {compatibilities:?}: expected {expected:?}, \

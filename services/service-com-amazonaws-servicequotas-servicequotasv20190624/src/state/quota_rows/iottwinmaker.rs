@@ -45,10 +45,8 @@ fn allowed_per_container(code: &str, counted: &str, container: &str, limit: f64)
 /// The sentence of that class: what one container may hold, with the resource counted and
 /// the container named in it.
 ///
-/// It sits beside [`allowed_per_container`] rather than inside it because this service
-/// publishes one row of the class under a `QuotaName` of its own form (the SiteWise import
-/// resources of a job), and that row still carries the class's own wording — so the sentence
-/// has ONE construction for the class however a row's name is worded.
+/// It sits beside [`allowed_per_container`] rather than inside it so the sentence has ONE
+/// construction for the class however a row's name is worded.
 fn allowed_per_container_description(counted: &str, container: &str) -> String {
     format!("The maximum number of {counted} allowed per {container}.")
 }
@@ -65,6 +63,12 @@ fn allowed_per_container_description(counted: &str, container: &str) -> String {
 /// this service's published catalog names no code this catalog can cite for the quota it
 /// names, so those rows are left to the default-quota-set gap rather than published under
 /// another quota's code.
+///
+/// The recorded listing states the quota three further codes name — the resources one
+/// TwinMaker export job (`L-43909161`) and one SiteWise export job (`L-2064CF20`) may carry,
+/// and the TAGS of one resource (`L-6A666826`) — each at the limit it publishes for it, so
+/// each is published below under its own code; it also states the sentence published under
+/// three of the codes below, which this catalog had worded in its own voice.
 ///
 /// This service states a SIZE's unit in the sentence rather than in `Unit`, which is what
 /// the recorded sentence of its import-file row does, so such a row is published counted.
@@ -94,16 +98,13 @@ pub(in crate::state) fn iottwinmaker_quotas() -> Vec<QuotaRow> {
             .describe(
                 "The maximum number of workspaces in this account in the current Region.",
             ),
-        // The resources ONE SiteWise import job may carry. Its own sentence is not among
-        // the data available here, so it carries the wording of this service's counted
-        // class around its own resource and container: a choice of this catalog rather than
-        // a published fact, replaced the moment the row's own sentence can be sourced.
+        // The resources ONE SiteWise import job may carry, with the sentence the recorded
+        // listing states under this code: this service words the per-job resource planes as
+        // the resources of one job rather than as resources ALLOWED per job, which is the
+        // voice the three export/import job rows below carry too.
         quota("Number of SiteWise import resources per job", 5_000.0)
             .code("L-56552C16")
-            .describe(&allowed_per_container_description(
-                "SiteWise import resources",
-                "job",
-            )),
+            .describe(&job_resources_description("SiteWise import resources")),
         // How deep the COMPOSITION tree of a component type may run — a tree this service
         // names after the composition rather than after the hierarchy, and words with the
         // article its own recorded sentence carries rather than the one the hierarchy class
@@ -115,7 +116,42 @@ pub(in crate::state) fn iottwinmaker_quotas() -> Vec<QuotaRow> {
         allowed_per_container("L-ADB4D9B9", "entities", "workspace", 50_000.0),
         // How deep the COMPONENT TYPE tree of a workspace may run.
         hierarchy_depth("L-C511254B", "component type", 10.0),
-        allowed_per_container("L-E97A4C92", "component types", "workspace", 1_000.0),
-        allowed_per_container("L-FE672086", "components", "entity", 30.0),
+        // The component-type and component planes of one container, each with the sentence
+        // the recorded listing states under its own code: the component types are counted as
+        // the UNIQUE ones a workspace holds, and the components as the ones that may be
+        // DEFINED ON one entity, so neither carries the counted class's "allowed per" wording.
+        allowed_per_container("L-E97A4C92", "component types", "workspace", 1_000.0).describe(
+            "The maximum number of unique component types per workspace.",
+        ),
+        allowed_per_container("L-FE672086", "components", "entity", 30.0)
+            .describe("The maximum number of components that can be defined on one entity."),
+        // The three further planes the recorded listing binds to codes of this service: the
+        // resources ONE TwinMaker export job and ONE SiteWise export job may carry, beside
+        // the import job published under `L-56552C16` above, and the TAGS of one resource.
+        // Each is published under the code and at the limit that listing states for it. Their
+        // sentences are not among the data available here, so the two job planes carry the
+        // voice this service's SOURCED job row is published in ([`job_resources_description`])
+        // and the tag plane the counted class's own wording around its resource and
+        // container; each is replaced the moment the row's own sentence can be sourced.
+        quota("Number of TwinMaker export resources per job", 100_000.0)
+            .code("L-43909161")
+            .describe(&job_resources_description("TwinMaker export resources")),
+        quota("Number of SiteWise export resources per job", 5_000.0)
+            .code("L-2064CF20")
+            .describe(&job_resources_description("SiteWise export resources")),
+        // The TAG plane of one resource, which this service publishes as a hard limit of the
+        // service rather than an allowance an account may ask to have raised.
+        allowed_per_container("L-6A666826", "tags", "resource", 50.0).fixed(),
     ]
+}
+
+/// The sentence this service publishes for the resources of ONE metadata transfer job: the
+/// counted resources per job, with no "allowed" in it.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which words the SiteWise
+/// import plane of a job as exactly this sentence around its own resources. It is the wording
+/// of the whole job-resource class — the import job and the two export jobs alike — so one
+/// constructor fills it and two rows of the class cannot word the same fact two ways.
+fn job_resources_description(counted: &str) -> String {
+    format!("The maximum number of {counted} per job.")
 }

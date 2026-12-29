@@ -460,6 +460,17 @@ pub async fn settle_gateway_infrastructure<Eng: ::std::marker::Send + ::std::mar
     let Some(state) = super::super::service_state(engine) else {
         return;
     };
+    // The address this emulator is REACHED at, read off the request being served: it is what a
+    // route is published at for a gateway whose load balancer this emulator could open no socket
+    // of its own for ([`super::route_resources::route_service_url`]). Read through the one
+    // composition of that question for an address this emulator PERSISTS and hands to later
+    // callers — a route's `serviceUrl` is stored on the route and read back by every caller that
+    // describes it — so a host the request merely STATED is taken only where this process answers
+    // on it.
+    let reached = ::service_common::data_plane_addressing::announced_bound_emulator_authority(
+        ctx.parts(),
+        ctx.endpoint().as_str(),
+    );
     let (owed, released) = {
         let mut store = state.lock();
         (store.gateway_albs_owed(), store.gateway_albs_to_release())
@@ -471,7 +482,7 @@ pub async fn settle_gateway_infrastructure<Eng: ::std::marker::Send + ::std::mar
         // ([`super::route_resources`]).
         let attributes = state.lock().gateway_alb_attributes_owed();
         apply_gateway_alb_attributes(engine, &attributes);
-        super::settle_gateway_route_resources(engine, now).await;
+        super::settle_gateway_route_resources(engine, &reached, now).await;
         return;
     }
     // The load balancers nothing uses any more go FIRST, so an account at the load balancer
@@ -503,7 +514,7 @@ pub async fn settle_gateway_infrastructure<Eng: ::std::marker::Send + ::std::mar
     // them and in the same pass: a route carrying traffic over a load balancer that has just
     // been allocated is owed its own rule, certificate and ingress rule from that instant
     // ([`super::route_resources`]).
-    super::settle_gateway_route_resources(engine, now).await;
+    super::settle_gateway_route_resources(engine, &reached, now).await;
 }
 
 /// Write onto each load balancer the attributes its gateway states for it, through the seam

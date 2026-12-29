@@ -697,6 +697,15 @@ pub struct ComAmazonawsMqMqState {
     /// [`Self::configurations`] so that every operation reading that map still
     /// reports exactly the configurations that exist.
     pub retired_configuration_ids: VecDeque<String>,
+    /// The ARN of every taggable resource this service minted and has since deleted,
+    /// oldest deletion first, bounded by [`MAX_RETIRED_RESOURCE_ARNS`].
+    ///
+    /// What the tagging surface tells an ARN whose RESOURCE is gone from one that never
+    /// named a resource at all by ([`ComAmazonawsMqMqState::unresolved_resource_arn`]).
+    /// Only the ARN is kept — nothing of the deleted resource — so every operation
+    /// reading [`Self::brokers`] or [`Self::configurations`] still reports exactly the
+    /// resources that exist.
+    pub retired_resource_arns: VecDeque<String>,
     /// The data plane of every broker this emulator opened a socket for, keyed by
     /// `BrokerId`: the socket's handle and the exchanges and queues behind it. Dropping
     /// an entry closes that broker's port, so a broker's entry lives exactly as long as
@@ -803,6 +812,9 @@ impl ComAmazonawsMqMqState {
     /// once [`MAX_RETIRED_CONFIGURATIONS`] are remembered.
     pub fn retire_configuration(&mut self, configuration_id: &str) -> Option<ConfigurationRecord> {
         let record = self.configurations.remove(configuration_id)?;
+        // The ARN the configuration was minted with outlives the record: a tag operation
+        // against it is answered on the ARN rather than as a resource that never was.
+        self.retire_resource_arn(&record.configuration_arn);
         if !self.is_configuration_retired(configuration_id) {
             self.retired_configuration_ids
                 .push_back(configuration_id.to_string());

@@ -150,11 +150,12 @@ const OFFERED_6_LINE: [&str; 5] = ["6.3", "6.4", "6.5", "6.7", "6.8"];
 /// of which releases it runs (the 2021-01-01 surface's
 /// `state::SUPPORTED_ENGINE_VERSIONS`, which this surface projects). The model
 /// constrains only the SPELLING of a version and lists no releases.
-const CURRENT_LINE: [&str; 4] = [
+const CURRENT_LINE: [&str; 5] = [
     "OpenSearch_3.1",
     "OpenSearch_3.3",
     "OpenSearch_3.5",
     "OpenSearch_3.7",
+    "OpenSearch_3.9",
 ];
 
 /// One row per way a source version can sit in the inventory: the version,
@@ -169,7 +170,7 @@ struct UpgradePath {
     targets: &'static [&'static str],
 }
 
-const UPGRADE_PATHS: [UpgradePath; 16] = [
+const UPGRADE_PATHS: [UpgradePath; 17] = [
     // Older than every line the inventory carries, which a domain created in
     // the service's first years can still be running: the boundary to cross is
     // into the first line offered after it, whose only destination is its last
@@ -300,18 +301,25 @@ const UPGRADE_PATHS: [UpgradePath; 16] = [
     UpgradePath {
         version: "OpenSearch_3.3",
         in_inventory: true,
-        targets: &["OpenSearch_3.5", "OpenSearch_3.7"],
+        targets: &["OpenSearch_3.5", "OpenSearch_3.7", "OpenSearch_3.9"],
+    },
+    // Another mid-line release of it, a release further along: the same rule, the
+    // shorter target set.
+    UpgradePath {
+        version: "OpenSearch_3.5",
+        in_inventory: true,
+        targets: &["OpenSearch_3.7", "OpenSearch_3.9"],
     },
     // The release before the newest one: the upgrade path out of it ends on the
     // release the service currently runs.
     UpgradePath {
-        version: "OpenSearch_3.5",
+        version: "OpenSearch_3.7",
         in_inventory: true,
-        targets: &["OpenSearch_3.7"],
+        targets: &["OpenSearch_3.9"],
     },
     // The newest release of all: nothing to upgrade to.
     UpgradePath {
-        version: "OpenSearch_3.7",
+        version: "OpenSearch_3.9",
         in_inventory: true,
         targets: &[],
     },

@@ -6,10 +6,10 @@
 //! RULE A — a resume token that is not a well-formed key of the schema being paged (a key
 //! attribute missing, an attribute outside that key schema, or a key attribute whose
 //! `AttributeValue` type is not the one the table's `AttributeDefinitions` declare) is
-//! refused with the FIXED invalid-token sentence, "The provided starting key is invalid",
-//! with no variable part and nothing of the token in it — and with the key schema's own
-//! mismatch clause behind it where the token STATES a key element that schema does not match
-//! and the read DETAILS a mismatch. The rows span HOW the token fails to be that key, the
+//! refused with the FIXED invalid-token lead-in, "The provided starting key is invalid", over
+//! the reason clause the key schema states for a key that is not the one it declares — one
+//! message for the class, with no variable part and nothing of the token in it. The rows span
+//! HOW the token fails to be that key, the
 //! schema
 //! being paged (the base table, a global secondary index and a local one) and the paged read
 //! carrying it. The sibling sentence a token that IS that key but falls outside the query's
@@ -17,13 +17,14 @@
 //!
 //! RULE B — a value a table-naming member carries that is not an ARN is held to the form a
 //! table NAME takes (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableName")`
-//! gives `@length` 3..255 and `@pattern` ^[a-zA-Z0-9_.-]+$), and EVERY rule of that form the
-//! value breaks is one clause of the counted envelope — so the empty name, which no
-//! expression admitting a character is satisfied by either, earns the floor clause AND the
-//! pattern clause, and the count equals the clauses stated. The rows span the member (a
+//! gives `@length` 3..255 and `@pattern` ^[a-zA-Z0-9_.-]+$), and that member contributes ONE
+//! clause to the counted envelope — the FIRST rule of that form the value breaks, the length
+//! bounds before the characters — so the empty name, which no expression admitting a character
+//! is satisfied by either, earns the floor clause and not the pattern's, and the count equals
+//! the clauses stated. The rows span the member (a
 //! request's `TableName` and `ListTables`' own page cursor, which targets that shape
-//! directly), the operation, which rules the value breaks, and what else the same request
-//! breaks.
+//! directly and is held to it by the validating walk), the operation, which rules the value
+//! breaks, and what else the same request breaks.
 //!
 //! RULE C — a value spelled as an ARN that no ARN OF A TABLE can be read from — a resource
 //! portion that is not a bare name of that form included — states the ARN-FORM clause: the
@@ -35,10 +36,10 @@
 //! member that operation accepts, `MultiRegionConsistency` among them: the whole message is
 //! fixed text with no variable part.
 //!
-//! RULE E — a `BatchWriteItem` clause about `RequestItems` quotes the submitted map in the
-//! OBJECT rendering the service's request validator states a refused structure value with,
-//! whichever constraint of that member was broken: the map's KEYS (a key that names no
-//! table) and its VALUES (a list outside the declared bound) alike.
+//! RULE E — a `BatchWriteItem` clause about the KEYS of `RequestItems` quotes the submitted map
+//! in the OBJECT rendering the service's request validator states a refused structure value
+//! with, while a bound on the write-request LIST one entry carried is stated at the path down to
+//! that entry's collection and echoes nothing.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
 //! doors use, from `crate::emulator`.
@@ -52,16 +53,18 @@ use crate::emulator::{
 };
 
 /// The whole refusal a token that is no key of the schema being paged earns, written out as a
-/// literal so the WORDING is what the rows are held to: the invalid-token sentence alone.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// literal so the WORDING is what the rows are held to: the invalid-token lead-in over the key
+/// schema's own mismatch clause.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The sibling sentence a token that IS that key but lies outside the comparison the query's
 /// condition draws earns, which RULE A must not borrow.
 const OUTSIDE_THE_PREDICATE: &str = "The provided starting key does not match the range key \
                                      predicate";
 
-/// The clause the schema states for a `Key` MEMBER that is not the table's primary key, which
-/// a resume token's refusal never carries: a cursor earns the invalid-token sentence alone.
+/// The clause the schema states for a key that is not the one it declares, which is the REASON
+/// half of a refused resume token's message — and what a `Key` MEMBER earns ALONE.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The table every row of RULE A pages: a composite primary key, a global secondary index of
@@ -147,7 +150,7 @@ async fn refusal(router: &MultiServiceRouter, case: &str, operation: &str, body:
 // ===========================================================================
 
 #[tokio::test]
-async fn a_malformed_resume_token_states_the_invalid_token_sentence_alone() {
+async fn a_malformed_resume_token_states_the_fixed_class_message() {
     let router = emulator();
     paged_table(&router).await;
 
@@ -239,11 +242,11 @@ async fn a_malformed_resume_token_states_the_invalid_token_sentence_alone() {
                 stated, expected,
                 "case {case:?}: expected exactly {expected:?}, got {stated:?}"
             );
-            // Fixed text: the invalid-token sentence, carrying none of the `Key` member's own
-            // schema-mismatch clause and nothing the token or the request named.
+            // Fixed text for the class: the invalid-token lead-in over the key schema's own
+            // mismatch clause, and nothing the token or the request named.
             assert!(
-                !stated.contains(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: unexpected key-schema clause, got {stated:?}"
+                stated.ends_with(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: expected the key-schema clause as the reason, got {stated:?}"
             );
             for absent in [
                 "pk",
@@ -302,7 +305,7 @@ async fn a_malformed_resume_token_states_the_invalid_token_sentence_alone() {
 }
 
 // ===========================================================================
-// RULE B. Every rule of the table-name form the value breaks is a clause
+// RULE B. The table-name form reports a member by the first rule it breaks
 // ===========================================================================
 
 /// The clause the form's FLOOR earns for `name`, at the member path `member`.
@@ -322,7 +325,7 @@ fn outside_the_pattern(member: &str, name: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_name_outside_its_form_states_one_clause_per_rule_it_breaks() {
+async fn a_name_outside_its_form_states_the_clause_the_rule_it_breaks_earns() {
     let router = emulator();
 
     // (case, operation, request, the clauses the refusal states in order). The rows span the
@@ -331,14 +334,14 @@ async fn a_name_outside_its_form_states_one_clause_per_rule_it_breaks() {
     // envelope declares is the number of clauses stated.
     let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
         (
-            // The empty name breaks the floor AND the pattern, and the request breaks two
-            // other members beside it: four clauses, counted as four.
+            // The empty name is outside the floor AND the pattern, and the table-naming
+            // member is reported once, by the floor; the request breaks two other members
+            // beside it, so three clauses are stated and counted as three.
             "a keyed read with an empty name, no key and an empty projection list",
             "GetItem",
             json!({"TableName": "", "AttributesToGet": []}),
             vec![
                 below_the_form("tableName", ""),
-                outside_the_pattern("tableName", ""),
                 absent_clause("key"),
                 "Value '[]' at 'attributesToGet' failed to satisfy constraint: Member must have \
                  length greater than or equal to 1"
@@ -371,15 +374,12 @@ async fn a_name_outside_its_form_states_one_clause_per_rule_it_breaks() {
             vec![outside_the_pattern("exclusiveStartTableName", "bad name!")],
         ),
         (
-            // The same two clauses on an operation that resolves a table the account already
-            // holds, where the member admits an ARN as well as a name.
+            // The same value on an operation that resolves a table the account already holds,
+            // where the member admits an ARN as well as a name: the form reports it once.
             "a settings reader with an empty name",
             "DescribeTimeToLive",
             json!({"TableName": ""}),
-            vec![
-                below_the_form("tableName", ""),
-                outside_the_pattern("tableName", ""),
-            ],
+            vec![below_the_form("tableName", "")],
         ),
     ];
 
@@ -681,7 +681,7 @@ fn rendered_put(key: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_batched_write_quotes_its_request_map_in_one_rendering() {
+async fn a_batched_write_states_each_request_map_constraint_where_it_belongs() {
     let router = emulator();
     ok(
         &router,
@@ -728,10 +728,22 @@ async fn a_batched_write_quotes_its_request_map_in_one_rendering() {
 
     // The VALUE half: a list outside the bound the map's value shape declares
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`
-    // gives a value of `WriteRequests`, `@length` 1..25) states the same rendering of the same
-    // map — one rendering for every clause about that member — at either end of the bound: a
+    // gives a value of `WriteRequests`, `@length` 1..25) is a fact of the LIST ONE ENTRY
+    // carried, so its clause names the path down to that entry's collection and echoes nothing —
+    // a collection is the offending value, and at either end of the bound: a
     // list carrying no write at all and a list past the most it may carry alike.
-    for (case, count) in [("an empty list", 0_usize), ("a list past the bound", 26_usize)] {
+    for (case, count, requirement) in [
+        (
+            "an empty list",
+            0_usize,
+            "Member must have length greater than or equal to 1",
+        ),
+        (
+            "a list past the bound",
+            26_usize,
+            "Member must have length less than or equal to 25",
+        ),
+    ] {
         let requests: Vec<Value> = (0..count)
             .map(|at| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}}))
             .collect();
@@ -742,12 +754,9 @@ async fn a_batched_write_quotes_its_request_map_in_one_rendering() {
             json!({"RequestItems": {"RefusalTextBatched": requests}}),
         )
         .await;
-        let rendered: Vec<String> = (0..count).map(|at| rendered_put(&format!("k{at}"))).collect();
-        let quoted = format!("{{RefusalTextBatched=[{}]}}", rendered.join(", "));
         let expected = validation_envelope(&[format!(
-            "Value '{quoted}' at 'requestItems' failed to satisfy constraint: Map value must \
-             satisfy constraint: [Member must have length less than or equal to 25, Member must \
-             have length greater than or equal to 1]"
+            "Value at 'RequestItems.RefusalTextBatched.member' failed to satisfy constraint: \
+             {requirement}"
         )]);
         assert_eq!(
             stated, expected,

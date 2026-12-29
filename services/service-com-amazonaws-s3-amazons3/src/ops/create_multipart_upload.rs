@@ -781,7 +781,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     rejection,
                     crate::state::OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER,
                     crate::state::OBJECT_LOCK_MODE_HEADER,
-                    input.object_lock_retain_until_date.as_ref(),
+                    // The TEXT that header carried, as the request spelled it — the echo
+                    // `PutObject` answers the same refusal with.
+                    crate::service::wire::header_as_sent(
+                        ctx.parts(),
+                        crate::state::OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER,
+                    )
+                    .as_deref(),
                 )
                 .unwrap_or_else(|| {
                     crate::scaffolded::Scaffolded::unmodeled(

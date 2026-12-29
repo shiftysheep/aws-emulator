@@ -181,6 +181,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
         let now = ::std::time::SystemTime::now();
+
+        // The change set a connected source's sync published is materialised here too,
+        // so this read and `ListChangeSets` can never disagree about what the agent
+        // context holds. Only the agent context this request addresses is settled
+        // ([`crate::state::settle_catalog_ingestions`]).
+        crate::state::settle_catalog_ingestions(
+            &*self.engine,
+            &state,
+            &input.agent_context_id,
+            now,
+        );
+
         let mut store = state.lock();
 
         // The resource this request addresses is the CHANGE SET, and the change set is
@@ -203,6 +215,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(GetChangeSetOutput {
+            // "The ARN of the connection that produced this change set. Absent for a
+            // change that no connection produced, such as a direct `CreateChangeSet`
+            // call, and for every `ACL_RESTRICTED` change set."
+            connection_arn: change_set.reported_connection_arn(),
             id: change_set.id,
             agent_context_id: change_set.agent_context_id,
             status: change_set.status,
@@ -214,8 +230,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // writes change sets for give none.
             status_reason: None,
             change_set_version: change_set.version,
-            // "Absent for a change that no connection produced."
-            connection_arn: None,
         })
     }
 }

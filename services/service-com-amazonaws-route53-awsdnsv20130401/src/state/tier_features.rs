@@ -55,7 +55,7 @@ pub fn public_dns_fallback_available_in_tier(tier: &str) -> bool {
 #[must_use]
 pub fn enabled_outside_tier(zone: &StoredZone, tier: &str) -> Vec<String> {
     let mut blocking = change_guardrails::enabled_outside_tier(&zone.enabled_change_guardrails, tier);
-    if zone.public_dns_fallback_enabled && !public_dns_fallback_available_in_tier(tier) {
+    if zone.public_dns_fallback_enabled() && !public_dns_fallback_available_in_tier(tier) {
         blocking.push(PUBLIC_DNS_FALLBACK.to_string());
     }
     blocking

@@ -14,10 +14,14 @@
 //!    blank-line-delimited blocks reads each header line on its own;
 //! 4. `Converted Traversal` — the plan the engine converts the traversal into, with the
 //!    steps conversion left to the step iterators named in a `+ not converted into Neptune
-//!    steps:` trailer;
+//!    steps:` trailer, which closes the section whether or not a step was left behind;
 //! 5. `Optimized Traversal` — the same plan after optimization, which folds a filter into
 //!    the pattern it constrains and answers a terminal count inside the graph query;
 //! 6. `Predicates` — how many distinct predicates the graph being queried holds.
+//!
+//! Every one of those sections is terminated by a blank line, the LAST one included, so the
+//! whole report reads as a sequence of blank-line-delimited blocks however much of the
+//! traversal the plan pushed down.
 //!
 //! Both plan sections print the SAME plan ([`ExplainPlan`], built by this module's parent)
 //! and differ only in how much of it is optimized, which is why the plan is carried in its
@@ -124,6 +128,7 @@ pub fn gremlin_explain_report(
 
     heading(&mut report, "Predicates");
     let _ = writeln!(report, "# of predicates: {}", context.predicate_count);
+    let _ = writeln!(report);
     report
 }
 
@@ -154,6 +159,11 @@ pub(super) fn heading(report: &mut String, name: &str) {
 
 /// One plan section's body: the Neptune steps the plan is made of, then the steps that are
 /// not Neptune steps at all and are left to the step iterators.
+///
+/// The trailer naming those steps is the section's LAST line and is written whatever the plan
+/// left behind: a plan that converted every step occupies that position with an empty line,
+/// so a section's termination does not depend on how much of the traversal went down and
+/// every plan section is closed the same way.
 pub(super) fn write_plan(report: &mut String, plan: &ExplainPlan, optimized: bool) {
     let _ = writeln!(report, "Neptune steps:");
     let _ = writeln!(report, "[");
@@ -162,21 +172,25 @@ pub(super) fn write_plan(report: &mut String, plan: &ExplainPlan, optimized: boo
         let _ = writeln!(report, "{}", entries.join(",\n"));
     }
     let _ = writeln!(report, "]");
+    let _ = writeln!(report, "{}", left_behind_trailer(plan, optimized));
+}
 
+/// The trailer line one plan section closes with: the steps it left to the step iterators,
+/// each named and terminated so a list of them reads the same however many there are, or the
+/// empty line when it left none.
+fn left_behind_trailer(plan: &ExplainPlan, optimized: bool) -> String {
     let left_behind = not_converted(plan, optimized);
-    if !left_behind.is_empty() {
-        // Each step is named and terminated, so a list of them reads the same however many
-        // there are.
-        let _ = writeln!(
-            report,
-            "+ not converted into Neptune steps: {}",
-            left_behind
-                .iter()
-                .map(|step| format!("{step},"))
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
+    if left_behind.is_empty() {
+        return String::new();
     }
+    format!(
+        "+ not converted into Neptune steps: {}",
+        left_behind
+            .iter()
+            .map(|step| format!("{step},"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    )
 }
 
 /// The Neptune steps one plan section lists, each already indented as a list entry.

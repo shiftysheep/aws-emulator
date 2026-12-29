@@ -171,8 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 UpdateDirectoryConfigErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::resource_not_found_message(
-                            crate::state::DIRECTORY_CONFIG_KIND,
+                        message: Some(crate::state::directory_config_not_found_message(
                             &input.directory_name,
                         )),
                     },

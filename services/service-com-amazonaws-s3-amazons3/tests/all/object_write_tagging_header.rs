@@ -347,13 +347,14 @@ async fn a_header_tag_set_past_a_published_limit_is_refused_and_stores_nothing()
     );
 
     // One row per published bound, each ONE past it, plus the key-uniqueness the set has,
-    // the empty key the modelled `Tag$Key` (`length {min 1}`) could never carry, and the
+    // the pair that names no query parameter at all, and the
     // character class every tag shares. The code says WHICH class of restriction broke: a
     // set bigger than the resource may hold is `BadRequest`, an individual tag that
     // does not pass input validation — its key, its value, or the characters either carries
     // — is `InvalidTag`, and a HEADER that is not the URL query string it is declared to be
-    // (a value half that is the encoding of no text at all, or one tag named twice) is
-    // `InvalidArgument` about that header (see `super::inline_tagging_header_grammar`).
+    // (a value half that is the encoding of no text at all, a pair naming no parameter, or
+    // one tag named twice) is `InvalidArgument` about that header (see
+    // `super::inline_tagging_header_grammar`).
     let rows: Vec<(&str, String, &str)> = vec![
         (
             "one pair past the per-object count bound",
@@ -391,7 +392,10 @@ async fn a_header_tag_set_past_a_published_limit_is_refused_and_stores_nothing()
             "alpha=1&beta=2&alpha=3".to_string(),
             "InvalidArgument",
         ),
-        ("an empty key", "=value".to_string(), "InvalidTag"),
+        // A pair whose NAME half is empty names no query parameter, so the header is not the
+        // URL query string it is declared to be — the `InvalidArgument` about that header,
+        // rather than a refusal of a tag key the request never spelled.
+        ("a pair naming no parameter", "=value".to_string(), "InvalidArgument"),
         (
             "a percent-escaped astral-plane symbol as the value",
             "mood=%F0%9F%98%80".to_string(),

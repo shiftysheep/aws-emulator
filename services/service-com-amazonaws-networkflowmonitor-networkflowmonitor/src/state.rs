@@ -2,11 +2,12 @@
 
 //! Engine state for the com-amazonaws-networkflowmonitor-networkflowmonitor service.
 //!
-//! The records here are the ONLY place a Network Flow Monitor scope, monitor or
-//! top-contributors query exists: every implemented handler in `src/ops/` mints
-//! into this store or reads out of it, so a create is observable by the next
-//! get/list, a delete by the next reader, and a started query by the next status
-//! poll.
+//! The records here are the ONLY place a Network Flow Monitor scope, monitor,
+//! performance monitor or query of any of this service's query families exists
+//! ([`QueryKind`], the performance-monitor plane included): every implemented handler
+//! in `src/ops/` mints into this store or reads out of it, so a create is observable
+//! by the next get/list, a delete by the next reader, and a started query by the next
+//! status poll.
 //!
 //! Two things this slice deliberately does NOT emulate, so a reader does not
 //! mistake a modelled error for reachable behaviour: PRINCIPAL authorization (the
@@ -131,12 +132,14 @@ pub const MAX_SCOPES: usize = 100;
 /// own ceiling rather than a published quota.
 pub const MAX_MONITORS: usize = 100;
 
-/// The most top-contributors queries this emulator holds at once, for the same
+/// The most queries this emulator holds at once — every query family of this service
+/// counted together, because one map holds them all
+/// ([`ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::queries`]) — for the same
 /// reason and with the same refusal as [`MAX_MONITORS`]: a `StartQuery*` past it is
 /// refused with the modelled `ServiceQuotaExceededException` (HTTP 402), which all
-/// three `StartQuery*` operations declare, rather than letting an unauthenticated
+/// four `StartQuery*` operations declare, rather than letting an unauthenticated
 /// caller grow this process's memory one query record at a time. A query record is
-/// fixed size (the window, the metric and the status it was started with), so the
+/// fixed size (the window, the terms it was started with and its status), so the
 /// store's query half is bounded by this number alone. AWS publishes its own query
 /// quota and it is not this number; this is the emulator's own ceiling, chosen well
 /// above what a client script needs.
@@ -146,8 +149,8 @@ pub const MAX_QUERIES: usize = 200;
 /// `RUNNING`, and how long it stays `RUNNING` before the clock owes it the terminal
 /// `SUCCEEDED` (`QueryStatus`: QUEUED | RUNNING | SUCCEEDED | FAILED | CANCELED).
 ///
-/// AWS does not document how long a top-contributors query takes, so both spans are
-/// chosen rather than cited: long enough that a caller polling straight after
+/// AWS does not document how long a query of this service's query interface takes, so
+/// both spans are chosen rather than cited: long enough that a caller polling straight after
 /// `StartQuery*` still observes `QUEUED`, short enough that a client script does not
 /// wait. The due instants are stored on the record ([`Query::running_at`],
 /// [`Query::succeeded_at`]) and materialized by whichever call runs after they fall
@@ -491,11 +494,12 @@ impl Monitor {
             .unwrap_or_default();
 
         let local = merged_entries(&self.local_resources, local_to_remove, local_to_add);
-        if local.len() > MAX_MONITOR_RESOURCES {
-            return Err(field_validation(
-                "localResourcesToAdd",
-                too_many_resources(local.len()),
-            ));
+        if let Some(refusal) = list_overflow(
+            &[("localResourcesToAdd", local.len())],
+            MAX_MONITOR_RESOURCES,
+            too_many_resources,
+        ) {
+            return Err(refusal);
         }
         if local.len() < MIN_MONITOR_LOCAL_RESOURCES {
             return Err(field_validation(
@@ -504,11 +508,12 @@ impl Monitor {
             ));
         }
         let remote = merged_entries(&self.remote_resources, remote_to_remove, remote_to_add);
-        if remote.len() > MAX_MONITOR_RESOURCES {
-            return Err(field_validation(
-                "remoteResourcesToAdd",
-                too_many_resources(remote.len()),
-            ));
+        if let Some(refusal) = list_overflow(
+            &[("remoteResourcesToAdd", remote.len())],
+            MAX_MONITOR_RESOURCES,
+            too_many_resources,
+        ) {
+            return Err(refusal);
         }
 
         // The Region rule of this monitor's own Region, over the lists this update
@@ -529,11 +534,11 @@ impl Monitor {
     }
 }
 
-/// Which family of top-contributors query a record is, and so which operations
-/// reach it: the model binds three independent query lifecycles over three
-/// different URI families, each with its own `StartQuery*`, `StopQuery*`,
-/// `GetQueryStatus*` and `GetQueryResults*`. A `queryId` minted by one is not a
-/// query of another, so the kind is part of a lookup.
+/// Which query family a record is, and so which operations reach it: the model binds
+/// FOUR independent query lifecycles over four different URI families — the three
+/// top-contributors families and the performance-monitor one — each with its own
+/// `StartQuery*`, `StopQuery*`, `GetQueryStatus*` and `GetQueryResults*`. A `queryId`
+/// minted by one is not a query of another, so the kind is part of a lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryKind {
     /// `POST /monitors/{monitorName}/topContributorsQueries`.
@@ -991,49 +996,78 @@ pub fn cross_region_targets(
         })
 }
 
+/// Which list-shaped member of a request names more entries than this service
+/// holds, as the modelled 400 to refuse that request with — or `None` when every
+/// `(member, length)` pair is within `ceiling`.
+///
+/// The ONE place this service decides that rule. Every list a record of this
+/// service holds is bounded by a stored ceiling, and a request past it is always
+/// refused the same way: take the request's `(member, length)` pairs in the order
+/// the member list is written, find the FIRST one past the ceiling, and render
+/// [`field_validation`] from that member's own name and the reason the family's
+/// renderer words for that length ([`too_many_resources`] for a monitor's
+/// resource lists, [`too_many_targets`] for a scope's `targets`). Both write
+/// paths of each record call it with the lists they would store, so a ceiling can
+/// never be sidestepped by creating the oversized record instead of growing one
+/// into it, and which member is named, which length is measured and the order the
+/// pairs are examined in change for every caller at once.
+pub fn list_overflow(
+    named: &[(&'static str, usize)],
+    ceiling: usize,
+    reason: fn(usize) -> String,
+) -> Option<ValidationException> {
+    named
+        .iter()
+        .find(|(_, length)| *length > ceiling)
+        .map(|&(member, length)| field_validation(member, reason(length)))
+}
+
 /// Which member of an `UpdateMonitor` request this service will not accept on the
-/// request's own terms, and why — or `None` when every one of its four resource
-/// lists is within [`MAX_MONITOR_RESOURCES`].
+/// request's own terms, as the modelled 400 to refuse it with — or `None` when
+/// every one of its four resource lists is within [`MAX_MONITOR_RESOURCES`].
 ///
 /// This is the FIRST thing the handler checks, before it reads the monitor,
 /// fingerprints the request or merges anything: no list a monitor may hold can
 /// name more entries than a monitor holds, whether it adds them or removes them,
 /// so every later step — the work the merge does, and the digest the remembered
 /// `clientToken` keeps — is derived from a request this ceiling already bounds.
-pub fn request_overflow(input: &UpdateMonitorInput) -> Option<(&'static str, String)> {
-    [
-        (
-            "localResourcesToAdd",
-            input.local_resources_to_add.as_deref().unwrap_or_default().len(),
-        ),
-        (
-            "localResourcesToRemove",
-            input
-                .local_resources_to_remove
-                .as_deref()
-                .unwrap_or_default()
-                .len(),
-        ),
-        (
-            "remoteResourcesToAdd",
-            input
-                .remote_resources_to_add
-                .as_deref()
-                .unwrap_or_default()
-                .len(),
-        ),
-        (
-            "remoteResourcesToRemove",
-            input
-                .remote_resources_to_remove
-                .as_deref()
-                .unwrap_or_default()
-                .len(),
-        ),
-    ]
-    .into_iter()
-    .find(|(_, named)| *named > MAX_MONITOR_RESOURCES)
-    .map(|(member, named)| (member, too_many_resources(named)))
+/// The refusal itself is rendered by [`list_overflow`], the one place this
+/// service words a list past its ceiling.
+pub fn request_overflow(input: &UpdateMonitorInput) -> Option<ValidationException> {
+    list_overflow(
+        &[
+            (
+                "localResourcesToAdd",
+                input.local_resources_to_add.as_deref().unwrap_or_default().len(),
+            ),
+            (
+                "localResourcesToRemove",
+                input
+                    .local_resources_to_remove
+                    .as_deref()
+                    .unwrap_or_default()
+                    .len(),
+            ),
+            (
+                "remoteResourcesToAdd",
+                input
+                    .remote_resources_to_add
+                    .as_deref()
+                    .unwrap_or_default()
+                    .len(),
+            ),
+            (
+                "remoteResourcesToRemove",
+                input
+                    .remote_resources_to_remove
+                    .as_deref()
+                    .unwrap_or_default()
+                    .len(),
+            ),
+        ],
+        MAX_MONITOR_RESOURCES,
+        too_many_resources,
+    )
 }
 
 /// The list a create stores for the list a request carried: the same entries in
@@ -1239,10 +1273,11 @@ pub struct ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
     /// `scopeArn` or a `resourceArn` resolves it without scanning the store. This
     /// is how `CreateMonitor` refuses a `scopeArn` that is not a stored scope.
     pub arn_index: HashMap<String, ResourceRef>,
-    /// Every top-contributors query, keyed by `queryId` — a `BTreeMap`, so a walk
-    /// over the store is in a stable order. One map holds all three query families
+    /// Every query of every family, keyed by `queryId` — a `BTreeMap`, so a walk over
+    /// the store is in a stable order. One map holds all FOUR query families
+    /// ([`QueryKind`]), the sealed handles of the performance-monitor plane included,
     /// because a `queryId` is unique across the store and each record names its own
-    /// [`QueryKind`]; splitting them would mean three lookups for one id.
+    /// kind; splitting them would mean four lookups for one id.
     pub queries: BTreeMap<String, Query>,
     /// Source of the sequence number behind every minted `scopeId`. Monotonic, so
     /// no two scopes in one store ever share an id.
@@ -1665,10 +1700,24 @@ pub fn query_id(sequence: u64) -> String {
 /// [`query_id`] mints.
 ///
 /// `queryId` is a plain `String` in the model, so nothing before a handler runs
-/// narrows it; the form is still part of the request's SHAPE, and the operations that
-/// have no absence to report about an id ([`invalid_query_id`]) refuse it on that form
-/// alone. The performance-monitor plane's reads report an absence instead, and its
-/// handles are not identifiers at all, so none of them asks this.
+/// narrows it; the form is still part of the request's SHAPE, and an operation with
+/// NOTHING ELSE to answer about an id refuses it on that form alone
+/// ([`invalid_query_id`]). Those are the operations whose output shape is EMPTY and
+/// whose model declares no absence — three of them, the top-contributors stops
+/// `StopQueryMonitorTopContributors`, `StopQueryWorkloadInsightsTopContributors` and
+/// `StopQueryWorkloadInsightsTopContributorsData` — and they are the ONLY call sites of
+/// this predicate: this census names them so that a fourth is not added to it.
+///
+/// Every other operation taking a `queryId` has something of its own to answer with and
+/// so decides on what the id RESOLVES to, never on its form. The three
+/// `GetQueryStatus*TopContributors` carry a `@required` `status` and no modelled
+/// absence, so whatever they cannot resolve reports the terminal status of work nobody
+/// is running
+/// ([`ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::reported_query_status`]);
+/// the three `GetQueryResults*TopContributors` and the whole performance-monitor plane
+/// declare `ResourceNotFoundException` and report that absence ([`query_not_found`]),
+/// the performance-monitor plane's handles not being identifiers at all. Asking this of
+/// any of them would refuse a call AWS serves or re-word an absence it reports.
 pub fn is_query_id(value: &str) -> bool {
     is_uuid_shaped(value)
 }

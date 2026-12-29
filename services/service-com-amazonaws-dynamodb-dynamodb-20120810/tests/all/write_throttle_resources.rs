@@ -23,8 +23,10 @@
 //! an index's own ceiling turned down; `hot_partition_key_write_rate.rs` pins the RATE the
 //! per-partition-key ceiling sustains, where this suite pins only what its refusal names.
 //!
-//! Nothing here measures the wall clock: each row writes until a ceiling refuses it, inside
-//! a bound, and asserts what the refusal says.
+//! Nothing here measures the wall clock: on each of the three surfaces a row writes until a
+//! ceiling refuses it, inside a bound, and asserts what the refusal says. A ceiling bounds a
+//! RATE, so credit refills while a test's own calls are in flight — which is why each surface
+//! LOOKS AGAIN for its refusal instead of taking a ceiling another surface met as still met.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -240,13 +242,13 @@ fn partition_of(row: &Row, at: usize) -> String {
     }
 }
 
-/// Write `row`'s items until a ceiling refuses one, answering the refusal body and the key of
-/// an item that LANDED (which a delete can then address).
+/// Write `row`'s items until a ceiling refuses one, answering the refusal body and the keys of
+/// the items that LANDED (which a delete can then address), newest first.
 async fn written_until_refused(
     router: &MultiServiceRouter,
     row: &Row,
-) -> (Value, (String, String)) {
-    let mut landed: Option<(String, String)> = None;
+) -> (Value, Vec<(String, String)>) {
+    let mut landed: Vec<(String, String)> = Vec::new();
     for at in 0..MOST_WRITES {
         let key = (partition_of(row, at), format!("s{at}"));
         let (status, answered) = call(
@@ -256,7 +258,7 @@ async fn written_until_refused(
         )
         .await;
         if status == 200 {
-            landed = Some(key);
+            landed.insert(0, key);
             continue;
         }
         assert_eq!(
@@ -265,19 +267,84 @@ async fn written_until_refused(
              {answered}",
             row.case
         );
-        let landed = landed.unwrap_or_else(|| {
-            panic!(
-                "case {:?}: the credit a table seconds old holds admits the first write, but \
-                 write {at} was the first and it was refused with {answered}",
-                row.case
-            )
-        });
+        assert!(
+            !landed.is_empty(),
+            "case {:?}: the credit a table seconds old holds admits the first write, but \
+             write {at} was the first and it was refused with {answered}",
+            row.case
+        );
         return (answered, landed);
     }
     panic!(
         "case {:?}: a stream of {MOST_WRITES} writes of {} bytes must meet the ceiling under \
          test",
         row.case, row.payload_bytes
+    );
+}
+
+/// Store items of `row`'s shape through `UpdateItem` until a ceiling refuses one, answering
+/// that refusal's status and body.
+///
+/// It LOOKS AGAIN rather than taking the ceiling the stream of puts met as still met: a
+/// ceiling bounds a RATE, so credit refills while this test's own calls are in flight and how
+/// much of it has come back by the time the next call arrives follows how fast the host is
+/// running them, not the rule under test. Each attempt draws the same units a put did, so a
+/// stream of them meets the ceiling however the calls are spaced — which is what the suite's
+/// "nothing here measures the wall clock" is about.
+async fn updated_until_refused(router: &MultiServiceRouter, row: &Row) -> (u16, Value) {
+    for at in 0..MOST_WRITES {
+        let partition = partition_of(row, MOST_WRITES + at);
+        let (status, answered) = call(
+            router,
+            "UpdateItem",
+            json!({"TableName": row.table,
+                   "Key": {"pk": {"S": partition},
+                           "sk": {"S": format!("probe{at}")}},
+                   "UpdateExpression": "SET #p = :p, gpk = :g, npk = :n",
+                   "ExpressionAttributeNames": {"#p": "payload"},
+                   "ExpressionAttributeValues": {
+                       ":p": {"S": "x".repeat(row.payload_bytes)},
+                       ":g": {"S": partition},
+                       ":n": {"S": partition},
+                   }}),
+        )
+        .await;
+        if status != 200 {
+            return (status, answered);
+        }
+    }
+    panic!(
+        "case {:?}: a stream of {MOST_WRITES} updates of {} bytes must meet the ceiling under \
+         test",
+        row.case, row.payload_bytes
+    );
+}
+
+/// Remove the items at `landed` through `DeleteItem` until a ceiling refuses one, answering
+/// that refusal's status and body. It looks again for the reason [`updated_until_refused`]
+/// states, over the items the puts left behind — a removal costing the table and each index
+/// exactly what storing the item did.
+async fn deleted_until_refused(
+    router: &MultiServiceRouter,
+    row: &Row,
+    landed: &[(String, String)],
+) -> (u16, Value) {
+    for (partition, sort) in landed {
+        let (status, answered) = call(
+            router,
+            "DeleteItem",
+            json!({"TableName": row.table,
+                   "Key": {"pk": {"S": partition}, "sk": {"S": sort}}}),
+        )
+        .await;
+        if status != 200 {
+            return (status, answered);
+        }
+    }
+    panic!(
+        "case {:?}: removing the {} items the puts left must meet the ceiling under test",
+        row.case,
+        landed.len()
     );
 }
 
@@ -311,47 +378,39 @@ async fn a_refused_write_names_the_resource_whose_ceiling_bound() {
             row.case
         );
 
-        // The same ceiling, met through the other two item-API writes: an update that stores
-        // an item of the same shape, and a delete of an item that LANDED — whose removal
-        // costs the table and each index exactly what storing it did.
-        let (status, refused) = call(
-            &router,
-            "UpdateItem",
-            json!({"TableName": row.table,
-                   "Key": {"pk": {"S": partition_of(&row, MOST_WRITES)},
-                           "sk": {"S": "probe"}},
-                   "UpdateExpression": "SET #p = :p, gpk = :g, npk = :n",
-                   "ExpressionAttributeNames": {"#p": "payload"},
-                   "ExpressionAttributeValues": {
-                       ":p": {"S": "x".repeat(row.payload_bytes)},
-                       ":g": {"S": partition_of(&row, MOST_WRITES)},
-                       ":n": {"S": partition_of(&row, MOST_WRITES)},
-                   }}),
-        )
-        .await;
+        // The same ceiling, met through the other two item-API writes: updates that store
+        // items of the same shape, and deletes of the items that LANDED — whose removal
+        // costs the table and each index exactly what storing them did.
+        let (status, refused) = updated_until_refused(&router, &row).await;
         assert_eq!(
-            (status, error_code(&refused), reasons_of(&refused)),
+            (
+                status,
+                error_code(&refused),
+                message(&refused),
+                reasons_of(&refused)
+            ),
             (
                 400,
                 "ProvisionedThroughputExceededException".to_string(),
+                row.sentence.to_string(),
                 expected.clone()
             ),
             "case {:?} on UpdateItem: the same ceiling names the same resource, got {status} \
              with {refused}",
             row.case
         );
-        let (status, refused) = call(
-            &router,
-            "DeleteItem",
-            json!({"TableName": row.table,
-                   "Key": {"pk": {"S": landed.0}, "sk": {"S": landed.1}}}),
-        )
-        .await;
+        let (status, refused) = deleted_until_refused(&router, &row, &landed).await;
         assert_eq!(
-            (status, error_code(&refused), reasons_of(&refused)),
+            (
+                status,
+                error_code(&refused),
+                message(&refused),
+                reasons_of(&refused)
+            ),
             (
                 400,
                 "ProvisionedThroughputExceededException".to_string(),
+                row.sentence.to_string(),
                 expected
             ),
             "case {:?} on DeleteItem: the same ceiling names the same resource, got {status} \

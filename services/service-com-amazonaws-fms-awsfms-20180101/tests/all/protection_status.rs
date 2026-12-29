@@ -1225,3 +1225,172 @@ async fn get_protection_status_reports_only_attacks_on_the_resources_the_policy_
         );
     }
 }
+
+/// The Elastic IP resource type, another of the types the `Policy$ResourceType`
+/// documentation lists as valid for a Shield Advanced policy. Amazon EC2
+/// addresses an Elastic IP as `elastic-ip/<AllocationId>`, so this row also
+/// covers a type whose ARN spelling differs from its name.
+const EC2_ELASTIC_IP: &str = "AWS::EC2::EIP";
+
+/// The `Policy$ResourceType` value that names no resource type but points at
+/// `ResourceTypeList`: "To apply this policy to multiple resource types, specify
+/// a resource type of `ResourceTypeList` and then specify the resource types in a
+/// `ResourceTypeList`" (`Policy$ResourceType`).
+const RESOURCE_TYPE_LIST_SENTINEL: &str = "ResourceTypeList";
+
+/// One row of the document-form table: how a policy document names the resource
+/// types it covers, and which of the seeded attacks the policy then reports.
+struct ScopeForm {
+    case: &'static str,
+    /// The `PolicyName` the row is stored under.
+    name: &'static str,
+    /// The document's `Policy$ResourceType`.
+    resource_type: &'static str,
+    /// The document's `Policy$ResourceTypeList`, or `None` when the row names
+    /// the member not at all.
+    resource_type_list: Option<&'static [&'static str]>,
+    /// The attacks the row's policy reports, in the chronological order they are
+    /// seeded in.
+    expected: &'static [&'static str],
+}
+
+/// Store one Shield Advanced policy covering the resource types a document row
+/// names, and return the `PolicyId` the service minted for it.
+async fn put_policy_over_resource_types(router: &MultiServiceRouter, form: &ScopeForm) -> String {
+    let mut policy = policy_scoped_for_type(
+        form.name,
+        "SHIELD_ADVANCED",
+        form.resource_type,
+        Some(json!({ "ACCOUNT": SCOPED_ACCOUNTS })),
+        None,
+    );
+    if let Some(list) = form.resource_type_list {
+        policy["ResourceTypeList"] = json!(list);
+    }
+    let (status, body) = call(router, "PutPolicy", &json!({ "Policy": policy })).await;
+    assert_eq!(
+        status, 200,
+        "case {:?}: expected PutPolicy to accept the document and answer 200, got {status} with \
+         {body}",
+        form.case
+    );
+    body["Policy"]["PolicyId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {:?}: PutPolicy reported no PolicyId: {body}", form.case))
+        .to_string()
+}
+
+/// Which resource types a policy covers is read off BOTH members a document
+/// states its scope in, and a `ResourceType` of `ResourceTypeList` names no
+/// resource type at all: it points at `ResourceTypeList`, so the types the policy
+/// covers are that member's entries and nothing is ever classified against the
+/// pointer itself.
+///
+/// The rows span what that reading generalises over: the member the types are
+/// named in (`ResourceType` alone, `ResourceTypeList` behind the pointer, and
+/// both at once), how many types a document names, and which types they are —
+/// and the attacked resources include one whose ARN resource field spells the
+/// pointer itself, which no policy covers however its document is written.
+#[tokio::test]
+async fn get_protection_status_reads_both_members_a_policy_states_its_resource_types_in() {
+    let (router, engine) = emulator_with_engine();
+    associate_admin(&router).await;
+    let scoped = SCOPED_ACCOUNTS[0];
+
+    // Seeded in this order, one second apart, so the chronological order the
+    // operation serves is the seeding's order filtered by what each policy
+    // covers.
+    let attacked = [
+        (
+            "an elastic ip",
+            format!("arn:aws:ec2:{REGION}:{scoped}:elastic-ip/eipalloc-0abc"),
+        ),
+        (
+            "a load balancer",
+            format!("arn:aws:elasticloadbalancing:{REGION}:{scoped}:loadbalancer/app/covered/1"),
+        ),
+        (
+            // CloudFront is global, so its ARN carries no Region at all.
+            "a distribution",
+            format!("arn:aws:cloudfront::{scoped}:distribution/E1SENTINEL"),
+        ),
+        (
+            // The resource field spells the POINTER, not a resource type: no
+            // policy covers it, whichever member its document names its types
+            // in.
+            "a resource whose ARN spells the pointer",
+            format!("arn:aws:ec2:{REGION}:{scoped}:resource-type-list/abc"),
+        ),
+        (
+            // The same, written in the plural the ARN of a collection-shaped
+            // resource field would carry.
+            "a resource whose ARN spells the pointer in the plural",
+            format!("arn:aws:fms:{REGION}:{scoped}:resource-type-lists/abc"),
+        ),
+    ];
+    for (index, (attack_id, resource_arn)) in attacked.iter().enumerate() {
+        seed_attack_on(
+            &engine,
+            resource_arn,
+            &Attack {
+                attack_id,
+                account: scoped,
+                start_secs: index as u64,
+                start_millis: 0,
+                duration_secs: Some(60),
+                vectors: &["UDP_TRAFFIC"],
+            },
+        );
+    }
+
+    let forms = [
+        ScopeForm {
+            case: "one type in ResourceType alone",
+            name: "scope-plain-eip",
+            resource_type: EC2_ELASTIC_IP,
+            resource_type_list: None,
+            expected: &["an elastic ip"],
+        },
+        ScopeForm {
+            case: "the same one type behind the pointer",
+            name: "scope-pointer-eip",
+            resource_type: RESOURCE_TYPE_LIST_SENTINEL,
+            resource_type_list: Some(&[EC2_ELASTIC_IP]),
+            expected: &["an elastic ip"],
+        },
+        ScopeForm {
+            case: "two types behind the pointer",
+            name: "scope-pointer-two",
+            resource_type: RESOURCE_TYPE_LIST_SENTINEL,
+            resource_type_list: Some(&[EC2_ELASTIC_IP, ELBV2_LOAD_BALANCER]),
+            expected: &["an elastic ip", "a load balancer"],
+        },
+        ScopeForm {
+            case: "one type in each member",
+            name: "scope-both-members",
+            resource_type: ELBV2_LOAD_BALANCER,
+            resource_type_list: Some(&[EC2_ELASTIC_IP]),
+            expected: &["an elastic ip", "a load balancer"],
+        },
+        ScopeForm {
+            case: "a global type behind the pointer",
+            name: "scope-pointer-distribution",
+            resource_type: RESOURCE_TYPE_LIST_SENTINEL,
+            resource_type_list: Some(&[CLOUDFRONT_DISTRIBUTION]),
+            expected: &["a distribution"],
+        },
+    ];
+
+    for form in &forms {
+        let policy_id = put_policy_over_resource_types(&router, form).await;
+        let (_, body) = report(&router, form.case, &policy_id).await;
+        assert_eq!(
+            reported_ids(form.case, &body),
+            form.expected,
+            "case {:?}: a policy reports exactly the attacks on resources of the types its \
+             document names, expected {:?}, got {body}",
+            form.case,
+            form.expected
+        );
+    }
+}

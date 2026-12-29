@@ -168,7 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ActivateEmailContactErrorModeled::InternalServerException(
-                audited.store_unavailable("the email contact store is unavailable"),
+                audited.store_unavailable(crate::state::STORE_UNAVAILABLE),
             )
         })?;
 

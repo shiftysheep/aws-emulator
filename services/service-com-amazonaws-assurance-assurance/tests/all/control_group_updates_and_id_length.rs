@@ -394,7 +394,7 @@ async fn an_update_of_a_group_nobody_created_is_not_found_and_writes_nothing() {
             FRAMEWORK,
             VERSION,
             "A.2",
-            state::control_group_to_update_not_found_message("A.2"),
+            state::named_control_group_not_found_message("A.2"),
         ),
     ] {
         let refused = update_control_group(
@@ -630,7 +630,7 @@ fn the_fixed_text_of_every_control_group_write_message_is_pinned() {
         ),
         (
             "an identifier an update found no group under",
-            state::control_group_to_update_not_found_message("NETWORK"),
+            state::named_control_group_not_found_message("NETWORK"),
             "Control group not found: NETWORK".to_string(),
         ),
     ] {

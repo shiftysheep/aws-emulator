@@ -737,11 +737,21 @@ async fn dry_run_reports_the_permitted_outcome_without_creating() {
         "DryRun=true must create nothing"
     );
 
-    // The default VPC already holds a group named `default`, so this request would be
-    // refused — and a dry run of it reports THAT, not DryRunOperation.
+    // A request the service would refuse: the name a group of this VPC already holds. A dry
+    // run of it reports THAT refusal, not DryRunOperation.
+    let taken = vec![
+        param("GroupName", "already-here"),
+        param("GroupDescription", "the group that takes the name"),
+        param("VpcId", &vpc_id),
+    ];
+    let (status, body) = create(&router, &taken).await;
+    assert_eq!(
+        status, 200,
+        "the group that takes the name must be created, got {status} with body {body}"
+    );
     let refused = vec![
-        param("GroupName", "default"),
-        param("GroupDescription", "a duplicate of the default group"),
+        param("GroupName", "already-here"),
+        param("GroupDescription", "a second group of that name"),
         param("VpcId", &vpc_id),
         param("DryRun", "true"),
     ];
@@ -769,7 +779,7 @@ async fn dry_run_reports_the_permitted_outcome_without_creating() {
     );
     assert_eq!(
         held_groups(&engine),
-        baseline + 1,
+        baseline + 2,
         "DryRun=false must create the group"
     );
 }

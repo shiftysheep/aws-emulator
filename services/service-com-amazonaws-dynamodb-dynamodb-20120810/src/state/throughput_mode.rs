@@ -37,12 +37,17 @@ pub fn requested_throughput_mode<'m>(
 /// `ProvisionedThroughput$ReadCapacityUnits` and `$WriteCapacityUnits` target
 /// `PositiveLongObject` — a long with a `@range` minimum of 1 and no maximum
 /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ProvisionedThroughput")`)
-/// — so the MODEL admits every positive long, while the service holds a capacity figure in
-/// a 32-bit signed integer: a value that does not fit it is refused as out of bounds while
-/// it is still being read, rather than as a quota the account could have raised
+/// — so the MODEL admits every positive long, while the service reads a capacity figure only
+/// up to the ceiling below: a value past it is refused as out of bounds while it is still
+/// being read, rather than as a quota the account could have raised
 /// ([`capacity_out_of_bounds_message`] is that refusal, and it is not a quota sentence).
-/// The ceiling is therefore that integer's own maximum.
-pub const MAX_PROVISIONED_CAPACITY_UNITS: i64 = i32::MAX as i64;
+///
+/// The figure is the bound the service's own refusal is observed to draw the line at, which
+/// is a round decimal rather than the width of any integer: the figure itself is READ — and
+/// then refused by the per-table throughput quota, a different rule with a different sentence
+/// ([`check_table_capacity_quota`]) — while one past it is refused as out of bounds.
+/// `tests/all/table_declaration_admission_rules.rs` reads both sides of it back.
+pub const MAX_PROVISIONED_CAPACITY_UNITS: i64 = 1_000_000_000_000;
 
 /// AWS's fixed text for a capacity figure the service cannot hold: the sentence states the
 /// value the request supplied and the member it supplied it for, and nothing of the table,

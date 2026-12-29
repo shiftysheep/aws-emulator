@@ -1094,10 +1094,60 @@ pub fn default_log_group(name: &str) -> String {
     format!("{DEFAULT_LOG_GROUP_PREFIX}/{name}")
 }
 
-/// The `message` of the 404 a MicroVM lookup answers, built from the
-/// `microvmIdentifier` the request carried.
+/// The token a MicroVM not-found refusal names the ADDRESS by when the value the request
+/// carried is no label this API could hold a MicroVM under: fixed text, angle brackets
+/// included, naming no caller value (recorded AWS behaviour).
+///
+/// It is a literal rather than a redaction: the service has no identifier to name, because
+/// the label it was addressed at reads as none ([`reads_as_a_microvm_label`]).
+pub const INVALID_MICROVM_IDENTIFIER: &str = "<invalid-microvm-id>";
+
+/// The widest label this API holds a resource of its own under, and the characters such a
+/// label is written with: `ImageName` is `@length(1..64)` with `@pattern ^[a-zA-Z0-9-_]+$`
+/// (`smithy_query(query="shape",shape="ImageName")`), the one name shape this model declares,
+/// while `MicrovmIdentifier` itself is `@length(1..256)` with no pattern at all — it admits
+/// an ARN as well, which is why the wider bound is the member's.
+const MAX_MICROVM_LABEL_CHARS: usize = 64;
+
+/// Whether `identifier` reads as a LABEL of this API: a value inside the width
+/// ([`MAX_MICROVM_LABEL_CHARS`]) and the alphabet a resource of this API is named under, as
+/// against one no identifier of it could be written as.
+fn reads_as_a_microvm_label(identifier: &str) -> bool {
+    !identifier.is_empty()
+        && identifier.chars().count() <= MAX_MICROVM_LABEL_CHARS
+        && identifier
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+}
+
+/// Whether the 404 for `identifier` names it: the value READS as a MicroVM of this API —
+/// either of the two address forms the member documents ([`addressed_microvm_id`]), or a
+/// label this API could hold one under ([`reads_as_a_microvm_label`]).
+pub fn names_the_addressed_microvm(identifier: &str) -> bool {
+    addressed_microvm_id(identifier).is_some() || reads_as_a_microvm_label(identifier)
+}
+
+/// The `message` of the 404 a MicroVM lookup answers for the `microvmIdentifier` the
+/// request carried.
+///
+/// The sentence has TWO forms and which one it takes follows from whether the value READS
+/// as something this API could hold a MicroVM under ([`names_the_addressed_microvm`]): after
+/// the fixed text `MicroVM not found: ` an identifier this service could hold a MicroVM
+/// under is named exactly as the request spelled it — the id form, an ARN of its MicroVM
+/// resource type, and a label inside the width and alphabet this API names a resource with
+/// alike — while a value no identifier of it could be written as is named by the fixed
+/// [`INVALID_MICROVM_IDENTIFIER`] token (recorded AWS behaviour, which echoes a label of the
+/// width a name takes and states the token for one written out to the member's own 256
+/// character ceiling). That is the one signal the two conditions differ by — a value that is
+/// no identifier at all, as against an identifier naming a MicroVM that is absent or gone.
+///
+/// Every call addressed at a `microvmIdentifier` builds its 404 here, so the four
+/// instance operations and both endpoint-token mints cannot word one condition two ways.
 pub fn microvm_not_found_message(identifier: &str) -> String {
-    format!("MicroVM not found: {identifier}")
+    match names_the_addressed_microvm(identifier) {
+        true => format!("MicroVM not found: {identifier}"),
+        false => format!("MicroVM not found: {INVALID_MICROVM_IDENTIFIER}"),
+    }
 }
 
 /// The `message` of the 400 a caller-requested run-state transition answers for a
@@ -2208,6 +2258,52 @@ pub fn mint_microvm_id() -> String {
     format!("{MICROVM_ID_PREFIX}{}", mint_microvm_image_id())
 }
 
+/// Whether `candidate` is written in the form this service mints a `microvmId` in
+/// ([`mint_microvm_id`]): the kind prefix ([`MICROVM_ID_PREFIX`]) followed by a UUID in the
+/// canonical lowercase hyphenated 8-4-4-4-12 text — the only ID form a MicroVM of this API
+/// is addressable by, whatever length the member admits.
+///
+/// The text is read back through the maintained `uuid` crate the mint renders it with
+/// (`service_common::uuid_from_random_bytes`) and compared with that crate's own canonical
+/// rendering, so neither the group boundaries nor the alphabet is spelled out a second time
+/// here: a value written in one of the other forms the crate parses (unhyphenated, braced,
+/// urn-prefixed, upper case) is not the text this service mints and so is no id of it.
+pub fn is_minted_microvm_id(candidate: &str) -> bool {
+    let Some(drawn) = candidate.strip_prefix(MICROVM_ID_PREFIX) else {
+        return false;
+    };
+    ::uuid::Uuid::try_parse(drawn).is_ok_and(|parsed| parsed.hyphenated().to_string() == drawn)
+}
+
+/// The resource TYPE a MicroVM's own ARN names ([`microvm_arn`]), and the type an ARN has
+/// to address for a `microvmIdentifier` to name a MicroVM at all.
+pub const MICROVM_ARN_RESOURCE_TYPE: &str = "microvm";
+
+/// The `microvmId` the `microvmIdentifier` `identifier` ADDRESSES, in whichever of the two
+/// forms the member documents it is written ("The ARN or ID of the MicroVm"): the id
+/// itself, or the id the resource field of an ARN of this service's MicroVM resource type
+/// carries ([`microvm_arn`]). `None` for a value that is neither — a label this API can
+/// hold no MicroVM under however long it is, and so no address at all.
+///
+/// Says NOTHING about whether such a MicroVM exists, or about which region or account holds
+/// it: an ARN of another partition, region or account is a well-formed address of a MicroVM
+/// this endpoint does not serve, which is an absence rather than an unreadable address (the
+/// store's own [`ComAmazonawsLambdamicrovmsLambdamicrovmsState::resolve_microvm_id`] takes
+/// that verdict).
+pub fn addressed_microvm_id(identifier: &str) -> Option<&str> {
+    let id = match identifier.starts_with(::service_common::arn::ARN_PREFIX) {
+        true => {
+            let parsed = ::service_common::arn::parse(identifier)?;
+            if parsed.vendor != ARN_NAMESPACE {
+                return None;
+            }
+            ::service_common::arn::resource_id_of_type(identifier, MICROVM_ARN_RESOURCE_TYPE)?
+        }
+        false => identifier,
+    };
+    is_minted_microvm_id(id).then_some(id)
+}
+
 /// A running (or terminated) MicroVM, keyed in
 /// [`ComAmazonawsLambdamicrovmsLambdamicrovmsState::microvms`] by its `microvmId`.
 #[derive(Debug, Clone)]
@@ -2998,13 +3094,19 @@ pub fn request_region(ctx: &::smithy_server_runtime::OperationContext<'_>) -> St
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
+/// The service namespace every ARN of this service carries in its vendor field: the
+/// `arnNamespace` the model declares (`lambda`). Read by the ARN BUILDERS below and by the
+/// readers that resolve an identifier back to a resource of this service
+/// ([`addressed_microvm_id`]), so the two cannot disagree about whose ARN a value is.
+pub const ARN_NAMESPACE: &str = "lambda";
+
 /// The ARN of the MicroVM image named `name` in `region`.
 ///
 /// `MicrovmImageArn` has pattern
 /// `^arn:[a-z0-9-]+:lambda:[a-z0-9-]*:[a-z0-9]*:microvm-image:.+$`, and the
-/// service's `arnNamespace` is `lambda`.
+/// service's `arnNamespace` is [`ARN_NAMESPACE`].
 pub fn microvm_image_arn(region: &str, name: &str) -> String {
-    ::engine::emulator_arn("lambda", region, &format!("microvm-image:{name}"))
+    ::engine::emulator_arn(ARN_NAMESPACE, region, &format!("microvm-image:{name}"))
 }
 
 /// The resource-type prefix of an AWS-MANAGED network connector's ARN, shared by the
@@ -3031,9 +3133,15 @@ pub fn managed_network_connector_arn(region: &str, name: &str) -> String {
 ///
 /// `MicrovmIdentifier` is documented as "The ARN or ID of the MicroVm", so each
 /// MicroVM carries an ARN an identifier can be resolved against; the service's
-/// `arnNamespace` is `lambda`.
+/// `arnNamespace` is [`ARN_NAMESPACE`] and the resource type is
+/// [`MICROVM_ARN_RESOURCE_TYPE`], the one the identifier reader parses an ARN form
+/// against ([`addressed_microvm_id`]).
 pub fn microvm_arn(region: &str, microvm_id: &str) -> String {
-    ::engine::emulator_arn("lambda", region, &format!("microvm:{microvm_id}"))
+    ::engine::emulator_arn(
+        ARN_NAMESPACE,
+        region,
+        &format!("{MICROVM_ARN_RESOURCE_TYPE}:{microvm_id}"),
+    )
 }
 
 /// A fresh authentication token for connecting a client to one MicroVM's endpoint,

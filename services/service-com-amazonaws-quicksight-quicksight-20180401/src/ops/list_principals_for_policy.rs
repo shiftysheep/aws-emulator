@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListPrincipalsForPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListPrincipalsForPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Lists the principals that hold one governance policy, answering from the assignments
+//! the writes of this resource persisted.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListPrincipalsForPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The principals are reported in the order of their own ARNs, one page at a time, with a
+//! `NextToken` that resumes after the last principal the page reported. A policy this
+//! store holds no record of is a miss — the model documents the `ResourceNotFoundException`
+//! — while a policy that exists and nothing holds is an empty `Principals` list. The read
+//! changes nothing a later caller sees.
 //!
 //! ## Shape of an operation
 //!
@@ -171,18 +170,102 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListPrincipalsForPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListPrincipalsForPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListPrincipalsForPolicy"))
+        // A report on stored state: nothing here writes to the store.
+        let _ = ctx;
+        let request_id = crate::state::next_request_id();
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListPrincipalsForPolicyErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the QuickSight store is unavailable".to_string()),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        let Some(policy) = crate::state::parse_governance_policy(&input.policy_arn) else {
+            return Err(ListPrincipalsForPolicyErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::policy_arn_invalid_message(
+                        "PolicyArn",
+                        &input.policy_arn,
+                    ),
+                    request_id: Some(request_id),
+                    field_list: None,
+                },
+            )
+            .into());
+        };
+
+        // A token this service did not issue names no position, so it is refused rather
+        // than read as "from the beginning".
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(after) => Some(after),
+                None => {
+                    return Err(ListPrincipalsForPolicyErrorModeled::ValidationException(
+                        ValidationException {
+                            message: "The NextToken value isn't valid.".to_string(),
+                            request_id: Some(request_id),
+                            field_list: None,
+                        },
+                    )
+                    .into())
+                }
+            },
+            None => None,
+        };
+
+        let store = state.lock();
+        if !store.governance_policy_exists(&policy) {
+            return Err(ListPrincipalsForPolicyErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::arn_not_found_message(
+                        crate::state::GOVERNANCE_POLICY,
+                        &input.policy_arn,
+                    )),
+                    // The model's `ExceptionResourceType` enum has no member for a
+                    // governance policy, so nothing is reported here that the enum does
+                    // not declare.
+                    // Source: smithy_query(query="shape", shape="ExceptionResourceType").
+                    resource_type: None,
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        let holders = store.principals_for_policy(&input.account_id, &policy);
+        // The optional filter limits the page to principals of one kind; with none, every
+        // kind is reported.
+        let filtered: Vec<&crate::state::PolicyHolder<'_>> = holders
+            .iter()
+            .filter(|holder| {
+                input.principal_type.as_deref().is_none_or(|wanted| {
+                    crate::state::principal_type_of(holder.principal_arn) == Some(wanted)
+                })
+            })
+            .collect();
+        let (page, next_token) = crate::state::page_of(
+            &filtered,
+            |holder| holder.principal_arn,
+            resume_after.as_deref(),
+            input.max_results,
+        );
+
+        Ok(ListPrincipalsForPolicyOutput {
+            principals: page
+                .into_iter()
+                .map(|holder| PolicyPrincipal {
+                    principal_arn: holder.principal_arn.to_string(),
+                    principal_type: crate::state::principal_type_of(holder.principal_arn)
+                        .map(str::to_string),
+                    updated_at: Some(crate::state::now_timestamp(holder.record.updated_at)),
+                    revision: Some(holder.record.revision),
+                })
+                .collect(),
+            next_token,
+        })
     }
 }

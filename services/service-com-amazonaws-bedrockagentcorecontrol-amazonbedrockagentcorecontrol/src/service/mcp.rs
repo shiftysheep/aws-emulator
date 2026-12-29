@@ -100,17 +100,23 @@
 //! `Accept` header. A client that accepts `text/event-stream` is answered as one
 //! ([`accepts_event_stream`], [`event_stream_response`]): the JSON-RPC message is the
 //! `data` of one SSE event, so a client that negotiated the stream reads the same message
-//! off the transport it asked for. A failure of the ENDPOINT is not a JSON-RPC message and
-//! stays in the AWS envelope below whatever the request accepts.
+//! off the transport it asked for. A refusal at the DOOR — the caller the endpoint did not
+//! authenticate — is answered before any session is negotiated, so it travels as the single
+//! JSON document it is, and so does a failure of the ENDPOINT that is no JSON-RPC message at
+//! all.
 //!
 //! # The two error envelopes
 //!
 //! A failure of the JSON-RPC exchange itself — a method this surface does not serve,
 //! parameters it cannot read — is a JSON-RPC `error` object, which is what an MCP client
-//! branches on. A failure of the ENDPOINT, before any JSON-RPC is read — a host no gateway
-//! publishes, a path it does not serve, a request its inbound authorizer refuses — is the
-//! AWS error envelope of this service's `restJson1` protocol, because that is the layer it
-//! happens at.
+//! branches on, and so is the refusal of a caller the endpoint did not AUTHENTICATE
+//! ([`unauthenticated`]): the transport path a gateway publishes speaks JSON-RPC, so a client
+//! that reaches it holds a request id to correlate the refusal with and an `error.code` to
+//! branch on. A failure of the ENDPOINT that is not about the caller's credential — a host no
+//! gateway publishes, a path it does not serve, a method the transport is not addressed with —
+//! is the AWS error envelope of this service's `restJson1` protocol, because that is the layer
+//! it happens at, and so is every refusal on an address of the gateway that speaks no JSON-RPC
+//! at all (a passthrough target's path, the inference surface).
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -257,19 +263,83 @@ const NO_SUCH_PATH: &str = "This gateway serves no resource at this path";
 /// What a request the gateway's inbound authorizer refuses is told.
 const NOT_AUTHORIZED: &str = "Unauthorized";
 
+/// The JSON-RPC error code a gateway's MCP endpoint refuses an unauthenticated caller with.
+///
+/// `-32001` lies in the `-32099`..`-32000` band JSON-RPC 2.0 §5.1 leaves to an implementation
+/// for the errors of its own server, which is where a failure of the endpoint's own
+/// authentication belongs — a different class from the `tools/call` an authorization decision
+/// denies, so a client can tell "present a credential" from "you may not do that".
+const AUTHENTICATION_ERROR: i64 = -32001;
+
+/// The sentence that error carries: it names nothing of the request and nothing of which half
+/// of a credential was missing or wrong, so the caller learns only that the endpoint did not
+/// authenticate it.
+const AUTHENTICATION_ERROR_MESSAGE: &str = "Authentication error - Invalid credentials";
+
 /// The refusal a request that presents NO credential is answered with.
 ///
 /// Nothing authenticated the caller, which is a 401 and not a 403: a 401 tells a client to
 /// present a credential and retry, where a 403 tells it the credential it presented is not
 /// allowed to make the call.
 ///
+/// WHICH ENVELOPE carries it is the envelope the ADDRESS speaks. A request on the transport
+/// path a gateway's MCP protocol publishes is a JSON-RPC exchange, and the only thing an MCP
+/// client parses off that wire is a JSON-RPC message: so the refusal is the JSON-RPC error
+/// object ([`AUTHENTICATION_ERROR`]) under the id the request itself carried
+/// ([`request_message_id`]), which is what lets the client correlate it with the call it made
+/// and branch on the failure class. Every other address a gateway endpoint answers — a
+/// passthrough target's path, the inference surface — speaks no JSON-RPC, so the refusal there
+/// stays the AWS error envelope of this service's protocol.
+///
 /// `pub(super)` because the gateway's authorizer is not the only layer that reaches this
 /// verdict about such a request: the emulator's authentication layer turns a request
 /// presenting nothing away before this surface runs, and the seam that restates that verdict
 /// for this address space answers it with THIS refusal
 /// ([`super::gateway_refusal`]), so one request cannot be refused two ways.
-pub(super) fn unauthenticated() -> RtResponse {
+pub(super) fn unauthenticated(req: &RtRequest) -> RtResponse {
+    if addresses_mcp_transport(req) {
+        return jsonrpc_error(
+            // The refusal is made at the door, before any MCP session is negotiated, so it
+            // travels as the single JSON document a JSON-RPC response is.
+            Transport::Json,
+            401,
+            request_message_id(req),
+            AUTHENTICATION_ERROR,
+            AUTHENTICATION_ERROR_MESSAGE,
+        );
+    }
     aws_error(401, UNAUTHORIZED, NOT_AUTHORIZED)
+}
+
+/// Whether `req` addresses the transport path of a gateway's MCP protocol — the one address a
+/// gateway endpoint serves a JSON-RPC exchange on, read exactly as the surface serving it reads
+/// one ([`AddressedGateway::addresses_mcp_path`]), so the refusal and the surface cannot
+/// disagree about which address speaks JSON-RPC.
+fn addresses_mcp_transport(req: &RtRequest) -> bool {
+    AddressedGateway::of(req, ::service_common::request_path(req.uri()))
+        .is_some_and(|addressed| addressed.addresses_mcp_path())
+}
+
+/// The id the JSON-RPC message in `req`'s body was sent under, or `Null` for a body that
+/// carries none — a body that is no JSON-RPC request object at all included, since a refusal at
+/// the door is answered without reading the exchange.
+fn request_message_id(req: &RtRequest) -> Value {
+    let body = req.body().bytes().unwrap_or_default();
+    ::serde_json::from_slice::<Value>(body)
+        .ok()
+        .map(|message| message_id(&message))
+        .unwrap_or(Value::Null)
+}
+
+/// The id a JSON-RPC message is answered under: the `id` it carries when that is one of the
+/// types JSON-RPC 2.0 §4 admits for it, else `Null` ("If there was an error in detecting the
+/// id in the Request object […] it MUST be Null", §5).
+fn message_id(message: &Value) -> Value {
+    message
+        .get("id")
+        .filter(|id| id.is_string() || id.is_number())
+        .cloned()
+        .unwrap_or(Value::Null)
 }
 
 /// The auth schemes a request to a published gateway endpoint is verified under.
@@ -455,11 +525,7 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
         //
         // The id the message arrived under is read first: an interception that cannot be
         // applied is reported under the id of the call it was applied to.
-        let message_id = message
-            .get("id")
-            .filter(|id| id.is_string() || id.is_number())
-            .cloned()
-            .unwrap_or(Value::Null);
+        let message_id = message_id(&message);
         let mut intercepted = interceptors::InterceptedRequest {
             http_method: req.method().to_string(),
             path: addressed.transport_path.to_string(),
@@ -1144,7 +1210,7 @@ impl ServingGateway {
             // interceptor, which runs with the call in hand and can answer the caller
             // itself.
             state::AUTHORIZER_TYPE_AWS_IAM | state::AUTHORIZER_TYPE_AUTHENTICATE_ONLY => {
-                (!presents_a_sigv4_credential(req)).then(unauthenticated)
+                (!presents_a_sigv4_credential(req)).then(|| unauthenticated(req))
             }
             // "NONE - No authorization".
             state::AUTHORIZER_TYPE_NONE => None,
@@ -2369,6 +2435,117 @@ pub fn presents_a_sigv4_credential(req: &RtRequest) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One unsigned request as the refusal seam reads it: the address it was made to and the
+    /// body it carried.
+    fn unsigned_request(host: &str, path: &str, body: &str) -> RtRequest {
+        let mut req = RtRequest::new(SdkBody::from(body.to_string()));
+        req.set_method("POST").expect("POST is a valid method");
+        req.set_uri(path).expect("the path is a valid request target");
+        req.headers_mut().insert("host", host.to_string());
+        req.headers_mut()
+            .insert("accept", "application/json, text/event-stream");
+        req
+    }
+
+    /// RULE: a caller the gateway endpoint did not AUTHENTICATE is refused 401 in the envelope
+    /// the ADDRESS speaks — the JSON-RPC authentication error under the id the request carried
+    /// on the transport path the gateway's MCP protocol publishes, the service's modelled error
+    /// envelope on an address of the endpoint that serves no JSON-RPC.
+    #[test]
+    fn an_unauthenticated_caller_is_refused_in_the_envelope_its_address_speaks() {
+        let host = state::gateway_endpoint_host("us-west-2", "testgw-0123456789");
+        let plane = format!(
+            "/{namespace}/{plane}/testgw-0123456789{transport}",
+            namespace = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE,
+            plane = state::GATEWAY_PLANE_SEGMENT,
+            transport = state::GATEWAY_MCP_PATH,
+        );
+        // (case, host, path, body, the JSON-RPC message expected, or `None` for the modelled
+        // envelope)
+        //
+        // The rows span what the rule generalises over: which of the two addresses this
+        // emulator publishes a gateway at, how a client joined the transport path onto the URL
+        // it holds, the form of the id the refused call carried, and an address of the same
+        // endpoint that speaks no JSON-RPC at all.
+        let rows: Vec<(&str, &str, String, &str, Option<Value>)> = vec![
+            (
+                "the published transport path, a numeric id",
+                &host,
+                state::GATEWAY_MCP_PATH.to_string(),
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}"#,
+                Some(json!(3)),
+            ),
+            (
+                "the transport path joined onto itself, a string id",
+                &host,
+                format!("{}{}", state::GATEWAY_MCP_PATH, state::GATEWAY_MCP_PATH),
+                r#"{"jsonrpc":"2.0","id":"call-7","method":"tools/list"}"#,
+                Some(json!("call-7")),
+            ),
+            (
+                "a call carrying no id",
+                &host,
+                state::GATEWAY_MCP_PATH.to_string(),
+                r#"{"jsonrpc":"2.0","method":"tools/list"}"#,
+                Some(Value::Null),
+            ),
+            (
+                "a body that is no JSON document at all",
+                &host,
+                state::GATEWAY_MCP_PATH.to_string(),
+                "not json",
+                Some(Value::Null),
+            ),
+            (
+                "an address of this emulator's own naming the gateway in its path",
+                "localhost:9297",
+                plane.clone(),
+                r#"{"jsonrpc":"2.0","id":11,"method":"ping"}"#,
+                Some(json!(11)),
+            ),
+            (
+                "a path of the same endpoint that serves no JSON-RPC",
+                &host,
+                "/orders/list".to_string(),
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call"}"#,
+                None,
+            ),
+        ];
+        for (case, host, path, body, expected_id) in rows {
+            let refused = unauthenticated(&unsigned_request(host, &path, body));
+            let answered: Value = ::serde_json::from_slice(
+                refused.body().bytes().expect("the refusal carries a body"),
+            )
+            .expect("the refusal is one JSON document");
+            assert_eq!(
+                refused.status().as_u16(),
+                401,
+                "case {case:?}: expected HTTP 401, got {} with {answered}",
+                refused.status().as_u16()
+            );
+            match expected_id {
+                Some(id) => assert_eq!(
+                    answered,
+                    json!({
+                        "jsonrpc": JSONRPC_VERSION,
+                        "id": id,
+                        "error": {
+                            "code": AUTHENTICATION_ERROR,
+                            "message": AUTHENTICATION_ERROR_MESSAGE,
+                        },
+                    }),
+                    "case {case:?}: expected the JSON-RPC authentication error under id {id}, \
+                     got {answered}"
+                ),
+                None => assert_eq!(
+                    answered,
+                    json!({"__type": UNAUTHORIZED, "message": NOT_AUTHORIZED}),
+                    "case {case:?}: expected the modelled error envelope, got {answered}"
+                ),
+            }
+        }
+    }
 
     /// RULE: the content a tool result carries is the JSON envelope a client parses — the
     /// string a target returned, the document it returned, and the payload's own text under

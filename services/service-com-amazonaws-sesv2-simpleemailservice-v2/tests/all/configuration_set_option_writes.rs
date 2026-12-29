@@ -201,14 +201,14 @@ async fn delivery_options_are_reported_as_the_members_a_write_configured() {
         create_set(&ses, case.set).await;
 
         // Before any write of the delivery configuration the set carries nothing of its
-        // own, so it overrides no delivery behaviour and the read reports no such member —
+        // own, so the read reports the structure stating the account's delivery behaviour —
         // never the policy a send would fall back to.
         let before = read_set(&ses, case.set).await;
         assert_eq!(
             before.member("DeliveryOptions"),
             reported_delivery_options(json!({})),
-            "case {:?}: a set nobody configured delivery for must report no DeliveryOptions \
-             member, got {:?}",
+            "case {:?}: a set nobody configured delivery for must report the account's delivery \
+             behaviour, got {:?}",
             case.case,
             before.member("DeliveryOptions")
         );
@@ -341,8 +341,8 @@ async fn a_delivery_write_carrying_no_members_resets_the_ones_it_stored() {
     assert_eq!(
         read_set(&ses, "delivery-empty").await.member("DeliveryOptions"),
         reported_delivery_options(json!({})),
-        "a create whose delivery object configures nothing must report no DeliveryOptions \
-         member"
+        "a create whose delivery object configures nothing must report the account's delivery \
+         behaviour"
     );
 }
 

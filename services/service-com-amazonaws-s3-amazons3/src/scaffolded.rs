@@ -2770,8 +2770,16 @@ impl<E> Scaffolded<E> {
     /// object write, or the `RetainUntilDate` / `Mode` members of a `Retention` document —
     /// because the `<ArgumentName>` / `<ArgumentValue>` pair and the sentence of a
     /// half-stated pair name what the caller has to change, and
-    /// `date` is the value that field carried, rendered the way the refusal carrying it
-    /// renders a timestamp.
+    /// `date` is the TEXT the `<ArgumentValue>` carries for the date at fault, which the
+    /// CALLER states because the two fields a retention date arrives in are reported
+    /// differently (recorded behaviour): the
+    /// `x-amz-object-lock-retain-until-date` HEADER of an object write is echoed exactly as
+    /// the request spelled it (`crate::service::wire::header_as_sent` reads it off the
+    /// request, the parsed member having kept only the instant), while the `RetainUntilDate`
+    /// MEMBER of a `Retention` document is reported as this service writes a refused date down
+    /// ([`crate::state::refused_timestamp_text`] and [`crate::state::refused_timestamp_utc_text`]
+    /// are the two renderings, `crate::ops::put_object_retention` which of them goes with which
+    /// refusal) — as is a date the STORE holds rather than one the request named.
     ///
     /// The ONE place these rejections become wire refusals, so every call that can lock a
     /// version — the one-shot write, the copy, the multipart initiation and the retention
@@ -2780,7 +2788,7 @@ impl<E> Scaffolded<E> {
         rejection: crate::state::ObjectLockRequestRejection,
         date_argument: &str,
         mode_argument: &str,
-        date: Option<&::aws_smithy_types::DateTime>,
+        date: Option<&str>,
     ) -> Option<Self> {
         use crate::state::ObjectLockRequestRejection as Rejection;
 
@@ -2815,15 +2823,10 @@ impl<E> Scaffolded<E> {
                 crate::state::retention_pair_required_message(date_argument, mode_argument),
             )),
             // A date that does not end in the future is a bad VALUE in a named field, so it
-            // is that field's `InvalidArgument`, rendering the date the way the service
-            // renders a refused timestamp ([`crate::state::refused_timestamp_text`]).
+            // is that field's `InvalidArgument`, echoing the value that field carried.
             Rejection::RetainUntilDateNotInFuture => Some(Self::invalid_argument(
                 date_argument,
-                Some(
-                    &date
-                        .map(crate::state::refused_timestamp_text)
-                        .unwrap_or_default(),
-                ),
+                Some(date.unwrap_or_default()),
                 crate::state::RETAIN_UNTIL_DATE_NOT_IN_FUTURE_MESSAGE,
             )),
             Rejection::EventHoldWithoutMode => {
@@ -2846,15 +2849,10 @@ impl<E> Scaffolded<E> {
                 crate::state::event_hold_duration_above_maximum_message(duration),
             )),
             // And a date that does not cover the hold beside it is a bad value in the same
-            // field, carrying the date as the calendar instant it names
-            // ([`crate::state::refused_timestamp_utc_text`]).
+            // field, carrying the same echo.
             Rejection::RetainUntilDateUnderEventHoldFloor => Some(Self::invalid_argument(
                 date_argument,
-                Some(
-                    &date
-                        .map(crate::state::refused_timestamp_utc_text)
-                        .unwrap_or_default(),
-                ),
+                Some(date.unwrap_or_default()),
                 crate::state::RETAIN_UNTIL_DATE_UNDER_EVENT_HOLD_FLOOR_MESSAGE,
             )),
         }

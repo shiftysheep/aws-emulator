@@ -66,9 +66,10 @@
 //! shape is looked at, so every request this service serves passes through
 //! [`AuthorizationGate`] first: a caller whose identity-based policies do not allow
 //! `iot:<OperationName>` is refused `AccessDeniedException` (HTTP 403) and the call performs
-//! nothing ([`authorization`]). The same layer answers the one other refusal that is an
-//! authorization answer rather than a statement about a member — a command-execution
-//! `targetArn` that can name no device of this account ([`command_execution_target`]).
+//! nothing ([`authorization`]). That decision is the one refusal this layer owes, because it
+//! is the one answer AWS gives in FRONT of the shape of a request: everything else about one —
+//! which resource it addresses, and whether this account holds that resource — belongs to the
+//! operation, answered with the errors that operation MODELS.
 //! `override_operation` is the only seam that can run ahead of the
 //! framework's deserialize -> validate -> handle walk, which is why the gate is picked there;
 //! every request it does not refuse is served by the modelled operation the request's own
@@ -86,16 +87,17 @@ use std::sync::Arc;
 mod modelled_refusal;
 mod validation;
 
-// WHERE a command-execution `targetArn` outside this account is refused — in front of the
-// request's own shape, beside the IAM decision — lives in
-// `service/command_execution_target.rs`.
-mod command_execution_target;
+// The CLASS the validator in front of this service holds a member to where the expression the
+// model publishes for it describes a wider set — the gap
+// `service_common::unapplied_patterns` owns, wired for this service's own members in
+// `service/applied_patterns.rs` and stated through the seam above.
+mod applied_patterns;
 
 // WHERE the role a bulk thing provisioning task runs under is read — in front of the request's
 // own shape, for the same reason — lives in `service/thing_registration_role.rs`.
 mod thing_registration_role;
 
-// The ONE reader of a request's query string, which both decisions above read a member from,
+// The ONE reader of a request's query string, which the decision above reads a member from,
 // lives in `service/request_query.rs`.
 mod request_query;
 
@@ -347,15 +349,6 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for AuthorizationGate<Eng> {
             {
                 return authorization::refusal_response(&denial);
             }
-            // The OTHER answer this layer owes: a request whose `targetArn` can name no
-            // device of this account is refused on that ground before its own members are
-            // constraint-checked, which is where AWS answers it
-            // ([`command_execution_target`]). The operation decides the same thing for
-            // itself; what is decided here is only the order.
-            if let Some(refused) = command_execution_target::refusal(&*self.engine, operation, req)
-            {
-                return refused;
-            }
             // The role a BULK THING PROVISIONING task runs under is read on the same ground:
             // AWS reads that ARN before it reports anything about the request's members, so a
             // `roleArn` that names no IAM role is refused here rather than through the clause
@@ -487,8 +480,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// [`ERROR_TYPE_HEADER`] a restJson1 client resolves the shape from.
 ///
 /// Stated once here, where the gates that need it live
-/// ([`authorization`], [`command_execution_target`], [`thing_registration_role`]), so three
-/// layers answering before the framework's own error channel cannot drift in the envelope they
+/// ([`authorization`], [`thing_registration_role`]), so the layers answering before the
+/// framework's own error channel cannot drift in the envelope they
 /// render — only the status, the shape and the member its message travels under are each
 /// gate's own. The shape name is qualified with the service's API doc namespace on the way out
 /// where the shape is one of this service's namespaced ones

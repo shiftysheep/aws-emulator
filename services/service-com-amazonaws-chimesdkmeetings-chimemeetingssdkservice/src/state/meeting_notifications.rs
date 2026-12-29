@@ -363,25 +363,21 @@ fn record(
 /// Derived from the meeting the record is about, the event it reports, the attendee it names
 /// and the instant it was rendered, in the UUID form every event id takes. Nothing of it is
 /// a value a caller can choose twice: the instant is this process's clock.
+///
+/// Only the LABEL above is this module's; the derivation from it — digest, leading sixteen
+/// bytes, the shared version-4 rendering — is [`guid_from`], the one statement of it this
+/// crate keeps, which is also what mints every `MeetingId` and `AttendeeId` it hands out.
 fn record_id(stored: &StoredMeeting, event: &MeetingEvent<'_>, at: SystemTime) -> String {
     let attendee = event
         .attendee()
         .and_then(|attendee| attendee.attendee_id.as_deref())
         .unwrap_or_default();
-    let digest = Sha256::digest(
-        format!(
-            "chime meeting event/{}/{}/{attendee}/{}",
-            stored.meeting.meeting_arn.as_deref().unwrap_or_default(),
-            event.event_type(),
-            nanos_since_epoch(at)
-        )
-        .as_bytes(),
-    );
-    let mut bytes = [0_u8; 16];
-    for (slot, byte) in bytes.iter_mut().zip(digest) {
-        *slot = byte;
-    }
-    ::service_common::uuid_from_random_bytes(bytes)
+    guid_from(&format!(
+        "chime meeting event/{}/{}/{attendee}/{}",
+        stored.meeting.meeting_arn.as_deref().unwrap_or_default(),
+        event.event_type(),
+        nanos_since_epoch(at)
+    ))
 }
 
 /// `at` as the epoch MILLISECONDS a record's `detail.timestamp` reports.
@@ -389,12 +385,6 @@ fn millis_since_epoch(at: SystemTime) -> u64 {
     at.duration_since(UNIX_EPOCH).map_or(0, |elapsed| {
         u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
     })
-}
-
-/// `at` as the epoch NANOSECONDS a record's id is minted over.
-fn nanos_since_epoch(at: SystemTime) -> u128 {
-    at.duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos())
 }
 
 /// The `time` of one record: the instant it was rendered, in the date-time form an event

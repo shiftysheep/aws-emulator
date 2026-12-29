@@ -86,7 +86,10 @@ fn extended_s3_configuration() -> Value {
 /// A `SplunkDestinationConfiguration` with its required members: `HECEndpoint`,
 /// `HECEndpointType` ("This type can be either \"Raw\" or \"Event.\"") and
 /// `S3Configuration`.
-fn splunk_configuration() -> Value {
+///
+/// `pub(crate)` so a sibling suite that needs a stored destination of another type than the
+/// one it updates to uses this one rather than carrying a second copy.
+pub(crate) fn splunk_configuration() -> Value {
     json!({
         "HECEndpoint": "https://splunk.example.com:8088",
         "HECEndpointType": "Raw",

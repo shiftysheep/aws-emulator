@@ -12,10 +12,13 @@
 //!
 //! The fixture is a FIXED set of records — this emulator observes no billing usage
 //! to derive one from — dated from ONE anchor instant, the emulator's own start.
-//! Dating it from the anchor rather than from absolute calendar dates is what keeps
-//! the records coherent as the emulator runs: an invoice whose due date has not
-//! passed is `DUE` and one whose due date has passed is `PAST_DUE`, and that stays
-//! true instead of becoming false as a fixed date slides into the past.
+//! Dating it from the anchor rather than from absolute calendar dates is what makes
+//! the set span what the operations have to tell apart however long the emulator
+//! runs: an invoice stated as falling due later still has a due date in the future,
+//! and one stated as overdue still has one in the past. Whether such an invoice
+//! READS as `DUE` or `PAST_DUE` is not fixed here at all: it is the comparison of its
+//! due date against the instant of the call ([`super::records::RecordDetails::due_status`]),
+//! so the two can never contradict each other.
 //!
 //! Each row below states only the facts that are INDEPENDENT. Everything that
 //! follows from them is derived as the record is built, so the invariants the model
@@ -24,8 +27,8 @@
 //! - `amount` is the four balances added up ([`RecordBalances::total`]);
 //! - `settlementStatus` is the one the status implies, and `closedAt` is present
 //!   exactly when that status is `CLOSED`;
-//! - `dueStatus` is present only while the status is `OUTSTANDING`, and is `DUE` or
-//!   `PAST_DUE` according to whether the due date has passed;
+//! - `dueStatus` is not stored at all: it follows from the status and the due date at
+//!   the instant of each read;
 //! - `type` is the populated member of `details`.
 //!
 //! The set spans what the operations have to tell apart: two merchants of record,
@@ -41,15 +44,12 @@ use crate::ops::types::{Card, PaymentInstrumentDetails, SepaBankAccount, UsAchBa
 
 use super::records::{
     BillingPeriodRange, BusinessUnitRecord, CreditMemoInfo, FinancialRecordRecord, InvoiceInfo,
-    PaymentInstrumentRecord, RecordBalances, RecordDetails,
+    PaymentInstrumentRecord, RecordBalances, RecordDetails, SECONDS_PER_DAY,
 };
 use super::wire_enums::{
-    BankAccountType, CardBrand, CardType, DueStatus, FinancialRecordStatus, InvoiceFrequency,
-    LineOfBusiness, PaymentInstrumentStatus, PaymentMethod, SettlementStatus,
+    BankAccountType, CardBrand, CardType, FinancialRecordStatus, InvoiceFrequency, LineOfBusiness,
+    PaymentInstrumentStatus, PaymentMethod, SettlementStatus,
 };
-
-/// Seconds in a day — the unit the fixture's offsets are stated in.
-const SECONDS_PER_DAY: i64 = 86_400;
 
 /// How long after it was issued a closed record closed.
 ///
@@ -130,7 +130,7 @@ struct InvoiceRow {
     /// How long before the anchor the invoice was issued.
     issued_days_ago: i64,
     /// How long after the anchor the invoice falls due; negative for a due date
-    /// that has already passed.
+    /// that has already passed when the fixture is built.
     due_in_days: i64,
     /// `InvoiceDetails$paymentTerms`.
     payment_terms: Option<&'static str>,
@@ -350,7 +350,6 @@ fn invoice_record(row: &InvoiceRow, anchor: DateTime) -> FinancialRecordRecord {
         closed_at: closed_at(row.status, issued_at),
         details: RecordDetails::Invoice(InvoiceInfo {
             invoice_id: row.invoice_id.to_string(),
-            due_status: due_status(row.status, due_date, anchor),
             billing_period: billing_period(issued_at),
             due_date,
             payment_terms: row.payment_terms.map(str::to_string),
@@ -393,26 +392,6 @@ fn credit_memo_record(row: &CreditMemoRow, anchor: DateTime) -> FinancialRecordR
 fn closed_at(status: FinancialRecordStatus, issued_at: DateTime) -> Option<DateTime> {
     (status.settlement_status() == SettlementStatus::Closed)
         .then(|| days_after(issued_at, DAYS_FROM_ISSUE_TO_CLOSE))
-}
-
-/// Whether an invoice is due or past due, for an invoice that carries a due status.
-///
-/// `InvoiceDetails$dueStatus` "is present only while the invoice's `status` is
-/// `OUTSTANDING`", and `DUE` is "the due date hasn't passed" against `PAST_DUE`
-/// "the due date has passed", so both the presence and the value follow from
-/// members already stated.
-fn due_status(
-    status: FinancialRecordStatus,
-    due_date: DateTime,
-    anchor: DateTime,
-) -> Option<DueStatus> {
-    (status == FinancialRecordStatus::Outstanding).then(|| {
-        if super::records::instant_key(&due_date) >= super::records::instant_key(&anchor) {
-            DueStatus::Due
-        } else {
-            DueStatus::PastDue
-        }
-    })
 }
 
 /// The billing period a record issued at `issued_at` bills: the

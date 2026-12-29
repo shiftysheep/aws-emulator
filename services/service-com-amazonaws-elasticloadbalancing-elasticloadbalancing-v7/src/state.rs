@@ -68,6 +68,18 @@ pub fn listener_protocol_message(member: &str) -> String {
     format!("{member} must be one of {}", LISTENER_PROTOCOLS.join(", "))
 }
 
+/// The refusal a listener that TERMINATES TLS but names no server certificate earns.
+///
+/// A listener whose `Protocol` is one of the TLS-terminating ones
+/// ([`TLS_TERMINATING_PROTOCOLS`]) presents a server certificate to every client that
+/// connects to it, and `SSLCertificateId` is the only member that names one — so a listener
+/// created without it could terminate no connection at all, and the request is refused
+/// instead of stored. The sentence is FIXED text in full: it states the rule the caller has
+/// to satisfy and names nothing of the request, so nothing is interpolated into it.
+pub fn secure_listener_certificate_message() -> String {
+    "Secure Listeners need to specify a SSLCertificateId".to_string()
+}
+
 /// Published Classic Load Balancer quotas, from the "Elastic Load Balancing endpoints
 /// and quotas" page of the AWS General Reference. Each one bounds a collection a
 /// CALLER drives; together with [`MAX_REGIONS`], which bounds the one store dimension
@@ -360,10 +372,14 @@ pub enum ListenerRejection {
         protocol: String,
         instance_protocol: String,
     },
+    /// A front-end protocol that terminates TLS, with no `SSLCertificateId` naming the
+    /// certificate such a listener presents ([`secure_listener_certificate_message`]).
+    SecureListenerWithoutCertificate,
 }
 
-/// Project one requested listener onto the record this service stores, applying the two
-/// rules the model states over a listener's protocols.
+/// Project one requested listener onto the record this service stores, applying the rules
+/// the model states over a listener's protocols and over the certificate a secure one
+/// presents.
 ///
 /// `instance_protocol` of `None` takes the documented default ("The protocol to use for
 /// routing traffic to instances" defaults to the front-end protocol), and both protocols
@@ -396,6 +412,14 @@ pub fn listener_entry(
             protocol,
             instance_protocol,
         });
+    }
+    // A listener that terminates TLS presents a server certificate, and `SSLCertificateId`
+    // is the one member that names it: a value that names none — the member left out, or
+    // carrying nothing but blanks — is a listener that could terminate no connection, so it
+    // is refused rather than stored.
+    let ssl_certificate_id = ssl_certificate_id.filter(|named| !named.trim().is_empty());
+    if terminates_tls(&protocol) && ssl_certificate_id.is_none() {
+        return Err(ListenerRejection::SecureListenerWithoutCertificate);
     }
 
     Ok(ListenerEntry {
@@ -849,16 +873,15 @@ impl Default for AttributeConfig {
 pub struct LoadBalancer {
     pub name: String,
     /// The value this load balancer PUBLISHES as its `DNSName`, composed once at create and
-    /// kept for the record's lifetime: the name minted for it ahead of the port of the socket
-    /// opened for it, which NAMES this load balancer and is the one address a client handed it
-    /// can reach it at, and the name alone where this emulator could open it no socket
-    /// ([`LoadBalancerEndpoint`]).
+    /// kept for the record's lifetime: the host NAME minted for it, which NAMES this load
+    /// balancer and carries no port at all ([`LoadBalancerEndpoint`]).
     pub dns_name: String,
     /// The NAME Elastic Load Balancing's own form gives this load balancer
-    /// ([`published_dns_name`]), kept beside the published address: what the resolvers of this
-    /// emulator answer with its nodes ([`published_names`]), what a request carrying it as its
-    /// host is served by ([`crate::service::data_plane`]) and what `CanonicalHostedZoneName`
-    /// reports ([`LoadBalancer::canonical_hosted_zone_name`]).
+    /// ([`published_dns_name`]) — the same value [`LoadBalancer::dns_name`] publishes, held
+    /// under the question it answers rather than the member that reports it: what the resolvers
+    /// of this emulator answer with its nodes ([`published_names`]), what a request carrying it
+    /// as its host is served by ([`crate::service::data_plane`]) and what
+    /// `CanonicalHostedZoneName` reports ([`LoadBalancer::canonical_hosted_zone_name`]).
     pub published_host: String,
     pub canonical_hosted_zone_name_id: String,
     pub scheme: String,
@@ -1206,8 +1229,8 @@ impl ComAmazonawsElasticloadbalancingElasticloadbalancingV7State {
         Some(self.regions.entry(region.to_string()).or_default())
     }
 
-    /// Remember one load balancer's published address and own socket, answering the value the
-    /// load balancer then publishes as its `DNSName` and the name kept beside it.
+    /// Remember one load balancer's published name and own socket, answering the name the load
+    /// balancer then publishes as its `DNSName`.
     ///
     /// A load balancer that already holds a record keeps it: the record already held is
     /// the one every published value comes from, and the one handed here is dropped — with
@@ -1217,15 +1240,12 @@ impl ComAmazonawsElasticloadbalancingElasticloadbalancingV7State {
         region: &str,
         load_balancer_name: &str,
         endpoint: LoadBalancerEndpoint,
-    ) -> (String, String) {
-        let held = self
-            .endpoints
+    ) -> String {
+        self.endpoints
             .entry((region.to_string(), load_balancer_name.to_string()))
-            .or_insert(endpoint);
-        (
-            held.published_address().to_string(),
-            held.published_name().to_string(),
-        )
+            .or_insert(endpoint)
+            .published_name()
+            .to_string()
     }
 
     /// Forget one load balancer's published address and socket: dropping the record closes the

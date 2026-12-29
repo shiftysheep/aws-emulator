@@ -157,6 +157,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // owes a client still holding its address.
                 store.broker_data_planes.remove(&input.broker_id);
                 store.broker_consoles.remove(&input.broker_id);
+                // The ARN the broker was minted with outlives the record: a tag
+                // operation against it is answered on the ARN rather than as a resource
+                // that never was.
+                store.retire_resource_arn(&broker.broker_arn);
                 Ok(DeleteBrokerOutput {
                     broker_id: Some(broker.broker_id),
                 })

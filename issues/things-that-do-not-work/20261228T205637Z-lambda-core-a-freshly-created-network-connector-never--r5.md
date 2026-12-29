@@ -1,0 +1,46 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: lambda-core.network-connector-create-nonexistent-subnet-rejected
+Issue-Shape-Id: com.amazonaws.lambdacore#LambdaCoreApiService
+Issue-Key: lambda-core.network-connector-create-nonexistent-subnet-rejected|_poll_until#4|AssertionError|raise AssertionError(f"condition not met within {timeout_s}s (last={last!r})")
+Issue-Finder-Service: com.amazonaws.lambdacore#LambdaCoreApiService
+Issue-Trace-Services: com.amazonaws.lambdacore#LambdaCoreApiService
+Issue-Commit: 83c63d38d6e357ff996ee1786479198009402302
+
+# lambda-core: a freshly created network connector never reports ACTIVE inside a client's poll window — PENDING→ACTIVE is again gated on a fixed 3 s wall-clock span
+
+> _Note: this issue was identified against the code base at commit `83c63d38d6e357ff996ee1786479198009402302`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+GetNetworkConnector
+
+## Description
+One net-new root cause in lambda-core's network-connector lifecycle.
+
+Cause 1 of 1: after CreateNetworkConnector answers 202 with State='PENDING', GetNetworkConnector keeps reporting State='PENDING' for a fixed wall-clock span, so a client that polls the connector as the service documents never observes ACTIVE and every connector-dependent step behind that poll is unreachable.
+
+AWS: Smithy (com.amazonaws.lambdacore) CreateNetworkConnector is asynchronous — http code 202, output member State targets NetworkConnectorState — and NetworkConnectorState documents PENDING as "Being created, resources provisioning" and ACTIVE as "Active and ready for use"; the documented client contract is to poll GetNetworkConnector (GET /2026-04-04/network-connectors/{Identifier}, http code 200, output State/StateReason/StateReasonCode) until State reaches ACTIVE. AWS therefore guarantees that the provisioning a create starts actually COMPLETES and that the prescribed poll converges: a connector created over a subnet, security group and operator role that are all valid reaches ACTIVE (the failing check's positive control asserts exactly State=='ACTIVE', with FAILED accepted only together with the operator-role propagation StateReason). AWS publishes no fixed duration for the transition ("provisioning typically takes up to 10 minutes" is typical, not a rule), so the requirement is convergence, not a particular number of seconds.
+
+Emulator: the transition is owed on a fixed wall-clock deadline rather than on the requests a client makes. services/service-com-amazonaws-lambdacore-lambdacoreapiservice/src/state.rs defines PROVISIONING_COMPLETES_AFTER = Duration::from_secs(3) and settles_at(started) = started + PROVISIONING_COMPLETES_AFTER, and NetworkConnector::settle / ConnectorVersion::settle only materialise PendingChange::State once that instant has passed. Nothing a client does advances the clock, so for the whole span every GetNetworkConnector answers HTTP 200 with State='PENDING', StateReason='Initial creation'. In the replay the client's poll loop expired with the connector still PENDING: the last observed GetNetworkConnector response was State='PENDING', StateReason='Initial creation', Version=1, LatestVersion=1, with the VpcEgressConfiguration it was created with — the check failed with AssertionError "condition not met within 1.0s" and the positive control never became ACTIVE, so the rejection the check exists to prove (CreateNetworkConnector over a non-existent subnet → HTTP 400 InvalidParameterValueException with message "Error occurred while DescribeSubnets. EC2 Error Code: InvalidSubnetID.NotFound. EC2 Error Message: The subnet ID '<subnet id from the request>' does not exist" — fixed text apart from the subnet id, which comes from the request — and no persisted connector) was never exercised at all.
+
+Why: a client that follows the documented poll-until-ACTIVE contract is told, for the entire span, that provisioning is still in flight. Any workflow whose next step is gated on ACTIVE (attaching the connector to a MicroVM, updating it, or simply reporting readiness) either stalls or gives up, and a test or orchestrator whose poll budget is shorter than the emulator's hard-coded span concludes the create failed where AWS would have converged. Because the span is wall-clock and not request-driven, no amount of polling makes it converge sooner, so the failure depends on the caller's budget rather than on its behaviour.
+
+Fix: the provisioning clock in the service's state module — the PENDING→ACTIVE (and version/LastUpdateStatus) settle window must be owed in terms of the REQUESTS a client sends, not a fixed wall-clock duration: the next call after the create must still meet the connector in PENDING (so the modelled ResourceConflictException gates on Update/Delete stay reachable), and the poll the documentation prescribes must then converge to ACTIVE on a subsequent read rather than only after a span a short poll budget cannot outlast. The settle machinery, the ACTIVE value, StateReason and the version propagation are already present; only the due-instant rule is wrong.
+
+This is the same component repeatedly swung between the two failure modes: the resolved issues 20261125T055424Z-lambda-core-a-freshly-created-network-connector-never.md, 20261206T220321Z-lambda-core-a-freshly-created-network-connector-never--r3.md and 20261214T180308Z-lambda-core-a-freshly-created-network-connector-never--r4.md reported this same non-convergence, while 20261219T055104Z-lambda-core-network-connectors-never-dwell-in-pending.md reported the opposite (a zero-length PENDING window); a resolved issue does not cover this failure, and a fix must satisfy BOTH directions at once. The only open lambda-core issue, 20261023T022015Z-lambda-core-admits-requests-aws-refuses-and-misclassifies.md, carries request-validation and identifier-classification keys, not lifecycle convergence; 20261109T163455Z-cloudformation-ec2-lambda-core-aws-lambda-networkconnector-is.md is about the CloudFormation resource type.
+
+Traces: lambda-core.network-connector-create-nonexistent-subnet-rejected.
+
+## Evidence
+Check lambda-core.network-connector-create-nonexistent-subnet-rejected [mismatch]: CreateNetworkConnector (VpcEgressConfiguration with one real subnet, one real security group, NetworkProtocol 'IPv4', AssociatedComputeResourceTypes ['MicroVm'], a valid OperatorRole) answered State='PENDING' as expected; the subsequent GetNetworkConnector poll never saw State in ('ACTIVE','FAILED') and the loop expired — AssertionError: "condition not met within 1.0s (last={... 'State': 'PENDING', 'StateReason': 'Initial creation', 'Version': 1, 'LatestVersion': 1, 'Configuration': {'VpcEgressConfiguration': {...}} ...})" (check_lambda_core_network_connector_create_nonexistent_subnet_rejected.py line 148, raised from _active_control at line 104). Expected: the connector reaches State='ACTIVE' on a poll of GetNetworkConnector, as NetworkConnectorState documents and as the check's positive control asserts. Actual: HTTP 200 with State='PENDING', StateReason='Initial creation' for every read inside the emulator's fixed span, and the connector therefore never reached the assertion on the negative case.
+
+Source: services/service-com-amazonaws-lambdacore-lambdacoreapiservice/src/state.rs line 178 (PROVISIONING_COMPLETES_AFTER = Duration::from_secs(3)), lines 200-204 (settles_at(started) = started + PROVISIONING_COMPLETES_AFTER), lines 276-290 (ConnectorVersion::settle) and lines 336-372 (NetworkConnector::settle) — the owed PENDING→ACTIVE change is materialised only once that wall-clock instant has passed, and no request advances it.
+
+## Steps to Reproduce
+1. Build and boot the emulator, then replay the behavioral suite (run_behavioral_suite).
+2. Create a VPC, a subnet in an available AZ and a security group via ec2, and an IAM role trusted by lambda.amazonaws.com with the operator policy attached.
+3. Call CreateNetworkConnector with Name=<unique>, Configuration={'VpcEgressConfiguration': {'SubnetIds': [<subnet>], 'SecurityGroupIds': [<sg>], 'NetworkProtocol': 'IPv4', 'AssociatedComputeResourceTypes': ['MicroVm']}} and OperatorRole=<role arn>; observe HTTP 202 with State='PENDING'.
+4. Poll GetNetworkConnector(Identifier=<Id>) with a short client budget (e.g. ~1 s, interval 2 s): every response is HTTP 200 State='PENDING', StateReason='Initial creation'; the connector never reports ACTIVE inside the window, whereas AWS converges the documented poll to State='ACTIVE'.
+5. Confirm the PENDING dwell is still observable for the immediately following request (so the ResourceConflictException gates on UpdateNetworkConnector/DeleteNetworkConnector remain reachable) while the poll converges — both directions must hold.
+6. Re-replay check lambda-core.network-connector-create-nonexistent-subnet-rejected to confirm the cause is closed; that check then goes on to assert CreateNetworkConnector over a valid-format but non-existent subnet is refused HTTP 400 InvalidParameterValueException with "Error occurred while DescribeSubnets. EC2 Error Code: InvalidSubnetID.NotFound. EC2 Error Message: The subnet ID '<subnet id>' does not exist" and persists no connector.

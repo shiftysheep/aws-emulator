@@ -13,12 +13,15 @@
 //! rather than an authorization decision — a client reads it as "re-sign for the right
 //! Region", where a `403` would send it looking for a missing grant.
 //!
-//! This is NOT the answer a request for a bucket of another Region earns: a bucket is served
-//! only at the endpoint of the Region it was created in, so a request that reaches any other
-//! Region's endpoint is REDIRECTED to the bucket's own Region
-//! ([`super::bucket_region_redirect`]) whatever it signed for — nothing about its
-//! authorization header is wrong. What is judged here is the scope against the endpoint the
-//! request reached, which is the only thing the scope can disagree with.
+//! This is NOT the answer a request for a bucket of another Region earns when its address
+//! states WHICH Region's endpoint it reached: a bucket is served only at the endpoint of the
+//! Region it was created in, so a request whose host names any other Region's endpoint is
+//! REDIRECTED to the bucket's own Region ([`super::bucket_region_redirect`]) whatever it
+//! signed for — nothing about its authorization header is wrong. What is judged here is the
+//! scope against the Region the request had to be signed for: the Region its host names where
+//! it names one, and otherwise — a host naming no endpoint of this service states no endpoint
+//! Region, and so no address to redirect away from — the Region of the BUCKET the request
+//! addressed, which is the only Region whose endpoint serves that bucket.
 //!
 //! A request addressing no bucket this emulator holds is not judged here, and one carrying no
 //! readable credential scope at all — an anonymous caller — names no Region either, so neither

@@ -117,6 +117,8 @@ fn seeded_schema(registry_name: &str, name: &str) -> SchemaEntry {
         versions: Vec::new(),
         // Nothing has been registered against it, so no version number has been assigned.
         highest_version_number: NO_SCHEMA_VERSION,
+        // Nothing has deleted it.
+        removed_at: None,
     }
 }
 

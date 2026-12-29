@@ -19,7 +19,10 @@
 //! that entity's own surface.
 //!
 //! The `Identifier` is RESOLVED and not constraint-checked (`skip_validation`, see
-//! [`super::types::update_asset_types`]), and a `ClientToken` names ONE request: a retry of it
+//! [`super::types::update_asset_types`]) — except where it carries NO VALUE, which names no
+//! asset at all and is refused as invalid input stating the parameter's requirement
+//! ([`crate::state::asset_identifier_required_refusal`]) — and a `ClientToken` names ONE
+//! request: a retry of it
 //! is answered with the answer that request was served with and writes nothing, and a different
 //! request under it is refused ([`crate::state::IdempotentWrites`]).
 //!
@@ -185,6 +188,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+
+        // "The unique identifier of the asset to update" is the whole address of this write, so
+        // a member carrying NO VALUE names no asset at all: a property of the request itself,
+        // judged before anything is resolved or written, with the modelled
+        // `InvalidInputException` stating the parameter's requirement
+        // (`crate::state::asset_identifier_required_refusal`).
+        if let Some(message) = crate::state::asset_identifier_required_refusal(
+            crate::state::ASSET_OWN_IDENTIFIER_MEMBER,
+            &input.identifier,
+        ) {
+            return Err(UpdateAssetErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
 
         // "The unique identifier of the asset to update" is the whole address of an asset,
         // so an identifier this account holds no stored asset under updates nothing and is

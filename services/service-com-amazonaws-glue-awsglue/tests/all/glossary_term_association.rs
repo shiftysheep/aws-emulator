@@ -487,9 +487,10 @@ async fn associating_with_an_unknown_asset_is_refused() {
 
 /// `IterableFormName` and `ItemIdentifier` name ONE target together — "Required when
 /// iterableFormName is specified" (`smithy_query operation=AssociateGlossaryTerms`) — so a
-/// request carrying one without the other is refused with `InvalidInputException`, and a
-/// request naming an iterable form the asset does not carry is refused with the modelled
-/// `EntityNotFoundException`. Nothing is associated by any of them.
+/// request carrying one without the other is refused with `InvalidInputException`; a form name
+/// outside the set this catalog supports names no iterable form at all and is refused with
+/// `InvalidInputException` naming that set; and a SUPPORTED name the asset does not carry is
+/// refused with the modelled `EntityNotFoundException`. Nothing is associated by any of them.
 #[tokio::test]
 async fn an_association_naming_an_item_is_refused() {
     let router = emulator();
@@ -509,13 +510,18 @@ async fn an_association_naming_an_item_is_refused() {
             "InvalidInputException",
         ),
         (
-            "both, naming an iterable form the asset does not carry",
+            "both, naming an iterable form this catalog does not support",
             json!({ "IterableFormName": "Lineitems", "ItemIdentifier": "line-1" }),
-            "EntityNotFoundException",
+            "InvalidInputException",
         ),
         (
             "both, with a namespaced form name",
             json!({ "IterableFormName": "Orders::Lineitems", "ItemIdentifier": "line-2" }),
+            "InvalidInputException",
+        ),
+        (
+            "both, naming a supported form the asset does not carry",
+            json!({ "IterableFormName": "columns", "ItemIdentifier": "line-3" }),
             "EntityNotFoundException",
         ),
     ];

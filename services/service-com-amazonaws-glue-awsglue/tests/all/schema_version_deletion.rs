@@ -124,6 +124,8 @@ fn emulator_holding(
                     .copied()
                     .max()
                     .unwrap_or(NO_SCHEMA_VERSION),
+                // Nothing has deleted it.
+                removed_at: None,
             },
         );
         store

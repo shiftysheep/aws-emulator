@@ -202,16 +202,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller sees is unchanged by this read.
         let store = state.lock();
         // `ProfileId` is `@required` with `length 1..255`, so reaching here the only question
-        // is whether any run of this account minted it. This read is addressed by the PROFILE —
-        // the `StatisticId` only narrows it — so an id the service never handed out is a miss of
-        // the profile itself and is reported as that, naming the profile that is missing, rather
-        // than as the model-result miss the narrowing below answers.
+        // is whether any run of this account minted it. An id the service never handed out
+        // resolves no model to report on, and this read answers that the model RESULT was not
+        // found — the same sentence the narrowing below answers, quoting no part of the
+        // request (RECORDED): the model reads of this surface state one class for every
+        // address they resolve no model at.
         let Some(profile) = store.data_quality_profile(&input.profile_id) else {
             return Err(GetDataQualityModelErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
-                    message: Some(crate::state::messages::data_quality_model_profile_not_found(
-                        &input.profile_id,
-                    )),
+                    message: Some(
+                        crate::state::messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
+                    ),
                     from_federation_source: None,
                 },
             )

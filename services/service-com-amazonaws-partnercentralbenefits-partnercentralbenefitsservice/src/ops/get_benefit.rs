@@ -196,18 +196,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Either form the modelled `Identifier` admits names the same record; an ARN this
         // service does not issue for a benefit of this catalog in the region the request
         // addressed — another catalog, service or resource type, another partition, region
-        // or account — names none.
-        let Some(benefit) = store.benefit(&input.catalog, &region, &input.identifier) else {
-            return Err(GetBenefitErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::not_found_message(
-                        crate::state::BENEFIT_KIND,
-                        &input.identifier,
-                    ),
-                },
-            )
-            .into());
-        };
+        // or account — names none. The benefit and the refusal a missing one is answered
+        // with are ONE resolution — see [`crate::state::require_benefit`].
+        let benefit = store
+            .require_benefit(&input.catalog, &region, &input.identifier)
+            .map_err(GetBenefitErrorModeled::ResourceNotFoundException)?;
 
         // Every member is read off the stored record, except the ARN, which carries the
         // region this request was signed for (the store keeps none), and `Catalog`, which

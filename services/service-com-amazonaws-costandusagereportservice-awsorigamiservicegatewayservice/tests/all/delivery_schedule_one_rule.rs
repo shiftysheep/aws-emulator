@@ -17,18 +17,19 @@
 //! emulator's own clock, so nothing here waits for time to pass and no outcome depends on how
 //! fast the host runs.
 //!
+//! The emulator these rows drive is the ONE delivery harness of this test target, published by
+//! `recorded_report_delivery` and consumed here, so a change to how a delivery suite reaches
+//! this service is made once for every such suite.
+//!
 //! WHAT a delivery reports is not restated here — the outcomes a destination can give one are
 //! `recorded_report_delivery.rs`'s subject. These rows use the two outcomes a bucket's mere
 //! existence decides (no such bucket, and a bucket whose policy grants the delivery nothing),
 //! so that a destination changing between two spans is observable in the status without any
 //! instant being read off the wall clock.
 
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use bytes::Bytes;
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_costandusagereportservice_awsorigamiservicegatewayservice as cur;
 
@@ -36,111 +37,12 @@ use cur::state::{
     ReportDelivery, DELIVERY_INTERVAL, LAST_STATUS_ERROR_NO_BUCKET, LAST_STATUS_ERROR_PERMISSIONS,
 };
 
+use super::recorded_report_delivery::Emulator;
 use super::report_definition_lifecycle::assert_delivery_status;
 
-/// The Region every call here is signed for.
+/// The Region every definition here states for its destination bucket, the one the shared
+/// harness signs its calls for.
 const REGION: &str = "us-east-1";
-
-/// This service and Amazon S3 over ONE shared engine, plus the engine itself, so a test can
-/// cross the span a delivery is owed after by advancing the emulator's clock.
-struct Emulator {
-    engine: Arc<engine::InMemoryEngine>,
-    router: MultiServiceRouter,
-}
-
-impl Emulator {
-    fn new() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        let mut router = MultiServiceRouter::new();
-        // The signature is not what is under test: WHEN a delivery falls due is.
-        router.set_request_authentication(false);
-        router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
-            Arc::clone(&engine),
-        ));
-        router.register_service(cur::EmulatedService::new(Arc::clone(&engine)));
-        // The emulator's clock is STOPPED for the whole case, so a span is crossed only where
-        // a test crosses it.
-        service_common::clock::stop(&*engine).expect("the shared in-memory engine holds a clock");
-        Self { engine, router }
-    }
-
-    /// One call to this service on the awsJson1_1 wire.
-    async fn call(&self, operation: &str, body: &Value) -> (u16, Value) {
-        let request = http::Request::builder()
-            .method("POST")
-            .uri("/")
-            .header("content-type", "application/x-amz-json-1.1")
-            .header(
-                "x-amz-target",
-                format!("AWSOrigamiServiceGatewayService.{operation}"),
-            )
-            .header("authorization", authorization("cur"))
-            .body(Bytes::from(body.to_string()))
-            .expect("a well-formed request");
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        let parsed = if response.body().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-        };
-        (status, parsed)
-    }
-
-    /// Make `bucket` in this account through Amazon S3's own API, carrying no policy — a
-    /// destination that exists and grants the delivery nothing.
-    async fn ungranted_bucket(&self, case: &str, bucket: &str) {
-        let host = format!("s3.{REGION}.amazonaws.com");
-        let request = http::Request::builder()
-            .method("PUT")
-            .uri(format!("https://{host}/{bucket}"))
-            .header("host", host)
-            .header("authorization", authorization("s3"))
-            .body(Bytes::new())
-            .expect("a well-formed request");
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        assert_eq!(
-            status,
-            200,
-            "case {case:?}: CreateBucket {bucket:?} must answer 200, got {status} with {:?}",
-            String::from_utf8_lossy(response.into_body().as_ref())
-        );
-    }
-
-    /// The definition the account holds under `report_name`, as this service reports it —
-    /// the read that also materialises whatever delivery the clock has made due.
-    async fn described_as(&self, case: &str, report_name: &str) -> Value {
-        let (status, body) = self.call("DescribeReportDefinitions", &json!({})).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: DescribeReportDefinitions must answer 200, got {status} with {body:?}"
-        );
-        body["ReportDefinitions"]
-            .as_array()
-            .expect("ReportDefinitions is a list")
-            .iter()
-            .find(|listed| listed["ReportName"].as_str() == Some(report_name))
-            .cloned()
-            .unwrap_or_else(|| panic!("case {case:?}: the account must hold {report_name:?}"))
-    }
-
-    /// Advance the emulator's own clock by `span`, so whatever the clock owes by then falls
-    /// due without anything waiting for it.
-    fn advance(&self, span: Duration) {
-        service_common::clock::advance(&*self.engine, span)
-            .expect("the shared in-memory engine holds a clock");
-    }
-}
-
-/// A SigV4 `Authorization` header scoped to `service` in [`REGION`]: the credential scope is
-/// how the router picks the service a request is for. Nothing here is verified.
-fn authorization(service: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261201/{REGION}/{service}/aws4_request, \
-         SignedHeaders=host, Signature=0000"
-    )
-}
 
 /// One row: a report definition, and where in the delivery span the read that must still see
 /// the previous state falls.

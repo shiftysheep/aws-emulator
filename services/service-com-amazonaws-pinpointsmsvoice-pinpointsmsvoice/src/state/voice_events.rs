@@ -666,12 +666,28 @@ async fn published_to_log_group(
 /// The value a destination member names, or `None` when it names nothing: every member of the
 /// three destination shapes is optional, and a blank value names no resource either.
 ///
-/// WHAT COUNTS AS BLANK is not decided here: a destination member targets `NonEmptyString`, so
-/// the question is the form that shape admits, and this crate states that form once
-/// ([`crate::ops::types::member_form::is_non_empty_string`]) — the same predicate a request
-/// bound to such a member is held to on the way IN. Asking it here is what keeps the two sides
-/// from disagreeing, so a value this service refuses as carrying no content can never be read
-/// as naming a topic, stream or log group on the way OUT.
+/// WHAT COUNTS AS BLANK is not decided here: a value carries no content when it is empty or
+/// whitespace alone, and this crate writes that question down once
+/// ([`crate::ops::types::member_form::is_non_empty_string`]), which is what this asks of a
+/// STORED value.
+///
+/// IT IS THE WHOLE DECISION ABOUT THE VALUE'S FORM, not a second reading of one the request
+/// already failed. All five
+/// ARN-bearing members of the three destination shapes target `String`
+/// (`smithy_query(query="shape",shape="SnsDestination,CloudWatchLogsDestination,KinesisFirehoseDestination,String",model_path="services/service-com-amazonaws-pinpointsmsvoice-pinpointsmsvoice/smithy-model/com-amazonaws-pinpointsmsvoice-pinpointsmsvoice.json")`,
+/// which reports that shape as a plain `string` carrying no constraint trait),
+/// a shape that states no FORM at all, so no blankness, length or pattern predicate is applied
+/// to a value bound to one of them on the way in:
+/// `CreateConfigurationSetEventDestination` stores the three nested destinations as sent,
+/// `UpdateConfigurationSetEventDestination` merges them the same way, and
+/// `GetConfigurationSetEventDestinations` reports the value back verbatim — a blank one
+/// included. The one value decision those two handlers do make is about WHOSE role a value
+/// names rather than what form it takes
+/// ([`crate::ops::types::authorization::pass_role_denial`] refuses a definition handing this
+/// service a role of another account, whichever of the five members carries it, and stores
+/// nothing). So dropping this filter would not be dropping a check the way in already made: it
+/// would let a blank member be handed on as the topic, stream or log group a publication writes
+/// its records to.
 fn named(value: Option<&str>) -> Option<&str> {
     value.filter(|candidate| crate::ops::types::member_form::is_non_empty_string(candidate))
 }

@@ -122,8 +122,12 @@ impl super::ComAmazonawsIotAwsiotserviceState {
         now: SystemTime,
     ) -> Result<(), PolicyVersionDeletionRefusal> {
         let Some(policy) = self.policies.get_mut(policy_name) else {
+            // A DELETE words a policy it could not resolve after the policy rather than after
+            // the name it was given: the entirely fixed sentence every other policy delete of
+            // this service states ([`super::policy_not_found_message`]), with nothing of the
+            // request echoed back.
             return Err(PolicyVersionDeletionRefusal::NotFound(
-                super::missing_policy_message(policy_name),
+                super::policy_not_found_message(),
             ));
         };
         let Some(version_id) = policy_version_id.parse::<u32>().ok().filter(|version_id| {

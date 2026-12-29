@@ -202,6 +202,12 @@ struct Addressing {
 /// the client addressed this emulator (an address with a port, a name with a port, an IPv6
 /// literal, one of AWS's own hostnames, none at all) and whether this emulator is served
 /// on a port.
+///
+/// Every port a row FABRICATES for the front door sits below the range an operating system hands
+/// out for a socket bound on port zero (Linux's `ip_local_port_range` starts at 32768), because
+/// the contribution plane's socket is bound that way: a fabricated front-door port inside that
+/// range can be the very port the core happened to bind that plane on, and the cases read the two
+/// sockets apart.
 fn addressings() -> Vec<Addressing> {
     vec![
         Addressing {
@@ -223,9 +229,9 @@ fn addressings() -> Vec<Addressing> {
         Addressing {
             case: "a client naming the loopback by name, on another port",
             served_at: None,
-            host: Some("localhost:40305"),
-            authority: "localhost:40305",
-            dialed: "localhost:40305",
+            host: Some("localhost:18443"),
+            authority: "localhost:18443",
+            dialed: "localhost:18443",
         },
         Addressing {
             case: "a client on an IPv6 literal",
@@ -236,10 +242,10 @@ fn addressings() -> Vec<Addressing> {
         },
         Addressing {
             case: "a client that resolves AWS's own hosts, on an emulator served on a port",
-            served_at: Some("https://127.0.0.1:40305"),
+            served_at: Some("https://127.0.0.1:18443"),
             host: Some("ivs.us-east-1.amazonaws.com"),
-            authority: "127.0.0.1:40305",
-            dialed: "localhost:40305",
+            authority: "127.0.0.1:18443",
+            dialed: "localhost:18443",
         },
         Addressing {
             case: "an SDK client on an emulator served at a name",
@@ -250,7 +256,7 @@ fn addressings() -> Vec<Addressing> {
         },
         Addressing {
             case: "a client on the loopback address of an emulator served elsewhere",
-            served_at: Some("https://127.0.0.1:40305"),
+            served_at: Some("https://127.0.0.1:18443"),
             host: Some("localhost:9297"),
             authority: "localhost:9297",
             dialed: "localhost:9297",
@@ -510,7 +516,7 @@ async fn a_read_through_one_address_does_not_change_what_another_caller_is_told(
     // one address changed nothing for the others.
     let addresses = [
         ("127.0.0.1:9297", "localhost:9297"),
-        ("localhost:40305", "localhost:40305"),
+        ("localhost:18443", "localhost:18443"),
         ("[::1]:8443", "localhost:8443"),
     ];
     let contribute = realtime.contribute_authority();

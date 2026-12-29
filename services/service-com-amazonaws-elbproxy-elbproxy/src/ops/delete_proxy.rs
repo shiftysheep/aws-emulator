@@ -10,7 +10,10 @@
 //! is what makes this `@idempotent` operation answer a repeat with the same `arn` and
 //! `name` the first call reported, out of state rather than out of the request. An
 //! identifier this account never held a proxy for names no identity to report, and is
-//! refused with the `ValidationException` this operation declares.
+//! refused with the `ValidationException` this operation declares. A proxy whose
+//! `deletion_protection.enabled` attribute is on is not deleted at all: the delete is refused
+//! with the `OperationNotPermittedException` this operation declares until a write of that
+//! attribute turns it off.
 //!
 //! ## Shape of an operation
 //!
@@ -163,6 +166,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+
+        // A proxy whose deletion protection is ON is not deleted: the attribute
+        // (`crate::state::DELETION_PROTECTION_ENABLED`) is there to stop exactly this call,
+        // and it stops it until a write of that attribute turns it off — so the refusal is
+        // the modelled "the requested operation is not permitted" and the proxy is left
+        // readable by every read. Checked before anything is removed, so a refused delete
+        // removes nothing.
+        let protected = store
+            .proxy(&input.proxy_identifier)
+            .filter(|proxy| proxy.deletion_protection_enabled())
+            .map(|proxy| proxy.name.clone());
+        if let Some(name) = protected {
+            return Err(
+                DeleteProxyErrorModeled::OperationNotPermittedException(
+                    OperationNotPermittedException {
+                        message: crate::state::deletion_protection_message(&name),
+                    },
+                )
+                .into(),
+            );
+        }
 
         // The proxy, if this account holds one, and otherwise what it still knows about the
         // one it deleted: either way the answer is the identity STATE carries for that

@@ -3,24 +3,23 @@
 //! WHAT the address a Classic load balancer publishes as its `DNSName` is MADE OF.
 //!
 //! RULE: `CreateAccessPointOutput$DNSName` — "the DNS name of the load balancer", reported again
-//! under `LoadBalancerDescription$DNSName` — NAMES the load balancer: its host is the DNS name
+//! under `LoadBalancerDescription$DNSName` — NAMES the load balancer: it IS the DNS name
 //! Elastic Load Balancing's own form gives this load balancer, which carries the fixed
 //! `internal-` text ahead of the load balancer's own name when and only when `Scheme` is
 //! `internal` ("an Internet-facing load balancer ... has a DNS name that resolves to public IP
 //! addresses" against one whose "DNS name ... resolves to private IP addresses"), then its own
 //! name, a generated id, the region and the `elb` label, in a zone this emulator may announce in
-//! and never one AWS serves. The port behind that host is the port of the socket this emulator
-//! opened for the load balancer, so the value a client is handed still leads back to this
-//! process: a resolver answers every name under the loopback zone with the interface the core
-//! binds its listeners on (RFC 6761).
+//! and never one AWS serves. It carries NO port: a name is what a client resolves, concatenates
+//! into a URL and points an alias target at, and the port of the socket this emulator opened for
+//! the load balancer is kept beside the name rather than in it.
 //!
 //! The rows span what the rule generalises over: how `Scheme` was named (absent, the explicit
 //! `internet-facing`, the explicit `internal`), the FORM of `LoadBalancerName` (short,
 //! hyphenated, mixed case, the 32 characters `AccessPointName` allows at most, and one that
 //! itself begins with the `internal-` text, so the prefix is shown to come from the scheme and
-//! not from the name), and the region. One test is the other side of the reachability half: an
-//! emulator reached at a name of its OWN announces the load balancer's name under that name's
-//! zone, which nothing here resolves, so the value is the socket's own address instead.
+//! not from the name), and the region. One test varies the address this emulator's own API is
+//! reached at: an emulator reached at a name of its OWN announces the load balancer's name under
+//! that name's zone, and the member still carries that name.
 //!
 //! What a client then DOES with the value — carry it as the `Host` of its traffic, through this
 //! emulator's front door and on a connection to the load balancer's own socket — is
@@ -162,11 +161,10 @@ async fn described(
         .and_then(|description| kid_text(description, "DNSName"))
 }
 
-/// RULE: the host of the published `DNSName` is the name minted for the load balancer — the
-/// `internal-` prefix for the `internal` scheme alone, the load balancer's own name, a generated
-/// id, the region and the `elb` label, under the zone this emulator announces in — and its port
-/// is the port of that load balancer's own socket, so the value both names the load balancer and
-/// leads back to this process.
+/// RULE: the published `DNSName` is the name minted for the load balancer — the `internal-`
+/// prefix for the `internal` scheme alone, the load balancer's own name, a generated id, the
+/// region and the `elb` label, under the zone this emulator announces in — carrying no port at
+/// all, while the socket opened for that load balancer is kept beside it.
 #[tokio::test]
 async fn the_published_address_names_its_load_balancer() {
     let (router, engine) = emulator_with_engine();
@@ -175,17 +173,17 @@ async fn the_published_address_names_its_load_balancer() {
         let case = row.what;
         let published = create(&router, row).await;
         let socket = dialled_authority(&engine, row.region, row.name);
-        // The value leads to this load balancer's own socket: its port, behind a host that
-        // names the interface that socket was bound on.
+        // The value is a host name, and this load balancer's own socket is an address of this
+        // emulator a client of its own can dial.
         assert_published_address_reaches(case, &published, &socket);
 
-        // Its HOST is the name minted for this load balancer, which is the value kept beside
-        // the published address and reported as `CanonicalHostedZoneName`.
-        let host = service_common::data_plane_addressing::host_only(&published).to_string();
+        // It IS the name minted for this load balancer, which is the value reported as
+        // `CanonicalHostedZoneName` for a load balancer whose scheme gives it an alias target.
+        let host = published.clone();
         let minted = published_name(&engine, row.region, row.name);
         assert_eq!(
             host, minted,
-            "case {case:?}: the published address must carry the name minted for the load \
+            "case {case:?}: the published value must be the name minted for the load \
              balancer, got {published:?} beside {minted:?}"
         );
 
@@ -242,12 +240,12 @@ async fn the_published_address_names_its_load_balancer() {
     );
 }
 
-/// RULE: the published value always leads back to THIS process. An emulator reached at a name of
-/// its own announces a load balancer's name under that name's zone, which no resolver on the
-/// client's machine answers, so what the member carries there is the address of the load
-/// balancer's own socket instead.
+/// RULE: the published value is the name minted for the load balancer whatever address this
+/// emulator's own API is reached at — an emulator reached at a name of its own announces that
+/// load balancer's name under THAT name's zone, which is a name this emulator answers for, and
+/// never the address of a socket.
 #[tokio::test]
-async fn an_emulator_reached_at_its_own_name_publishes_the_socket_it_bound() {
+async fn an_emulator_reached_at_its_own_name_publishes_its_name_in_that_zone() {
     const CASE: &str = "an emulator served at a name of its own";
     const NAME: &str = "named-endpoint-elb";
     const REGION: &str = "us-east-1";
@@ -263,19 +261,30 @@ async fn an_emulator_reached_at_its_own_name_publishes_the_socket_it_bound() {
     let published = create(&router, &row).await;
     assert_published_address(CASE, &published);
     let socket = dialled_authority(&engine, REGION, NAME);
-    assert_eq!(
+    assert_ne!(
         published, socket,
-        "case {CASE:?}: a load balancer whose minted name sits in a zone nothing here resolves \
-         must publish the address of its own socket"
+        "case {CASE:?}: the published value is the load balancer's name, never the address of \
+         the socket opened for it"
     );
-    // The name is still minted and kept beside the address, under the zone the emulator was
-    // reached at: it is what `CanonicalHostedZoneName` reports and what the resolvers of this
-    // emulator answer.
+    // The name is minted under the zone the emulator was reached at: it is the value the member
+    // carries, what `CanonicalHostedZoneName` reports and what the resolvers of this emulator
+    // answer.
     let minted = published_name(&engine, REGION, NAME);
+    assert_eq!(
+        published, minted,
+        "case {CASE:?}: the member carries the name minted for the load balancer"
+    );
     assert!(
         minted.starts_with(&format!("{INTERNAL_PREFIX}{NAME}-"))
             && minted.ends_with(&format!(".{REGION}.{ELB_LABEL}.emulator.example")),
-        "case {CASE:?}: the name kept beside the address is minted under the zone the emulator \
-         was reached at, got {minted:?}"
+        "case {CASE:?}: the name is minted under the zone the emulator was reached at, got \
+         {minted:?}"
+    );
+    // And it is served: a request carrying it as its host is answered by that load balancer.
+    let answered = front_door_status(&router, &published).await;
+    assert_eq!(
+        answered, NO_INSTANCE,
+        "case {CASE:?}: the published name {published:?} must be served by the load balancer, \
+         got {answered}"
     );
 }

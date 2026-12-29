@@ -174,11 +174,11 @@ pub fn parse_tagged_resource(resource_arn: &str) -> Result<TaggedResource, Strin
     }
     let resource = ::service_common::arn::parse_of(resource_arn, IOT_VENDOR)
         .map(|arn| arn.resource)
-        .ok_or_else(|| untaggable_resource_message(resource_arn))?;
+        .ok_or_else(untaggable_resource_message)?;
     let (resource_type, identifier) = resource
         .split_once('/')
         .filter(|(_, identifier)| !identifier.is_empty())
-        .ok_or_else(|| untaggable_resource_message(resource_arn))?;
+        .ok_or_else(untaggable_resource_message)?;
     // The resource TYPE is what decides this, so a type no family of this plane holds a tag
     // set for is refused by NAMING that type ([`untaggable_resource_type_message`]) —
     // whichever resource of it the ARN went on to name.
@@ -201,7 +201,7 @@ pub fn parse_tagged_resource(resource_arn: &str) -> Result<TaggedResource, Strin
                     version_name.to_string(),
                 ))
             }
-            Some(_) => Err(untaggable_resource_message(resource_arn)),
+            Some(_) => Err(untaggable_resource_message()),
             None => Ok(TaggedResource::Package(identifier.to_string())),
         },
         STREAM_TYPE => Ok(TaggedResource::Stream(identifier.to_string())),
@@ -258,7 +258,9 @@ const UNREADABLE_RESOURCE_ARN_MESSAGE: &str = "Invalid arn in request";
 
 /// [`UNREADABLE_RESOURCE_ARN_MESSAGE`], reached through one function so every place that
 /// refuses such a value states the one sentence.
-fn untaggable_resource_message(_resource_arn: &str) -> String {
+///
+/// It takes NOTHING of the request, which is what keeps the sentence fixed for every input.
+fn untaggable_resource_message() -> String {
     UNREADABLE_RESOURCE_ARN_MESSAGE.to_string()
 }
 

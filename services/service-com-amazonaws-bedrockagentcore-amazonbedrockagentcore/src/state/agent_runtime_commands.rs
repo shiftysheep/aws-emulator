@@ -155,6 +155,18 @@ pub(crate) const MAX_COMMAND_DIRECTORIES: usize = 1_024;
 /// See [`MAX_COMMAND_DIRECTORIES`].
 pub(crate) const MAX_COMMAND_DIRECTORY_BYTES: usize = 64 * 1024;
 
+/// How many levels of directories a filesystem the deployment MOUNTS into the runtime holds
+/// below its own mount point ([`super::DeployedAgent::mount_paths`]).
+///
+/// RECORDED, and the filesystem's own capacity rather than a ceiling of this emulator's: such
+/// a mount holds directories nested this deep, and the create of one level below that is
+/// refused BY THE MOUNT for want of room — the `No space left on device` a filesystem with
+/// nothing left answers — while the levels already made stay readable. It is the mounted
+/// filesystem's figure and not the session's: the writable storage the runtime gives the
+/// deployed code ([`COMMAND_WORKING_DIRECTORY`]) is not one of these filesystems and nests as
+/// deeply as the paths it holds allow.
+pub(crate) const MAX_MOUNTED_DIRECTORY_LEVELS: usize = 200;
+
 /// How many bytes of MEMORY one command of a runtime session may hold at once.
 ///
 /// An EMULATOR bound for the same reason: the command line is the caller's own, so what
@@ -324,7 +336,10 @@ fn command_words(command: &str) -> Option<Vec<String>> {
 /// POSIX environment discards a stream to is there to be written to. The filesystems the
 /// DEPLOYMENT configures are mounted where it says they are
 /// ([`super::DeployedAgent::mount_paths`]), so a command writing under one of those paths
-/// writes under a directory that is there, exactly as it does in the container.
+/// writes under a directory that is there, exactly as it does in the container — and each of
+/// them holds the nesting such a filesystem holds and no more
+/// ([`MAX_MOUNTED_DIRECTORY_LEVELS`]): a directory below that is refused for want of room,
+/// which the session's own storage is not bounded by.
 ///
 /// `runtime` is the `AgentManagedRuntimeType` the version this command was sent to was deployed
 /// on, which is what the container it runs in is an installation of: the programs that
@@ -380,9 +395,11 @@ pub fn run_runtime_command(
     tree.make_directories(COMMAND_WORKING_DIRECTORY);
     // The filesystems the deployment configures are mounted at the paths it names, so those
     // directories are part of the runtime's filesystem whether or not any command has written
-    // under them yet.
+    // under them yet — each holding its own nesting and no more
+    // ([`MAX_MOUNTED_DIRECTORY_LEVELS`]).
     for mount_path in mounts {
         tree.make_directories(mount_path);
+        tree.bound_nesting_under(mount_path, MAX_MOUNTED_DIRECTORY_LEVELS);
     }
     // Then the session's own: the directories its earlier commands made, before the files
     // they hold.
@@ -1343,6 +1360,150 @@ mod tests {
                     filesystem.directories
                 );
             }
+        }
+    }
+
+    /// RULE: a filesystem the deployment MOUNTS into the runtime holds directories nested at
+    /// most [`MAX_MOUNTED_DIRECTORY_LEVELS`] levels below its own mount point, and the create
+    /// of one below that is refused by the mount for want of ROOM — the standard diagnostic
+    /// `mkdir` words for `ENOSPC`, a non-zero status and a stream that still closes
+    /// COMPLETED — while the levels at and above the bound stay there to be read; the
+    /// session's own storage ([`COMMAND_WORKING_DIRECTORY`]) is no such filesystem and nests
+    /// as deeply as its paths allow.
+    ///
+    /// The rows span both sides of the bound — one level under it, exactly at it, the first
+    /// level past it and one further past it — and the same nesting under the session's own
+    /// storage, which the mount's bound does not reach.
+    #[test]
+    fn a_mounted_filesystem_holds_the_nesting_of_its_mount_and_no_more() {
+        /// `path` with `levels` directories named `n` nested under it, which is the deepest
+        /// path of a chain that many levels deep.
+        fn nested(path: &str, levels: usize) -> String {
+            let mut built = path.to_string();
+            for _ in 0..levels {
+                built.push_str("/n");
+            }
+            built
+        }
+
+        let environment = BTreeMap::new();
+        let mount = "/mnt/ws";
+        let mounts = vec![mount.to_string()];
+        let levels = MAX_MOUNTED_DIRECTORY_LEVELS;
+        // (case, the directory the chain hangs under, how many levels down, the utility the
+        // deepest level is made with, room for it)
+        let rows: [(&str, &str, usize, &str, bool); 5] = [
+            (
+                "one level under the mount's bound",
+                mount,
+                levels - 1,
+                "mkdir",
+                true,
+            ),
+            (
+                "exactly the levels the mount holds",
+                mount,
+                levels,
+                "mkdir",
+                true,
+            ),
+            (
+                "the first level past the bound",
+                mount,
+                levels + 1,
+                "mkdir",
+                false,
+            ),
+            (
+                "further past the bound, with every level in between asked for",
+                mount,
+                levels + 4,
+                "mkdir -p",
+                false,
+            ),
+            (
+                "the same nesting under the session's own storage",
+                COMMAND_WORKING_DIRECTORY,
+                levels + 1,
+                "mkdir",
+                true,
+            ),
+        ];
+        for (case, under, depth, utility, room) in rows {
+            let mut filesystem = SessionFilesystem::default();
+            let path = nested(under, depth);
+            // The levels above the one being made, as deep as the filesystem holds them — so
+            // what a deeper create is refused for is the nesting below them rather than a
+            // parent nothing made.
+            let already = depth.saturating_sub(1).min(levels);
+            let held = nested(under, already);
+            let made = run_runtime_command(
+                &format!("mkdir -p {held}"),
+                PYTHON_RUNTIME,
+                &environment,
+                &mut filesystem,
+                &mounts,
+                allowed_command_time(Some(30)),
+            );
+            assert_eq!(
+                (made.exit_code, made.stderr.as_str()),
+                (0, ""),
+                "case {case:?}: expected the {already} levels above to be made, got {made:?}"
+            );
+
+            let run = run_runtime_command(
+                &format!("{utility} {path}"),
+                PYTHON_RUNTIME,
+                &environment,
+                &mut filesystem,
+                &mounts,
+                allowed_command_time(Some(30)),
+            );
+            assert_eq!(
+                run.status(),
+                COMMAND_COMPLETED,
+                "case {case:?}: the command reached its own end either way, got {run:?}"
+            );
+            if room {
+                assert_eq!(
+                    (run.exit_code, run.stdout.as_str(), run.stderr.as_str()),
+                    (0, "", ""),
+                    "case {case:?}: expected {path:?} to be created quietly, got {run:?}"
+                );
+                assert!(
+                    filesystem.directories.contains(&path),
+                    "case {case:?}: expected {path:?} in the session's filesystem"
+                );
+                continue;
+            }
+            assert_ne!(
+                run.exit_code, 0,
+                "case {case:?}: expected a non-zero status for {path:?}, got {run:?}"
+            );
+            assert_eq!(
+                run.stderr,
+                format!("mkdir: cannot create directory '{path}': No space left on device\n"),
+                "case {case:?}: expected the mount's own out-of-room diagnostic, got {run:?}"
+            );
+            assert!(
+                !filesystem.directories.contains(&path),
+                "case {case:?}: expected nothing created at {path:?}"
+            );
+            // What the mount DOES hold is still there for the next command of the session to
+            // read: a create it had no room for took nothing away.
+            let readable = run_runtime_command(
+                &format!("/bin/sh -c 'test -d {held} && test ! -e {path}'"),
+                PYTHON_RUNTIME,
+                &environment,
+                &mut filesystem,
+                &mounts,
+                allowed_command_time(Some(30)),
+            );
+            assert_eq!(
+                readable.exit_code, 0,
+                "case {case:?}: expected the {already} levels to stay readable and {path:?} to \
+                 be absent, got {readable:?}"
+            );
         }
     }
 }

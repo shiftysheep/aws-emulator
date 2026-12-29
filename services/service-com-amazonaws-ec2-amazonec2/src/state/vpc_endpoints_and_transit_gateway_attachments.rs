@@ -1110,8 +1110,8 @@ pub(super) fn id_is_not_the_null_id(prefix: &str, id: &str) -> bool {
 /// exactly [`LONG_RESOURCE_ID_DIGITS`] lowercase hexadecimal digits, its leading digit is
 /// `0` (the long form carries 68 bits for a 64-bit internal identifier, so an issued id
 /// always reads `<prefix>-0…`, which is also what [`ComAmazonawsEc2Amazonec2State::next_id`]
-/// mints), and they are not all `0` (the placeholder every client reaches for, which the
-/// mint counting from one can never produce).
+/// mints), and they are not all `0` (the placeholder every client reaches for, which no mint
+/// of this store can produce).
 ///
 /// Which resource kinds read ids this way is a fact about each kind, not about every EC2 id:
 /// [`capacity_reservation_fleet_id_is_well_formed`] and the launch path's
@@ -1139,7 +1139,7 @@ pub fn issued_long_id_is_well_formed(prefix: &str, id: &str) -> bool {
 ///
 /// [`prefixed_id_is_well_formed`]'s two forms with [`issued_long_id_is_well_formed`]'s
 /// clauses on the LONG one: the id reads in one of the two published forms, it is not the
-/// all-zero placeholder the mint counting from one can never produce
+/// all-zero placeholder no mint of this store can produce
 /// ([`id_is_not_the_null_id`]), and where it carries the long form its leading digit is `0`
 /// (that form carries 68 bits for a 64-bit identifier, so an issued long id always reads
 /// `<prefix>-0…`, which is what [`ComAmazonawsEc2Amazonec2State::next_id`] mints). The two
@@ -1198,11 +1198,12 @@ impl ComAmazonawsEc2Amazonec2State {
     /// the not-found half of the pair reachable: the resource an issued id named may since
     /// have gone.
     ///
-    /// This store hands out ids from one monotonic counter ([`Self::next_id`], which writes
-    /// `<prefix>-{counter:017x}`), so the ids it has issued are exactly the long-form values
-    /// ([`issued_long_id_is_well_formed`]) at or below that counter — a hand-written
-    /// documentation-shaped id sits astronomically above it, while every id this service ever
-    /// answered with is at or below it.
+    /// This store ALLOTS the ids it hands out ([`Self::next_id`]) from one run of the
+    /// identifier space, so the ids it has issued are long-form values
+    /// ([`issued_long_id_is_well_formed`]) whose identifier that run has REACHED
+    /// ([`Self::allotted_long_identifier_was_issued`]) — a hand-written documentation-shaped
+    /// id sits astronomically above the run, while every id this service ever answered with is
+    /// inside it.
     ///
     /// Which kinds read their ids this way is a fact about each kind, recorded with it:
     /// [`Self::image_id_was_issued`] does, on the recorded refusal cited there, while a kind
@@ -1211,10 +1212,10 @@ impl ComAmazonawsEc2Amazonec2State {
     /// what [`ComAmazonawsEc2Amazonec2State::network_interface_attachment_id_is_well_formed`]
     /// reads, on the recording cited there.
     ///
-    /// The counter is the store's ONE id counter, shared by every resource kind, so this says
-    /// "a value the mint has reached" rather than "a value reached for THIS kind" — an id at
-    /// or below it is looked up even when the mint spent that value on another kind, which is
-    /// the conservative direction: it reports a value the service may have issued as
+    /// The run is the store's ONE allotment run, shared by every resource kind, so this says
+    /// "a value the mint has reached" rather than "a value reached for THIS kind" — an id
+    /// the run has reached is looked up even when the mint spent that block on another kind,
+    /// which is the conservative direction: it reports a value the service may have issued as
     /// not-found rather than reporting one it issued as unreadable.
     pub fn id_was_issued(&self, prefix: &str, id: &str) -> bool {
         issued_long_id_is_well_formed(prefix, id)
@@ -1222,12 +1223,12 @@ impl ComAmazonawsEc2Amazonec2State {
                 .strip_prefix(prefix)
                 .and_then(|rest| rest.strip_prefix('-'))
                 // A long-form suffix under a leading `0` is 64 bits of hexadecimal, so the
-                // value a well-formed one names always fits the counter's own width. A suffix
+                // value a well-formed one names always fits the run's own width. A suffix
                 // the parse REFUSES is one that does not fit 64 bits, which is above every
                 // value the mint can reach rather than unreadable — so failing closed here is
                 // the same answer as the comparison below would give.
                 .and_then(|suffix| u64::from_str_radix(suffix, 16).ok())
-                .is_some_and(|named| named <= self.id_counter)
+                .is_some_and(|named| self.allotted_long_identifier_was_issued(u128::from(named)))
     }
 
     /// Whether `id` carries a LONG-form identifier this service has issued to NOTHING —
@@ -1236,13 +1237,14 @@ impl ComAmazonawsEc2Amazonec2State {
     /// EC2's long id form is an OBFUSCATED identifier rather than free text a caller may
     /// compose: the service decodes it before it resolves anything, and a value it cannot
     /// decode is no id of the kind the member names, however well the printed form reads.
-    /// The identifiers this store has handed out are the ones its mint has counted
-    /// ([`ComAmazonawsEc2Amazonec2State::next_id`], which writes
-    /// `<prefix>-{counter:017x}`), so an identifier ABOVE that counter was never issued to
-    /// anything and names no resource that could ever have existed — the
+    /// The identifiers this store has handed out are the ones its mint has ALLOTTED
+    /// ([`ComAmazonawsEc2Amazonec2State::next_id`]), which climb through one run of the
+    /// space, so an identifier ABOVE that run
+    /// ([`ComAmazonawsEc2Amazonec2State::allotted_long_identifier_was_issued`]) was never
+    /// issued to anything and names no resource that could ever have existed — the
     /// `0123456789abcdef0` shape documentation examples and hand-written probes reach for.
-    /// An identifier at or below it is one this service could have issued, so it is looked
-    /// up and reported absent if nothing holds it.
+    /// An identifier the run has reached is one this service could have issued, so it is
+    /// looked up and reported absent if nothing holds it.
     ///
     /// The SHORT form carries no identifier to decode (EC2 reads it without unobfuscating,
     /// which is why a short-form id naming nothing is reported absent rather than
@@ -1258,14 +1260,16 @@ impl ComAmazonawsEc2Amazonec2State {
     /// beside it — and reads the printed form alone when they answer the resource's
     /// `Invalid<Kind>.NotFound` for the same shape, which is what the EBS volume id's
     /// recordings show ([`volume_id_is_well_formed`]). Nothing here generalises one kind's
-    /// evidence onto another, and the counter this clause reads is reachable in practice only
+    /// evidence onto another, and the run this clause reads is reachable in practice only
     /// through an id this service ISSUED, which is what keeps the not-found half of a kind that
     /// reads it reachable at all.
     ///
     /// It is the sibling of [`Self::id_was_issued`], the stricter question that also holds the
     /// printed form to the issued long form.
     pub fn long_form_id_was_never_issued(&self, id: &str) -> bool {
-        long_form_identifier(id).is_some_and(|identifier| identifier > u128::from(self.id_counter))
+        long_form_identifier(id).is_some_and(|identifier| {
+            !self.allotted_long_identifier_was_issued(identifier)
+        })
     }
 }
 

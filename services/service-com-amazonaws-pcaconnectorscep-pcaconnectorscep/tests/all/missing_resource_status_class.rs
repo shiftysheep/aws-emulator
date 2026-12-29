@@ -21,14 +21,13 @@
 //!    `CreateConnector`'s `CertificateAuthorityArn` names a private CA that Amazon Web
 //!    Services Private CA owns, and `CreateConnector` models `ResourceNotFoundException`
 //!    (HTTP 404): a CA that service reports it does not hold is that error, carrying the
-//!    supplied ARN as `ResourceId` and the resource TYPE of the resource that ARN identifies —
-//!    the certificate authority's own, as Private CA's ARNs spell it — both as the word its
-//!    `Message` opens with and as its `ResourceType`, so a caller is told what was not found,
-//!    whatever else the request carries — and no
-//!    connector is created. (That resource belongs to another service, so the word is neither of
+//!    supplied ARN as `ResourceId` and the request MEMBER that carried it —
+//!    `CertificateAuthorityArn` — both as the word its `Message` opens with and as its
+//!    `ResourceType`, so a caller is told which value of its request to fix, whatever else
+//!    the request carries — and no connector is created. (The ARN arrived as a reference in
+//!    the call's body rather than as the subject of the call, so the word is neither of
 //!    the two kinds that member's own doc states for this service's own resources, which rule 1
-//!    pins; what it is never is the name of the request member the ARN arrived in.) So this suite
-//!    mounts
+//!    pins.) So this suite mounts
 //!    Private CA beside this service on ONE engine — what the
 //!    assembled emulator does — and creates the CAs its accepting rows need through that
 //!    service's own API.
@@ -361,8 +360,8 @@ async fn create_challenge(router: &MultiServiceRouter, connector_arn: &str) -> S
 }
 
 /// The whole refusal a create answers a reference it cannot resolve with: the modelled 404,
-/// the ARN the request supplied as `ResourceId`, and the resource TYPE of the resource that ARN
-/// identifies both opening the sentence and carried as `ResourceType`.
+/// the ARN the request supplied as `ResourceId`, and the request MEMBER that carried that ARN
+/// both opening the sentence and carried as `ResourceType`.
 fn assert_unresolvable_reference(answer: &Answer, case: &str, arn: &str) {
     assert_eq!(
         (answer.status, answer.error_type.as_str()),
@@ -532,7 +531,7 @@ async fn create_connector_admits_a_private_ca_that_exists() {
 const REUSED_TOKEN: &str = "create-connector-retry-1";
 
 /// The same rule, independent of everything else the request carries and of what the store
-/// already holds: the TYPE of the resource the reference identifies is what the 404's sentence
+/// already holds: the request MEMBER the reference arrived in is what the 404's sentence
 /// opens with and what `ResourceType` carries, over the ARN the request supplied.
 ///
 /// So a client reads the same sentence and the same discriminator whether the create was

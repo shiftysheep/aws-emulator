@@ -282,11 +282,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the request is scoped to — the Region whose endpoint the caller reached.
         let region = crate::state::request_region(ctx);
 
-        // The token is a position in the filtered list of health checks; the only ones
-        // this service hands out are positions strictly inside it. A token it cannot
-        // recover a page from is an invalid argument, which this operation models its own
-        // 400 for; the wording of the refusal is the service's one token wording.
-        let offset = crate::state::next_token_offset(input.next_token.as_deref()).map_err(
+        // The token names the health check the walk last served — the hosted zone, record
+        // and Region one is for; a value this service did not serialise carries no such
+        // check. A token it cannot recover a page from is an invalid argument, which this
+        // operation models its own 400 for; the wording of the refusal is the service's one
+        // token wording.
+        let resume_after = crate::state::next_token_key(input.next_token.as_deref()).map_err(
             |message| {
                 ListRoute53HealthChecksInRegionErrorModeled::IllegalArgumentException(
                     IllegalArgumentException { message },
@@ -329,28 +330,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        let total = health_checks.len();
-        if !crate::state::next_token_resumes_inside(offset, total) {
-            return Err(
-                ListRoute53HealthChecksInRegionErrorModeled::IllegalArgumentException(
-                    IllegalArgumentException {
-                        message: crate::state::undecodable_next_token_message(
-                            input.next_token.as_deref().unwrap_or_default(),
-                        ),
-                    },
-                )
-                .into(),
-            );
-        }
-        let end = offset.saturating_add(page_size).min(total);
-        let page: Vec<Route53HealthCheck> =
-            health_checks.get(offset..end).unwrap_or_default().to_vec();
+        // The same identity `ListRoute53HealthChecks` pages by: the hosted zone, record
+        // and Region a check is for, which is the triple the projection orders them by.
+        let keys: Vec<String> = health_checks
+            .iter()
+            .map(|check| {
+                crate::state::compound_key(&[
+                    &check.hosted_zone_id,
+                    &check.record_name,
+                    &check.region,
+                ])
+            })
+            .collect();
+        let (page, next_token) = crate::state::page_after(
+            &health_checks,
+            &keys,
+            resume_after.as_deref(),
+            page_size,
+            crate::state::KeyOrder::Ascending,
+        );
 
         Ok(ListRoute53HealthChecksInRegionOutput {
-            health_checks: Some(page),
+            health_checks: Some(page.to_vec()),
             // A token only when a further page exists, so a caller paginating until the
             // token is null terminates.
-            next_token: (end < total).then(|| end.to_string()),
+            next_token,
         })
     }
 }

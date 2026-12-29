@@ -20,18 +20,20 @@
 //!    writes it on — while the same keyword standing where a stored VALUE belongs compares
 //!    nothing and is reported as the keyword it is. `IS MISSING` and `IS NOT MISSING` select
 //!    items as before.
-//! 4. A value position takes a literal, a collection of literals or a `?` marker, so an
-//!    unquoted word there denotes no value an item can hold: the refusal names the token, the
-//!    document that holds it (`root` for the statement's own value, the attribute a nested
-//!    document — or the one a clause assigns — is held under) and where the statement spells
-//!    the token, while a word that spells one of the dialect's KEYWORDS is reported as the
-//!    keyword it is.
+//! 4. A value position takes a literal, a collection of literals or a `?` marker, so a NAME
+//!    there — an unquoted word that is no keyword, or a double-quoted one — denotes no value
+//!    an item can hold: the refusal names WHAT was written, the KEY it stands under (the path
+//!    of documents leading to it from the root of the attribute's own value) and where the
+//!    statement spells it, while a word that spells one of the dialect's KEYWORDS is reported
+//!    as the keyword it is. What it names follows the place: the language's own name for the
+//!    identifier node inside a COLLECTION the statement spells, and the name itself where the
+//!    name stands as the value of an attribute.
 //!
 //! The rows differ along what each rule generalises over: which predicate the comparison is
 //! stated over and which of the four boolean comparisons states it; which clause follows the
 //! statement, which verb that statement states, how the clause is cased and which line it
 //! stands on; which operator a `MISSING` comparison uses and which side it stands on; and how
-//! deeply the document holding an unquoted token is nested.
+//! deeply the document holding a name is nested, and which collection holds it.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -433,19 +435,24 @@ async fn the_absence_of_an_attribute_is_only_read_by_the_type_test() {
     );
 }
 
-/// RULE 4: an unquoted word where a value belongs is refused naming the token, the document
-/// that holds it and where the statement spells it.
+/// RULE 4: a NAME where a value belongs — an unquoted word that is no keyword, or a
+/// double-quoted one — is refused naming WHAT was written, the key path it stands under and
+/// where the statement spells it.
 #[tokio::test]
-async fn an_unquoted_word_where_a_value_belongs_names_the_token_and_its_document() {
+async fn a_name_where_a_value_belongs_names_the_term_and_its_key_path() {
     let router = seeded().await;
 
-    // One row per DEPTH the holding document sits at and per collection that holds the
-    // value: the statement's own value, a member of its top-level tuple, a member of a
-    // nested tuple, a member of a list and a member of a bag.
-    let rows: Vec<(&str, String, &str, &str)> = vec![
+    // (case, the statement, the term as the statement spells it, the term the refusal names,
+    // the key it stands under). One row per DEPTH the holding document sits at, per collection
+    // that holds the value and per SPELLING of the name: the statement's own value, a member of
+    // its top-level tuple, a member of a nested tuple, a member of a list and a member of a bag,
+    // unquoted and double-quoted. A name inside a collection is named by the language's own name
+    // for the identifier node; one standing as an attribute's value is named by the name itself.
+    let rows: Vec<(&str, String, &str, &str, &str)> = vec![
         (
             "the whole value an INSERT carries",
             format!("INSERT INTO \"{TABLE}\" VALUE unquoted"),
+            "unquoted",
             "unquoted",
             "root",
         ),
@@ -453,13 +460,22 @@ async fn an_unquoted_word_where_a_value_belongs_names_the_token_and_its_document
             "a member of the statement's own tuple",
             format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': 'fresh', 'flag': yes}}"),
             "yes",
+            "yes",
+            "root",
+        ),
+        (
+            "a double-quoted member of the statement's own tuple",
+            format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': 'fresh', 'flag': \"named\"}}"),
+            "\"named\"",
+            "named",
             "root",
         ),
         (
             "a member of a nested tuple",
             format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': 'fresh', 'm': {{'flag': maybe}}}}"),
             "maybe",
-            "m",
+            "maybe",
+            "root.flag",
         ),
         (
             "a member of a tuple nested twice",
@@ -468,50 +484,71 @@ async fn an_unquoted_word_where_a_value_belongs_names_the_token_and_its_document
                  further}}}}}}"
             ),
             "further",
-            "deep",
+            "further",
+            "root.deep.flag",
         ),
         (
             "a member of a list",
             format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': 'fresh', 'l': [nope]}}"),
             "nope",
-            "l",
+            "Id",
+            "root[0]",
+        ),
+        (
+            "a double-quoted member of a list",
+            format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': 'fresh', 'l': [\"nope\"]}}"),
+            "\"nope\"",
+            "Id",
+            "root[0]",
+        ),
+        (
+            "a tuple member inside a list",
+            format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': 'fresh', 'l': [{{'k': inside}}]}}"),
+            "inside",
+            "Id",
+            "root[0].k",
         ),
         (
             "a member of a list inside a nested tuple",
             format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': 'fresh', 'm': {{'l': [farther]}}}}"),
             "farther",
-            "l",
+            "Id",
+            "root.l[0]",
         ),
         (
             "a member of a bag",
             format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': 'fresh', 'ss': <<sometimes>>}}"),
             "sometimes",
-            "ss",
+            "Id",
+            "root",
         ),
         (
             "the value a SET clause assigns a list member",
             format!("UPDATE \"{TABLE}\" SET l = [whatever] WHERE pk = 'alpha'"),
             "whatever",
-            "l",
+            "Id",
+            "root[0]",
         ),
         (
             "the value a SET clause assigns a member of a nested list",
             format!("UPDATE \"{TABLE}\" SET m.deeper = [elsewhere] WHERE pk = 'alpha'"),
             "elsewhere",
-            "deeper",
+            "Id",
+            "root[0]",
         ),
         (
             "the member a set_add clause adds",
             format!("UPDATE \"{TABLE}\" SET ss = set_add(ss, <<anyhow>>) WHERE pk = 'alpha'"),
             "anyhow",
-            "ss",
+            "Id",
+            "root",
         ),
     ];
 
-    for (case, statement, token, key) in rows {
+    for (case, statement, spelled, token, key) in rows {
         let expected = format!(
             "Unsupported data type: {token} under key {key} at {}",
-            position_of(&statement, token)
+            position_of(&statement, spelled)
         );
         let (status, answered) = execute(&router, &statement).await;
         assert_eq!(

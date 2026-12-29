@@ -784,6 +784,24 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // HandlerErrorCode: InvalidRequest)`). Both resource types this emulator provisions over
     // this signing name are that service's ([`provisioner::gamelift_resources`]).
     ("gamelift", "GameLift", SdkDiagnostic::Attempts),
+    // AWS Global Accelerator's SDK names it `AWSGlobalAccelerator` — the name that service's
+    // own SDK client carries, which is neither its signing name (`globalaccelerator`) nor its
+    // `sdkId` (`Global Accelerator`, `smithy_query(query="service_info")` on that service's
+    // model). The shape is the PROXIED one, naming the error code and closing with the proxy
+    // the call was made through, as the recorded `ResourceStatusReason` of an
+    // `AWS::GlobalAccelerator::Listener` whose declared port range names its ports the wrong way
+    // round carries it (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__globalaccelerator.cfn-globalaccelerator-listener-invalid-port-range-\
+    // rejected-and-rolled-back`, whose reason reads `Resource handler returned message: "<the
+    // service's sentence> (Service: AWSGlobalAccelerator; Status Code: …; Error Code: …;
+    // Request ID: …; Proxy: null)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). The
+    // four resource types this emulator provisions over this signing name are all that
+    // service's ([`crate::state::provisioner::global_accelerator`]).
+    (
+        "globalaccelerator",
+        "AWSGlobalAccelerator",
+        SdkDiagnostic::Proxied,
+    ),
     ("iam", "Iam", SdkDiagnostic::Attempts),
     // AWS IoT SiteWise's SDK names it `IoTSiteWise` — that model's own `sdkId`
     // (`smithy_query(query="service_info")` on that service's model), which is also the
@@ -1607,6 +1625,40 @@ const SDK_SHARED_NAME_SERVICES: &[(&str, &str, &str, SdkDiagnostic)] = &[
         BEDROCK_AGENT_SDK_NAME,
         SdkDiagnostic::Attempts,
     ),
+    // The RETRIEVAL-INSTRUCTION calls of that same build-time plane
+    // ([`provisioner::bedrock_retrieval_instructions`]). The client NAME is that model's own
+    // `sdkId` verbatim, the space included ([`BEDROCK_AGENT_SDK_ID`]), and the shape is the
+    // OPERATION-naming one — the shape the provider of this type's recorded refusal carries,
+    // which is the one a provider built on the current SDK words rather than the
+    // attempt-counting one the prompt library's older provider does. That is why these rows
+    // carry a name and a shape of their own beside the prompt's above: which shape a refusal
+    // takes is a fact of the PROVIDER that made the call, not of the service it was made
+    // against. (The tagging calls that plane shares with every other claimant of the signing
+    // name gain no row: which service answers one is not decidable from the operation.)
+    (
+        "bedrock",
+        "CreateRetrievalInstruction",
+        BEDROCK_AGENT_SDK_ID,
+        SdkDiagnostic::Operation,
+    ),
+    (
+        "bedrock",
+        "GetRetrievalInstruction",
+        BEDROCK_AGENT_SDK_ID,
+        SdkDiagnostic::Operation,
+    ),
+    (
+        "bedrock",
+        "UpdateRetrievalInstruction",
+        BEDROCK_AGENT_SDK_ID,
+        SdkDiagnostic::Operation,
+    ),
+    (
+        "bedrock",
+        "DeleteRetrievalInstruction",
+        BEDROCK_AGENT_SDK_ID,
+        SdkDiagnostic::Operation,
+    ),
     // Amazon Bedrock's OWN control plane, named by that model's own `sdkId` (`Bedrock`,
     // `smithy_query(query="service_info")` on that service's model). The shape is the
     // ATTEMPT-counting one, read from the recorded `ResourceStatusReason` of an
@@ -2020,6 +2072,11 @@ const BEDROCK_AGENT_RUNTIME_SDK_NAME: &str = "Bedrock Agent Runtime";
 /// rows above cannot spell it differently: `BedrockAgent`, that model's own `sdkId` with its
 /// space closed up, which is the client name its SDK carries.
 const BEDROCK_AGENT_SDK_NAME: &str = "BedrockAgent";
+
+/// That same plane's `sdkId` VERBATIM, the space included (`Bedrock Agent`,
+/// `smithy_query(query="service_info")` on that service's model), which is the name a provider
+/// built on the current SDK states for it — the one the retrieval-instruction rows above carry.
+const BEDROCK_AGENT_SDK_ID: &str = "Bedrock Agent";
 
 /// The name the SDK of Amazon Bedrock's OWN control plane states for it, written once so the
 /// rows above cannot spell it differently: `Bedrock`, that model's own `sdkId`.

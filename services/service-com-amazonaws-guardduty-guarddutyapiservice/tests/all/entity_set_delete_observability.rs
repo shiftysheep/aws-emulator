@@ -43,7 +43,7 @@ use crate::set_delete_terminality::{
     assert_entity_set_absent, ABSENT_SET_ID,
 };
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may wait for a status the clock owes before the test gives up.
@@ -284,12 +284,23 @@ impl Family {
         case: &str,
     ) {
         // A delete is ACCEPTED when it is served, so the FIRST call after it already
-        // sees the absence: the read, the update and a second delete are all refused
-        // the set the detector no longer holds. Nothing here waits — a call that still
-        // answered for the set would be the defect.
+        // answers for a set the detector no longer holds: the update and a second
+        // delete are refused, while the READ reports the deletion itself — or, once the
+        // clock has taken the retained record away, the same absence. Nothing here
+        // waits: a write that still landed would be the defect.
         for attempt in 1..=REPEATED_CALLS {
             let (status, body) = self.get(router, detector_id, set_id).await;
-            assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, set_id);
+            let read_case = format!("{case}: read {attempt}");
+            if status == 200 {
+                let reported = body["status"].as_str().unwrap_or_default();
+                assert!(
+                    [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED].contains(&reported),
+                    "case {read_case:?}: a read of a deleted set reports the deletion, got \
+                     {body:?}"
+                );
+            } else {
+                assert_entity_set_absent(&read_case, status, &body, set_id);
+            }
 
             let (status, body) = self.update_raw(router, detector_id, set_id).await;
             assert_entity_set_absent(&format!("{case}: update {attempt}"), status, &body, set_id);
@@ -305,7 +316,7 @@ impl Family {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_deleted_entity_set_reports_its_absence_to_every_operation() {
+async fn a_deleted_entity_set_reports_its_deletion_to_every_operation() {
     for family in &FAMILIES {
         // Every row's store and deleted id, kept so the id a delete took away is
         // checked AGAIN at the end of the family's rows, after a replacement set was

@@ -166,10 +166,161 @@ async fn poll_until_settled(emulator: &Emulator, membership_id: &str, export_id:
     }
 }
 
+/// The objects a `ListObjectsV2` of `prefix` reports, as `key -> size`: the DELIVERY a client
+/// inspecting the destination of an export sees, read through the object store's own listing.
+async fn delivered(
+    emulator: &Emulator,
+    bucket: &str,
+    prefix: &str,
+) -> ::std::collections::BTreeMap<String, usize> {
+    let (status, listed) = emulator
+        .s3("GET", &format!("/{bucket}?list-type=2&prefix={prefix}"), b"")
+        .await;
+    let listing = String::from_utf8_lossy(&listed).to_string();
+    assert_eq!(
+        status, 200,
+        "expected ListObjectsV2 200 on {bucket}/{prefix}, got {status} with {listing}"
+    );
+    listing
+        .split("<Contents>")
+        .skip(1)
+        .map(|entry| {
+            (
+                between(entry, "<Key>", "</Key>").to_string(),
+                between(entry, "<Size>", "</Size>")
+                    .parse()
+                    .unwrap_or_else(|error| {
+                        panic!("the listing reports a numeric size ({error}): {entry}")
+                    }),
+            )
+        })
+        .collect()
+}
+
+/// The text of `text` between `open` and `close`, or the empty string when it holds neither.
+fn between<'a>(text: &'a str, open: &str, close: &str) -> &'a str {
+    text.split_once(open)
+        .and_then(|(_, rest)| rest.split_once(close))
+        .map(|(inside, _)| inside)
+        .unwrap_or_default()
+}
+
+/// RULE: a SUCCESSFUL export delivers TWO objects under the key prefix the caller stated, which
+/// is concatenated verbatim: the zero-length destination probe `validationSuccess` at that
+/// prefix itself, and the log payload in the analysis's own partition —
+/// `analysis=<analysis id>/<export id>/`.
+///
+/// The rows differ in the form of the key prefix the delivery is asked for — none at all, a
+/// folder, a nested folder, every character the member's pattern admits, and a prefix that is
+/// not a folder — because the prefix is the one variable part of both keys.
+#[tokio::test]
+async fn a_successful_export_delivers_the_validation_marker_beside_the_partitioned_logs() {
+    let emulator = Emulator::new();
+    let (membership_id, collaboration_id) = given_membership(
+        &emulator,
+        "export-delivery",
+        &[ABILITY_CAN_QUERY, ABILITY_CAN_EXPORT_QUERY_ANALYSIS_LOG],
+    )
+    .await;
+    let query_id = given_settled_query(&emulator, &membership_id).await;
+
+    for (index, (case, key_prefix)) in [
+        ("no key prefix", None),
+        ("a folder prefix", Some("with/logs/")),
+        ("a nested folder prefix", Some("spark/2026/01/")),
+        // Every character `AnalysisLogExportS3OutputConfiguration$keyPrefix` admits
+        // (@length 0..512, @pattern ^[\w!.=*/-]*$), none of which the delivery treats
+        // specially.
+        ("the characters the member admits", Some("export!.=*-/")),
+        // A prefix that names no folder: it is a PREFIX, so both delivered keys begin with it
+        // exactly as it was stated.
+        ("a prefix that is not a folder", Some("logs-")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // One destination bucket per row, so the delivered set of this export is the whole
+        // listing and nothing of another row's.
+        let bucket = format!("{BUCKET}-{index}");
+        given_bucket(&emulator, &bucket).await;
+
+        let (status, started) = emulator
+            .cleanrooms(
+                "POST",
+                &format!("/memberships/{membership_id}/analysislogexports"),
+                Some(export_request(&query_id, &bucket, key_prefix)),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected StartAnalysisLogExport 200, got {status} with {started}"
+        );
+        let export_id = at(&started, "/analysisLogExport/analysisLogExportId").to_string();
+        let settled = poll_until_settled(&emulator, &membership_id, &export_id).await;
+        assert_eq!(
+            at(&settled, "/status"),
+            ANALYSIS_LOG_EXPORT_STATUS_SUCCESS,
+            "case {case:?}: an export whose objects were written succeeds, got {settled}"
+        );
+
+        let prefix = key_prefix.unwrap_or_default();
+        let objects = delivered(&emulator, &bucket, prefix).await;
+        let marker = format!("{prefix}{ANALYSIS_LOG_EXPORT_VALIDATION_OBJECT_NAME}");
+        assert_eq!(
+            objects.get(&marker).copied(),
+            Some(0),
+            "case {case:?}: the destination probe {marker:?} is delivered zero-length, got \
+             {objects:?}"
+        );
+        let partition = format!("{ANALYSIS_LOG_EXPORT_ANALYSIS_PARTITION}{query_id}/{export_id}/");
+        let logs: Vec<(&String, &usize)> = objects
+            .iter()
+            .filter(|(key, _)| key.contains(&partition))
+            .collect();
+        assert_eq!(
+            logs.len(),
+            1,
+            "case {case:?}: the logs are delivered under {partition:?}, got {objects:?}"
+        );
+        assert!(
+            *logs[0].1 > 0,
+            "case {case:?}: the delivered logs carry bytes, got {objects:?}"
+        );
+        assert_eq!(
+            logs[0].0,
+            &analysis_log_export_object_key(key_prefix, &collaboration_id, &query_id, &export_id),
+            "case {case:?}: the delivered log key is the one the slice addresses, got {objects:?}"
+        );
+        assert_eq!(
+            objects.len(),
+            2,
+            "case {case:?}: an export delivers the probe and the logs and nothing else, got \
+             {objects:?}"
+        );
+
+        // The probe is readable where it was delivered, and it holds nothing.
+        let (status, body) = emulator
+            .s3("GET", &format!("/{bucket}/{marker}"), b"")
+            .await;
+        assert_eq!(
+            status,
+            200,
+            "case {case:?}: the probe is readable at {marker:?}, got {status} with {}",
+            String::from_utf8_lossy(&body)
+        );
+        assert!(
+            body.is_empty(),
+            "case {case:?}: the probe is zero-length, got {} bytes",
+            body.len()
+        );
+    }
+}
+
 /// RULE: a started export settles SUCCESS only once the exported logs really sit in the
 /// destination bucket, at the documented path — the key prefix the caller named, then the
-/// collaboration, the protected query and the export id — and those bytes are the REDACTED run
-/// record of the exported query, read off the store rather than invented.
+/// collaboration, the analysis partition of the protected query and the export id — and those
+/// bytes are the REDACTED run record of the exported query, read off the store rather than
+/// invented.
 ///
 /// The rows differ in the destination the logs were asked for: no key prefix at all, a prefix,
 /// and a prefix that already ends in the separator — the path is the same folder either way,

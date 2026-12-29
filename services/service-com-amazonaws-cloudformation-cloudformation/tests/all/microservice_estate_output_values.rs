@@ -596,12 +596,15 @@ async fn every_return_value_the_estate_publishes_is_reported_as_an_output_value(
         authority,
         "expected the selected registry host to be the authority of {uri:?}"
     );
-    // And that authority is an address the emulator answers the registry at — a `host:port` of
-    // the interface it binds its listeners on — which is what `Repository$repositoryUri` is for
+    // And that authority is an address the emulator answers the registry at — the registry's own
+    // host over a zone and port of the interface it binds its listeners on — which is what
+    // `Repository$repositoryUri` is for
     // ("You can use this URI for container image push and pull operations").
     assert!(
-        service_common::data_plane_addressing::authority_names_a_bound_socket(authority),
-        "expected the registry address of {uri:?} to be a `host:port` this emulator answers on, \
+        service_common::data_plane_addressing::names_the_loopback_interface(
+            service_common::data_plane_addressing::host_only(authority)
+        ) && service_common::data_plane_addressing::addressed_port(Some(authority)).is_some(),
+        "expected the registry address of {uri:?} to be an address this emulator answers on, \
          got {authority:?}"
     );
 }

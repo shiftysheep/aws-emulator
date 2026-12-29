@@ -627,9 +627,7 @@ async fn a_write_that_names_an_event_hold_and_a_mode_needs_no_retain_until_date(
             ),
         });
 
-        let before = now_seconds();
         let written = put_object(&router, bucket, key, PAYLOAD, &headers).await;
-        let after = now_seconds();
         assert_eq!(
             written.status, 200,
             "case {case:?}: a write naming a mode and an enabled hold states its whole period, \
@@ -638,7 +636,12 @@ async fn a_write_that_names_an_event_hold_and_a_mode_needs_no_retain_until_date(
             text(&written)
         );
 
+        // An ENABLED hold keeps protecting the version, so the date it derives is measured from
+        // the instant it is LOOKED AT: the window to compare against is the one this READ was
+        // made in, not the one the write was made in.
+        let before = now_seconds();
         let head = head_object(&router, bucket, key).await;
+        let after = now_seconds();
         assert_eq!(
             (
                 head.header("x-amz-object-lock-mode"),
@@ -655,7 +658,7 @@ async fn a_write_that_names_an_event_hold_and_a_mode_needs_no_retain_until_date(
             "case {case:?}: the version must carry the hold the write named, got body {:?}",
             text(&head)
         );
-        // The period the write placed ends where its hold does, counted from the write.
+        // The period the write placed ends where its hold does, counted from this read.
         let rendered = head
             .header("x-amz-object-lock-retain-until-date")
             .unwrap_or_else(|| {

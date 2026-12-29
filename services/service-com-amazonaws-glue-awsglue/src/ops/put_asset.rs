@@ -25,7 +25,9 @@
 //! The `Identifier` is the caller's own and is stored VERBATIM: the member carries
 //! `skip_validation` (see [`super::types::recorded_catalog_shapes`]), so an identifier of any
 //! shape is stored and reported back, and every operation that addresses an asset resolves it
-//! rather than holding it to the expression the model declares.
+//! rather than holding it to the expression the model declares. A member carrying NO VALUE is
+//! the exception: it names no asset at all, so the put is refused as invalid input stating the
+//! parameter's requirement ([`crate::state::asset_identifier_required_refusal`]).
 //!
 //! A `ClientToken` names ONE request: a replay of it is answered with the answer that request
 //! was served with and writes nothing, and a different request under it is refused
@@ -199,6 +201,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+
+        // "The unique identifier for the asset" is the identity this put stores the asset
+        // under, so a member carrying NO VALUE names no asset at all: a property of the request
+        // itself, judged before anything is resolved or written, with the modelled
+        // `InvalidInputException` stating the parameter's requirement
+        // (`crate::state::asset_identifier_required_refusal`) rather than minting a record under
+        // an identity nothing can address.
+        if let Some(message) = crate::state::asset_identifier_required_refusal(
+            crate::state::ASSET_OWN_IDENTIFIER_MEMBER,
+            &input.identifier,
+        ) {
+            return Err(PutAssetErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
 
         // "The identifier of the asset type for the asset. This field is required."
         // (`AssetTypeIdentifier`): the member carries no `@required` trait, so a body

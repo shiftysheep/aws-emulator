@@ -305,11 +305,13 @@ pub const NON_EMPTY_TAGS_MESSAGE: &str = "Invalid request input, expected non-em
 ///
 /// It carries its own wire code, HTTP status and message precisely because the shape is
 /// not in the model, so there is no `#[operation_error]` variant that could render it.
-/// The four this service states are [`not_found`](Self::not_found) (HTTP 404
+/// The five this service states are [`not_found`](Self::not_found) (HTTP 404
 /// `NotFoundException`), [`access_denied`](Self::access_denied) (HTTP 403
-/// `AccessDeniedException`), [`tag_limit_exceeded`](Self::tag_limit_exceeded) and
-/// [`invalid_resource_arn`](Self::invalid_resource_arn) (HTTP 400
-/// `BadRequestException`).
+/// `AccessDeniedException`), and [`tag_limit_exceeded`](Self::tag_limit_exceeded),
+/// [`invalid_resource_arn`](Self::invalid_resource_arn) and
+/// [`non_empty_tags`](Self::non_empty_tags) (HTTP 400 `BadRequestException`) — the same
+/// five the module header above enumerates, each with a request that reaches it (the last
+/// one from `TagResource`'s handler, for a write whose tag map names no pair).
 ///
 /// The message is a [`Cow`] because most of these refusals are CONSTANT text — they name
 /// nothing from the request, which is what keeps a sensitive tag selection and an ARN out of

@@ -34,7 +34,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::CHANGE_HISTORY_DISABLED;
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, HOSTED_ZONE_TIER_STANDARD, PUBLIC_DNS_FALLBACK_DISABLED,
+    ACCELERATED_RECOVERY_DISABLED, HOSTED_ZONE_TIER_STANDARD,
 };
 
 use crate::hosted_zone_features_envelope::{expected_guardrail_set, update_comment};
@@ -141,24 +141,25 @@ fn assert_projection(case: &str, reader: &str, reply: &Reply, row: &ZoneRow) {
         "case {label:?}: every projected zone carries its Features container; body {}",
         reply.body
     );
-    // Public DNS fallback is "supported only for private hosted zones", so a private zone
-    // reports the posture it is in and a public one reports no such member.
+    // Public DNS fallback is "supported only for private hosted zones", and a zone has a
+    // status of a feature once something has configured it: nothing configured the feature on
+    // these zones, so neither kind reports the member.
     let fallback = reply.first("Features/PublicDNSFallbackStatus");
-    let expected_fallback = row.private.then_some(PUBLIC_DNS_FALLBACK_DISABLED);
+    let expected_fallback: Option<&str> = None;
     assert_eq!(
         fallback, expected_fallback,
         "case {label:?}: expected the public-DNS fallback status {expected_fallback:?}, got \
          {fallback:?} with body {}",
         reply.body
     );
-    // Change History is every zone's feature, and its status is the one the zone's TIER
-    // decides.
+    // Change History is a feature of a PUBLIC zone, whose status is the one the zone's TIER
+    // decides; a private zone in a tier that does not include it reports no status of it.
+    let history = reply.first("ChangeHistory/Status");
+    let expected_history = (!row.private).then_some(CHANGE_HISTORY_DISABLED);
     assert_eq!(
-        reply.first("ChangeHistory/Status"),
-        Some(CHANGE_HISTORY_DISABLED),
-        "case {label:?}: expected the Change History status {CHANGE_HISTORY_DISABLED:?}, got \
-         {:?} with body {}",
-        reply.first("ChangeHistory/Status"),
+        history, expected_history,
+        "case {label:?}: expected the Change History status {expected_history:?}, got \
+         {history:?} with body {}",
         reply.body
     );
     let accelerated = reply.first("Features/AcceleratedRecoveryStatus");

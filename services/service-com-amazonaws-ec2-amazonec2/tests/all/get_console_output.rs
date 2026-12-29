@@ -268,8 +268,8 @@ async fn the_console_output_is_the_stored_instance() {
                 .unwrap_or_else(|| panic!("case {case:?}: expected a timestamp in {body}"));
             let boot_time = console_value(&text, "boot-time").unwrap_or_default();
             assert_eq!(
-                as_timestamp(&timestamp),
-                as_timestamp(&boot_time),
+                Some(timestamp.clone()),
+                as_reported(&boot_time),
                 "case {case:?}: expected the timestamp to be when the guest came up \
                  {boot_time:?}, got {timestamp:?}"
             );
@@ -509,6 +509,21 @@ fn observed_boots(seen: &Observation) -> usize {
     console_column(&seen.text, "boot-id").len()
 }
 
+/// The instant the console line `line` names, as a timestamp MEMBER of a response carries it.
+///
+/// The console is the GUEST's own text and names an instant at whatever precision the guest
+/// wrote it with, while EC2 writes every timestamp member of a response at millisecond
+/// resolution — so the two are compared in the resolution the response carries
+/// ([`super::ec2_query::reported_instant`]). `None` for a line that names no instant at all.
+fn as_reported(line: &str) -> Option<String> {
+    ::aws_smithy_types::DateTime::from_str(
+        line,
+        ::aws_smithy_types::date_time::Format::DateTime,
+    )
+    .ok()
+    .map(super::ec2_query::reported_instant)
+}
+
 /// Read one instance's console, pinning the invariant that ties the two members of the answer
 /// together: the instant reported as "the time at which the output was last updated" IS the
 /// latest instant the output served beside it shows it was written at — the instance's
@@ -545,8 +560,8 @@ async fn observe(router: &MultiServiceRouter, case: &str, instance_id: &str) -> 
         .map(|(line, _)| line.clone());
     match latest {
         Some(latest) => assert_eq!(
-            reported.as_str(),
-            latest.as_str(),
+            Some(reported.clone()),
+            as_reported(&latest),
             "case {case:?}: expected the latest instant the output itself shows, {latest:?}, \
              got {reported:?} for console {text:?}"
         ),
@@ -725,8 +740,8 @@ async fn the_timestamp_is_when_the_console_was_last_written() {
             );
             let boot_times = console_column(&seen.text, "boot-time");
             assert_eq!(
-                Some(seen.reported.as_str()),
-                boot_times.last().map(String::as_str),
+                Some(seen.reported.clone()),
+                boot_times.last().and_then(|line| as_reported(line)),
                 "case {case:?}: expected the newest boot's own instant, got {:?} for console \
                  {:?}",
                 seen.reported,

@@ -49,12 +49,14 @@ fn per_bot_part_created_description(counted: &str, scope: &str) -> String {
 /// synonyms of ONE custom slot type (`L-52297D95`), the CUSTOM SLOT TYPES one bot locale may
 /// carry (`L-3D56827F`), the SLOTS one bot locale may carry (`L-9030FC28`), the CHARACTERS
 /// one sample utterance may carry (`L-4F321B43`) and the VERSIONS one bot may have
-/// (`L-BCD96794`) — the hard limits of a bot definition, which AWS publishes as not
-/// adjustable — beside the SAMPLE UTTERANCES one intent may carry (`L-ED50DA7C`) and the BOTS
-/// the account may hold (`L-36FA8BD2`), which AWS publishes as adjustable. The rest of this
-/// service's published catalog names no code this catalog can cite for the quota it
-/// publishes, so it is left to the default-quota-set gap rather than published under a code
-/// this catalog would be guessing at.
+/// (`L-BCD96794`), the SLOTS one intent may carry (`L-311093B9`), the sample-utterance
+/// CHARACTERS one bot locale may carry in total (`L-606F3490`) and the CHANNEL ASSOCIATIONS
+/// one bot alias may carry (`L-DA28F59B`) — the hard limits of a bot definition, which AWS
+/// publishes as not adjustable — beside the SAMPLE UTTERANCES one intent (`L-ED50DA7C`) and
+/// one slot (`L-77D6C60C`) may carry and the BOTS the account may hold (`L-36FA8BD2`), which
+/// AWS publishes as adjustable. The rest of this service's published catalog names no code
+/// this catalog can cite for the quota it publishes, so it is left to the default-quota-set
+/// gap rather than published under a code this catalog would be guessing at.
 pub(in crate::state) fn lex_quotas() -> Vec<QuotaRow> {
     vec![
         quota(
@@ -117,6 +119,44 @@ pub(in crate::state) fn lex_quotas() -> Vec<QuotaRow> {
             .describe(&per_bot_part_created_description(
                 "custom slot types",
                 "locale per bot",
+            )),
+        // The SLOTS one intent may carry: a hard limit of the definition whose own sentence
+        // the recorded listing states under its code, in this service's CREATE voice around
+        // the intent the slots belong to.
+        quota("Slots per intent (V2)", 100.0)
+            .code("L-311093B9")
+            .fixed()
+            .describe(&per_bot_part_created_description("slots", "intent")),
+        // The sample utterances of one SLOT, which AWS publishes as adjustable like the
+        // utterances of an intent beside it; the total sample-utterance CHARACTERS of one bot
+        // locale; and the CHANNEL ASSOCIATIONS of one bot alias, both hard limits. None of
+        // these three sentences is among the data available here, so each carries the voice its
+        // own plane's sourced sibling is published in — the CREATE voice of the utterances of
+        // an intent and of the slots of a locale per bot, and the HOLD voice of the characters
+        // of a sample utterance — around the plane and the scope its own name states, and is
+        // replaced the moment its own sentence can be sourced (see the module header).
+        quota("Sample utterances per slot (V2)", 10.0)
+            .code("L-77D6C60C")
+            .describe(&per_bot_part_created_description(
+                "sample utterances",
+                "slot",
+            )),
+        quota(
+            "Total characters in sample utterances per bot locale (V2)",
+            200_000.0,
+        )
+        .code("L-606F3490")
+        .fixed()
+        .describe(&per_bot_part_description(
+            "characters in sample utterances",
+            "locale per bot",
+        )),
+        quota("Bot channel associations per bot alias (V2)", 10.0)
+            .code("L-DA28F59B")
+            .fixed()
+            .describe(&per_bot_part_created_description(
+                "bot channel associations",
+                "bot alias",
             )),
     ]
 }

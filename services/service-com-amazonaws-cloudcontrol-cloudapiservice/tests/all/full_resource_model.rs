@@ -31,7 +31,7 @@ const QUEUE: &str = "AWS::SQS::Queue";
 /// client input.
 const BUCKET: &str = "AWS::S3::Bucket";
 
-/// A type whose schema declares two read-only properties, the two ARN spellings its owning
+/// A type whose schema declares one read-only property, the scoped ARN spelling its owning
 /// service publishes for a log group (`log_group_arn_spellings` holds that rule).
 const LOG_GROUP: &str = "AWS::Logs::LogGroup";
 

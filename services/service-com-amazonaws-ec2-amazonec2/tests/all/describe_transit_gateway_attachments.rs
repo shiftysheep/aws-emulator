@@ -84,11 +84,10 @@ fn past_the_transition() -> Duration {
     TRANSITION_DELAY + Duration::from_millis(250)
 }
 
-/// `secs` as the ISO 8601 UTC timestamp the wire carries a `DateTime` member as.
+/// `secs` as the ISO 8601 UTC timestamp the wire carries a `DateTime` member as: the fixed
+/// millisecond form, so a whole second carries the `.000` group.
 fn timestamp(secs: i64) -> String {
-    ::aws_smithy_types::DateTime::from_secs(secs)
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .expect("an ISO 8601 rendering of the seeded creation time")
+    super::ec2_query::reported_instant(::aws_smithy_types::DateTime::from_secs(secs))
 }
 
 /// One reported `TransitGatewayAttachment`, read out of the XML by the document rather than

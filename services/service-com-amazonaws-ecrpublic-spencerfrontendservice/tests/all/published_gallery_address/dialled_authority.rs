@@ -132,7 +132,10 @@ async fn ok(router: &MultiServiceRouter, case: &str, operation: &str, body: Valu
 ///
 /// A name nothing resolves fails here — which is what a registry name composed in this process
 /// is — and so does a host AWS serves, which resolves away from this machine.
-fn resolved(case: &str, authority: &str) -> u16 {
+///
+/// `pub(super)` so the sibling suite that dials the authority every publishing SITE announces
+/// (`super::announced_authority_is_served`) resolves it by this one reading.
+pub(super) fn resolved(case: &str, authority: &str) -> u16 {
     let resolved: Vec<SocketAddr> = authority
         .to_socket_addrs()
         .unwrap_or_else(|error| {
@@ -162,7 +165,11 @@ fn resolved(case: &str, authority: &str) -> u16 {
 ///
 /// `connection: close` so the read terminates on EOF rather than on a parse of the framing,
 /// which is not what this suite is about.
-fn dial(case: &str, authority: &str, port: u16, method: &str, path: &str, fields: &[(&str, &str)]) -> (u16, String, Vec<u8>) {
+///
+/// `pub(super)` so the sibling suite that dials the authority every publishing SITE announces
+/// (`super::announced_authority_is_served`) makes its requests the same way rather than keeping a
+/// second copy of this exchange.
+pub(super) fn dial(case: &str, authority: &str, port: u16, method: &str, path: &str, fields: &[(&str, &str)]) -> (u16, String, Vec<u8>) {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap_or_else(|error| {
         panic!("case {case:?}: expected to reach the published address {authority:?}: {error}")
     });
@@ -191,7 +198,9 @@ fn dial(case: &str, authority: &str, port: u16, method: &str, path: &str, fields
 
 /// The value of the field `name` in a response head, lower-cased comparison as HTTP field names
 /// are, or `None` when the answer carried none.
-fn field(head: &str, name: &str) -> Option<String> {
+///
+/// `pub(super)` for the reason [`dial`] is.
+pub(super) fn field(head: &str, name: &str) -> Option<String> {
     head.lines()
         .filter_map(|line| line.split_once(':'))
         .find(|(field, _value)| field.trim().eq_ignore_ascii_case(name))
@@ -199,7 +208,9 @@ fn field(head: &str, name: &str) -> Option<String> {
 }
 
 /// The `realm` and the `service` a `Www-Authenticate: Bearer` challenge names.
-fn challenge(case: &str, head: &str) -> (String, String) {
+///
+/// `pub(super)` for the reason [`dial`] is.
+pub(super) fn challenge(case: &str, head: &str) -> (String, String) {
     let challenge = field(head, "www-authenticate")
         .unwrap_or_else(|| panic!("case {case:?}: expected a Www-Authenticate field, got {head:?}"));
     assert!(
@@ -228,7 +239,9 @@ fn challenge(case: &str, head: &str) -> (String, String) {
 }
 
 /// The path of a URL, for a realm a challenge names on the very address it was answered at.
-fn path_of(case: &str, url: &str, authority: &str) -> String {
+///
+/// `pub(super)` for the reason [`dial`] is.
+pub(super) fn path_of(case: &str, url: &str, authority: &str) -> String {
     let after_scheme = url
         .split_once("://")
         .map(|(_scheme, rest)| rest)

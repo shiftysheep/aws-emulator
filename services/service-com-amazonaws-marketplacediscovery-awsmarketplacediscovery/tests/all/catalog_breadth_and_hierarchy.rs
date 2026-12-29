@@ -157,7 +157,13 @@ async fn every_purchase_option(router: &MultiServiceRouter) -> Vec<Value> {
 
 /// Every purchase option `filters` selects, paged to exhaustion — one page is not the whole
 /// result set, because the catalog holds more rows than `maxResults` is bounded at.
-async fn purchase_options_where(router: &MultiServiceRouter, filters: Value) -> Vec<Value> {
+///
+/// Shared with the suites that read the catalog's purchase options for a rule of their own
+/// ([`crate::offer_seller_of_record`]), so there is one exhaustive pager over this read.
+pub(crate) async fn purchase_options_where(
+    router: &MultiServiceRouter,
+    filters: Value,
+) -> Vec<Value> {
     let mut rows: Vec<Value> = Vec::new();
     let mut token: Option<String> = None;
     loop {

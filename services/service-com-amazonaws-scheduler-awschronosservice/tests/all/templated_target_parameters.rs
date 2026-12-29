@@ -13,20 +13,21 @@
 //! Kinesis `PutRecord` for `KinesisParameters`, Amazon SageMaker `StartPipelineExecution`
 //! for `SageMakerPipelineParameters` and Amazon SQS `SendMessage` for `SqsParameters`. Which
 //! of those operations an occurrence makes is decided by `Target$Arn`, so a block whose
-//! operation belongs to another service is NOT SUPPORTED on that target: the write is
-//! refused 400 `ValidationException` with "Parameters <member> not supported for the
-//! target.", nothing is stored, and the same block on the target its own operation belongs
-//! to is accepted and read back.
+//! operation is not performed on the resource that ARN names is NOT SUPPORTED on that
+//! target: the write is refused 400 `ValidationException` with "Parameters <member> not
+//! supported for the target.", nothing is stored — the name is absent to every later reader
+//! — and the same block on the resource its own operation IS performed on is accepted and
+//! read back.
 //!
-//! Both blocks of the event bus v2 API template a call on an event bus: the v2 `PutEvents`
-//! block and its `PutRawEvents` sibling are each recorded ACCEPTED on an event-bus target and
-//! refused on every other target kind, exactly as the `PutEvents` block modelled before them
-//! is.
+//! Both blocks of the event bus v2 API template a call on a bus of THAT API: the v2
+//! `PutEvents` block and its `PutRawEvents` sibling are each accepted on an `event-busv2`
+//! target and refused on every other target kind — the bus of the API modelled before it
+//! included, whose own `PutEvents` is what `EventBridgeParameters` templates.
 //!
 //! The table spans every templated block this model declares against every target kind in
-//! it, so no row is the one a report cited; the members every target kind may carry
-//! (`Input`, `RetryPolicy`, `DeadLetterConfig`) are not templated blocks and are driven as
-//! the negative control.
+//! it — the resources of ONE service that differ only in their kind included — so no row is
+//! the one a report cited; the members every target kind may carry (`Input`, `RetryPolicy`,
+//! `DeadLetterConfig`) are not templated blocks and are driven as the negative control.
 //!
 //! The boundary's own field validation is answered FIRST, which the last test pins: a block
 //! that both breaks a modelled bound and does not belong to the target is reported as the
@@ -48,14 +49,35 @@ const TASK_DEFINITION: &str = "arn:aws:ecs:eu-west-2:000000000000:task-definitio
 /// queue instead.
 const STANDARD_QUEUE: &str = "arn:aws:sqs:eu-west-2:000000000000:q";
 
-/// A target ARN of each kind this model's templated blocks are about, plus the two kinds
-/// that take no templated block at all (a function, and a universal target, which names an
-/// API operation rather than a resource).
+/// An event bus of the API modelled FIRST, whose `PutEvents` `EventBridgeParameters`
+/// templates.
+const EVENT_BUS: &str = "arn:aws:events:eu-west-2:000000000000:event-bus/orders";
+
+/// An event bus of the event bus V2 API, whose `PutEvents` and `PutRawEvents` the two v2
+/// blocks template, written in the form that API's own `EventBusArn` pattern pins
+/// (`event-busv2/<name>/[a-z0-9]{25}`).
+const EVENT_BUS_V2: &str =
+    "arn:aws:events:eu-west-2:000000000000:event-busv2/orders/abcdefghijklmnopqrstuvwxy";
+
+/// An ECS CLUSTER, the resource `RunTask` places a task in.
+const ECS_CLUSTER: &str = "arn:aws:ecs:eu-west-2:000000000000:cluster/nightly";
+
+/// A target ARN of each kind this model's templated blocks are about, plus the kinds that
+/// take no templated block at all: a function, a universal target (which names an API
+/// operation rather than a resource), and two resources of services that DO publish a
+/// templated target, of a kind no templated block's own API operation is performed on — a
+/// rule of the EventBridge namespace and an ECS task definition.
 const TARGETS: &[(&str, &str)] = &[
-    ("an ECS cluster", "arn:aws:ecs:eu-west-2:000000000000:cluster/nightly"),
+    ("an ECS cluster", ECS_CLUSTER),
+    ("an event bus", EVENT_BUS),
+    ("an event bus of the v2 API", EVENT_BUS_V2),
     (
-        "an event bus",
-        "arn:aws:events:eu-west-2:000000000000:event-bus/orders",
+        "a rule of the EventBridge namespace",
+        "arn:aws:events:eu-west-2:000000000000:rule/orders/nightly",
+    ),
+    (
+        "an ECS task definition",
+        "arn:aws:ecs:eu-west-2:000000000000:task-definition/roll-up:1",
     ),
     (
         "a data stream",
@@ -82,22 +104,22 @@ fn blocks() -> Vec<(&'static str, Option<&'static str>, Value)> {
     vec![
         (
             "EcsParameters",
-            Some("arn:aws:ecs:eu-west-2:000000000000:cluster/nightly"),
+            Some(ECS_CLUSTER),
             json!({ "TaskDefinitionArn": TASK_DEFINITION }),
         ),
         (
             "EventBridgeParameters",
-            Some("arn:aws:events:eu-west-2:000000000000:event-bus/orders"),
+            Some(EVENT_BUS),
             json!({ "DetailType": "Roll-Up", "Source": "orders.nightly" }),
         ),
         (
             "EventBridgePutEventsV2Parameters",
-            Some("arn:aws:events:eu-west-2:000000000000:event-bus/orders"),
+            Some(EVENT_BUS_V2),
             json!({ "DetailType": "Roll-Up", "Source": "orders.nightly" }),
         ),
         (
             "EventBridgePutRawEventsParameters",
-            Some("arn:aws:events:eu-west-2:000000000000:event-bus/orders"),
+            Some(EVENT_BUS_V2),
             json!({ "Metadata": { "tenant": "a" } }),
         ),
         (
@@ -197,12 +219,30 @@ async fn a_templated_block_is_refused_on_every_target_its_operation_does_not_bel
                 (400, "ValidationException", not_supported(member).as_str()),
                 "case {case:?}: expected the block refused, got {status} {answer}"
             );
-            // Nothing was stored, so the name the refused write asked for is still free.
+            // Nothing was stored, so the name the refused write asked for is absent to every
+            // later reader of it: the read answers not-found, and so does the delete, which
+            // is `@idempotent` without being tolerant of a name that was never created.
             let (status, read) = call(&router, "GET", &format!("/schedules/{name}"), None).await;
             assert_eq!(
-                (status, error_code(&read).as_str()),
-                (404, "ResourceNotFoundException"),
+                (status, error_code(&read).as_str(), error_message(&read)),
+                (
+                    404,
+                    "ResourceNotFoundException",
+                    format!("Schedule {name} does not exist.")
+                ),
                 "case {case:?}: a refused write must store nothing, got {status} {read}"
+            );
+            let (status, deleted) =
+                call(&router, "DELETE", &format!("/schedules/{name}"), None).await;
+            assert_eq!(
+                (status, error_code(&deleted).as_str(), error_message(&deleted)),
+                (
+                    404,
+                    "ResourceNotFoundException",
+                    format!("Schedule {name} does not exist.")
+                ),
+                "case {case:?}: deleting a name no write created must report it absent, got \
+                 {status} {deleted}"
             );
         }
     }

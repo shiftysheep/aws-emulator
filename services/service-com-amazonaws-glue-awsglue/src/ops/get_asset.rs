@@ -16,6 +16,12 @@
 //! glossary terms `AssociateGlossaryTerms` merged onto it
 //! ([`crate::state::AssetEntry::glossary_terms`]) are the two surfaces that have a writer.
 //!
+//! The identifier is RESOLVED and not constraint-checked (`skip_validation`, see
+//! [`super::types::get_asset_types`]), so an identifier of any shape reaches that lookup — with
+//! one exception: a member carrying NO VALUE names no asset at all, so the read is refused as
+//! invalid input stating the parameter's requirement
+//! ([`crate::state::asset_identifier_required_refusal`]) rather than answered as a miss.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -175,6 +181,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // "The unique identifier of the asset" is the whole address of this read, so a member
+        // carrying NO VALUE names no asset at all: a property of the request itself, judged
+        // before the store is read, with the modelled `InvalidInputException` stating the
+        // parameter's requirement (`crate::state::asset_identifier_required_refusal`) rather
+        // than answered as an asset that does not exist.
+        if let Some(message) = crate::state::asset_identifier_required_refusal(
+            crate::state::ASSET_OWN_IDENTIFIER_MEMBER,
+            &input.identifier,
+        ) {
+            return Err(GetAssetErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
 
         // Read-only: the asset is projected out and nothing is written. The identifier
         // resolves to the asset a put stored under it, or to the Data Catalog entity the

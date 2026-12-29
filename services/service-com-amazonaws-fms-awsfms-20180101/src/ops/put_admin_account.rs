@@ -49,10 +49,11 @@
 //! before anything is written: the organization IS onboarded (below), and the
 //! account the payload names is one AWS Organizations records as belonging to
 //! the organization the caller belongs to
-//! ([`crate::state::caller_organization_accounts`], refused with
-//! [`crate::state::not_an_organization_member`] — the one wording this service
-//! gives the class, which `AssociateAdminAccount` takes for its own
-//! `AdminAccount` through [`crate::state::non_member_account_refusal`]). An
+//! ([`crate::state::caller_organization_accounts`], weighed and refused by the
+//! one predicate this service decides that class of member with
+//! ([`crate::state::non_member_account_refusal_in`]), which
+//! `AssociateAdminAccount` takes for its own `AdminAccount` through
+//! [`crate::state::non_member_account_refusal`]). An
 //! account that organization does not hold is refused as a bad parameter rather
 //! than recorded, which is what lets the store report the administrators it
 //! holds as member accounts of the organization
@@ -309,22 +310,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // organization is Organizations' own state, so the payload's account is
         // resolved against the roster read above, and one the organization does
         // not hold is refused as a bad parameter instead of becoming this
-        // service's administrator — the same resolution `AssociateAdminAccount`
-        // makes for the account IT writes, worded in the one place this service
-        // words the class ([`crate::state::not_an_organization_member`]).
+        // service's administrator — the same decision `AssociateAdminAccount`
+        // makes for the account IT writes, taken through the one predicate this
+        // service decides the class with
+        // ([`crate::state::non_member_account_refusal_in`]).
         //
         // Taken after the organization is known to be onboarded, because the
         // documented precondition is membership of the organization that
         // onboarding established: while there is none, this call is the refusal
-        // above whatever account the payload names.
-        if organization_accounts
-            .as_ref()
-            .is_some_and(|accounts| !accounts.contains(&input.admin_account))
-        {
-            return Err(PutAdminAccountErrorModeled::InvalidInputException(
-                crate::state::not_an_organization_member("AdminAccount", &input.admin_account),
-            )
-            .into());
+        // above whatever account the payload names. The predicate takes the
+        // roster as a value, so that order costs nothing.
+        if let Some(refusal) = crate::state::non_member_account_refusal_in(
+            organization_accounts.as_ref(),
+            "AdminAccount",
+            &input.admin_account,
+        ) {
+            return Err(PutAdminAccountErrorModeled::InvalidInputException(refusal).into());
         }
 
         // The default administrator's scope is the whole organization, and this

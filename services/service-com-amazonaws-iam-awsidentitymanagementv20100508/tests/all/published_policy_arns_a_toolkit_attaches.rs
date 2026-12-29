@@ -14,11 +14,25 @@
 //! are the ones a deployment toolkit's bootstrap roles carry, so the catalog has to publish
 //! each of them.
 //!
+//! A published policy is identified by its path AND its friendly name — the two its ARN spells
+//! — so an ARN naming nothing is either a name AWS publishes no policy under at all or a name it
+//! publishes under some OTHER path, and both resolve to no policy.
+//!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: the path AWS
 //! files the policy under (the account root, `/service-role/`, `/job-function/`), the access
-//! family the name belongs to (full access, read-only, account-wide), which identity kind the
-//! policy is attached to, which operation names the ARN, and whether AWS publishes the name at
-//! all.
+//! family the name belongs to (full access, read-only, account-wide, the per-event-source
+//! execution grants), which identity kind the policy is attached to, which operation names the
+//! ARN, whether AWS publishes the name at all, and — for a name it does publish — whether the
+//! ARN spells the path it files it under.
+//!
+//! What this adds to its siblings: the per-service families each state the catalog's membership
+//! for one family's names, and `tests/all/toolkit_bootstrap_grants_in_every_region.rs` states the
+//! same rule across the Region a request is signed for. This one states it for the WHOLE grant
+//! set one deployment toolkit names in one account — the bootstrap roles' grants beside the
+//! execution grants the applications it deploys carry — and over EVERY identity kind and member
+//! an ARN of that set is named by, so an entry resolved for a role but not for a user, or for an
+//! attach but not for a permissions boundary, is caught here. The rows about a name spelled under
+//! another path are the path half of the published identity.
 //!
 //! The awsQuery harness is the one `tests/all/user_lifecycle.rs` owns and the other suites in
 //! this crate share.
@@ -27,6 +41,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_iam_awsidentitymanagementv20100508::state;
 
+use crate::account_authorization_details::without_request_metadata;
+use crate::detach_success_response_envelope::{reports_no_output_member, wrapper_content};
+use crate::error_envelope_request_id::is_request_id;
 use crate::user_lifecycle::{call, element, elements, error_code, router};
 
 /// A trust policy with a single statement — every role here needs one to exist at all.
@@ -38,25 +55,33 @@ const TRUST_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Al
 /// SOURCE: the AWS Managed Policy Reference, which files each of these at the path named here;
 /// the names are the `ManagedPolicyArns` a CDK-style bootstrap gives its deployment, lookup and
 /// execution roles (the CloudFormation read-only and full-access pair, the account-wide
-/// read-only and administrator policies), plus two entries from other published paths so the
-/// rows span the path depth as well as the name.
+/// read-only and administrator policies), the `/service-role/` execution grants such a
+/// toolkit's own deployed application roles carry (the plain one, and the two an event source
+/// on a queue and on a table stream add), plus one `/job-function/` entry, so the rows span the
+/// path depth as well as the name.
 const TOOLKIT_POLICIES: &[(&str, &str)] = &[
     ("/", "AWSCloudFormationReadOnlyAccess"),
     ("/", "AWSCloudFormationFullAccess"),
     ("/", "ReadOnlyAccess"),
     ("/", "AdministratorAccess"),
     ("/service-role/", "AWSLambdaBasicExecutionRole"),
+    ("/service-role/", "AWSLambdaSQSQueueExecutionRole"),
+    ("/service-role/", "AWSLambdaDynamoDBExecutionRole"),
     ("/job-function/", "ViewOnlyAccess"),
 ];
 
-/// Friendly names in AWS's namespace that AWS publishes no policy under, for the rows about the
-/// refusal the namespace reserves for an ARN naming nothing.
+/// `(path, friendly name)` pairs in AWS's namespace that resolve to NO policy, for the rows
+/// about the refusal the namespace reserves for an ARN naming nothing.
 ///
 /// SOURCE: names chosen to be absent from the AWS Managed Policy Reference — one reading like a
-/// published family member and one that is plainly nobody's policy.
-const UNPUBLISHED_POLICIES: &[(&str, &str)] = &[
+/// published family member and one that is plainly nobody's policy — followed by a name the
+/// Reference DOES publish, spelled under a path it does not file it under: a published policy's
+/// identity is its path AND its friendly name, the two its ARN spells, so that third form names
+/// no policy either even though its name alone would.
+const ARNS_THAT_RESOLVE_TO_NO_POLICY: &[(&str, &str)] = &[
     ("/", "AWSCloudFormationNoSuchAccess"),
     ("/service-role/", "Sim2realNotAPublishedPolicy"),
+    ("/service-role/", "AWSCloudFormationReadOnlyAccess"),
 ];
 
 /// The ARN AWS publishes a managed policy under: `arn:aws:iam::aws:policy<path><name>`.
@@ -178,6 +203,27 @@ async fn a_published_policy_attaches_to_every_identity_kind() {
                 status, 200,
                 "case {case:?}: {operation} must accept a published policy, got {status}: {body}"
             );
+            // The operation's modelled output is `Unit`, so the success envelope carries the
+            // request's metadata and NO output member: a success that reported the policy back
+            // would be a member no client reads for this call. The three readings of that
+            // envelope are the crate's own: the wrapper's content and the empty-output question
+            // from `tests/all/detach_success_response_envelope.rs`, which states this rule for
+            // the mirror family, and the metadata cut from
+            // `tests/all/account_authorization_details.rs`.
+            let request_id = element(&body, "RequestId");
+            assert!(
+                is_request_id(&request_id),
+                "case {case:?}: {operation} must name the request in the envelope, got \
+                 {request_id:?} in {body}"
+            );
+            let content = wrapper_content(&body, &format!("{operation}Response"), &case);
+            assert!(
+                reports_no_output_member(
+                    &without_request_metadata(content),
+                    &format!("{operation}Result")
+                ),
+                "case {case:?}: {operation} answers an empty output, got {body}"
+            );
             let (status, listed) =
                 call(&router, listing, &[(identity_member, identity)]).await;
             assert_eq!(
@@ -232,7 +278,7 @@ async fn an_arn_the_catalog_does_not_carry_is_neither_readable_nor_attachable() 
     let role_name = "unpublished-arn-role";
     create_role(&router, role_name, role_name).await;
 
-    for (path, policy_name) in UNPUBLISHED_POLICIES {
+    for (path, policy_name) in ARNS_THAT_RESOLVE_TO_NO_POLICY {
         let arn = published_arn(path, policy_name);
         let case = arn.clone();
         assert!(
@@ -260,7 +306,7 @@ async fn an_arn_the_catalog_does_not_carry_is_neither_readable_nor_attachable() 
         .await;
         assert_eq!(
             status, 404,
-            "case {case:?}: an ARN AWS publishes no policy under names nothing to attach, got \
+            "case {case:?}: an ARN that resolves to no policy names nothing to attach, got \
              {status}: {body}"
         );
         let code = error_code(&body);

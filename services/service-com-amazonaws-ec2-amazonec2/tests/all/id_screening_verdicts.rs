@@ -67,9 +67,10 @@ fn long_id(prefix: &str, identifier: u64) -> String {
 /// The highest identifier this service has handed out to a resource of ANY kind, read out of
 /// the store the handlers read.
 ///
-/// The shared counter every kind is numbered from ([`Ec2State::id_counter`]) AND the AMI
+/// The top of the run every kind is ALLOTTED from
+/// ([`Ec2State::allotted_long_identifier_reach`]) AND the AMI
 /// mint's own run of the identifier space: an AMI is allotted an identifier clear of the ones
-/// before it rather than the next value of that counter, so the counter alone is no longer the
+/// before it rather than out of that run, so one run alone is no longer the
 /// top of what this service has issued and a value just above it may still be one it could
 /// have handed out as an AMI id.
 fn issued_identifier(engine: &engine::InMemoryEngine) -> u64 {
@@ -82,7 +83,9 @@ fn issued_identifier(engine: &engine::InMemoryEngine) -> u64 {
         .filter_map(|identifier| u64::try_from(identifier).ok())
         .max()
         .unwrap_or_default();
-    store.id_counter.max(highest_image_identifier)
+    store
+        .allotted_long_identifier_reach()
+        .max(highest_image_identifier)
 }
 
 /// A long-form id of the kind `prefix` names whose identifier NO mint of this store has

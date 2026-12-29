@@ -621,9 +621,9 @@ fn mount_chunk_21(
     router.register_service(service_com_amazonaws_kinesisvideomedia_awsacuityinletservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_kinesisvideosignaling_awsacuitysignalingservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_kinesisvideowebrtcstorage_awsacuityroutingservicelambda::EmulatedService::new(engine.clone()));
+    router.register_service(service_com_amazonaws_kiroadmin_kirocontrolplaneqdeveloperservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_lakeformation_awslakeformation::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_lambda_awsgirapiservice::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -636,6 +636,7 @@ fn mount_chunk_22(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_lambda_awsgirapiservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_lambdacore_lambdacoreapiservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_lambdamicrovms_lambdamicrovms::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_lambdaweb_lambdaweb::EmulatedService::new(engine.clone()));
@@ -646,7 +647,6 @@ fn mount_chunk_22(
     router.register_service(service_com_amazonaws_lexruntimev2_awsdeepsenseruntimeserviceapi2_0::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_licensemanager_awslicensemanager::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_licensemanagerusersubscriptions_licensemanagerusersubscriptions::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -659,6 +659,7 @@ fn mount_chunk_23(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_licensemanagerusersubscriptions_licensemanagerusersubscriptions::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_lightsail_lightsail_20161128::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_location_locationservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_lookoutequipment_awslookoutequipmentfrontendservice::EmulatedService::new(engine.clone()));
@@ -669,7 +670,6 @@ fn mount_chunk_23(
     router.register_service(service_com_amazonaws_managedblockchain_taigawebservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_managedblockchainquery_tietonchainqueryservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_marketplaceagreement_awsmpcommerceservice_v20200301::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_marketplacecatalog_awsmpseymour::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -682,6 +682,7 @@ fn mount_chunk_24(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_marketplacecatalog_awsmpseymour::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_marketplacecommerceanalytics_marketplacecommerceanalytics20150701::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_marketplacedeployment_awsmpdeploymentparametersservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::EmulatedService::new(engine.clone()));
@@ -692,7 +693,6 @@ fn mount_chunk_24(
     router.register_service(service_com_amazonaws_mediaconvert_mediaconvert::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_medialive_medialive::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_mediapackage_mediapackage::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_mediapackagev2_mediapackagev2::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -705,6 +705,7 @@ fn mount_chunk_25(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_mediapackagev2_mediapackagev2::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_mediapackagevod_mediapackagevod::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_mediastore_mediastore_20170901::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_mediastoredata_mediastoreobject_20170901::EmulatedService::new(engine.clone()));
@@ -715,7 +716,6 @@ fn mount_chunk_25(
     router.register_service(service_com_amazonaws_migrationhub_awsmigrationhub::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_migrationhubconfig_awsmigrationhubmultiaccountservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_migrationhuborchestrator_awsmigrationhuborchestrator::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_migrationhubrefactorspaces_refactorspaces::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -728,6 +728,7 @@ fn mount_chunk_26(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_migrationhubrefactorspaces_refactorspaces::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_migrationhubstrategy_awsmigrationhubstrategyrecommendation::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_mpa_awsfluffycoreservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_mq_mq::EmulatedService::new(engine.clone()));
@@ -738,7 +739,6 @@ fn mount_chunk_26(
     router.register_service(service_com_amazonaws_neptunedata_amazonneptunedataplane::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_neptunegraph_amazonneptunegraph::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_networkfirewall_networkfirewall_20201112::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_networkflowmonitor_networkflowmonitor::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -751,6 +751,7 @@ fn mount_chunk_27(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_networkflowmonitor_networkflowmonitor::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_networkmanager_networkmanager::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_networkmonitor_networkmonitor::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_networksecuritymanager_piccolocustomerapiservice::EmulatedService::new(engine.clone()));
@@ -761,7 +762,6 @@ fn mount_chunk_27(
     router.register_service(service_com_amazonaws_observabilityadmin_observabilityadmin::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_odb_odb::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_omics_omics::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_opensearch_amazonopensearchservice::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -774,6 +774,7 @@ fn mount_chunk_28(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_opensearch_amazonopensearchservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_opensearchmemory_opensearchmemory::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_opensearchserverless_opensearchserverless::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(engine.clone()));
@@ -784,7 +785,6 @@ fn mount_chunk_28(
     router.register_service(service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_partnercentralchannel_partnercentralchannel::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_partnercentralmarketing_awspartnerdemandgenerator::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_partnercentralrevenuemeasurement_partnercentralrevenuemeasurement::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -797,6 +797,7 @@ fn mount_chunk_29(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_partnercentralrevenuemeasurement_partnercentralrevenuemeasurement::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_partnercentralselling_awspartnercentralselling::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_paymentcryptography_paymentcryptographycontrolplane::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_paymentcryptographydata_paymentcryptographydataplane::EmulatedService::new(engine.clone()));
@@ -807,7 +808,6 @@ fn mount_chunk_29(
     router.register_service(service_com_amazonaws_personalize_amazonpersonalize::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_personalizeevents_amazonpersonalizeevents::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_pi_performanceinsightsv20180227::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -820,6 +820,7 @@ fn mount_chunk_30(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_pi_performanceinsightsv20180227::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_pinpoint_pinpoint::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_pinpointemail_amazonpinpointemailservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_pinpointsmsvoice_pinpointsmsvoice::EmulatedService::new(engine.clone()));
@@ -830,7 +831,6 @@ fn mount_chunk_30(
     router.register_service(service_com_amazonaws_pricingplanmanager_awspricingplanmanager::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_proton_awsproton20200720::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_qapps_qappsservice::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_qbusiness_expertq::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -843,6 +843,7 @@ fn mount_chunk_31(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_qbusiness_expertq::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_qconnect_wisdomservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_quicksight_quicksight_20180401::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_ram_amazonresourcesharing::EmulatedService::new(engine.clone()));
@@ -853,7 +854,6 @@ fn mount_chunk_31(
     router.register_service(service_com_amazonaws_redshiftdata_redshiftdata::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_redshiftserverless_redshiftserverless::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_rekognition_rekognitionservice::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_repostspace_repostspace::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -866,6 +866,7 @@ fn mount_chunk_32(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_repostspace_repostspace::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_resiliencehub_awsresiliencehub::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_resiliencehubv2_ngrhservicecore::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_resourceexplorer2_resourceexplorer::EmulatedService::new(engine.clone()));
@@ -876,7 +877,6 @@ fn mount_chunk_32(
     router.register_service(service_com_amazonaws_route53domains_route53domains_v20140515::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_route53globalresolver_ec2dnsglobalresolvercustomerapi::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_route53profiles_route53profiles::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_route53recoverycluster_togglecustomerapi::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -889,6 +889,7 @@ fn mount_chunk_33(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_route53recoverycluster_togglecustomerapi::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_route53recoverycontrolconfig_route53recoverycontrolconfig::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_route53recoveryreadiness_route53recoveryreadiness::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_route53resolver_route53resolver::EmulatedService::new(engine.clone()));
@@ -899,7 +900,6 @@ fn mount_chunk_33(
     router.register_service(service_com_amazonaws_s3files_s3files::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_s3outposts_s3outposts::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_s3tables_s3tablebuckets::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_s3vectors_s3vectors::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -912,6 +912,7 @@ fn mount_chunk_34(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_s3vectors_s3vectors::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_sagemaker_sagemaker::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_sagemakera2iruntime_amazonsagemakera2iruntime::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_sagemakeredge_amazonsagemakeredge::EmulatedService::new(engine.clone()));
@@ -922,7 +923,6 @@ fn mount_chunk_34(
     router.register_service(service_com_amazonaws_sagemakerjobruntime_agenticrftruntimeservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_sagemakerruntime_amazonsagemakerruntime::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_sagemakerruntimehttp2_amazonsagemakerruntimehttp2::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -935,6 +935,7 @@ fn mount_chunk_35(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_sagemakerruntimehttp2_amazonsagemakerruntimehttp2::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_sagemakertrainingsessionruntime_legorouterservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_savingsplans_awssavingsplan::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_scheduler_awschronosservice::EmulatedService::new(engine.clone()));
@@ -945,7 +946,6 @@ fn mount_chunk_35(
     router.register_service(service_com_amazonaws_securityir_securityincidentresponse::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_securitylake_securitylake::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_serverlessapplicationrepository_serverlessapplicationrepository::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_servicecatalog_aws242servicecatalogservice::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -958,6 +958,7 @@ fn mount_chunk_36(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_servicecatalog_aws242servicecatalogservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_servicecatalogappregistry_aws242appregistry::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_servicediscovery_route53autonaming_v20170314::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_servicequotas_servicequotasv20190624::EmulatedService::new(engine.clone()));
@@ -968,7 +969,6 @@ fn mount_chunk_36(
     router.register_service(service_com_amazonaws_signer_wallabyservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_signerdata_signerdataplane::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_signin_signin::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_simpledbv2_simpledbv2::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -981,6 +981,7 @@ fn mount_chunk_37(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_simpledbv2_simpledbv2::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_snowball_awsiesnowballjobmanagementservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_snowdevicemanagement_snowdevicemanagement::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_sns_amazonsimplenotificationservice::EmulatedService::new(engine.clone()));
@@ -991,7 +992,6 @@ fn mount_chunk_37(
     router.register_service(service_com_amazonaws_ssmguiconnect_ssmguiconnect::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_ssmincidents_ssmincidents::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_ssmquicksetup_quicksetup::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_ssmsap_ssmsap::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -1004,6 +1004,7 @@ fn mount_chunk_38(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_ssmsap_ssmsap::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_sso_swbportalservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_ssoadmin_swbexternalservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_ssooidc_awsssooidcservice::EmulatedService::new(engine.clone()));
@@ -1014,7 +1015,6 @@ fn mount_chunk_38(
     router.register_service(service_com_amazonaws_support_awssupport_20130415::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_supportapp_supportapp::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_supportauthz_supportauthz::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_sustainability_awssustainabilityapiservice::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -1027,6 +1027,7 @@ fn mount_chunk_39(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_sustainability_awssustainabilityapiservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_swf_simpleworkflowservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_synthetics_synthetics::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_taxsettings_taxsettings::EmulatedService::new(engine.clone()));
@@ -1037,7 +1038,6 @@ fn mount_chunk_39(
     router.register_service(service_com_amazonaws_transcribe_transcribe::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_transcribestreaming_transcribe::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_transfer_transferservice::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_translate_awsshinefrontendservice_20170701::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -1050,6 +1050,7 @@ fn mount_chunk_40(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_translate_awsshinefrontendservice_20170701::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_trustedadvisor_trustedadvisor::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_uxc_awsaccountuxsetting::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_verifiedpermissions_verifiedpermissions::EmulatedService::new(engine.clone()));
@@ -1060,7 +1061,6 @@ fn mount_chunk_40(
     router.register_service(service_com_amazonaws_wafv2_awswaf_20190729::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_wickr_wickradminapi::EmulatedService::new(engine.clone()));
-    router.register_service(service_com_amazonaws_wisdom_wisdomservice::EmulatedService::new(engine.clone()));
     router
 }
 
@@ -1073,6 +1073,7 @@ fn mount_chunk_41(
     mut router: MultiServiceRouter,
     engine: &Arc<InMemoryEngine>,
 ) -> MultiServiceRouter {
+    router.register_service(service_com_amazonaws_wisdom_wisdomservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_workdocs_awsgorillaboyservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_workmail_workmailservice::EmulatedService::new(engine.clone()));
     router.register_service(service_com_amazonaws_workmailmessageflow_giraffemessageintransitservice::EmulatedService::new(engine.clone()));

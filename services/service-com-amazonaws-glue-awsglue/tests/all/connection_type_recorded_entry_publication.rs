@@ -541,6 +541,10 @@ struct FederatedRow {
     connection_type: &'static str,
     /// What the row is about.
     case: &'static str,
+    /// The parameters the CONNECTOR that query reaches the source through takes beside the
+    /// shared spill, where the catalog records any for it — the empty list for a source whose
+    /// connector takes the spill alone.
+    connector_parameters: &'static [&'static str],
 }
 
 /// One row per way a source a FEDERATED CATALOG queries is reached: two relational engines of one
@@ -550,26 +554,34 @@ const FEDERATED_ROWS: &[FederatedRow] = &[
     FederatedRow {
         connection_type: "DB2",
         case: "a relational engine this service ships both a driver and a connector for",
+        connector_parameters: &[],
     },
     FederatedRow {
         connection_type: "DB2AS400",
         case: "the same vendor's engine on its other platform",
+        connector_parameters: &[],
     },
     FederatedRow {
+        // The connector that queries a document store matches the names of its databases and
+        // collections by the setting its own catalog records beside the spill.
         connection_type: "DOCUMENTDB",
         case: "a document store",
+        connector_parameters: &["enable_case_insensitive_match"],
     },
     FederatedRow {
         connection_type: "CLOUDWATCH",
         case: "a service of this cloud",
+        connector_parameters: &[],
     },
     FederatedRow {
         connection_type: "TIMESTREAM",
         case: "another service of this cloud",
+        connector_parameters: &[],
     },
     FederatedRow {
         connection_type: "CLOUDERAIMPALA",
         case: "an engine queried through a federated catalog alone",
+        connector_parameters: &[],
     },
 ];
 
@@ -601,9 +613,13 @@ async fn a_type_published_for_a_federated_catalog_answers_its_querys_spill() {
             row.connection_type,
             read["Capabilities"]
         );
+        let configured: BTreeSet<String> = set_of(FEDERATED_QUERY_SPILL)
+            .into_iter()
+            .chain(set_of(row.connector_parameters))
+            .collect();
         assert_eq!(
             keys_of(&read, "AthenaConnectionProperties"),
-            set_of(FEDERATED_QUERY_SPILL),
+            configured,
             "case {case:?}: {} answers the spill the federated engine hands its connector, got \
              {}",
             row.connection_type,

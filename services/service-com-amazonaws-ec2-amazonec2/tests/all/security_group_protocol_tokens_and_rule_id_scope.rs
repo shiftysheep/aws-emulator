@@ -16,9 +16,11 @@
 //! 2. A token that is neither one of the four protocol NAMES the model lists, nor a protocol
 //!    number, nor `-1` (nor the word for it), names no protocol: it is refused
 //!    `InvalidParameterValue`, `Invalid value '<token>' for IP protocol. Unknown protocol.`
-//! 3. An ICMPv6 rule whose peer is an address RANGE carries no type and code: the port range
-//!    is either absent or the pair that stands for every type and code, and anything else is
-//!    refused naming the protocol by its own number.
+//! 3. An ICMPv6 rule whose peer is an IPv4 address RANGE carries no type and code: the port
+//!    range is either absent or the pair that stands for every type and code, and anything else
+//!    is refused naming the protocol by its own number — while over an IPv6 range the type and
+//!    code are the rule's own ("if you specify protocol 58 (ICMPv6) and specify an IPv6 CIDR
+//!    block, you must specify an ICMP type and code").
 //! 4. A `SecurityGroupRuleId` is resolved across BOTH sides of the group that holds it, so an
 //!    id of the group's other side is refused `InvalidParameterValue` as that side's rule,
 //!    while `InvalidSecurityGroupRuleId.NotFound` is left for an id the group holds no rule
@@ -636,9 +638,10 @@ async fn a_token_that_names_no_protocol_is_refused_as_an_unknown_protocol() {
     }
 }
 
-/// An ICMPv6 rule whose peer is an address RANGE carries no type and code: the port range is
-/// either absent or the pair that stands for every type and code, and any other pair is
-/// refused — while a peer of another kind keeps the type and code it was given.
+/// An ICMPv6 rule whose peer is an IPv4 address RANGE carries no type and code: the port range
+/// is either absent or the pair that stands for every type and code, and any other pair is
+/// refused — while an IPv6 range, a prefix list or another group keeps the type and code it was
+/// given.
 #[tokio::test]
 async fn icmpv6_from_an_address_range_carries_no_type_or_code() {
     let (router, _engine) = emulator();
@@ -659,12 +662,16 @@ async fn icmpv6_from_an_address_range_carries_no_type_or_code() {
             served: false,
         },
         Icmpv6Row {
+            // "If you specify protocol 58 (ICMPv6) and specify an IPv6 CIDR block, you must
+            // specify an ICMP type and code" (`CreateNetworkAclEntryRequest$Protocol`), the
+            // rule EC2 states for protocol 58 of either direction: over an IPv6 range the
+            // type and code are the rule's own.
             case: "an echo-request type from an IPv6 range, inbound",
             token: "icmpv6",
             ports: Some((128, 0)),
             peer: Peer::Ipv6("2001:db8:1::/48".to_string()),
             is_egress: false,
-            served: false,
+            served: true,
         },
         Icmpv6Row {
             case: "a type and code of one from an IPv6 range, outbound",
@@ -672,7 +679,7 @@ async fn icmpv6_from_an_address_range_carries_no_type_or_code() {
             ports: Some((1, 1)),
             peer: Peer::Ipv6("2001:db8:2::/48".to_string()),
             is_egress: true,
-            served: false,
+            served: true,
         },
         Icmpv6Row {
             case: "the protocol named by its number, from an IPv4 range, outbound",
@@ -695,6 +702,14 @@ async fn icmpv6_from_an_address_range_carries_no_type_or_code() {
             token: "icmpv6",
             ports: None,
             peer: Peer::Ipv4("10.11.0.0/16".to_string()),
+            is_egress: false,
+            served: true,
+        },
+        Icmpv6Row {
+            case: "every type and code from an IPv4 range, inbound",
+            token: "icmpv6",
+            ports: Some((-1, -1)),
+            peer: Peer::Ipv4("10.12.0.0/16".to_string()),
             is_egress: false,
             served: true,
         },

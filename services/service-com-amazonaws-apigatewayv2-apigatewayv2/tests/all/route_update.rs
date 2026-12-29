@@ -98,7 +98,13 @@ async fn create_authorizer_of_type(
     let mut request = json!({
         "name": format!("route-authorizer-{}", authorizer_type.to_ascii_lowercase()),
         "authorizerType": authorizer_type,
-        "identitySource": ["$request.header.Authorization"]
+        // Each protocol spells its identity sources its own way
+        // (`crate::websocket_identity_source_grammar`).
+        "identitySource": [if protocol == "WEBSOCKET" {
+            "route.request.header.Authorization"
+        } else {
+            "$request.header.Authorization"
+        }]
     });
     if authorizer_type == "JWT" {
         request["jwtConfiguration"] = json!({ "issuer": "https://example-issuer.test/oauth2" });
@@ -221,7 +227,10 @@ fn is_empty_collection(value: &Value) -> bool {
 ///
 /// Its key is `$connect`, because `RequestParameters` is accepted only on the route that
 /// serves the connection request (`crate::state::route_request_parameters`) and this route
-/// carries every member.
+/// carries every member. `AuthorizationScopes` is NOT one of them: a scope is a claim of a
+/// token, so only a route whose authorization type decides from one may carry any, and this
+/// route's `CUSTOM` type decides by invoking a Lambda — the member's own patching is
+/// [`patching_the_scopes_of_a_jwt_route_replaces_the_stored_list`].
 fn base_route(integration_id: &str, authorizer_id: &str) -> Value {
     json!({
         "routeKey": "$connect",
@@ -229,7 +238,6 @@ fn base_route(integration_id: &str, authorizer_id: &str) -> Value {
         "authorizationType": "CUSTOM",
         "authorizerId": authorizer_id,
         "apiKeyRequired": true,
-        "authorizationScopes": ["scope/one", "scope/two"],
         "operationName": "sendMessage",
         "modelSelectionExpression": "$request.body.action",
         "routeResponseSelectionExpression": "$default",
@@ -253,14 +261,6 @@ fn patch_rows() -> Vec<PatchRow> {
         PatchRow {
             case: "one boolean member, flipped",
             patch: json!({ "apiKeyRequired": false }),
-        },
-        PatchRow {
-            case: "a shorter list replaces the stored list",
-            patch: json!({ "authorizationScopes": ["scope/only"] }),
-        },
-        PatchRow {
-            case: "an empty list clears the stored list",
-            patch: json!({ "authorizationScopes": [] }),
         },
         PatchRow {
             case: "a map with different keys replaces the stored map",
@@ -318,7 +318,6 @@ fn patch_rows() -> Vec<PatchRow> {
                 "apiKeyRequired": false,
                 "operationName": "disconnect",
                 "authorizationType": "NONE",
-                "authorizationScopes": ["scope/three"],
                 "requestModels": { "default": "Other", "extra": "Empty" },
                 "requestParameters": {}
             }),
@@ -396,6 +395,63 @@ async fn update_route_replaces_the_members_it_names_and_keeps_the_rest() {
             route_id,
             "case {:?}: the patch must not change the RouteId, got {fetched}",
             row.case
+        );
+    }
+}
+
+/// RULE: a route's `AuthorizationScopes` is a LIST member like any other — a patch naming it
+/// replaces the stored list wholesale, and one naming it empty leaves the route holding none
+/// — on the one kind of route that may carry any: a JWT-authorized route of an HTTP api,
+/// whose authorization is decided from the scopes of a token.
+///
+/// The rows differ along the list the patch names: a longer list, a shorter one, the same
+/// one re-sent, and the empty list.
+#[tokio::test]
+async fn patching_the_scopes_of_a_jwt_route_replaces_the_stored_list() {
+    let emulator = emulator();
+    let case = "a JWT route's scopes";
+    let api_id = create_api(&emulator, case, &http_api("route-patch-scopes")).await;
+    let authorizer_id =
+        create_authorizer_of_type(&emulator, case, &api_id, "HTTP", "JWT").await;
+
+    let rows: &[(&str, Value)] = &[
+        ("a longer list", json!(["a/one", "a/two", "a/three"])),
+        ("a shorter list", json!(["a/only"])),
+        ("the same list re-sent", json!(["a/one", "a/two"])),
+        ("the empty list", json!([])),
+    ];
+    for (row, (label, scopes)) in rows.iter().enumerate() {
+        let route_id = create_route(
+            &emulator,
+            label,
+            &api_id,
+            &json!({
+                "routeKey": format!("GET /scoped-{row}"),
+                "authorizationType": "JWT",
+                "authorizerId": authorizer_id,
+                "authorizationScopes": ["a/one", "a/two"]
+            }),
+        )
+        .await;
+        let (status, patched) =
+            update_route(&emulator, &api_id, &route_id, &json!({ "authorizationScopes": scopes }))
+                .await;
+        assert_eq!(
+            status, 201,
+            "case {label:?}: expected 201 from UpdateRoute, got {status} {patched}"
+        );
+        let (status, fetched) = get_route(&emulator, &api_id, &route_id).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected 200 from GetRoute, got {status} {fetched}"
+        );
+        // A route holding no entries under a collection reports no such member at all
+        // (`tests/all/route_empty_collections.rs`).
+        let expected = (!is_empty_collection(scopes)).then(|| scopes.clone());
+        assert_eq!(
+            fetched.get("authorizationScopes").cloned(),
+            expected,
+            "case {label:?}: GetRoute must report the patched scopes {expected:?}, got {fetched}"
         );
     }
 }

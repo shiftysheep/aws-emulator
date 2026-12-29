@@ -5,14 +5,15 @@
 //!
 //! RULE: a resume token that does not carry every key attribute of the schema being paged
 //! carries no key of that schema, so every read refuses it with
-//! `ValidationException` whose message IS the invalid-token sentence —
-//! "The provided starting key is invalid" — and nothing after it, exactly as it does for a token
+//! `ValidationException` whose message IS the invalid-token lead-in over the key schema's own
+//! mismatch clause — "The provided starting key is invalid: The provided key element does not
+//! match the schema" — exactly as it does for a token
 //! carrying those key attributes with one of them stated in another TYPE than the schema
 //! declares, for a token carrying NO attribute at all, and for an INDEX cursor SHORT of an
 //! element either schema declares (an index cursor carries both schemas' key attributes, so one
 //! it does not carry in full is not that cursor at all). The
-//! message is fixed text: it names neither the missing attribute nor the schema's own key, and
-//! echoes nothing the request sent. An INDEX key
+//! message is fixed text for that class: it names neither the missing attribute nor the schema's
+//! own key, and echoes nothing the request sent. An INDEX key
 //! attribute of an index cursor stated in another type is the one element told further, by
 //! the read that DETAILS it: the table walk names the index key it is, so it earns the typed
 //! parameter-value sentence ([`index_key_type_mismatch`]), while a `Query` states the fixed
@@ -38,12 +39,13 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 
 /// The whole refusal a token that is no key of the schema being paged earns, written out here
 /// as a literal rather than read off the crate under test, so the WORDING is what these rows
-/// are held to: the invalid-token sentence, with no reason clause behind it.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// are held to: the invalid-token lead-in and the reason clause the key schema states for a key
+/// that is not the one it declares.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
-/// The same sentence, which is what a token that is no key of the schema being paged earns
-/// however it differs from that schema: the key schema's own mismatch clause belongs to a
-/// `Key` MEMBER rather than behind this one.
+/// The same message, which is what a token that is no key of the schema being paged earns
+/// however it differs from that schema: one defect class, one sentence.
 const START_KEY_MISMATCH_DETAILED: &str = START_KEY_INVALID;
 
 /// How that typed sentence opens, which is what tells a row the table walk DETAILS from a

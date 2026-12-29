@@ -2781,10 +2781,20 @@ impl RegionState {
     ///
     /// Narrower than [`Self::holds_resource`] on purpose: the resource-permission calls
     /// are database-scoped, so the ARN they take has to name one of the databases the
-    /// registrations of this Region named ([`Self::resolve_database`], the one resolution
-    /// this crate does for a database named by ARN, which is also what `GetDatabase`
-    /// reads and `ListDatabases` reports) — an application's own ARN or a component's
-    /// resolves nothing here even though this Region holds that resource.
+    /// registrations of this Region named ([`Self::resolve_database`], the lookup every
+    /// database-scoped call of this crate asks, which is also what `GetDatabase` reads and
+    /// `ListDatabases` reports) — an application's own ARN or a component's resolves
+    /// nothing here even though this Region holds that resource.
+    ///
+    /// Narrower, too, than the ADMISSION a connection ARN a request supplies passes
+    /// ([`arn_names_a_database`], which `RegisterApplication$DatabaseArn` and
+    /// `UpdateApplicationSettings$DatabaseArn` admit their value by and which
+    /// [`StoredApplication::databases`] derives that connection through): that one reads
+    /// the ARN and the Region alone, because a connection is what MAKES an ARN a database
+    /// of the application naming it, while this one resolves only a database a registration
+    /// already derives. The two compose rather than compete — an ARN the admission takes is
+    /// resolvable here from the instant the registration, or the settled update, naming it
+    /// derives a database under it.
     ///
     /// `region` is the Region this partition holds, which is the Region those ARNs embed,
     /// so a database of another Region resolves to nothing here — whether its ARN was
@@ -3547,6 +3557,13 @@ pub fn ssm_sap_resource_type(arn: &str) -> Option<&str> {
 /// registration was made in ([`arn_names_a_resource_of_region`]): a database of another
 /// Region is held by that Region's partition and by nothing here, so an ARN spelling one
 /// names no database of this Region's registrations.
+/// This is the ADMISSION of a SUPPLIED ARN and not the lookup of a database this store
+/// holds: it reads the ARN and the Region alone, so it takes an ARN no registration derives
+/// a database under — naming one as a connection is what makes it that application's
+/// database. Which databases the registrations of a Region actually derive is
+/// [`RegionState::resolve_database`], the lookup the database-scoped calls ask (`GetDatabase`,
+/// `ListDatabases`, [`RegionState::permission_target`]), whose ARNs are a subset of the ones
+/// admitted here.
 pub fn arn_names_a_database(region: &str, arn: &str) -> bool {
     arn_names_a_resource_of_region(region, arn)
         && ssm_sap_resource_type(arn)

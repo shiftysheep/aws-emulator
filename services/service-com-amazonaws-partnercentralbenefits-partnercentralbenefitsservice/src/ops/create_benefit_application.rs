@@ -404,23 +404,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (benefit_id, programs) = {
             // The application requests ONE benefit of this catalog, named either by its
             // bare `ben-...` id or by the ARN this service issues for it in the region the
-            // request addressed; anything the catalog does not hold is a 404.
-            let Some(benefit) = catalog
-                .resolve_benefit_id(&input.catalog, &region, &input.benefit_identifier)
-                .and_then(|id| catalog.benefits.get(&id))
-            else {
-                return Err(
-                    CreateBenefitApplicationErrorModeled::ResourceNotFoundException(
-                        ResourceNotFoundException {
-                            message: crate::state::not_found_message(
-                                crate::state::BENEFIT_KIND,
-                                &input.benefit_identifier,
-                            ),
-                        },
-                    )
-                    .into(),
-                );
-            };
+            // request addressed; anything the catalog does not hold is a 404. The lookup
+            // and that refusal are ONE resolution, the same one `crate::ops::get_benefit`
+            // reads the record through — see [`crate::state::require_benefit`].
+            let benefit = store
+                .require_benefit(&input.catalog, &region, &input.benefit_identifier)
+                .map_err(CreateBenefitApplicationErrorModeled::ResourceNotFoundException)?;
 
             // The catalog's record of that benefit is what governs the application, not
             // just its existence: a benefit the catalog no longer offers cannot be

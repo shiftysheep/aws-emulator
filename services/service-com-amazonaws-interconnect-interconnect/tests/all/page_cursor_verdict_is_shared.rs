@@ -10,40 +10,47 @@
 //! issue, never with a page — so which listing was called changes neither the branch taken
 //! nor the class the refusal travels in.**
 //!
-//! That is what the shared judgement in this crate's `state` module buys: the three
-//! listings (`ListConnections`, `ListEnvironments`, `ListAttachPoints`) each supply only the
-//! scope their own cursors are minted under and the variant of their own modelled error
-//! channel the refusal travels in, so none of them can classify or word this one fault
-//! differently from its neighbours. The suite drives the accepting branch and the refusing
-//! branch of that judgement through all three of them.
+//! That is what the shared judgement in this crate's `state` module buys: every paginated
+//! listing of this service — the whole of its census of them, `state::PAGINATED_LISTINGS`,
+//! which `tests/all/paginated_listing_census.rs` ties to the operations the model marks
+//! `@paginated` — supplies only the scope its own cursors are minted under and the variant of
+//! its own modelled error channel the refusal travels in, so none of them can classify or word
+//! this one fault differently from its neighbours. The suite drives the accepting branch and
+//! the refusing branch of that judgement through all of them.
 //!
-//! The rows differ along what the rule generalises over: the operation (all three), the
-//! sequence walked (the Region's published Environment catalog, the account's connections
-//! and the attach points of one Environment — the latter two empty on a fresh store, which
-//! is what makes a cursor naming a key no sequence holds a case of its own), the position
-//! a cursor names (a key the sequence holds and one it does not), the page size the walk is
-//! windowed by, and the form of the value offered as a cursor (a value no listing minted,
-//! this listing's public tag with a key behind it, this store's secret over a sibling
-//! listing's scope, over another Region's endpoint of the same listing and over the listing
-//! of an Environment this Region does not hold, another store's secret over this listing's
-//! own scope, and this store's secret over an empty key). This crate's
-//! `tests/all/page_cursors_are_only_what_the_listing_minted.rs` walks the same three
-//! listings over POPULATED sequences and at byte level; what this suite adds is that one
-//! judgement, rather than three, is what answers all of them.
+//! The rows differ along what the rule generalises over: the operation (every listing of the
+//! census), the sequence walked (the Region's published Environment catalog, the account's
+//! connections, the attach points of one Environment and the partner availability searches of
+//! the endpoint — all but the first empty on a fresh store, which is what makes a cursor
+//! naming a key no sequence holds a case of its own), the position a cursor names (a key the
+//! sequence holds and one it does not), the page size the walk is windowed by, and the form of
+//! the value offered as a cursor (a value no listing minted, this listing's public tag with a
+//! key behind it, this store's secret over a sibling listing's scope, over another Region's
+//! endpoint of the same listing and over the listing of an Environment this Region does not
+//! hold, another store's secret over this listing's own scope, and this store's secret over an
+//! empty key). This crate's `tests/all/page_cursors_are_only_what_the_listing_minted.rs` walks
+//! the same listings over POPULATED sequences and at byte level; what this suite adds is that
+//! one judgement, rather than one per listing, is what answers all of them.
 //!
 //! Every call goes through a router with Interconnect mounted beside the service that owns
 //! the account's Direct Connect gateways on one engine, exactly as the production router
 //! mounts them, so each assertion exercises the real wire path.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
+use service_com_amazonaws_interconnect_interconnect::state::partner_availability::{
+    search_cursor_scope, SEARCH_CURSOR_TAG,
+};
 use service_com_amazonaws_interconnect_interconnect::state::{
     attach_point_cursor_scope, connection_cursor_scope, cursor_not_issued_message, encode_cursor,
     environment_cursor_scope, service_state, PageTokenKey, ATTACH_POINT_CURSOR_TAG,
     CONNECTION_CURSOR_TAG, ENVIRONMENT_CURSOR_TAG,
 };
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::paginated_listing_census::census_operations;
 
 /// The signing name the Interconnect model gives the service, which is the credential
 /// scope the router picks the claiming service by.
@@ -212,7 +219,7 @@ async fn environment_ids(router: &MultiServiceRouter, region: &str) -> Vec<Strin
         .collect()
 }
 
-/// The three paginated listings of this service, each with the scopes its cursors could be
+/// Every paginated listing of this service's census, each with the scopes its cursors could be
 /// confused with, built from the LIVE catalog rather than from a copy of it.
 async fn listings(router: &MultiServiceRouter) -> Vec<Listing> {
     let catalog = environment_ids(router, REGION).await;
@@ -254,6 +261,10 @@ async fn listings(router: &MultiServiceRouter) -> Vec<Listing> {
                     "an attach-point listing".to_string(),
                     attach_point_cursor_scope(REGION, &environment),
                 ),
+                (
+                    "the partner availability search listing".to_string(),
+                    search_cursor_scope(REGION),
+                ),
             ],
         },
         Listing {
@@ -275,6 +286,10 @@ async fn listings(router: &MultiServiceRouter) -> Vec<Listing> {
                 (
                     "an attach-point listing".to_string(),
                     attach_point_cursor_scope(REGION, &environment),
+                ),
+                (
+                    "the partner availability search listing".to_string(),
+                    search_cursor_scope(REGION),
                 ),
             ],
         },
@@ -302,6 +317,40 @@ async fn listings(router: &MultiServiceRouter) -> Vec<Listing> {
                     "the Environment listing".to_string(),
                     environment_cursor_scope(REGION, None),
                 ),
+                (
+                    "the partner availability search listing".to_string(),
+                    search_cursor_scope(REGION),
+                ),
+            ],
+        },
+        // The searches of the endpoint, which the request narrows by nothing: the Region whose
+        // endpoint answered is the whole of what decides the sequence it walks, so another
+        // Region's endpoint is the only scope of this listing's own there is to confuse it
+        // with — beside every sibling listing of the census.
+        Listing {
+            operation: "ListPartnerAvailabilitySearches",
+            body: json!({}),
+            items_member: "items",
+            key_member: "id",
+            tag: SEARCH_CURSOR_TAG,
+            scope: search_cursor_scope(REGION),
+            foreign_scopes: vec![
+                (
+                    "another Region's endpoint".to_string(),
+                    search_cursor_scope(OTHER_REGION),
+                ),
+                (
+                    "the connection listing".to_string(),
+                    connection_cursor_scope(REGION, None, None, None, None),
+                ),
+                (
+                    "the Environment listing".to_string(),
+                    environment_cursor_scope(REGION, None),
+                ),
+                (
+                    "an attach-point listing".to_string(),
+                    attach_point_cursor_scope(REGION, &environment),
+                ),
             ],
         },
     ]
@@ -309,7 +358,7 @@ async fn listings(router: &MultiServiceRouter) -> Vec<Listing> {
 
 /// The values to offer `listing` as a `nextToken` it did not issue, each labelled with the
 /// case it stands for. The labels are the same for every listing, so a row can be compared
-/// across the three.
+/// across them.
 fn tokens_no_listing_minted(listing: &Listing, store_key: &PageTokenKey) -> Vec<(String, String)> {
     let mut rows = vec![
         (
@@ -377,20 +426,28 @@ async fn every_listing_refuses_a_cursor_it_did_not_issue_in_one_class() {
             );
         }
     }
-    // The table spans all three listings rather than one, so a listing quietly dropping
-    // out of it fails here rather than passing vacuously.
+    // The table spans every listing of the crate's census rather than one, so a listing
+    // quietly dropping out of it fails here rather than passing vacuously.
+    let driven: BTreeSet<&str> = table.iter().map(|listing| listing.operation).collect();
+    assert_eq!(
+        driven,
+        census_operations(),
+        "case \"the unissued-cursor table\": expected every paginated listing of this service to \
+         be driven, got {driven:?}"
+    );
     assert!(
-        rows_driven >= 21,
+        rows_driven >= table.len() * 7,
         "case \"the unissued-cursor table\": expected every form to be driven through every \
-         listing, got {rows_driven} rows"
+         listing, got {rows_driven} rows over {} listings",
+        table.len()
     );
 }
 
 /// RULE: the same fault reaches the same verdict whichever listing it arrives at — the
-/// status and the error code are identical across the three, and the sentence differs only
+/// status and the error code are identical across all of them, and the sentence differs only
 /// in the listing it names.
 #[tokio::test]
-async fn the_three_listings_answer_one_fault_with_one_verdict() {
+async fn every_listing_answers_one_fault_with_one_verdict() {
     let (router, store_key) = emulator();
     let table = listings(&router).await;
 

@@ -36,8 +36,10 @@
 //! That validation is the other half of this module
 //! ([`credential_secret_failures`]). A connector "establishes a connection to the given
 //! appliance type using the credentials stored in Amazon Web Services Secrets Manager"
-//! (`Connector` doc), and the secret storing them is one the ACCOUNT holds — Amazon EVS
-//! creates none — so whether it exists is Secrets Manager's fact to state and is asked of
+//! (`Connector` doc), and the secret storing them is one the caller NAMES — any secret the
+//! account holds, including one of the Amazon EVS managed secrets an environment's creation
+//! wrote there ([`super::vcf_credential_secrets`]) — so whether it exists is Secrets
+//! Manager's fact to state and is asked of
 //! that service's OWN store accessor, exactly as [`super::ec2_resources`] asks Amazon EC2
 //! about a VPC or a Dedicated Host. The per-type requirement on what the secret stores is
 //! asked of the same record: "SDDC_MANAGER requires an apiKey field; OPERATIONS_MANAGER

@@ -629,6 +629,17 @@ const NO_ALREADY_EXISTS_REFUSAL: &[&str] = &[
     // `CreateGroup` DOES model a group-exists error of its own, so a group name another
     // stack manages is left to the deployment.)
     template::COGNITO_USER_POOL_RESOURCE_SERVER,
+    // An ACM ACME ENDPOINT is a row on the same reading: `CreateAcmeEndpoint` models
+    // `AccessDeniedException`/`ConflictException`/`InternalServerException`/
+    // `ServiceQuotaExceededException`/`ThrottlingException`/`ValidationException` and no more
+    // (`smithy_query(query="operation",operation="CreateAcmeEndpoint")`), and a conflict is its
+    // own class — so an endpoint ARN a declaration names that ACM already holds an endpoint for
+    // can never come back as already existing, and nothing of CloudFormation's own could name
+    // the stack that manages it. That create takes no identifier at all, so it would mint a
+    // SECOND endpoint rather than refuse anything: this stage is therefore what stops a
+    // deployment naming an endpoint that exists, whether a client created it or one of the
+    // Region's own stacks manages it.
+    template::ACM_ACME_ENDPOINT,
 ];
 
 /// Those of `candidates` whose identifier the owning service already holds a resource under.

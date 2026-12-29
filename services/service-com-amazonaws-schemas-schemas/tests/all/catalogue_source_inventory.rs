@@ -1121,3 +1121,357 @@ async fn a_source_block_holds_its_own_event_types_and_the_family_it_carries() {
         }
     }
 }
+
+/// Event sources the published catalogue carries entries for that the store held NO row
+/// of at all, so every page of the window they belong in came back short and every later
+/// page of the walk read at an offset that was not its own.
+///
+/// Source: the recorded pages of the published `aws.events` catalogue (fixture
+/// `schemas-catalog-list-schemas`), one source at a time. The rows differ along what the
+/// rule generalises over: sources the catalogue publishes the CloudTrail-delivered family
+/// ALONE for, two of them sharing a stem one extends; a source that carries that family
+/// beside event types of its own; and two sources it publishes only their own event types
+/// for — one whose names are the publishing service's acronym followed by the resource,
+/// one whose names are plain words. The delivery namespaces here are distinct from the
+/// API-call namespace of the same service, which is a source of its own
+/// (`aws.elasticmapreduce` beside `aws.emr`).
+///
+/// For a source named by [`PARTLY_RECORDED_SOURCES`] the `own` names are the ones the
+/// recorded pages SPELL; the recording is known to carry further entries between them
+/// whose names it states only as an ellipsis, so the case over such a row asserts those
+/// recorded names rather than treating the list as the source's whole block.
+fn absent_source_rows() -> Vec<SourceRow> {
+    vec![
+        SourceRow {
+            source: "aws.account-resolution-center",
+            own: &[],
+            cloud_trail_family: true,
+        },
+        SourceRow {
+            source: "aws.arc-zonal-shift",
+            own: &[
+                "AutoshiftCompleted",
+                "AutoshiftInProgress",
+                "FISExperimentAutoshiftCompleted",
+                "FISExperimentAutoshiftInProgress",
+            ],
+            cloud_trail_family: true,
+        },
+        SourceRow {
+            source: "aws.asas",
+            own: &[
+                "AccountsAdded",
+                "AccountsRemoved",
+                "DelegationAccepted",
+                "MonitoringRoleInaccessible",
+                "RenewalAccepted",
+            ],
+            cloud_trail_family: false,
+        },
+        SourceRow {
+            source: "aws.coda-access",
+            own: &[],
+            cloud_trail_family: true,
+        },
+        SourceRow {
+            source: "aws.coda-capability",
+            own: &[],
+            cloud_trail_family: true,
+        },
+        SourceRow {
+            source: "aws.cti-connect",
+            own: &[],
+            cloud_trail_family: true,
+        },
+        SourceRow {
+            source: "aws.emr",
+            own: &[
+                "EMRApplicationHealthStateChange",
+                "EMRAutoScalingPolicyStateChange",
+                "EMRClusterStateChange",
+                "EMRClusterUpgrade",
+                "EMRConfigurationError",
+                "EMRInstanceFleetStateChange",
+                "EMRInstanceGroupStateChange",
+                "EMRStepStatusChange",
+            ],
+            cloud_trail_family: false,
+        },
+        SourceRow {
+            source: "aws.interconnect",
+            own: &[],
+            cloud_trail_family: true,
+        },
+        SourceRow {
+            source: "aws.internetmonitor",
+            own: &[],
+            cloud_trail_family: true,
+        },
+    ]
+}
+
+/// The sources whose recorded block this suite knows only IN PART: the recorded pages
+/// spell some of their names and state the rest as an ellipsis, so the names between the
+/// spelled ones cannot be written out — a name nobody is known to publish is not invented
+/// into the catalogue (nor into this table), because an entry the published catalogue does
+/// not hold displaces a walk exactly as an absent one does.
+///
+/// A case over one of these sources therefore asserts the entries the RECORDING names —
+/// that each is published, readable and in the order the registry collates names in —
+/// instead of comparing the whole block against this suite's list, which would only
+/// restate what the seed holds.
+const PARTLY_RECORDED_SOURCES: &[&str] = &["aws.asas", "aws.emr"];
+
+/// RULE: the catalogue publishes a row per published event source and `detail-type`, so a
+/// source it publishes events for carries its whole block — the event types held for it
+/// and the CloudTrail-delivered family where it carries that family — every listed name
+/// standing behind a readable schema, and a source it publishes no CloudTrail-delivered
+/// schema for carries no row of that family.
+#[tokio::test]
+async fn a_source_the_store_held_no_row_of_publishes_its_whole_block() {
+    let emulator = Emulator::new();
+    let walked = walk(&emulator, &catalogue_uri(), None, schema_names).await;
+
+    for row in absent_source_rows() {
+        let expected = published_names(&row);
+        let listed = walk(&emulator, &source_listing_uri(row.source), None, schema_names).await;
+        if PARTLY_RECORDED_SOURCES.contains(&row.source) {
+            // The recording names these entries; it states the names between them only as
+            // an ellipsis, so the case pins the recorded ones and the collation of the
+            // block rather than its length.
+            for name in &expected {
+                assert!(
+                    listed.contains(name),
+                    "case {name:?}: the catalogue publishes this entry, got {listed:?}"
+                );
+            }
+            assert_eq!(
+                listed,
+                in_collated_order(listed.clone()),
+                "case {:?}: the block is served in the order the registry collates names \
+                 in, got {listed:?}",
+                row.source
+            );
+        } else {
+            assert_eq!(
+                listed, expected,
+                "case {:?}: the catalogue must publish exactly the entries held for it, \
+                 got {listed:?}",
+                row.source
+            );
+        }
+
+        // The same block inside a walk of the WHOLE registry: an absent source is not one
+        // absent entry, it shortens the walk by its whole membership.
+        let prefix = format!("{}@", row.source);
+        let block: Vec<String> = walked
+            .iter()
+            .filter(|name| name.starts_with(&prefix))
+            .cloned()
+            .collect();
+        assert_eq!(
+            block, listed,
+            "case {:?}: a walk of the whole registry reads the same block, got {block:?}",
+            row.source
+        );
+        let first = walked.iter().position(|name| name.starts_with(&prefix));
+        let last = walked.iter().rposition(|name| name.starts_with(&prefix));
+        let (Some(first), Some(last)) = (first, last) else {
+            panic!(
+                "case {:?}: the catalogue must publish this source, got first={first:?} \
+                 last={last:?}",
+                row.source
+            );
+        };
+        assert_eq!(
+            last - first + 1,
+            block.len(),
+            "case {:?}: the block is contiguous, got {first}..={last} for {} entries",
+            row.source,
+            block.len()
+        );
+
+        for name in &expected {
+            let described = emulator
+                .call("GET", &schema_uri(AWS_MANAGED_REGISTRY, name), None)
+                .await;
+            assert_eq!(
+                described.status, 200,
+                "case {name:?}: expected 200 from DescribeSchema, got {} {:?}",
+                described.status, described.body
+            );
+            assert_eq!(
+                described.str_at("SchemaName"),
+                *name,
+                "case {name:?}: the read answers the schema the listing named, got {:?}",
+                described.body
+            );
+        }
+
+        if !row.cloud_trail_family {
+            let absent = format!("{}@{CLOUD_TRAIL_EVENT_NAME}", row.source);
+            let described = emulator
+                .call("GET", &schema_uri(AWS_MANAGED_REGISTRY, &absent), None)
+                .await;
+            assert_eq!(
+                described.status, 404,
+                "case {absent:?}: the catalogue publishes no CloudTrail-delivered row for \
+                 this source, got {} {:?}",
+                described.status, described.body
+            );
+        }
+    }
+}
+
+/// RULE (the same membership read as an invariant of the WALK): a source's block stands
+/// between the blocks of the sources its namespace collates between, at every page size,
+/// so no source's entries are read at an offset another source's absence freed.
+#[tokio::test]
+async fn a_restored_source_block_stands_between_its_neighbours() {
+    let emulator = Emulator::new();
+
+    // Pairs of namespaces that collate next to one another: each place a walk skewed
+    // while the store held no row of the source now between them, including the two pairs
+    // where one namespace extends the stem of the one before it.
+    let neighbours = [
+        ("aws.access-insights@", "aws.account@"),
+        ("aws.account@", "aws.account-resolution-center@"),
+        ("aws.account-resolution-center@", "aws.acm@"),
+        ("aws.aps@", "aws.arc-zonal-shift@"),
+        ("aws.arc-zonal-shift@", "aws.artifact@"),
+        ("aws.artifact@", "aws.asas@"),
+        ("aws.asas@", "aws.athena@"),
+        ("aws.cloudwatch@", "aws.coda-access@"),
+        ("aws.coda-access@", "aws.coda-capability@"),
+        ("aws.coda-capability@", "aws.codeartifact@"),
+        ("aws.controltower@", "aws.cti-connect@"),
+        ("aws.cti-connect@", "aws.databrew@"),
+        ("aws.email@", "aws.emr@"),
+        ("aws.emr@", "aws.emr-containers@"),
+        ("aws.inspector2@", "aws.interconnect@"),
+        ("aws.interconnect@", "aws.internetmonitor@"),
+        ("aws.internetmonitor@", "aws.iot@"),
+    ];
+
+    // Page sizes: the default, a size the catalogue is no multiple of, and the largest
+    // page the service serves.
+    for limit in [None, Some(64), Some(MAX_PAGE_SIZE)] {
+        let walked = walk(&emulator, &catalogue_uri(), limit, schema_names).await;
+        assert_eq!(
+            walked,
+            in_collated_order(walked.clone()),
+            "case limit={limit:?}: a walk reads the catalogue in the order it collates \
+             names in"
+        );
+
+        for (earlier, later) in neighbours {
+            let first = walked.iter().position(|name| name.starts_with(earlier));
+            let last = walked.iter().rposition(|name| name.starts_with(earlier));
+            let next = walked.iter().position(|name| name.starts_with(later));
+            let (Some(first), Some(last), Some(next)) = (first, last, next) else {
+                panic!(
+                    "case limit={limit:?} {earlier:?} before {later:?}: both sources must \
+                     be published, got first={first:?} last={last:?} next={next:?}"
+                );
+            };
+            assert!(
+                last < next,
+                "case limit={limit:?} {earlier:?} before {later:?}: every entry of the \
+                 earlier source precedes the later source's, got {first}..={last} and \
+                 {next}"
+            );
+            let block = &walked[first..=last];
+            assert!(
+                block.iter().all(|name| name.starts_with(earlier)),
+                "case limit={limit:?} {earlier:?}: a source's entries are contiguous, got \
+                 {block:?}"
+            );
+        }
+    }
+}
+
+/// RULE: every entry of a restored source reports the catalogue's data for THAT entry —
+/// the number of versions published for it, all of them readable, and, where the
+/// catalogue publishes an instant of its own for the entry, that instant.
+#[tokio::test]
+async fn a_restored_entry_reports_its_own_count_and_instant() {
+    let emulator = Emulator::new();
+
+    // Rows: an entry published at two versions and one at one, from sources carrying the
+    // CloudTrail-delivered family and from sources publishing only their own event types;
+    // entries the catalogue publishes an instant of their own for and entries it does not.
+    let rows = [
+        EntryRow {
+            schema: "aws.account-resolution-center@AWSAPICallviaCloudTrail",
+            version_count: 1,
+            published: Some("2026-12-05T12:32:51Z"),
+        },
+        EntryRow {
+            schema: "aws.account-resolution-center@AWSServiceEventviaCloudTrail",
+            version_count: 1,
+            published: None,
+        },
+        EntryRow {
+            schema: "aws.arc-zonal-shift@AWSAPICallviaCloudTrail",
+            version_count: 2,
+            published: Some("2026-12-12T14:06:26Z"),
+        },
+        EntryRow {
+            schema: "aws.arc-zonal-shift@AutoshiftInProgress",
+            version_count: 1,
+            published: None,
+        },
+        EntryRow {
+            schema: "aws.cti-connect@AWSAPICallviaCloudTrail",
+            version_count: 1,
+            published: Some("2026-12-05T12:54:30Z"),
+        },
+        EntryRow {
+            schema: "aws.internetmonitor@AWSAPICallviaCloudTrail",
+            version_count: 2,
+            published: None,
+        },
+        EntryRow {
+            schema: "aws.emr@EMRInstanceFleetStateChange",
+            version_count: 2,
+            published: None,
+        },
+        EntryRow {
+            schema: "aws.emr@EMRClusterStateChange",
+            version_count: 1,
+            published: None,
+        },
+        EntryRow {
+            schema: "aws.asas@AccountsAdded",
+            version_count: 1,
+            published: None,
+        },
+    ];
+
+    for row in rows {
+        let summary = published_summary(&emulator, AWS_MANAGED_REGISTRY, row.schema).await;
+        assert_eq!(
+            summary["VersionCount"],
+            json!(row.version_count),
+            "case {:?}: the summary must report the published version count, got \
+             {summary:?}",
+            row.schema
+        );
+        if let Some(published) = row.published {
+            assert_eq!(
+                summary["LastModified"],
+                json!(published),
+                "case {:?}: the summary must report the published instant, got {summary:?}",
+                row.schema
+            );
+        }
+
+        let versions = versions_held(&emulator, row.schema).await;
+        assert_eq!(
+            u64::try_from(versions).unwrap_or(u64::MAX),
+            row.version_count,
+            "case {:?}: the store must hold every version the count claims, got {versions}",
+            row.schema
+        );
+    }
+}

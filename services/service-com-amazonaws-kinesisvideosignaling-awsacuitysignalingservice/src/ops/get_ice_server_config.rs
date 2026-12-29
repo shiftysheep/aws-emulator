@@ -25,8 +25,11 @@
 //! authority a request merely carried, either of which would send a client out of the
 //! environment the call was served from. An address that states no PORT is completed with the
 //! port this process is SERVED on, because a client dials a relay at exactly the port its URI
-//! names. Only the control-plane answer is emulated here: no
-//! TURN relay is served, so what the address gives a client is this emulator itself.
+//! names, and a loopback interface is announced under the NAME reserved for it rather than as
+//! one of its address literals, because the holder of the value dials it with the TURN protocol
+//! — over TLS for two of the three transports, presenting that host as a name. Only the
+//! control-plane answer is emulated here: no TURN relay is served, so what the address gives a
+//! client is this emulator itself.
 //!
 //! ## Shape of an operation
 //!

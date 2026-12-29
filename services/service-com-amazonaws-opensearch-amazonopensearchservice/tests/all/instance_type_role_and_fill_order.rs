@@ -50,7 +50,7 @@ const DATA_AND_MASTER: &[&str] = &["data", "master"];
 const DATA_ONLY: &[&str] = &["data"];
 
 /// The role the warm tier's own family serves.
-const ULTRAWARM_ONLY: &[&str] = &["ultrawarm"];
+const ULTRAWARM_ONLY: &[&str] = &["ultra_warm"];
 
 /// `StorageTypeName`'s `instance`: "built-in storage available for the instance", which the
 /// limits read publishes for a family whose data does NOT sit on an attached volume. Source:

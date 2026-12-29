@@ -32,6 +32,11 @@
 //! (`smithy_query(query="shape",shape="GetOfferOutput")`), so the catalog holds them once per
 //! seller profile and every offer whose seller of record published them reports the same set,
 //! while an offer of a seller that publishes none reports no map at all.
+//!
+//! Which seller an offer's documents are read off is a fact about the SELLER too, and the last
+//! thing this module holds: a manufacturer that reaches buyers through a distributor has its
+//! products sold under that distributor's name ([`offer_seller_of_record`]), so the entity an
+//! offer names is not always the one that published the record the offer covers.
 
 use super::*;
 
@@ -433,7 +438,73 @@ const SELLER_PUBLISHING: &[SellerPublishing] = &[
         promotional_media: false,
         compliance_documents: &[],
     },
+    // A channel partner: it publishes no record of its own and is named by this catalog only as
+    // the seller of record of the offers it sells on another seller's behalf
+    // ([`SOLD_BY_A_CHANNEL_PARTNER`]), so what it publishes is the compliance documents its
+    // offers report — a set neither of the sellers whose products it sells files.
+    SellerPublishing {
+        seller_profile_id: "sp-northwind-channel",
+        resources: &[],
+        engagements: &[],
+        promotional_media: false,
+        compliance_documents: NO_PERMANENT_ESTABLISHMENT_FILINGS,
+    },
 ];
+
+/// The filings a seller that is established abroad and sells into India makes, which is a
+/// different set from either of the two above: the declaration that it keeps no permanent
+/// establishment there, and the form that filing is made on.
+///
+/// Source: the `SellerComplianceDocumentType` enum
+/// (`smithy_query(query="shape",shape="SellerComplianceDocumentType")`).
+const NO_PERMANENT_ESTABLISHMENT_FILINGS: &[ComplianceDocumentSeed] = &[
+    ComplianceDocumentSeed {
+        country_code: "IN",
+        document_type: "IN_NO_PERMANENT_ESTABLISHMENT_DECLARATION",
+        display_name: "No permanent establishment declaration",
+    },
+    ComplianceDocumentSeed {
+        country_code: "IN",
+        document_type: "IN_FORM_41",
+        display_name: "Form 41",
+    },
+];
+
+/// Who sells a manufacturer's products under the offers this catalog publishes for them, where
+/// that is NOT the manufacturer itself: `(manufacturer's sellerProfileId, the channel partner's
+/// profile id and display name)`.
+///
+/// The three `SellerInformation` members of this service name three different roles — a
+/// listing's `publisher` is "[t]he entity who created and published the listing", a product's
+/// `manufacturer` "[t]he entity who manufactured the product" and an offer's `sellerOfRecord`
+/// "[t]he entity responsible for selling the product under this offer"
+/// (`smithy_query(query="shape",shape="ListingSummary,ProductInformation,OfferInformation")`) —
+/// so the entity that sells a product is a property of the OFFER rather than of the record it
+/// covers. A manufacturer that sells through a distributor therefore has records whose offers
+/// name that distributor, and the catalog holds such records: otherwise every offer of every
+/// record would name the record's own publisher, the three roles would be one entity throughout
+/// the catalog, and nothing a client reads off an offer — the seller it reports, the compliance
+/// documents that seller filed, the `SELLER_OF_RECORD_PROFILE_ID` purchase-option filter — could
+/// be told apart from the record's publisher.
+const SOLD_BY_A_CHANNEL_PARTNER: &[(&str, (&str, &str))] = &[(
+    // A manufacturer of industrial software that reaches buyers through a distributor: its
+    // records are published under its own name and its offers are sold by that distributor.
+    "sp-equinox",
+    ("sp-northwind-channel", "Northwind Channel Partners"),
+)];
+
+/// The seller responsible for selling `manufacturer`'s products under the offers this catalog
+/// publishes for them: the channel partner that sells on its behalf where it sells through one
+/// ([`SOLD_BY_A_CHANNEL_PARTNER`]), and the manufacturer itself otherwise.
+pub(crate) fn offer_seller_of_record(manufacturer: &SellerInformation) -> SellerInformation {
+    SOLD_BY_A_CHANNEL_PARTNER
+        .iter()
+        .find(|(sold_for, _)| *sold_for == manufacturer.seller_profile_id)
+        .map_or_else(
+            || manufacturer.clone(),
+            |(_, (profile_id, display_name))| seller(profile_id, display_name),
+        )
+}
 
 /// What a seller the table above does not name publishes: NOTHING.
 ///

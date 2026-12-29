@@ -135,7 +135,7 @@ pub fn audit(
         target: "emulator::audit",
         service = ARN_NAMESPACE,
         operation = %audit_field(operation),
-        access_key_id = %audit_field(&request_initiator(parts)),
+        access_key_id = %audit_field(&request_access_key_id(parts)),
         request_target = %audit_field(&format!("{} {}", parts.method, parts.uri.path())),
         resource = %audit_field(resource.unwrap_or(AUDIT_NO_RESOURCE)),
         outcome = outcome.as_str(),

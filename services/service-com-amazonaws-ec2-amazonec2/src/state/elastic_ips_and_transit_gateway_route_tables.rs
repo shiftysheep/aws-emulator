@@ -1397,17 +1397,15 @@ pub fn capacity_reservation_needs_no_cancellation_quote<E>() -> crate::scaffolde
     )
 }
 
-/// A timestamp attribute as an EC2 filter value compares against it: the wire rendering of
-/// the instant, which is what a caller was shown. A member that is not set carries no value
-/// for the filter to match, like any other absent attribute.
+/// A timestamp attribute as an EC2 filter value compares against it: the spellings of the
+/// instant this service reports it in ([`super::filter_timestamp_values`], which is where that
+/// rule lives). A member that is not set carries no value for the filter to match, like any
+/// other absent attribute.
 ///
 /// The timestamp companion of [`boolean_filter_values`] and [`integer_filter_values`], beside
 /// them so every describe renders one the same way.
 pub fn timestamp_filter_values(at: Option<::aws_smithy_types::DateTime>) -> Vec<Cow<'static, str>> {
-    at.and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok())
-        .map(Cow::Owned)
-        .into_iter()
-        .collect()
+    super::filter_timestamp_values(at)
 }
 
 /// One move of capacity between two Capacity Reservations, as
@@ -2791,6 +2789,18 @@ pub const AMAZON_ADDRESS_POOL: &str = "amazon";
 /// quota is not refused for a reason this emulator cannot have.
 pub const MAX_STORED_ADDRESSES: usize = 4096;
 
+/// How many RELEASED Elastic IP addresses this store remembers as recoverable
+/// ([`ComAmazonawsEc2Amazonec2State::remember_recoverable_address`]).
+///
+/// CHOSEN for the reason [`MAX_STORED_ADDRESSES`] is one: an allocate/release cycle can be
+/// repeated without end, and every cycle releases one more address, so the list of addresses
+/// the account "might be able to recover" (`AllocateAddress`) needs a ceiling that is not the
+/// process's memory. Held at the number of addresses the account may hold at once, so every
+/// address a released account held is recoverable, and the OLDEST release is forgotten first —
+/// which is the one AWS itself is least likely to still have ("you cannot recover an Elastic IP
+/// address that you released after it is allocated to another Amazon Web Services account").
+pub const MAX_RECOVERABLE_ADDRESSES: usize = MAX_STORED_ADDRESSES;
+
 /// How many candidate addresses [`ComAmazonawsEc2Amazonec2State::mint_elastic_ip`] probes
 /// before giving up, so the search cannot spin when the block it draws from is full.
 pub const MAX_ELASTIC_IP_PROBES: u32 = 4096;
@@ -2993,6 +3003,11 @@ impl ComAmazonawsEc2Amazonec2State {
     /// an address the account does not hold is an offer of nothing. The bytes the record
     /// held go back to the store's budget on exactly the terms
     /// [`address_payload_bytes`] took them on.
+    ///
+    /// The ADDRESS itself is remembered as one the account may still recover
+    /// ([`Self::remember_recoverable_address`]): "if you release an Elastic IP address, you
+    /// might be able to recover it" (`AllocateAddress`), which is the only reason a released
+    /// address is remembered at all.
     pub fn remove_address(&mut self, allocation_id: &str) -> Option<Address> {
         if !self.addresses.contains_key(allocation_id) {
             return None;
@@ -3005,7 +3020,43 @@ impl ComAmazonawsEc2Amazonec2State {
         // allocation rather than outliving it.
         self.address_ptr_records.remove(allocation_id);
         self.release_stored_bytes(address_payload_bytes(&address));
+        if let Some(public_ip) = address.public_ip.as_deref() {
+            self.remember_recoverable_address(public_ip);
+        }
         Some(address)
+    }
+
+    /// Remember `public_ip` as an address this account released and may recover.
+    ///
+    /// Newest last, each address once, and at most [`MAX_RECOVERABLE_ADDRESSES`] of them: the
+    /// account "MIGHT" be able to recover a released address, so the oldest release is
+    /// forgotten when the list is full rather than letting allocate/release cycles grow this
+    /// store without bound.
+    pub fn remember_recoverable_address(&mut self, public_ip: &str) {
+        self.recoverable_addresses
+            .retain(|remembered| remembered != public_ip);
+        self.recoverable_addresses.push_back(public_ip.to_string());
+        while self.recoverable_addresses.len() > MAX_RECOVERABLE_ADDRESSES {
+            self.recoverable_addresses.pop_front();
+        }
+    }
+
+    /// Whether `public_ip` is an address this account released and can still recover.
+    ///
+    /// An address some allocation holds again is NOT one to recover, whatever this list
+    /// remembers — the account already has it — so the allocations are asked first.
+    pub fn can_recover_address(&self, public_ip: &str) -> bool {
+        self.allocation_id_for_public_ip(public_ip).is_none()
+            && self
+                .recoverable_addresses
+                .iter()
+                .any(|remembered| remembered == public_ip)
+    }
+
+    /// Stop remembering `public_ip` as recoverable, because the account holds it again.
+    pub fn forget_recoverable_address(&mut self, public_ip: &str) {
+        self.recoverable_addresses
+            .retain(|remembered| remembered != public_ip);
     }
 
     /// Whether another transit gateway fits inside the store's ceiling

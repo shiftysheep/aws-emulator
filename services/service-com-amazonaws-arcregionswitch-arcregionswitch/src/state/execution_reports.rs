@@ -817,6 +817,7 @@ mod tests {
         StoredExecution {
             plan_arn: "arn:aws:arc-region-switch::000000000000:plan/Switch:abc123".to_string(),
             execution_id: execution_id.to_string(),
+            sequence: 1,
             plan_version: plan.version(),
             plan: plan.as_plan(),
             comment: None,
@@ -833,6 +834,7 @@ mod tests {
             step_states: Vec::new(),
             planned_steps: Vec::new(),
             events: Vec::new(),
+            events_evicted: 0,
             outcome_due_at: None,
             resumes_to: None,
             owed_on_resume: None,

@@ -561,12 +561,12 @@ async fn a_profile_id_no_run_minted_is_the_modelled_miss() {
             (
                 "GetDataQualityModel",
                 json!({ "ProfileId": profile_id }),
-                messages::data_quality_model_profile_not_found(profile_id),
+                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
             ),
             (
                 "GetDataQualityModel with a statistic",
                 json!({ "ProfileId": profile_id, "StatisticId": &statistic }),
-                messages::data_quality_model_profile_not_found(profile_id),
+                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
             ),
             (
                 "GetDataQualityModelResult",
@@ -706,17 +706,16 @@ async fn a_statistic_the_profile_does_not_hold_is_the_modelled_miss() {
     );
 }
 
-/// The training-status read tells its two not-found classes apart by the MESSAGE, because
-/// both carry the same modelled `EntityNotFoundException`: a `ProfileId` no run minted names
-/// the profile that is missing, while a statistic the profile holds no datapoint of is the
-/// model-result miss, which echoes nothing of the request.
+/// The training-status read answers ONE not-found class, whatever its address resolved
+/// nothing at: a `ProfileId` no run minted and a statistic the profile holds no datapoint of
+/// are both the model-result miss, which echoes nothing of the request.
 ///
 /// The rows span the well-formed ids a profile miss takes — the recorded shape of a minted id,
 /// a shorter and a longer one, the bare prefix the grammar admits, and the id of a profile that
-/// exists with a character appended — because the id is the refusal's only variable part and
-/// what it varies over is the id.
+/// exists with a character appended — beside the statistic ids a narrowing miss takes, so the
+/// one sentence is asserted over both addresses.
 #[tokio::test]
-async fn the_profile_miss_names_the_profile_and_the_statistic_miss_does_not() {
+async fn the_training_status_read_answers_one_not_found_class() {
     let (router, engine) = emulator_with_s3();
     store_table(&router, "distinct", "1,ACTIVE\n2,ACTIVE\n").await;
     store_ruleset(&router, "distinct-ruleset", &["RowCount > 0"]).await;
@@ -769,26 +768,20 @@ async fn the_profile_miss_names_the_profile_and_the_statistic_miss_does_not() {
             let message = error_message(&answer);
             assert_eq!(
                 message,
-                messages::data_quality_model_profile_not_found(profile_id),
-                "case {case} by {addressing}: expected the miss naming the profile, got {answer}"
-            );
-            // The id the request sent is the message's only variable part, carried verbatim.
-            assert!(
-                message.ends_with(profile_id.as_str()),
-                "case {case} by {addressing}: expected the sentence to end with the id sent, got \
-                 {message:?}"
-            );
-            assert_ne!(
-                message,
                 messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND,
-                "case {case} by {addressing}: a profile nothing minted is not the model-result \
-                 miss, got {message:?}"
+                "case {case} by {addressing}: expected the model-result miss, got {answer}"
+            );
+            // The sentence states the class alone: no part of the request is echoed back.
+            assert!(
+                !message.contains(profile_id.as_str()),
+                "case {case} by {addressing}: expected the sentence to echo no id, got \
+                 {message:?}"
             );
         }
     }
 
-    // The OTHER class on the same operation: the profile exists, the statistic it is narrowed
-    // by does not, and the answer is the model-result miss with nothing of the request in it.
+    // The OTHER address on the same operation: the profile exists and the statistic it is
+    // narrowed by does not — the same sentence, with nothing of the request in it.
     for (case, statistic_id) in [
         ("an id nothing minted", format!("{DATA_QUALITY_STATISTIC_ID_PREFIX}{}", "f".repeat(32))),
         ("the bare prefix", DATA_QUALITY_STATISTIC_ID_PREFIX.to_string()),

@@ -435,11 +435,12 @@ fn filter_name_documented(name: &str) -> bool {
     name.starts_with(crate::state::TAG_FILTER_PREFIX) || DOCUMENTED_FILTERS.contains(&name)
 }
 
-/// A modelled timestamp as the string a filter value is compared against: the UTC
-/// `YYYY-MM-DDTHH:MM:SSZ` form the `create-time`, `valid-from` and `valid-until` members
-/// are documented in.
-fn timestamp(at: Option<::aws_smithy_types::DateTime>) -> Option<String> {
-    at.and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok())
+/// A modelled timestamp as the strings a filter value is compared against: the spellings of
+/// the instant this service reports it in ([`crate::state::filter_timestamp_values`], which is
+/// where that rule lives), which is what the `create-time`, `valid-from` and `valid-until`
+/// filters compare against.
+fn timestamp(at: Option<::aws_smithy_types::DateTime>) -> Vec<::std::borrow::Cow<'static, str>> {
+    crate::state::filter_timestamp_values(at)
 }
 
 /// The values the EC2 filter `name` compares against one Spot Instance request.
@@ -479,7 +480,7 @@ fn filter_values<'a>(
     }
     match name {
         "availability-zone-group" => borrowed(request.availability_zone_group.as_ref()),
-        "create-time" => owned(timestamp(request.create_time)),
+        "create-time" => timestamp(request.create_time),
         "fault-code" => borrowed(request.fault.as_ref().and_then(|fault| fault.code.as_ref())),
         "fault-message" => borrowed(
             request
@@ -544,8 +545,8 @@ fn filter_values<'a>(
             .filter_map(|tag| tag.key.as_deref().map(Cow::Borrowed))
             .collect(),
         "type" => borrowed(request.r#type.as_ref()),
-        "valid-from" => owned(timestamp(request.valid_from)),
-        "valid-until" => owned(timestamp(request.valid_until)),
+        "valid-from" => timestamp(request.valid_from),
+        "valid-until" => timestamp(request.valid_until),
         // Every other documented name asks about a block device mapping or a network
         // interface, which a request of this emulator carries none of, so it holds no value
         // for the filter and the filter selects nothing.

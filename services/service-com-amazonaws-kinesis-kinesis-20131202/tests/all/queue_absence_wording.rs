@@ -61,33 +61,13 @@ pub(crate) const INVALID_ARGUMENT_EXCEPTION: &str = "InvalidArgumentException";
 const ABSENT_QUEUE_MESSAGE: &str = "The specified queue does not exist.";
 
 /// The sentence a batch entry of the record surface carries for a receipt handle the queue holds
-/// no record under and never issued, when the value is NO receipt-handle token at all: the fault's
-/// CLASS and nothing of the request. Spelled out here rather than borrowed from the crate, so the
-/// case pins the WORDING a client matches on.
-pub(crate) const HANDLE_IS_INVALID_MESSAGE: &str = "The input receipt handle is invalid.";
-
-/// The sentence the same fault earns when the value IS written as one of the tokens a receive
-/// hands a handle out in: the value is quoted back. Spelled out here for the same reason.
-pub(crate) fn unissued_token_message(handle: &str) -> String {
-    format!("The input receipt handle {handle:?} is not a valid receipt handle.")
-}
-
-/// The sentence `handle` earns when the addressed queue holds no record under it: selected on the
-/// FORM the value is written in — wholly in the alphabet a handle is handed out in (the ASCII
-/// alphanumerics with `+`, `/` and the padding `=`) or not — on either record path and on every
-/// batch operation of the surface, so every suite of this crate that reads an entry failure states
-/// the same words ([`crate::queue_entry_fault_invariance`]).
-pub(crate) fn unissued_handle_message(handle: &str) -> String {
-    let token = !handle.is_empty()
-        && handle
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='));
-    if token {
-        unissued_token_message(handle)
-    } else {
-        HANDLE_IS_INVALID_MESSAGE.to_string()
-    }
-}
+/// no record under and never issued: the fault's CLASS and nothing of the request. Spelled out
+/// here rather than borrowed from the crate, so the case pins the WORDING a client matches on.
+///
+/// ONE sentence for that whole class, on either record path and on every batch operation of the
+/// surface, however the value is written — so every suite of this crate that reads an entry
+/// failure states the same words ([`crate::queue_entry_fault_invariance`]).
+pub(crate) const UNISSUED_HANDLE_MESSAGE: &str = "The receipt handle is not valid.";
 
 /// The `@length` maximum of `QueueName` (`smithy_query(query="shape",shape="QueueName")` -> len
 /// 1..128, pattern `^[a-zA-Z0-9_.-]+$`), which is the longest resource identifier a queue ARN of
@@ -415,9 +395,10 @@ async fn a_held_queue_earns_no_not_found_refusal_from_any_queue_operation() {
 /// name it carries is past the length a name of this service may be and so is no name to quote.
 ///
 /// The rows include an identifier whose NAME is malformed AND that is of another Region, which is
-/// answered for the Region: a cross-region identifier addresses no queue this request could reach
-/// whatever name it carries, so the Region is read before that name. A value whose ARN STRUCTURE
-/// is wrong is answered for the structure instead, whatever Region it names.
+/// answered for the NAME: the name is part of the identifier the value spells, so a value that
+/// spells no queue name is answered for the name whatever Region it names (RECORDED). A value
+/// whose ARN STRUCTURE is wrong is answered for the structure, and a value whose identifier reads
+/// whole is then answered for the Region.
 #[tokio::test]
 async fn a_malformed_queue_arn_is_refused_on_its_form() {
     let emulator = Emulator::new();
@@ -443,7 +424,7 @@ async fn a_malformed_queue_arn_is_refused_on_its_form() {
                 engine::EMULATOR_ACCOUNT_ID,
                 &"q".repeat(MAX_QUEUE_NAME_LENGTH + 1),
             ),
-            format!("region must be '{REGION}'."),
+            "queue name contains invalid characters.".to_string(),
         ),
         (
             "no Region at all",
@@ -516,7 +497,7 @@ async fn a_malformed_queue_arn_is_refused_on_its_form() {
 ///
 /// One batch therefore carries several spellings of each form beside each other, so no slot's report
 /// can turn on the spelling it carried, on the form a SIBLING slot carried, or on where in the batch
-/// it sat: each slot is reported for its own value ([`unissued_handle_message`]).
+/// it sat: every slot is reported in the one sentence ([`UNISSUED_HANDLE_MESSAGE`]).
 fn unissued_slot_handle(position: usize) -> String {
     match position % 6 {
         0 => format!("unissued-handle-{position:02}"),
@@ -589,10 +570,10 @@ async fn every_slot_of_a_batch_states_the_one_sentence_whatever_the_batch_carrie
                     "case {case}: expected {INVALID_ARGUMENT_EXCEPTION} in slot {position}, got \
                      {response}"
                 );
-                let expected = unissued_handle_message(&carried);
+                let expected = UNISSUED_HANDLE_MESSAGE;
                 assert_eq!(
                     slot["ErrorMessage"].as_str(),
-                    Some(expected.as_str()),
+                    Some(expected),
                     "case {case}: expected {expected:?} in slot {position}, got {response}"
                 );
             }
@@ -606,10 +587,10 @@ async fn every_slot_of_a_batch_states_the_one_sentence_whatever_the_batch_carrie
 /// every batch operation of the surface, every way a handle names no record, and every way a
 /// handle can be written.
 ///
-/// Neither the operation family nor the record path it addresses changes that sentence: the FORM
-/// of the value is the whole of what selects it — a value written as one of the tokens a receive
-/// hands out is quoted back, any other value earns the fixed format sentence. Which of several
-/// handles was rejected is read off the `ReceiptHandle` the entry reports beside it either way.
+/// Nothing selects that sentence: neither the operation family, nor the record path it addresses,
+/// nor the form the value is written in — it is ONE fixed sentence carrying no part of the
+/// request. Which of several handles was rejected is read off the `ReceiptHandle` the entry
+/// reports beside it.
 #[tokio::test]
 async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the_request() {
     let emulator = Emulator::new();
@@ -630,36 +611,36 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
         (
             "a handle the service never issued",
             "not-a-handle".to_string(),
-            HANDLE_IS_INVALID_MESSAGE.to_string(),
+            UNISSUED_HANDLE_MESSAGE.to_string(),
         ),
         (
             "a handle carrying a character no encoded token does",
             "unissued_receipt_handle".to_string(),
-            HANDLE_IS_INVALID_MESSAGE.to_string(),
+            UNISSUED_HANDLE_MESSAGE.to_string(),
         ),
         (
             "a hex digest of the length a handle folds one into",
             "0".repeat(64),
-            unissued_token_message(&"0".repeat(64)),
+            UNISSUED_HANDLE_MESSAGE.to_string(),
         ),
         (
             "another queue's identifier used as a handle",
             sibling_resource.clone(),
-            unissued_token_message(&sibling_resource),
+            UNISSUED_HANDLE_MESSAGE.to_string(),
         ),
         (
             // Written the way this service hands a handle out: a complete encoded token, whose
             // payload here is the text `not-a-receipt-handle`.
             "an encoded token no receive handed out",
             "bm90LWEtcmVjZWlwdC1oYW5kbGU=".to_string(),
-            unissued_token_message("bm90LWEtcmVjZWlwdC1oYW5kbGU="),
+            UNISSUED_HANDLE_MESSAGE.to_string(),
         ),
         (
             // The same alphabet and a payload that is text too, but the encoding is not
             // terminated.
             "an unterminated group of the same alphabet",
             "bm90LWlzc3VlZC1oZXJl".to_string(),
-            unissued_token_message("bm90LWlzc3VlZC1oZXJl"),
+            UNISSUED_HANDLE_MESSAGE.to_string(),
         ),
         (
             // A handle of the FORM this service mints: the encoding of a hex identifier, which a
@@ -667,13 +648,13 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
             // queue made.
             "a handle of the form a receive hands out",
             minted_form.clone(),
-            unissued_token_message(&minted_form),
+            UNISSUED_HANDLE_MESSAGE.to_string(),
         ),
         (
             // A token's alphabet broken by a space, which no encoded token carries.
             "a token interrupted by a space",
             "AQEB not a token".to_string(),
-            HANDLE_IS_INVALID_MESSAGE.to_string(),
+            UNISSUED_HANDLE_MESSAGE.to_string(),
         ),
     ];
     for (row, handle, expected) in handles {
@@ -705,4 +686,71 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
             );
         }
     }
+}
+
+/// The `@length` maximum of `ReceiptHandle` (`smithy_query(query="shape",shape="ReceiptHandle")`
+/// -> len 1..1024), which is the longest value one of the entries below carries.
+const MAX_RECEIPT_HANDLE_LENGTH: usize = 1024;
+
+/// RULE read as an INVARIANT over the whole surface: the sentence an unresolvable receipt handle
+/// earns carries no part of the value the entry held and no part of the operation that reported
+/// it, so the whole matrix of batch operations by value forms answers exactly ONE distinct
+/// sentence.
+///
+/// The rows span what the rule generalises over in one pass — the five batch operations of the
+/// record surface, both record paths among them, and values written every way a caller can write
+/// one: a word, a value carrying characters no encoded token does, a complete encoded token, a
+/// token of the very form a receive mints, a single character, a value at the longest the member
+/// admits, and a value that is ITSELF the sentence, so a case covers text that could be mistaken
+/// for the template. The assertion is on the SET of sentences the matrix produced, which is what
+/// a form-selected or value-quoting message cannot satisfy.
+#[tokio::test]
+async fn one_sentence_covers_every_batch_operation_and_every_value_form() {
+    let emulator = Emulator::new();
+    let stream = on_demand_stream(&emulator, "setup", "one-sentence").await;
+    let queue = active_queue(&emulator, "setup", "one-sentence", &stream).await;
+
+    let minted_form = aws_smithy_types::base64::encode("e".repeat(64));
+    let longest = "A".repeat(MAX_RECEIPT_HANDLE_LENGTH);
+    let values: Vec<String> = vec![
+        "handle-this-queue-never-issued".to_string(),
+        "unissued handle".to_string(),
+        "bm90LWEtcmVjZWlwdC1oYW5kbGU=".to_string(),
+        minted_form,
+        "a".to_string(),
+        longest,
+        UNISSUED_HANDLE_MESSAGE.to_string(),
+    ];
+
+    let mut stated: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for value in &values {
+        for (operation, template) in batch_operations() {
+            let case = format!("{operation}/a value of {} characters", value.len());
+            let mut body = request(&template, &queue);
+            body["Entries"][0]["ReceiptHandle"] = json!(value);
+            let response = emulator.ok(&case, operation, &body).await;
+            let failed = &response["Failed"][0];
+            assert_eq!(
+                failed["ErrorCode"].as_str(),
+                Some(INVALID_ARGUMENT_EXCEPTION),
+                "case {case}: expected {INVALID_ARGUMENT_EXCEPTION}, got {response}"
+            );
+            stated.insert(
+                failed["ErrorMessage"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {case}: expected a sentence on the entry, got {response}")
+                    })
+                    .to_string(),
+            );
+        }
+    }
+
+    let expected: std::collections::BTreeSet<String> =
+        [UNISSUED_HANDLE_MESSAGE.to_string()].into_iter().collect();
+    assert_eq!(
+        stated, expected,
+        "case \"every batch operation by every value form\": expected the one sentence \
+         {UNISSUED_HANDLE_MESSAGE:?} over the whole matrix, got {stated:?}"
+    );
 }

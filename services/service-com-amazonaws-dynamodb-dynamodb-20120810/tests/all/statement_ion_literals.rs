@@ -8,12 +8,14 @@
 //! (`smithy_query(query="shape", shape="AttributeValue")`) — so a literal of Ion's own type
 //! system denotes no value an item can hold. It is refused HTTP 400 `ValidationException`
 //! stating "Ion Literals are not supported: " and then the ION TYPE the literal denotes,
-//! the key of the document that holds it, and where the statement spells it as
+//! the KEY it stands under — the path of documents leading to it, from the root of the
+//! attribute's own value — and where the statement spells it as
 //! `<line>:<column>:<width>` — never as a statement the parser could not read at all.
 //!
 //! The rows differ along what the rule generalises over: the Ion TYPE the literal denotes
-//! (the data model's types, each over the spellings Ion defines for it), the DOCUMENT the
-//! literal stands in (the statement's own and a nested one), the statement KIND carrying it
+//! (the data model's types, each over the spellings Ion defines for it), the DEPTH the
+//! literal stands at (the attribute's own value, a document nested under it, twice-nested,
+//! and a member of a list), the statement KIND carrying it
 //! (`INSERT`, `UPDATE`) and WHERE in the text it sits — every expected position is computed
 //! from the statement the row sends, so a row asserts the rule rather than a transcribed
 //! number. The type each literal denotes is Ion's own for that text, read by Amazon's
@@ -156,13 +158,15 @@ async fn a_run_that_is_no_ion_value_is_the_lexical_defect_it_is() {
     }
 }
 
-/// RULE: the key the refusal names is the DOCUMENT the literal stands in, and the rule
-/// holds wherever a statement spells a value.
+/// RULE: the key the refusal names is the PATH the literal stands under, from the root of the
+/// attribute's own value, and the rule holds wherever a statement spells a value.
 #[tokio::test]
-async fn the_refusal_names_the_document_the_literal_stands_in() {
+async fn the_refusal_names_the_key_path_the_literal_stands_under() {
     let router = seeded().await;
 
-    // (case, the statement, the literal, the key the refusal must name)
+    // (case, the statement, the literal, the key the refusal must name). The rows differ along
+    // the DEPTH the literal sits at and the collection that holds it, so a renderer naming the
+    // innermost document rather than the accumulated path fails on the nested rows.
     let rows: Vec<(&str, String, &str, &str)> = vec![
         (
             "the statement's own document",
@@ -174,13 +178,21 @@ async fn the_refusal_names_the_document_the_literal_stands_in() {
             "a nested document",
             format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': 'ion', 'm': {{'inner': `1`}}}}"),
             "`1`",
-            "m",
+            "root.inner",
+        ),
+        (
+            "a document nested twice",
+            format!(
+                "INSERT INTO \"{TABLE}\" VALUE {{'pk': 'ion', 'm': {{'deep': {{'inner': `1`}}}}}}"
+            ),
+            "`1`",
+            "root.deep.inner",
         ),
         (
             "a member of a list",
             format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': 'ion', 'l': [`1`]}}"),
             "`1`",
-            "l",
+            "root[0]",
         ),
         (
             "the value an update assigns",

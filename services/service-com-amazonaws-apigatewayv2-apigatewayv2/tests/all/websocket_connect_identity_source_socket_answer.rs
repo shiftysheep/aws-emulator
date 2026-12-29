@@ -37,9 +37,11 @@
 //!
 //! The rows span what the rule generalises over: which request part the identity source names
 //! (a header, a query-string parameter, a stage variable, a context parameter), how many
-//! entries it has (none, one, two), the spelling of the expression (`route.request.…` and the
-//! `$request.…` form the same member documents), the case of the name the handshake presents,
-//! and the form of the value presented (absent, empty, whitespace only, a value).
+//! entries it has (none, one, two), the case of the name the handshake presents,
+//! and the form of the value presented (absent, empty, whitespace only, a value). Every
+//! expression is spelled the way an api of THIS protocol spells one (`route.request.…`): an
+//! authorizer of such an api carrying the `$`-prefixed form is refused before it is stored
+//! (`crate::websocket_identity_source_grammar`).
 
 use std::time::Duration;
 
@@ -481,8 +483,8 @@ struct Row {
 async fn the_announced_socket_answers_a_handshake_missing_an_identity_source_with_401() {
     // The four request parts an identity source may name are the ones
     // `Authorizer$IdentitySource` lists — "the identity source can be headers, query string
-    // parameters, stage variables, and context parameters" — and the two spellings are the
-    // same member's `route.request.header.Auth` and `$request.header.Auth`.
+    // parameters, stage variables, and context parameters" — each spelled the way an api of
+    // this protocol spells one.
     let rows: &[Row] = &[
         Row {
             case: "one header source the handshake omits",
@@ -561,22 +563,6 @@ async fn the_announced_socket_answers_a_handshake_missing_an_identity_source_wit
             ],
             stage_variables: &[],
             query: "token=abc",
-            headers: &[("Auth", "let-me-in")],
-            expected: (LET_THROUGH, LET_THROUGH_MESSAGE),
-        },
-        Row {
-            case: "the $request spelling of a header source, omitted",
-            identity_sources: &["$request.header.Auth"],
-            stage_variables: &[],
-            query: "",
-            headers: &[],
-            expected: (UNAUTHORIZED, UNAUTHORIZED_MESSAGE),
-        },
-        Row {
-            case: "the $request spelling of a header source, presented",
-            identity_sources: &["$request.header.Auth"],
-            stage_variables: &[],
-            query: "",
             headers: &[("Auth", "let-me-in")],
             expected: (LET_THROUGH, LET_THROUGH_MESSAGE),
         },

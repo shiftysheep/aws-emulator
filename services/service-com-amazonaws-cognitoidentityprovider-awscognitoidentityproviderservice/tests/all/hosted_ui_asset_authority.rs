@@ -14,12 +14,13 @@
 //! the bytes each one serves), this suite asserts what holds BETWEEN them:
 //!
 //! > Each locator of one answer (`UICustomizationType.ImageUrl` and the `CSSUrl`
-//! > beside it) carries the authority that publishes THAT asset — this emulator
-//! > is the only process holding the uploaded logo, so that locator names the
-//! > endpoint of this emulator the request reached, while the style sheet is
-//! > published by the pool's hosted UI and so carries the pool's own hosted UI
+//! > beside it) carries the authority that SERVES that asset — this emulator
+//! > is the process holding both the uploaded logo and the stored style sheet, so
+//! > each locator names the
+//! > endpoint of this emulator the request reached, and the pool's own hosted UI
 //! > asset distribution held in service state, the value `DescribeUserPoolDomain`
-//! > reports as `DomainDescriptionType.CloudFrontDistribution`, for every caller
+//! > reports as `DomainDescriptionType.CloudFrontDistribution`, for the caller that
+//! > reached no endpoint of this emulator at all
 //! > — the write's answer and every later read of the same level publish that
 //! > same authority per member to the same caller, and a caller that reaches no
 //! > endpoint of this emulator is never published the hostname it addressed, but
@@ -150,13 +151,12 @@ async fn one_answer_publishes_one_asset_authority_and_the_read_back_agrees() {
         let distribution =
             hosted_domain_distribution(&router, &user_pool_id, &format!("asset-authority-{index}"))
                 .await;
-        // The authority each member is owed: this emulator holds the uploaded
-        // logo, so that locator names the endpoint the call reached — and, for a
+        // The authority each member is owed: this emulator holds both documents,
+        // so each locator names the endpoint the call reached — and, for a
         // caller that reached no endpoint of this emulator, the pool's own asset
-        // distribution from state, which is where the style sheet is published
-        // for every caller.
-        let expected_authority = |member: &str| -> String {
-            if row.own_endpoint && member != "CSSUrl" {
+        // distribution from state.
+        let expected_authority = |_member: &str| -> String {
+            if row.own_endpoint {
                 row.endpoint.to_string()
             } else {
                 distribution.clone()
@@ -223,11 +223,10 @@ async fn one_answer_publishes_one_asset_authority_and_the_read_back_agrees() {
                 panic!("case {case:?}: {answered_by} reports the CSS version, got {rendered}")
             });
             for (member, carried_authority, url) in carried {
-                // Every locator names an address that serves the asset: for the
-                // logo, the endpoint the call reached, and the pool's own asset
+                // Every locator names an address that serves the asset: the
+                // endpoint the call reached, and the pool's own asset
                 // distribution for a caller that reached none of this emulator's
-                // addresses; for the style sheet, that asset distribution
-                // throughout — never the hostname such a caller addressed.
+                // addresses — never the hostname such a caller addressed.
                 let expected = expected_authority(member);
                 assert_eq!(
                     carried_authority, expected,
@@ -240,10 +239,20 @@ async fn one_answer_publishes_one_asset_authority_and_the_read_back_agrees() {
                          request addressed, got {url}"
                     );
                 }
+                // Every segment of the published path is a resolved value: a
+                // style sheet locator names the version the answer reports
+                // beside it and carries no template token.
+                if member == "CSSUrl" {
+                    assert!(
+                        !url.contains(VERSION_PLACEHOLDER)
+                            && path(case, &url).contains(&format!("/{version}/")),
+                        "case {case:?}: {answered_by} must publish the style sheet at version \
+                         {version}, got {url}"
+                    );
+                }
 
-                // The authority really serves the asset: a style sheet locator a
-                // WRITE publishes is a template, which a client follows with the
-                // version in force substituted.
+                // The authority really serves the asset, at the very URL the
+                // answer published.
                 let expected_bytes = if member == "ImageUrl" {
                     row.logo.expect("a logo locator names a stored image").to_vec()
                 } else {
@@ -252,7 +261,7 @@ async fn one_answer_publishes_one_asset_authority_and_the_read_back_agrees() {
                         .as_bytes()
                         .to_vec()
                 };
-                let (status, served) = fetch(&router, case, &url.replace(VERSION_PLACEHOLDER, version)).await;
+                let (status, served) = fetch(&router, case, &url).await;
                 assert_eq!(
                     (status, served == expected_bytes),
                     (200, true),

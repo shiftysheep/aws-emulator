@@ -311,7 +311,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
         if let Some(enable) = input.enable_public_dns_fallback {
-            zone.public_dns_fallback_enabled = enable;
+            zone.public_dns_fallback = Some(enable);
         }
         zone.enabled_change_guardrails = enabled_change_guardrails;
 

@@ -17,7 +17,7 @@
 //! The bounds themselves are not written out here: each case reads them off the ANSWER
 //! `DescribeInstanceTypeLimits` gives for the warm role
 //! (`GET /2021-01-01/opensearch/instanceTypeLimits/{EngineVersion}/{InstanceType}`,
-//! `LimitsByRole["ultrawarm"]`), which is where the service publishes them — so the
+//! `LimitsByRole["ultra_warm"]`), which is where the service publishes them — so the
 //! refusal and the published limit are asserted to be ONE fact rather than compared with
 //! a second copy of the service's own table.
 //!

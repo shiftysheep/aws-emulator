@@ -26,10 +26,13 @@
 //! * every leg of that sequence is answered out of the state the call that
 //!   preceded it left behind, so none of them waits on the clock: the release
 //!   is owed by the ACCEPTANCE of the channel's delete, so from the instant
-//!   `DeleteChannel` returns the input reports an empty `AttachedChannels`, the
+//!   that delete returns the input reports an empty `AttachedChannels`, the
 //!   create refused for that input is accepted, and the input's own delete is no
 //!   longer refused — whether or not the clock has carried the holder on into
-//!   the terminal `DELETED`.
+//!   the terminal `DELETED`, and whichever of the operations that accept a
+//!   channel's delete accepted it (the single-resource `DeleteChannel` or the
+//!   per-channel delete of `BatchDelete`), because the release follows the
+//!   acceptance and not the operation that carried it.
 //!
 //! Every test drives the service the way a client does — through
 //! `MultiServiceRouter::dispatch` with real HTTP requests — so what is asserted
@@ -45,6 +48,7 @@ use service_com_amazonaws_medialive_medialive::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::channel_delete_idempotence::{Answer, DeleteForm};
 use crate::support::{channel_encoder_settings, resolved_input_body, stored_channel_member};
 use crate::wire::{call, error_code, error_message, medialive, Medialive, ACCOUNT};
 
@@ -158,6 +162,29 @@ async fn channel_in_state(
         tokio::time::sleep(POLL_INTERVAL).await;
     }
     panic!("case {case:?}: channel {id} never reached {expected:?}, last read {last}");
+}
+
+/// Accept the delete of the channel `channel_id` names through `how`, and answer
+/// the `State` that accepted delete reported for it.
+///
+/// The delete itself is sent through the form `crate::channel_delete_idempotence`
+/// defines, so the two suites cannot disagree about how a channel's delete
+/// reaches the emulator; what this adds is that the delete must have been
+/// ACCEPTED, since a refused one releases nothing for the legs that follow.
+async fn accepted_delete_state(
+    router: &MultiServiceRouter,
+    case: &str,
+    how: DeleteForm,
+    channel_id: &str,
+) -> String {
+    match how.delete(router, case, channel_id).await {
+        Answer::Deleted(state) => state,
+        Answer::Refused(code, message) => panic!(
+            "case {case:?}: expected {} to accept the delete of channel {channel_id}, got {code}: \
+             {message}",
+            how.name()
+        ),
+    }
 }
 
 /// One `InputAttachments` entry naming `input_id`.
@@ -1184,6 +1211,11 @@ struct Convergence {
     /// what asks whether the release is owed by the ACCEPTANCE of the delete
     /// rather than by the clock.
     settle_the_holder: bool,
+    /// Which of the operations that accept a channel's delete this row has
+    /// accept the holder's — and, in the teardown leg, the replacement's. The
+    /// release follows the acceptance, so it cannot depend on which operation
+    /// carried it.
+    accepted_through: DeleteForm,
 }
 
 /// How many encoding pipelines a channel class gives a channel: one for
@@ -1268,7 +1300,7 @@ fn channel_body(
 /// state the call before it left behind, so no leg of it waits on the clock — a
 /// channel whose delete has been ACCEPTED attaches nothing any more, in the
 /// transient `DELETING` step as much as in the terminal `DELETED` state it
-/// settles into. From the instant `DeleteChannel` returns, therefore, the input
+/// settles into. From the instant that delete returns, therefore, the input
 /// reports an empty `AttachedChannels` and `DETACHED`, the `CreateChannel` that
 /// was refused 409 for that input is accepted 201, and the input's own delete is
 /// accepted rather than refused as busy.
@@ -1291,7 +1323,9 @@ fn channel_body(
 /// stored, and whether the refused create and the create that repeats it carry
 /// the same `@idempotencyToken` `RequestId` — the way a client that retries one
 /// prepared body does, which the refusal must not have spent, or the repeat
-/// would resolve to a channel it never created.
+/// would resolve to a channel it never created. Which of the operations that
+/// accept a channel's delete accepts the holder's and the replacement's is the
+/// dimension the suite below this one carries, so neither test grows long.
 ///
 /// A row that names a class reads the recreated channel back for that class, for
 /// the destinations it declared and for one `EgressEndpoints` entry per pipeline
@@ -1308,6 +1342,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             names_a_role: false,
             pinned_request_id: None,
             settle_the_holder: false,
+            accepted_through: DeleteForm::Single,
         },
         Convergence {
             case: "url pull, once the delete settled",
@@ -1317,6 +1352,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             names_a_role: false,
             pinned_request_id: None,
             settle_the_holder: true,
+            accepted_through: DeleteForm::Single,
         },
         Convergence {
             case: "rtmp push, inside the DELETING window",
@@ -1326,6 +1362,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             names_a_role: false,
             pinned_request_id: None,
             settle_the_holder: false,
+            accepted_through: DeleteForm::Single,
         },
         Convergence {
             case: "mediaconnect, once the delete settled",
@@ -1335,6 +1372,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             names_a_role: false,
             pinned_request_id: None,
             settle_the_holder: true,
+            accepted_through: DeleteForm::Single,
         },
         Convergence {
             case: "url pull, single pipeline with a destination and a role, one pinned token",
@@ -1344,6 +1382,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             names_a_role: true,
             pinned_request_id: Some("rollout-token"),
             settle_the_holder: true,
+            accepted_through: DeleteForm::Single,
         },
         Convergence {
             case: "rtmp push, standard class with a role, one pinned token, inside the DELETING \
@@ -1354,6 +1393,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             names_a_role: true,
             pinned_request_id: Some("rollout-token"),
             settle_the_holder: false,
+            accepted_through: DeleteForm::Single,
         },
         Convergence {
             case: "url pull, single pipeline delivering to no destination at all",
@@ -1363,6 +1403,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             names_a_role: false,
             pinned_request_id: None,
             settle_the_holder: true,
+            accepted_through: DeleteForm::Single,
         },
         Convergence {
             case: "url pull, standard class delivering to two destinations, inside the DELETING \
@@ -1373,10 +1414,70 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             names_a_role: true,
             pinned_request_id: Some("rollout-token"),
             settle_the_holder: false,
+            accepted_through: DeleteForm::Single,
         },
     ];
 
-    for row in table {
+    drive_the_exclusivity_sequence(&table).await;
+}
+
+/// Rule (the same rule, through the other delete): the sequence settles just as
+/// it does above when the holder's delete — and, in the teardown leg, the
+/// replacement's — is accepted through the per-channel delete of `BatchDelete`
+/// rather than through `DeleteChannel`, because the input's release follows the
+/// ACCEPTANCE of the delete and not the operation that carried it.
+///
+/// A suite of its own rather than more rows above, so neither test grows into a
+/// long one: the rows here span the delete phase the rest of the sequence is
+/// driven in, the ingest family the input belongs to and the shape of the channel
+/// write it is driven with, exactly as the rows above do.
+#[tokio::test]
+async fn the_batch_accepted_delete_releases_the_input_the_same_way() {
+    let table: [Convergence; 3] = [
+        Convergence {
+            case: "url pull, the holder's delete accepted through the batch, inside the DELETING \
+                   window",
+            input_type: "URL_PULL",
+            channel_class: None,
+            destinations: 0,
+            names_a_role: false,
+            pinned_request_id: None,
+            settle_the_holder: false,
+            accepted_through: DeleteForm::Batch,
+        },
+        Convergence {
+            case: "url pull, single pipeline with a role, the batch's delete, once it settled",
+            input_type: "URL_PULL",
+            channel_class: Some("SINGLE_PIPELINE"),
+            destinations: 1,
+            names_a_role: true,
+            pinned_request_id: Some("rollout-token"),
+            settle_the_holder: true,
+            accepted_through: DeleteForm::Batch,
+        },
+        Convergence {
+            case: "rtmp push, the batch's delete, inside the DELETING window",
+            input_type: "RTMP_PUSH",
+            channel_class: None,
+            destinations: 0,
+            names_a_role: false,
+            pinned_request_id: None,
+            settle_the_holder: false,
+            accepted_through: DeleteForm::Batch,
+        },
+    ];
+
+    drive_the_exclusivity_sequence(&table).await;
+}
+
+/// Drive the whole sequence — create, refuse, delete, release, recreate, tear
+/// down — once per row of `rows`, each on an emulator of its own.
+///
+/// One driver for every row, so the two tests above cannot assert different
+/// things about the same sequence; which rows a test carries only decides how
+/// long that test runs.
+async fn drive_the_exclusivity_sequence(rows: &[Convergence]) {
+    for row in rows {
         let case = row.case;
         let router = medialive();
         let held = create_input(&router, case, input_body("feed", row.input_type)).await;
@@ -1385,7 +1486,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
         // Leg one: the holder takes the input and settles out of the state its
         // create started it in.
         let (status, holder) =
-            create_channel(&router, channel_body(&row, "holder", &input_id, None)).await;
+            create_channel(&router, channel_body(row, "holder", &input_id, None)).await;
         assert_eq!(
             status, 201,
             "case {case:?}: CreateChannel \"holder\": expected 201, got {status}: {holder}"
@@ -1397,7 +1498,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
         channel_in_state(&router, case, &holder_id, "IDLE").await;
 
         // Leg two: the second create is refused, and creates nothing.
-        let body = channel_body(&row, "replacement", &input_id, row.pinned_request_id);
+        let body = channel_body(row, "replacement", &input_id, row.pinned_request_id);
         // The shape the repeated create asks for, read back from the channel it
         // creates in leg five once that body has been sent.
         let requested_destinations = body["destinations"].clone();
@@ -1441,18 +1542,12 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
         );
 
         // Leg three: the holder's delete is ACCEPTED, which is what releases the
-        // input.
-        let (status, deleting) =
-            call(&router, "DELETE", &format!("/prod/channels/{holder_id}"), None).await;
+        // input — through whichever of the two deletes this row drives.
+        let deleting =
+            accepted_delete_state(&router, case, row.accepted_through, &holder_id).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: DeleteChannel: expected 200, got {status}: {deleting}"
-        );
-        assert_eq!(
-            deleting["state"],
-            json!("DELETING"),
-            "case {case:?}: expected the accepted delete to answer DELETING, got {:?}",
-            deleting["state"]
+            deleting, "DELETING",
+            "case {case:?}: expected the accepted delete to answer DELETING, got {deleting:?}"
         );
         if row.settle_the_holder {
             channel_in_state(&router, case, &holder_id, "DELETED").await;
@@ -1534,18 +1629,14 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
         );
 
         // Leg six: the teardown a client runs afterwards is answered too — the
-        // replacement's delete releases the input, so the input's own delete is
-        // accepted rather than refused as busy.
-        let (status, torn_down) = call(
-            &router,
-            "DELETE",
-            &format!("/prod/channels/{recreated_id}"),
-            None,
-        )
-        .await;
+        // replacement's delete, accepted the same way, releases the input, so the
+        // input's own delete is accepted rather than refused as busy.
+        let torn_down =
+            accepted_delete_state(&router, case, row.accepted_through, &recreated_id).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: DeleteChannel (replacement): expected 200, got {status}: {torn_down}"
+            torn_down, "DELETING",
+            "case {case:?}: expected the replacement's accepted delete to answer DELETING, got \
+             {torn_down:?}"
         );
         let (status, deleted_input) =
             call(&router, "DELETE", &format!("/prod/inputs/{input_id}"), None).await;

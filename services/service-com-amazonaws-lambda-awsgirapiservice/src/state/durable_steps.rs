@@ -135,6 +135,37 @@ pub const CHAINED_INVOKE_TYPE: &str = "CHAINED_INVOKE";
 /// context a handler ran carry this subtype beside the context's own name.
 pub const RUN_IN_CHILD_CONTEXT_SUB_TYPE: &str = "RunInChildContext";
 
+/// The `OperationSubType` the durable programming model names a WAIT FOR CALLBACK's operation
+/// with: the operation of the model the handler called to open it
+/// (`DurableContext.wait_for_callback`), exactly as a child context is named by the call that
+/// opens it ([`RUN_IN_CHILD_CONTEXT_SUB_TYPE`]).
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.durable-history-reports-callback-timeout-error-type`, where every event of each wait
+/// a handler took — the `CallbackStarted` and the terminal event that closed it — carries this
+/// subtype, which is what lets a reader group one execution's history by the operation family
+/// without enumerating every `EventType`.
+pub const CALLBACK_SUB_TYPE: &str = "Callback";
+
+/// The `OperationSubType` the durable programming model ITSELF names an operation of the
+/// `OperationType` `operation` with, and `None` for a type whose operations the model names no
+/// subtype for.
+///
+/// A subtype is "the subtype of the operation, providing additional categorization"
+/// (`OperationUpdate$SubType`), so it belongs to the operation rather than to one event of it:
+/// where the programming model's own call is what opened the operation, that call's family is
+/// the categorization, and every event of the operation reports it. An operation the handler
+/// itself named — a step, a wait, a chained invocation — is categorized by nothing but the
+/// subtype its checkpoint carried, so none is supplied for it.
+#[must_use]
+pub fn model_sub_type(operation: &str) -> Option<&'static str> {
+    if operation == super::durable_callbacks::CALLBACK_TYPE {
+        Some(CALLBACK_SUB_TYPE)
+    } else {
+        None
+    }
+}
+
 /// The `OperationAction` values a checkpoint carries (`smithy_query(query="shape",
 /// shape="OperationAction")`: `START`, `SUCCEED`, `FAIL`, `RETRY`, `CANCEL`).
 pub const START_ACTION: &str = "START";
@@ -470,6 +501,46 @@ impl Checkpoint {
     }
 }
 
+/// The identity one OPERATION of an execution has already been recorded with: what its own
+/// earlier history events carry.
+///
+/// `Event$Name`, `Event$ParentId` and `Event$SubType` report the operation's own name, the
+/// context it runs inside and its categorization — facts about the operation rather than about
+/// one event of it — so an event appended for an operation that is already in the history
+/// reports what that operation was recorded with, and only an update that states one of them
+/// itself changes it.
+#[derive(Debug, Default)]
+struct RecordedIdentity {
+    /// `Event$Name`: "the customer-provided name for this operation".
+    name: Option<String>,
+    /// `Event$ParentId`: the operation this one runs inside.
+    parent_id: Option<String>,
+    /// `Event$SubType`: the further categorization the operation carried.
+    sub_type: Option<String>,
+}
+
+/// The identity the operation `id` of `execution` has already been recorded with: the latest
+/// value each member carries among that operation's own events, and nothing for an operation
+/// the history does not hold yet.
+fn recorded_identity(execution: &DurableExecutionRecord, id: &str) -> RecordedIdentity {
+    let mut carried = RecordedIdentity::default();
+    for event in &execution.history {
+        if event.id.as_deref() != Some(id) {
+            continue;
+        }
+        if event.name.is_some() {
+            carried.name.clone_from(&event.name);
+        }
+        if event.parent_id.is_some() {
+            carried.parent_id.clone_from(&event.parent_id);
+        }
+        if event.sub_type.is_some() {
+            carried.sub_type.clone_from(&event.sub_type);
+        }
+    }
+    carried
+}
+
 /// Append the history event `checkpoint` is to `execution`, at the instant `now` it
 /// happened, and report whether one was appended.
 ///
@@ -501,6 +572,16 @@ pub fn append_checkpoint(
         return false;
     };
     let now = execution_instant(now);
+    // The operation this event is one OF may already have been recorded by an earlier
+    // checkpoint of the same execution, and an update that restates none of the operation's
+    // identity does not change it: the name, the nesting and the subtype are facts about the
+    // OPERATION rather than about one of its events, so every event of one operation reports
+    // the same ones ([`recorded_identity`]).
+    let carried = checkpoint
+        .id
+        .as_deref()
+        .map(|id| recorded_identity(execution, id))
+        .unwrap_or_default();
     let retry_details = RetryDetails {
         current_attempt: checkpoint.attempt,
         next_attempt_delay_seconds: checkpoint.next_attempt_delay_seconds,
@@ -510,19 +591,24 @@ pub fn append_checkpoint(
     // The operation this one runs INSIDE, when a child context runs it: `Event$ParentId` is
     // what a reader of the history reconstructs that nesting from, and it is the operation's
     // own fact rather than one of this event.
-    event.parent_id = checkpoint.parent_id.clone();
+    event.parent_id = checkpoint.parent_id.clone().or(carried.parent_id);
     // The operation's own name, kept at the length the model gives one.
     event.name = checkpoint
         .name
         .clone()
+        .or(carried.name)
         .map(|name| clipped(name, MAX_STEP_NAME_BYTES).0);
     // …and the further categorization the operation carried, which is the operation's own fact
     // rather than one of this event: `Event$SubType` reports what
     // `OperationUpdate$SubType` carried, kept at the width that member declares
-    // (`@length(min: 1, max: 32)`).
+    // (`@length(min: 1, max: 32)`) — and, for an operation the programming model's own call
+    // opened, that call's family where the checkpoint named no subtype of its own
+    // ([`model_sub_type`]).
     event.sub_type = checkpoint
         .sub_type
         .clone()
+        .or(carried.sub_type)
+        .or_else(|| model_sub_type(&checkpoint.operation).map(str::to_string))
         .map(|sub_type| clipped(sub_type, MAX_SUB_TYPE_BYTES).0);
     // "The JSON response payload from the step operation": what the operation's own work
     // produced, held to what one checkpoint may carry of it and reported as `Truncated` when

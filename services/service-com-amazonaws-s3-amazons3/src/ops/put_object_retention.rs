@@ -375,9 +375,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The kept period still has to cover an ENABLED hold, judged by the same rule
                 // a container stating its own period is judged by.
                 if hold.bars_retain_until(kept.retain_until, now) {
+                    // The date this refusal is about is the one the VERSION already carries
+                    // rather than one this container named, so it is written down the way
+                    // this service writes a date the store holds.
+                    let held = crate::state::refused_timestamp_utc_text(
+                        &::aws_smithy_types::DateTime::from(kept.retain_until),
+                    );
                     return Err(object_lock_refusal(
                         crate::state::ObjectLockRequestRejection::RetainUntilDateUnderEventHoldFloor,
-                        Some(&::aws_smithy_types::DateTime::from(kept.retain_until)),
+                        Some(&held),
                     ));
                 }
                 (Some(kept), Some(hold))
@@ -571,6 +577,16 @@ enum RequestedRetention {
 /// `RetainUntilDate` members of the `Retention` document as the fields a refused value and a
 /// half-stated pair are reported against.
 ///
+/// `date` is the TEXT that document's `<ArgumentValue>` carries for the date at fault, and it
+/// is a RENDERING of the instant rather than the text the document spelled: recorded
+/// behaviour for this call, where the date arrives as a MEMBER of a request document — the
+/// `x-amz-object-lock-retain-until-date` HEADER of an object write is echoed as the request
+/// sent it instead (`crate::ops::put_object`), so each field is reported the way S3 reports
+/// it. Which rendering follows the refusal: the calendar date this service writes a refused
+/// timestamp as for a period that does not end in the future
+/// ([`crate::state::refused_timestamp_text`]), and the UTC instant for one that does not
+/// cover the event hold beside it ([`crate::state::refused_timestamp_utc_text`]).
+///
 /// A rejection that place leaves to the operation's own modelled `InvalidRequest` — an
 /// unrepresentable date, a duration naming no hold — is answered with that same
 /// code through the unmodelled channel, because this operation declares no error shapes: the
@@ -578,7 +594,7 @@ enum RequestedRetention {
 /// invented here.
 fn object_lock_refusal(
     rejection: crate::state::ObjectLockRequestRejection,
-    date: Option<&::aws_smithy_types::DateTime>,
+    date: Option<&str>,
 ) -> PutObjectRetentionError {
     crate::scaffolded::Scaffolded::object_lock_rejection(
         rejection,
@@ -663,7 +679,7 @@ fn requested_retention(
             if retain_until <= ::std::time::SystemTime::now() {
                 return Err(object_lock_refusal(
                     crate::state::ObjectLockRequestRejection::RetainUntilDateNotInFuture,
-                    Some(date),
+                    Some(&crate::state::refused_timestamp_text(date)),
                 ));
             }
             // And the period has to cover the event hold it carries, judged by the same rule
@@ -673,7 +689,7 @@ fn requested_retention(
             }) {
                 return Err(object_lock_refusal(
                     crate::state::ObjectLockRequestRejection::RetainUntilDateUnderEventHoldFloor,
-                    Some(date),
+                    Some(&crate::state::refused_timestamp_utc_text(date)),
                 ));
             }
             RequestedRetention::Replace(Some(crate::state::ObjectRetention {

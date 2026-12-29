@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ec2::ops::types::Tag;
 use ec2::state::ComAmazonawsEc2Amazonec2State as Ec2State;
-use ec2::state::{iso8601_utc, CapacityBlockSpec, CAPACITY_BLOCK_PINNED_STATES};
+use ec2::state::{CapacityBlockSpec, CAPACITY_BLOCK_PINNED_STATES};
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -231,17 +231,26 @@ struct Seeded {
 impl Seeded {
     /// The `StartDate` of row `index`, as the wire renders it.
     fn start_date(&self, index: usize) -> String {
-        iso8601_utc(hours_from(self.seeded_at, self.specs[index].start_hours))
+        super::ec2_query::reported_system_instant(hours_from(
+            self.seeded_at,
+            self.specs[index].start_hours,
+        ))
     }
 
     /// The `EndDate` of row `index`, as the wire renders it.
     fn end_date(&self, index: usize) -> String {
-        iso8601_utc(hours_from(self.seeded_at, self.specs[index].end_hours))
+        super::ec2_query::reported_system_instant(hours_from(
+            self.seeded_at,
+            self.specs[index].end_hours,
+        ))
     }
 
     /// The `CreateDate` of row `index`, as the wire renders it.
     fn create_date(&self, index: usize) -> String {
-        iso8601_utc(hours_from(self.seeded_at, self.specs[index].create_hours))
+        super::ec2_query::reported_system_instant(hours_from(
+            self.seeded_at,
+            self.specs[index].create_hours,
+        ))
     }
 }
 

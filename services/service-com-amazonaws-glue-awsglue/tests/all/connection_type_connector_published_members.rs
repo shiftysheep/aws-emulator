@@ -274,12 +274,13 @@ pub fn published_wording(connection_type: &str, authentication_type: &str) -> &'
     match (connection_type, authentication_type) {
         // The work-tracking platform names the mechanism after the personal access token its
         // accounts issue, and the business-intelligence platform ends its own account of the
-        // OAuth2 mechanism with a full stop. The store platform writes the mechanism as the
-        // VALUE spells it, as a protocol-published connector's document does, though it is
-        // published under a vendor id of its own.
+        // OAuth2 mechanism with a full stop. The store platform and the product-analytics
+        // platform write the mechanism as the VALUE spells it, as a protocol-published
+        // connector's document does, though each is published under a vendor id of its own.
         ("ASANA", "CUSTOM") => "PAT Authentication",
         ("DOMO", "OAUTH2") => "OAUTH2 Authentication.",
         ("WOOCOMMERCE", "CUSTOM") => "CUSTOM Authentication",
+        ("MIXPANEL", "BASIC") => "BASIC Authentication",
         (_, "CUSTOM") => "Custom Authentication",
         (_, "OAUTH2") => "OAUTH2 Authentication",
         // An account's own user name and password are published as the WORD the kind is named
@@ -295,9 +296,15 @@ pub fn published_wording(connection_type: &str, authentication_type: &str) -> &'
 
 /// The label the catalog publishes one authentication type under: the word an account's own
 /// credentials are named by, and the value as written for every other kind.
-pub fn published_label(authentication_type: &str) -> String {
+///
+/// The label and the ACCOUNT of a mechanism are published together, so a connector whose own row
+/// records its provider's account of a mechanism names that mechanism as that account spells it
+/// — the value as written — rather than by the catalog's own word for it.
+pub fn published_label(connection_type: &str, authentication_type: &str) -> String {
+    let named_by_the_value =
+        published_wording(connection_type, authentication_type).starts_with(authentication_type);
     match authentication_type {
-        "BASIC" => "Basic".to_string(),
+        "BASIC" if !named_by_the_value => "Basic".to_string(),
         other => other.to_string(),
     }
 }
@@ -340,7 +347,7 @@ async fn the_published_authentication_types_are_the_connectors_own() {
             );
             assert_eq!(
                 value.get("DisplayName").and_then(Value::as_str),
-                Some(published_label(published).as_str()),
+                Some(published_label(row.connection_type, published).as_str()),
                 "case {case:?}: {published} is labelled as the catalog publishes it, got {value}"
             );
         }

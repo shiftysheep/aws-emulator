@@ -820,13 +820,9 @@ fn filter_values<'a>(
     };
     match name {
         // The version's create time as the wire reports it, which is the text a filter
-        // value — EC2's wildcards included — is compared against.
-        "create-time" => view
-            .create_time
-            .and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok())
-            .map(Cow::Owned)
-            .into_iter()
-            .collect(),
+        // value — EC2's wildcards included — is compared against
+        // ([`crate::state::filter_timestamp_values`]).
+        "create-time" => crate::state::filter_timestamp_values(view.create_time),
         "ebs-optimized" => boolean_values(data.and_then(|data| data.ebs_optimized)),
         "host-resource-group-arn" => text(
             data.and_then(|data| data.placement.as_ref())

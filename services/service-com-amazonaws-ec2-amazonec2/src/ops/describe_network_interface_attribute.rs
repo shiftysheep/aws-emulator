@@ -18,9 +18,11 @@
 //! and `DeleteNetworkInterface` already keep for an attribute describe and for an
 //! interface id:
 //!
-//! * `MissingParameter` (HTTP 400) for a request naming no attribute at all. The model
-//!   leaves `Attribute` optional, while the member documents "This parameter is
-//!   required", so the requirement is this handler's to enforce.
+//! * `InvalidParameterCombination` (HTTP 400) for a request naming no attribute at all. The
+//!   model leaves `Attribute` optional, while the member documents "This parameter is
+//!   required", so the requirement is this handler's to enforce — and what the request got
+//!   wrong is the combination of parameters it carries rather than a parameter it left out
+//!   ([`crate::state::no_attributes_specified`]).
 //! * `InvalidNetworkInterfaceId.Malformed` (HTTP 400) for a value that is not a network
 //!   interface id at all ([`crate::state::network_interface_id_is_well_formed`]) — there
 //!   is nothing to look up.
@@ -230,12 +232,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The attribute of the network interface. This parameter is required"
         // (`DescribeNetworkInterfaceAttributeRequest$Attribute`), which the model itself
         // leaves optional — so a request that names no attribute names nothing to
-        // describe, and is refused here rather than answered with a result carrying no
-        // attribute at all.
+        // describe. What is wrong is the COMBINATION of parameters the request carries, not a
+        // parameter it left out — the member is optional, and the request named the interface
+        // without saying which of its attributes to report — so it is answered in the
+        // parameter-combination class this service already words that refusal in
+        // ([`crate::state::no_attributes_specified`]), the one the modify-attribute surfaces
+        // answer for a request that names none of their attribute members.
         let Some(attribute) = input.attribute.as_deref() else {
-            return Err(state::missing_parameter(
-                "The request must contain the parameter attribute",
-            ));
+            return Err(state::no_attributes_specified());
         };
         // "You can specify only one attribute at a time" — `Attribute` is one
         // `NetworkInterfaceAttribute` member, and the response carries only the member it

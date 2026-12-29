@@ -4,6 +4,59 @@
 
 use super::*;
 
+/// The sentence this service publishes for a plane counted on one of its own resources: `The
+/// maximum number of Amazon Lookout for Vision <counted>.`
+///
+/// SOURCE: the recorded default-quota listing of this service code, which publishes the
+/// PROJECTS of an account in exactly this form — this service names its own product in the
+/// sentence before the resource counted, which is the voice its concurrency planes below are
+/// published in too.
+fn product_plane_description(counted: &str) -> String {
+    format!("The maximum number of Amazon Lookout for Vision {counted}.")
+}
+
+/// The sentence this service publishes for a plane of things running AT ONCE in the account:
+/// `The maximum number of concurrently running Amazon Lookout for Vision <counted> per AWS
+/// account.`
+///
+/// SOURCE: the recorded default-quota listing of this service code, which publishes the
+/// running MODELS and the running model PACKAGING JOBS of an account in exactly this form
+/// around each plane's own counted phrase — the product-naming voice of
+/// [`product_plane_description`] with what runs at once stated before the product.
+fn concurrently_running_description(counted: &str) -> String {
+    format!(
+        "The maximum number of concurrently running Amazon Lookout for Vision {counted} per AWS \
+         account."
+    )
+}
+
+/// The sentence this service publishes for the images one TEST dataset may hold.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which states this sentence
+/// under that row's code. It is NOT the form of a class: the trial-detection dataset beside it
+/// is published in the catalog's plain counted-plane form, without the clause this one carries,
+/// so each dataset row carries the sentence its own code states.
+const IMAGES_IN_TEST_DATASET: &str = "The maximum number of images that you can have in a test \
+                                      dataset.";
+
+/// The sentence this service publishes for an API REQUEST RATE: the requests a caller may MAKE
+/// per second in the account's current Region.
+///
+/// `requests` is the requests phrase as the row's own name states it, punctuated to sit in the
+/// sentence — the anomaly-detection row names the one operation it bounds, the row that bounds
+/// the rest of the API names the exception it leaves out.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which publishes the
+/// anomaly-detection rate in exactly this form; the rate of the rest of the API, whose own
+/// sentence is not among the data available here, carries it around the requests its own name
+/// states (see the module header of [`super`]).
+fn api_requests_per_second_description(requests: &str) -> String {
+    format!(
+        "The maximum number of {requests} that you can make, per second, in this AWS account in \
+         the current AWS Region."
+    )
+}
+
 /// Amazon Lookout for Vision's published default-quota catalog.
 ///
 /// SOURCE: the recorded default-quota listing of the `lookoutvision` service code, which
@@ -16,57 +69,60 @@ use super::*;
 /// they are left to the default-quota-set gap rather than bound to a fact guessed at here
 /// (see the module header of [`super`]).
 pub(in crate::state) fn lookoutvision_quotas() -> Vec<QuotaRow> {
-    // The rows whose own published sentence the evidence behind this catalog leaves withheld
-    // are described in the wording of their CLASS — the most of a thing one account, one
-    // dataset or one job plane may carry, as this service's sourced sentences word it — built
-    // once here with the counted phrase of the row: a choice of this catalog rather than a
-    // published fact, replaced the moment the row's own sentence can be sourced.
-    let described = |code: &str, name: &str, counted: &str, limit: f64| {
-        quota(name, limit)
-            .code(code)
-            .describe(&format!("{}.", maximum_number_phrase(counted)))
-    };
     vec![
         // A counted plane of the account: the projects it may hold, whose sentence names the
         // service's own product name before the counted resource.
         quota("Maximum number of projects", 100.0)
             .code("L-64685F61")
-            .describe(
-                "The maximum number of Amazon Lookout for Vision projects per AWS account.",
-            ),
-        // A RATE: the anomaly-detection requests per second, published over the one-second
-        // window the recorded listing carries on this row, whose sentence words the plane by
-        // the requests a caller may MAKE per second in the account's current Region.
+            .describe(&product_plane_description("projects per AWS account")),
+        // Two RATES, each published over the one-second window the recorded listing carries on
+        // it: the anomaly-detection requests, and the requests of the rest of this service's
+        // API, which AWS publishes as a plane of its own with that operation left out.
         quota("Maximum number of DetectAnomalies API requests per second", 10.0)
             .code("L-9A58AC7A")
             .period(1, "SECOND")
-            .describe(
-                "The maximum number of DetectAnomalies API requests that you can make, per \
-                 second, in this AWS account in the current AWS Region.",
-            ),
-        // The model-packaging jobs that may run AT ONCE, which AWS publishes as adjustable,
-        // and the two DATASET-size planes, which it publishes as hard limits: the images a
-        // test dataset and a trial-detection dataset may hold, the validation boundaries a
-        // training job is accepted against.
-        described(
-            "L-A2F581AB",
-            "Maximum number of concurrent model packaging jobs",
-            "concurrent model packaging jobs",
-            3.0,
-        ),
-        described(
-            "L-D146B80F",
-            "Maximum number of images in a test dataset",
-            "images in a test dataset",
-            4000.0,
+            .describe(&api_requests_per_second_description(
+                "DetectAnomalies API requests",
+            )),
+        quota(
+            "Maximum number of API requests per second, excluding DetectAnomalies",
+            5.0,
         )
-        .fixed(),
-        described(
-            "L-C19F11D8",
-            "Maximum number of images in a trial detection dataset",
-            "images in a trial detection dataset",
-            2000.0,
-        )
-        .fixed(),
+        .code("L-6C6DBBAE")
+        .period(1, "SECOND")
+        .describe(&api_requests_per_second_description(
+            "API requests, excluding DetectAnomalies,",
+        )),
+        // The models and the model-packaging jobs that may run AT ONCE, which AWS publishes as
+        // adjustable, and the two DATASET-size planes, which it publishes as hard limits: the
+        // images a test dataset and a trial-detection dataset may hold, the validation
+        // boundaries a training job is accepted against. The test dataset's sentence carries a
+        // clause the trial-detection dataset's does not, so each is published as its own code
+        // states it rather than from one shared form.
+        quota("Maximum number of running models", 2.0)
+            .code("L-82DA2ABD")
+            .describe(&concurrently_running_description("models")),
+        quota("Maximum number of concurrent model packaging jobs", 3.0)
+            .code("L-A2F581AB")
+            .describe(&concurrently_running_description("model packaging jobs")),
+        quota("Maximum number of images in a test dataset", 4000.0)
+            .code("L-D146B80F")
+            .fixed()
+            .describe(IMAGES_IN_TEST_DATASET),
+        quota("Maximum number of images in a trial detection dataset", 2000.0)
+            .code("L-C19F11D8")
+            .fixed()
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("images in a trial detection dataset")
+            )),
+        // The models one PROJECT may hold, at the limit the recorded listing states for its
+        // code. Its own sentence is not among the data available here, so the row carries this
+        // service's product-naming wording around the plane its own name states, and is
+        // replaced the moment its own sentence can be sourced (see the module header of
+        // [`super`]).
+        quota("Maximum number of models per project", 100.0)
+            .code("L-1B1011CA")
+            .describe(&product_plane_description("models per project")),
     ]
 }

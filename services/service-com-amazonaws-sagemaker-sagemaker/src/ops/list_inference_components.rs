@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListInferenceComponents
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListInferenceComponents`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListInferenceComponents::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: filters, sorts and pages the inference components stored in `crate::state`,
+//! after materialising the transitions the clock already owes them — so the listing reports
+//! what a `DescribeInferenceComponent` at the same instant reports. This is the ONLY file to
+//! touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -145,6 +140,17 @@ impl<Eng> ListInferenceComponents<Eng> {
     }
 }
 
+/// `MaxResults`' documented default for this operation ("The maximum number of inference
+/// components to return in the response. This value defaults to 10."), applied when the
+/// caller sends none. An explicit `MaxResults` is still capped by
+/// [`crate::state::MAX_PAGE_SIZE`], so no single call serialises the whole store.
+///
+/// `SortBy`'s and `SortOrder`'s documented defaults are [`crate::state::DEFAULT_SORT_BY`]
+/// and [`crate::state::DEFAULT_SORT_ORDER`], shared with the service's other listings; the
+/// accepted value sets are the generated `*_VALUES` slices in `super::types`, so a refusal
+/// stays in step with the model rather than with a transcription of it.
+const DEFAULT_MAX_RESULTS: i32 = 10;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListInferenceComponents<Eng>
 {
@@ -162,18 +168,191 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListInferenceComponents` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListInferenceComponentsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListInferenceComponents"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_BY);
+        if !INFERENCE_COMPONENT_SORT_KEY_VALUES.contains(&sort_by) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortBy must be one of {}; got \"{sort_by}\".",
+                INFERENCE_COMPONENT_SORT_KEY_VALUES.join(", ")
+            )));
+        }
+        let sort_order = input
+            .sort_order
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_ORDER);
+        if !ORDER_KEY_VALUES.contains(&sort_order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{sort_order}\".",
+                ORDER_KEY_VALUES.join(", ")
+            )));
+        }
+        let descending = sort_order == crate::state::ORDER_DESCENDING;
+        if let Some(status) = input.status_equals.as_deref() {
+            // `StatusEquals` selects on exactly one member of the modelled enum; anything
+            // else is refused rather than quietly matching nothing.
+            if !INFERENCE_COMPONENT_STATUS_VALUES.contains(&status) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "StatusEquals must be one of {}; got \"{status}\".",
+                    INFERENCE_COMPONENT_STATUS_VALUES.join(", ")
+                )));
+            }
+        }
+
+        let created_after = input.creation_time_after.map(crate::state::timestamp_key);
+        let created_before = input.creation_time_before.map(crate::state::timestamp_key);
+        let modified_after = input
+            .last_modified_time_after
+            .map(crate::state::timestamp_key);
+        let modified_before = input
+            .last_modified_time_before
+            .map(crate::state::timestamp_key);
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The one write a reporting call makes: every placement and deployment the clock
+        // already owed. Each was due at its stored instant whether or not anybody listed the
+        // components, so this listing reports the status a `DescribeInferenceComponent` at
+        // this same instant reports — which is what makes `StatusEquals` and a `Status` sort
+        // agree with the reader instead of selecting on a status the component has left.
+        let mut settled: Vec<String> = Vec::new();
+        for component in store.inference_components.values_mut() {
+            if component.settle_status(now) {
+                settled.push(component.arn.clone());
+            }
+        }
+
+        // Every filter below selects on what the summary REPORTS, so a client that filters
+        // and a client that reads the page see one set of values.
+        let endpoints = &store.endpoints;
+        let mut matching: Vec<InferenceComponentSummary> = store
+            .inference_components
+            .values()
+            .map(|component| InferenceComponentSummary {
+                inference_component_name: component.name.clone(),
+                inference_component_arn: component.arn.clone(),
+                endpoint_name: component.endpoint_name.clone(),
+                endpoint_arn: component.endpoint_arn.clone(),
+                // `InferenceComponentSummary$VariantName` is "the name of the production
+                // variant that hosts the inference component" and is required of every
+                // summary, so it is the variant the component named and otherwise the one
+                // the fleet hosting it is serving on
+                // (`crate::state::hosting_variant_name`). A component whose endpoint this
+                // store no longer holds, and which named no variant of its own, has no
+                // hosting variant left to name.
+                variant_name: endpoints
+                    .get(&component.endpoint_name)
+                    .and_then(|endpoint| {
+                        crate::state::hosting_variant_name(
+                            endpoint,
+                            component.variant_name.as_deref(),
+                        )
+                    })
+                    .or_else(|| component.variant_name.clone())
+                    .unwrap_or_default(),
+                inference_component_status: Some(component.status.clone()),
+                creation_time: crate::state::timestamp(component.creation_time),
+                last_modified_time: crate::state::timestamp(component.last_modified_time),
+            })
+            .filter(|summary| {
+                input
+                    .name_contains
+                    .as_deref()
+                    .is_none_or(|needle| summary.inference_component_name.contains(needle))
+            })
+            .filter(|summary| {
+                input.status_equals.as_deref().is_none_or(|status| {
+                    summary.inference_component_status.as_deref() == Some(status)
+                })
+            })
+            .filter(|summary| {
+                // `EndpointNameEquals` and `VariantNameEquals` select the components hosted
+                // at exactly that endpoint and that variant, so both match in full rather
+                // than as a substring.
+                input
+                    .endpoint_name_equals
+                    .as_deref()
+                    .is_none_or(|endpoint_name| summary.endpoint_name == endpoint_name)
+                    && input
+                        .variant_name_equals
+                        .as_deref()
+                        .is_none_or(|variant_name| summary.variant_name == variant_name)
+            })
+            .filter(|summary| {
+                // Every bound of both ranges is inclusive, the way the service's other
+                // listings apply them ("greater than or equal to the specified time"), so a
+                // bound landing exactly on a stored instant still selects the component
+                // carrying it.
+                let created = crate::state::timestamp_key(summary.creation_time);
+                let modified = crate::state::timestamp_key(summary.last_modified_time);
+                created_after.is_none_or(|bound| created >= bound)
+                    && created_before.is_none_or(|bound| created <= bound)
+                    && modified_after.is_none_or(|bound| modified >= bound)
+                    && modified_before.is_none_or(|bound| modified <= bound)
+            })
+            .collect();
+        drop(store);
+
+        for arn in &settled {
+            // A transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, arn, ctx);
+        }
+
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays
+        // `InferenceComponentName` ascending in both directions, so two components sharing a
+        // sort key keep one order whichever way the page is sorted — and a `NextToken`
+        // resolved against a freshly computed result set lands on the same boundary.
+        matching.sort_by(|left, right| {
+            let by_key = match sort_by {
+                "Name" => left
+                    .inference_component_name
+                    .cmp(&right.inference_component_name),
+                "Status" => left
+                    .inference_component_status
+                    .cmp(&right.inference_component_status),
+                _ => crate::state::timestamp_key(left.creation_time)
+                    .cmp(&crate::state::timestamp_key(right.creation_time)),
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| {
+                left.inference_component_name
+                    .cmp(&right.inference_component_name)
+            })
+        });
+
+        let names: Vec<&str> = matching
+            .iter()
+            .map(|summary| summary.inference_component_name.as_str())
+            .collect();
+        // The crate's one pagination walk: the page the request asked for, this operation's
+        // documented default where it asked for none, bounded by the service's own ceiling,
+        // and a token only where a further page exists. A token it cannot resolve against
+        // the current result set is refused in the crate's one wording.
+        let (page, next_token) = crate::state::name_page(
+            &names,
+            input.max_results,
+            input.next_token.as_deref(),
+            DEFAULT_MAX_RESULTS,
+        )
+        .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN))?;
+
+        Ok(ListInferenceComponentsOutput {
+            inference_components: page
+                .iter()
+                .filter_map(|name| {
+                    matching
+                        .iter()
+                        .find(|summary| &summary.inference_component_name == name)
+                        .cloned()
+                })
+                .collect(),
+            next_token,
+        })
     }
 }

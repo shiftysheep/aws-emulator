@@ -11,8 +11,9 @@
 //! same speech as the transcript, cut into CUES: a stretch of audio, the words spoken over
 //! it, and — for SubRip — the sequence number of that cue, counted from
 //! `Subtitles$OutputStartIndex`. So the text of the cues of a file reads as the transcript
-//! does and their times are the times of the transcript's own items, because both are
-//! written from one word stream ([`super::transcript_results`]).
+//! does — the sentence an utterance is, closed with the mark that ends one
+//! ([`SENTENCE_PUNCTUATION`]) — and their times are the times of the transcript's own
+//! items, because both are written from one word stream ([`super::transcript_results`]).
 //!
 //! WHERE A CUE ENDS: captions are read while the speech plays, so a cue covers one stretch
 //! of speech and not the whole recording. One ends where the SPEECH does — at the end of an
@@ -60,10 +61,19 @@ pub fn subtitle_cues(speech: &[SpokenUtterance]) -> Vec<SubtitleCue> {
         // them.
         let mut open: Option<SubtitleCue> = None;
         let mut previous_end: Option<u64> = None;
-        for word in &utterance.words {
+        let last_word = utterance.words.len().saturating_sub(1);
+        for (position, word) in utterance.words.iter().enumerate() {
+            // The mark that closes the sentence is written into the cue the LAST word of
+            // the utterance falls in, so the room it takes is counted against that cue.
+            let closing = if position == last_word {
+                SENTENCE_PUNCTUATION.chars().count()
+            } else {
+                0
+            };
             let broken = open.as_ref().is_some_and(|cue| {
                 previous_end.is_some_and(|end| word.start_ms.saturating_sub(end) >= CUE_PAUSE_MS)
-                    || cue.text.chars().count() + 1 + word.text.chars().count() > CUE_CHARACTERS
+                    || cue.text.chars().count() + 1 + word.text.chars().count() + closing
+                        > CUE_CHARACTERS
                     || word.end_ms.saturating_sub(cue.start_ms) > CUE_MS
             });
             if broken {
@@ -84,6 +94,12 @@ pub fn subtitle_cues(speech: &[SpokenUtterance]) -> Vec<SubtitleCue> {
                 }
             }
             previous_end = Some(word.end_ms);
+        }
+        // The captions read as the transcript does, so the utterance's last caption closes
+        // the sentence the utterance is, exactly as the transcript document closes it
+        // ([`super::transcript_results`]).
+        if let Some(cue) = open.as_mut() {
+            cue.text.push_str(SENTENCE_PUNCTUATION);
         }
         cues.extend(open);
     }
@@ -177,13 +193,14 @@ mod tests {
         let texts: Vec<&str> = cues.iter().map(|cue| cue.text.as_str()).collect();
         assert_eq!(
             texts,
-            vec!["the kite drifted", "the harbor was quiet"],
+            vec!["the kite drifted.", "the harbor was quiet."],
             "expected one cue per stretch of speech, got {texts:?}"
         );
+        let transcript = transcript_results(&speech, &TranscriptRendering::default());
         assert_eq!(
-            texts.join(" "),
-            transcript_text(&speech),
-            "the cues read as the transcript does"
+            Some(texts.join(" ").as_str()),
+            transcript["transcripts"][0]["transcript"].as_str(),
+            "the cues read as the transcript does, got {transcript}"
         );
         assert_eq!(
             (cues[0].start_ms, cues[1].start_ms),
@@ -212,7 +229,8 @@ mod tests {
         let texts: Vec<&str> = cues.iter().map(|cue| cue.text.as_str()).collect();
         assert_eq!(
             texts,
-            vec!["one sentence", "then another"],
+            // One utterance, so one sentence: the mark closes its LAST caption.
+            vec!["one sentence", "then another."],
             "expected the pause to end the cue, got {texts:?}"
         );
     }
@@ -252,7 +270,7 @@ mod tests {
             let srt = subrip_document(&cues, start_index);
             assert_eq!(
                 srt,
-                format!("{expected_first}\n00:00:01,500 --> 00:00:02,150\nthe kite\n\n"),
+                format!("{expected_first}\n00:00:01,500 --> 00:00:02,150\nthe kite.\n\n"),
                 "case {case:?}: unexpected SubRip file {srt:?}"
             );
             let vtt = webvtt_document(&cues, start_index);

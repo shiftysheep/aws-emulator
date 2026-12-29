@@ -361,38 +361,41 @@ async fn an_entry_outside_what_the_member_publishes_is_refused_and_stores_nothin
 
     // Rows: (which rule is broken, the supported entries, the unsupported entries, the code
     // EC2 answers) — each spanning a different way an entry can fall outside the member's
-    // form. The UPPER length bound is the one the model itself declares, so the request walk
-    // refuses it before the handler runs and answers that layer's own class.
+    // form. EC2 answers its own `InvalidParameter` for an entry outside that form, whichever
+    // half of it the entry missed and whichever side of dispatch measured it: the LENGTH half
+    // in a sentence of its own at either end of the bound, the characters in the clause that
+    // names the form. The rules the member states BESIDE its form — consecutive wildcards and
+    // uniqueness — keep this service's own parameter-value class.
     let rows: Vec<(&str, Vec<&str>, Vec<&str>, &str)> = vec![
         (
             "an entry past the published length",
             vec![too_long.as_str()],
             vec![],
-            "ValidationError",
+            "InvalidParameter",
         ),
         (
             "an entry with no characters at all",
             vec![""],
             vec![],
-            "InvalidParameterValue",
+            "InvalidParameter",
         ),
         (
             "an entry carrying a space",
             vec!["t3 micro"],
             vec![],
-            "InvalidParameterValue",
+            "InvalidParameter",
         ),
         (
             "an entry carrying a character outside the pattern",
             vec!["t3/micro"],
             vec![],
-            "InvalidParameterValue",
+            "InvalidParameter",
         ),
         (
             "an entry carrying a question mark",
             vec!["t3.?icro"],
             vec![],
-            "InvalidParameterValue",
+            "InvalidParameter",
         ),
         (
             "consecutive wildcards",
@@ -447,7 +450,7 @@ async fn the_pattern_refusal_names_the_published_pattern() {
     let (status, body) = replace(&router, &image_id, &specification(&["t3+micro"], &[])).await;
     assert_eq!(
         (status, error_code(&body).as_str()),
-        (400, "InvalidParameterValue"),
+        (400, "InvalidParameter"),
         "an entry outside the pattern must be refused, got {status} with body {body}"
     );
     let message = error_message(&body);

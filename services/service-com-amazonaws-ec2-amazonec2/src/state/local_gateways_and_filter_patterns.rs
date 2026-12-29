@@ -962,18 +962,37 @@ pub fn matches_every_filter<'a>(
 }
 
 /// A modelled timestamp as a filter value compares against it: the ISO 8601 UTC rendering
-/// the wire carries it as. A member that is not set carries no value for the filter to
-/// match, like any other absent attribute.
+/// the wire carries it as, and the same instant written with no fractional-second component
+/// at all.
+///
+/// This service reports an instant in the fixed millisecond form
+/// ([`crate::service::reported_timestamps`]), which is the text a caller reads off a response
+/// and sends back as a filter value, so that is the first value a candidate carries. A caller
+/// that writes the same instant without the fractional group — the rendering RFC 3339 gives an
+/// instant on the second, and the one this emulator's own earlier responses carried — names
+/// that same instant, so it is carried too rather than refusing to select the resource it
+/// names. The two coincide for an instant that holds no whole milliseconds beyond the second's
+/// own `.000`, and a member that is not set carries no value for the filter to match, like any
+/// other absent attribute.
 ///
 /// Beside [`matches_every_filter`] because every describe that filters on a timestamp needs
-/// exactly this rendering, and two copies of it could drift.
+/// exactly this rendering, and two copies of it could drift — the two spellings of a PRICE
+/// below are the same rule for the same reason.
 pub fn filter_timestamp_values(
     at: Option<::aws_smithy_types::DateTime>,
 ) -> Vec<Cow<'static, str>> {
-    at.and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok())
-        .map(Cow::Owned)
-        .into_iter()
-        .collect()
+    let Some(at) = at else {
+        return Vec::new();
+    };
+    let reported = crate::service::reported_timestamps::reported_instant_text(at);
+    let canonical = at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok();
+    let mut values: Vec<Cow<'static, str>> = Vec::new();
+    for spelling in [reported, canonical].into_iter().flatten() {
+        if !values.iter().any(|held| held.as_ref() == spelling) {
+            values.push(Cow::Owned(spelling));
+        }
+    }
+    values
 }
 
 /// A PRICE as a filter value compares against it: both spellings of the amount the wire
@@ -1651,10 +1670,7 @@ pub fn unresolvable_parameter_value<E>(
     parameter: &str,
     value: &str,
 ) -> crate::scaffolded::Scaffolded<E> {
-    invalid_parameter_value(format!(
-        "{}.",
-        invalid_value_for_parameter_message(parameter, value)
-    ))
+    invalid_parameter_value(invalid_value_for_parameter_sentence(parameter, value))
 }
 
 /// The request member an EC2 operation whose `Filters` are checked at the PARAMETER layer

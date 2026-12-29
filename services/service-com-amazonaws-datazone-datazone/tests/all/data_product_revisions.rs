@@ -20,10 +20,10 @@
 //! 3. The documented prerequisites are refused with the operation's own modelled errors: a
 //!    product the domain does not hold with `ResourceNotFoundException`, an identifier no
 //!    domain of this store serves with `AccessDeniedException`, an item naming an asset the
-//!    domain holds no record of (or pinning a revision that asset has no record of) with the
-//!    same, a name another product of the domain already holds with `ConflictException`, a
-//!    request naming one form name twice with `ValidationException`, and a domain that is not
-//!    available with `ConflictException`.
+//!    domain holds no record of (or pinning a revision that asset has no record of) with
+//!    `ValidationException`, a name another product of the domain already holds with
+//!    `ConflictException`, a request naming one form name twice with `ValidationException`,
+//!    and a domain that is not available with `ConflictException`.
 //! 4. A repeated `clientToken` answers with the revision the first call recorded instead of
 //!    appending a second one.
 
@@ -34,11 +34,12 @@ use serde_json::{json, Value};
 /// find (`crate::state::ResourceKind::DataProduct`).
 const DATA_PRODUCT_NOT_FOUND: &str = "Requested dataProduct cannot be found in domain";
 
-/// The `ResourceNotFoundException` message DataZone answers for a data asset it cannot find
-/// — fixed text naming the KIND and never the requested identifier
-/// (`crate::state::ASSET_NOT_FOUND_MESSAGE`).
-const ASSET_NOT_FOUND: &str =
-    "The given Asset doesn't exist. Try creating Asset before accessing it.";
+/// The `ValidationException` message DataZone answers a data-product request whose `items`
+/// name assets, or asset revisions, the domain holds no record of — fixed text naming
+/// neither the asset nor the revision
+/// (`crate::state::DATA_PRODUCT_ITEMS_INVALID_MESSAGE`).
+const ITEMS_INVALID: &str =
+    "One or more assets with versions provided in the input are invalid.";
 
 /// Where the data products of a domain live (smithy_query operation="CreateDataProduct").
 fn products_uri(domain: &str) -> String {
@@ -407,9 +408,9 @@ async fn a_revision_breaking_a_prerequisite_is_refused_with_the_modelled_error()
                 "name": "revised",
                 "items": [{ "itemType": "ASSET", "identifier": "nosuchasset" }],
             }),
-            404,
-            "ResourceNotFoundException",
-            ASSET_NOT_FOUND.to_string(),
+            400,
+            "ValidationException",
+            ITEMS_INVALID.to_string(),
         ),
         (
             "an item pinning a revision the asset has no record of",
@@ -418,9 +419,9 @@ async fn a_revision_breaking_a_prerequisite_is_refused_with_the_modelled_error()
                 "name": "revised",
                 "items": [{ "itemType": "ASSET", "identifier": assets[0], "revision": "7" }],
             }),
-            404,
-            "ResourceNotFoundException",
-            ASSET_NOT_FOUND.to_string(),
+            400,
+            "ValidationException",
+            ITEMS_INVALID.to_string(),
         ),
         (
             "a name another data product of the domain already holds",

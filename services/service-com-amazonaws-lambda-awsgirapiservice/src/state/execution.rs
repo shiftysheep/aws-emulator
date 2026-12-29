@@ -165,6 +165,10 @@ mod idempotency_token;
 /// called service's protocol carries one in.
 mod sdk_timestamps;
 
+/// What the TYPE an input member's own model declares makes of the value a caller that writes
+/// its request as TEXT wrote for it — asked for by such a caller, not by an SDK client.
+pub mod typed_inputs;
+
 /// The HTTP seam a running handler reaches it through when it signs and sends a request of
 /// its own.
 pub mod guest_http;

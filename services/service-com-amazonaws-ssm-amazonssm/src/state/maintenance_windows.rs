@@ -946,6 +946,22 @@ pub fn states_its_occurrences_to_the_minute(schedule: &str) -> bool {
     }
 }
 
+/// Whether the occurrence `schedule` names is named BY ITS MINUTE rather than by a second
+/// inside one — so a window created anywhere inside that minute was created inside that
+/// occurrence ([`MaintenanceWindowRecord::first_run_searches_after`]).
+///
+/// Two forms name one: a `cron(...)` body whose seconds are the whole minute
+/// ([`states_its_occurrences_to_the_minute`]), and a ONE-TIME `at(...)`, whose instant is the
+/// instant this service reports the window's own occurrences at — written to the minute
+/// ([`INSTANT_MINUTE_FORMAT`]), which is the resolution a client reads that one occurrence back
+/// at. A `rate(...)` series is anchored at the window's own creation, so no occurrence of it can
+/// stand before the window existed and the question does not arise.
+#[must_use]
+fn names_its_occurrence_by_the_minute(schedule: &str) -> bool {
+    matches!(form_of(schedule), Some((ScheduleForm::At, _)))
+        || states_its_occurrences_to_the_minute(schedule)
+}
+
 /// The start of the minute `at` falls in, or `None` for an instant standing before the epoch the
 /// clock is read from.
 fn start_of_the_minute(at: SystemTime) -> Option<SystemTime> {
@@ -1409,18 +1425,19 @@ impl MaintenanceWindowRecord {
     /// Both bounds of the series are EXCLUSIVE ([`Self::scheduled_executions`]), so this is the
     /// instant the first occurrence a run may be opened for stands after: the window's own
     /// creation, or the millisecond before the start of the MINUTE it was created in when its
-    /// schedule states its occurrences to the minute
-    /// ([`states_its_occurrences_to_the_minute`]). Such a schedule names a MINUTE rather than an
-    /// instant inside one — minutes is the finest field a `cron(...)` body states and the seconds
-    /// are the one the service supplies ([`SUPPLIED_SECONDS`]), which is also the resolution every
-    /// instant this service reports a window at is written to ([`INSTANT_MINUTE_FORMAT`]) — so a
+    /// schedule names the minute its occurrence falls in rather than a second inside one
+    /// ([`names_its_occurrence_by_the_minute`]). Such a schedule names a MINUTE — minutes is the
+    /// finest field a `cron(...)` body states and the seconds are the one the service supplies
+    /// ([`SUPPLIED_SECONDS`]), and a one-time `at(...)` names the instant this service reports
+    /// every window's own at, which is written to the minute ([`INSTANT_MINUTE_FORMAT`]) — so a
     /// window created inside a minute its own schedule names was created inside that occurrence
-    /// and runs at it, rather than sitting out the rest of that minute to wait for the next one.
-    /// A schedule naming an instant of its own is read to the second exactly as it states it, so
-    /// an occurrence it named before the window existed is one the window never ran at.
+    /// and runs at it, rather than sitting out that minute to wait for the next one, which for a
+    /// one-time schedule would never come. A `cron(...)` body stating a second of its own inside
+    /// the minute is read to that second exactly as it states it, so an occurrence it named
+    /// before the window existed is one the window never ran at.
     #[must_use]
     pub fn first_run_searches_after(&self) -> SystemTime {
-        if !states_its_occurrences_to_the_minute(&self.schedule) {
+        if !names_its_occurrence_by_the_minute(&self.schedule) {
             return self.created_date;
         }
         start_of_the_minute(self.created_date)
@@ -2001,9 +2018,9 @@ mod tests {
     }
 
     /// RULE: which occurrence a window that has run nothing may open its first run at — the
-    /// series searches after the window's own creation, to the MINUTE where the schedule states
-    /// its occurrences to the minute, so a window created inside a minute its schedule names runs
-    /// at that occurrence instead of waiting out the rest of the minute.
+    /// series searches after the window's own creation, to the MINUTE where the schedule names
+    /// the minute its occurrence falls in, so a window created inside a minute its schedule names
+    /// runs at that occurrence instead of waiting out the rest of the minute.
     ///
     /// The rows span the forms a schedule states: a `cron(...)` body stating the six documented
     /// fields (whose seconds the service supplies), one stating those seconds itself, one stating
@@ -2041,7 +2058,11 @@ mod tests {
                 created,
             ),
             ("a rate in minutes", "rate(5 minutes)", created),
-            ("a one-time instant", "at(2030-01-01T08:00:00)", created),
+            (
+                "a one-time instant",
+                "at(2030-01-01T08:00:00)",
+                epoch(1_893_456_000) - INSTANT_RESOLUTION,
+            ),
             ("text stating no schedule at all", "every minute", created),
         ];
 

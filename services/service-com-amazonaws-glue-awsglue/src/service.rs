@@ -1432,7 +1432,12 @@ fn states_the_parameter_requirement(operation: &str, path: &str) -> bool {
 /// RECORDED template: fixed text after ONE variable part, the member, spelled as that surface's
 /// API spells a PARAMETER (lowerCamel) — which is how the framework's walk spells a violation
 /// path, so the member is read off the refusal rather than restated.
-fn parameter_required(parameter: &str) -> String {
+///
+/// Reached from the business-metadata catalog's ASSET surface as well
+/// ([`crate::state::asset_identifier_required_refusal`]), whose identifier members are resolved
+/// rather than constraint-checked on the wire: a member of one of them carrying no value states
+/// the same requirement, so both state it with this one sentence.
+pub(crate) fn parameter_required(parameter: &str) -> String {
     format!("{parameter} is required")
 }
 

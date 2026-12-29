@@ -66,6 +66,11 @@ struct PublishedRow {
     /// carries a `ResourceCount` series and the five-minute window those counts are
     /// published over instead of a call-count series and the rate's one-second window.
     counted_resource: Option<&'static str>,
+    /// A row published over the FIVE-MINUTE window a count is reported on while publishing
+    /// no usage series at all — the shape a counted plane this service meters nothing for
+    /// takes, which neither [`PublishedRow::one_second_window`] nor
+    /// [`PublishedRow::counted_resource`] can express on its own.
+    five_minute_window: bool,
     description: &'static str,
 }
 
@@ -79,6 +84,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: true,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: Some("GetMetricWidgetImage"),
         description: "The maximum number of GetMetricWidgetImage requests that you can make, \
                       per second, in this account in the current region.",
@@ -90,6 +96,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: true,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: Some("ListDashboards"),
         description: "The maximum number of ListDashboards requests that you can make, per \
                       second, in this account in the current region.",
@@ -101,6 +108,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: true,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: Some("DescribeAnomalyDetectors"),
         description: "The maximum number of DescribeAnomalyDetectors requests that you can \
                       make, per second, in this account in the current region.",
@@ -115,6 +123,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: true,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: Some("GetMetricData"),
         description: "The maximum number of GetMetricData requests that you can make, per \
                       second, in this account in the current region.",
@@ -129,9 +138,24 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: true,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: Some("GetMetricStatistics"),
         description: "The maximum number of GetMetricStatistics requests that you can make, per \
                       second, in this account in the current region.",
+    },
+    // The QUERY-DEFINITION read's rate, published under its own code at five calls a second:
+    // a row of the same class as the reads above, at a rate none of them shares.
+    PublishedRow {
+        quota_code: "L-25F0DE0E",
+        quota_name: "Rate of GetMetricDataQueryDefinition requests",
+        value: 5.0,
+        adjustable: true,
+        one_second_window: true,
+        counted_resource: None,
+        five_minute_window: false,
+        throttled_api: Some("GetMetricDataQueryDefinition"),
+        description: "The maximum number of GetMetricDataQueryDefinition requests that you can \
+                      make, per second, in this account in the current region.",
     },
     // CLASS-DERIVED: the ten of this row is the rate the sourced `ListDashboards` row of the
     // same plane publishes, not a recorded figure of its own, and the one of the row below
@@ -144,6 +168,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: true,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: Some("PutDashboard"),
         description: "The maximum number of PutDashboard requests that you can make, per \
                       second, in this account in the current region.",
@@ -155,6 +180,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: false,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: Some("PutInsightRule"),
         description: "The maximum number of PutInsightRule requests that you can make, per \
                       second, in this account in the current region.",
@@ -166,6 +192,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: true,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: Some("StartMetricStreams"),
         description: "The maximum number of StartMetricStreams requests that you can make, per \
                       second, in this account in the current region.",
@@ -180,6 +207,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: true,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: Some("StopMetricStreams"),
         description: "The maximum number of StopMetricStreams requests that you can make, per \
                       second, in this account in the current region.",
@@ -191,6 +219,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: false,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: Some("DisableInsightRules"),
         description: "The maximum number of DisableInsightRules requests you can make per \
                       second in this account.",
@@ -202,6 +231,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: false,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: Some("DescribeAlarmsForMetric"),
         description: "The maximum number of DescribeAlarmsForMetric requests that you can \
                       make, per second, in this account in the current region.",
@@ -213,6 +243,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: false,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: Some("EnableAlarmActions"),
         description: "The maximum number of EnableAlarmActions requests that you can make, per \
                       second, in this account in the current region.",
@@ -224,6 +255,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: false,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: None,
         description: "The maximum number of times the ANOMALY_DETECTION_BAND function can be \
                       used in all GetMetricData requests, per second, in this account in the \
@@ -242,6 +274,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: false,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: None,
         description: "The maximum number of times Metrics Insights can be used in all \
                       GetMetricData requests, per second, in this account in the current \
@@ -254,6 +287,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: false,
         one_second_window: true,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: None,
         description: "The maximum number of GetMetricData datapoints that you can fetch, \
                       per second, for a request with a StartTime of more than three hours in \
@@ -271,6 +305,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: false,
         one_second_window: false,
         counted_resource: Some("AlarmMuteRule"),
+        five_minute_window: false,
         throttled_api: None,
         description: "The maximum number of alarm mute rules in this account in the current \
                       Region.",
@@ -284,8 +319,24 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         adjustable: true,
         one_second_window: false,
         counted_resource: None,
+        five_minute_window: false,
         throttled_api: None,
         description: "The maximum number of canaries per account per region.",
+    },
+    // The PromQL ALARM plane: a COUNT published over the five-minute window this service
+    // reports its counts on, and with no usage series at all — the one row of this catalog
+    // that carries a window without carrying a series. CLASS-DERIVED: its sentence is the one
+    // this catalog words a counted plane with (see `src/state/quota_rows/monitoring.rs`).
+    PublishedRow {
+        quota_code: "L-857D2C24",
+        quota_name: "Number of PromQL alarms",
+        value: 15_000.0,
+        adjustable: true,
+        one_second_window: false,
+        counted_resource: None,
+        five_minute_window: true,
+        throttled_api: None,
+        description: "The maximum number of PromQL alarms.",
     },
 ];
 
@@ -310,6 +361,11 @@ fn expected_record(row: &PublishedRow, region: &str) -> Value {
         // A rate of this catalog is published over one second; a plain count publishes no
         // window at all.
         record["Period"] = json!({"PeriodValue": 1, "PeriodUnit": "SECOND"});
+    }
+    if row.five_minute_window {
+        // A counted plane this service publishes no usage series for still reports the window
+        // its counts are published on.
+        record["Period"] = json!({"PeriodValue": 5, "PeriodUnit": "MINUTE"});
     }
     if let Some(api) = row.throttled_api {
         record["UsageMetric"] = json!({

@@ -139,12 +139,24 @@ pub const MAX_ACTIONS_PER_CALL: usize = 8;
 /// How long ONE call spends performing parked steps before it leaves the rest to the next
 /// call.
 ///
-/// CHOSEN: the ceiling on what a REQUEST costs, beside the ceiling on what one step's own
-/// run costs ([`ACTION_CEILING`] for a call, [`SCRIPT_HOST_WAIT`] for a script). A further
-/// step is STARTED only while the call has this span left, so the worst case a request waits
-/// is this span plus ONE action's own — a call that has already spent it answers rather than
-/// beginning another run.
+/// CHOSEN: the ceiling on what the CLOCK's own pass costs, beside the ceiling on what one
+/// step's own run costs ([`ACTION_CEILING`] for a call, [`SCRIPT_HOST_WAIT`] for a script). A
+/// further step is STARTED only while the pass has this span left, so the worst case a pass
+/// takes is this span plus ONE action's own — a pass that has already spent it answers rather
+/// than beginning another run.
 pub const ACTIONS_CALL_CEILING: Duration = Duration::from_secs(30);
+
+/// How long a pass made by a CALL that reports an execution spends performing that
+/// execution's parked steps, which is shorter than the clock's own
+/// ([`ACTIONS_CALL_CEILING`]).
+///
+/// CHOSEN: a report performs the runs that answer inside ONE call's own ceiling
+/// ([`REPORT_PERFORMED_ACTIONS`]), and the whole pass is given that same span — so the worst
+/// case a client polling for a status waits is one action's ceiling for the pass plus the one
+/// action that was already running when it was reached, rather than the span the clock's own
+/// pass may take. An in-process call of this emulator answers in milliseconds, so a runbook of
+/// several API steps is carried in one pass well inside it.
+pub const ACTIONS_REPORT_CEILING: Duration = ACTION_CEILING;
 
 /// How many automation scripts run at once in this process.
 ///
@@ -354,29 +366,61 @@ pub enum ActionOutcome {
     NotRun(String),
 }
 
+/// The actions a CALL that reports an execution may perform itself, rather than leaving to the
+/// service's own clock.
+///
+/// Each of these makes ONE call of this emulator and answers inside that call's own ceiling
+/// ([`ACTION_CEILING`]), so a report that performs them is held open for the span its own pass
+/// is given ([`ACTIONS_REPORT_CEILING`]) and one such call, and no longer. The two left out are
+/// the ones whose span is somebody else's: a script runs for as long as an interpreter takes to
+/// stand up and run it ([`SCRIPT_HOST_WAIT`]) and a command step waits for the nodes the command
+/// was sent to — neither is a span a client polling for a status may be held for, so those stay
+/// the clock's alone.
+pub const REPORT_PERFORMED_ACTIONS: &[&str] = &[
+    super::ACTION_EXECUTE_AWS_API,
+    super::ACTION_ASSERT_PROPERTY,
+    super::ACTION_WAIT_FOR_PROPERTY,
+    create_tags_step::ACTION_CREATE_TAGS,
+];
+
 /// Perform what `region`'s automation executions are owed at this instant: every step the
-/// walk has parked at, in turn, bounded by [`MAX_ACTIONS_PER_CALL`] and
-/// [`ACTIONS_CALL_CEILING`].
+/// walk has parked at, in turn, bounded by [`MAX_ACTIONS_PER_CALL`] and by the span this pass
+/// is given ([`ACTIONS_CALL_CEILING`] for the clock's own, [`ACTIONS_REPORT_CEILING`] for a
+/// report's).
 ///
 /// `about` narrows what this pass performs to one execution and the children a rate-controlled
 /// one runs; `None` is every execution of the Region, which is what the clock's own pass is
 /// about.
 ///
-/// Called by the in-process CLOCK ([`crate::state::automation_bus_events`]) rather than by a
-/// request: a report is answered in the span a read takes, never in the span the API call or
-/// the script a step parked at takes. The store's guard is not held across a run — the lock is
-/// taken to claim a step and again to record what its run came to.
+/// `performable` narrows it to the steps whose ACTION this caller performs at all: the clock
+/// passes `None` and performs every parked step, while a call that reports ONE execution passes
+/// [`REPORT_PERFORMED_ACTIONS`] — the runs that answer inside one call's own ceiling — and is
+/// held to the shorter pass ceiling besides.
+///
+/// Both the in-process CLOCK ([`crate::state::automation_bus_events`]) and the call that reports
+/// an execution reach this: the runs are owed from the instant the walk parked the step,
+/// whoever calls next, and an execution must not sit at a parked step because no clock is
+/// carrying it. The store's guard is not held across a run — the lock is taken to claim a step
+/// and again to record what its run came to.
 pub async fn advance_automation_actions<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     about: Option<&str>,
     clock: Option<u64>,
+    performable: Option<&[&str]>,
 ) {
     let Some(state) = crate::state::service_state(engine) else {
         return;
     };
     let began = Instant::now();
+    // What the whole pass may spend: the clock's own span, and the shorter one a REPORT is
+    // given, because a client polling for a status waits for it.
+    let pass_ceiling = if performable.is_some() {
+        ACTIONS_REPORT_CEILING
+    } else {
+        ACTIONS_CALL_CEILING
+    };
     // The steps this pass has already found PARKED, as (execution, step index): a step
     // nothing could be established about stays owed its run, so the pass goes on to the next
     // execution's step instead of taking the same one again. Without this, one execution
@@ -385,7 +429,7 @@ pub async fn advance_automation_actions<Eng: Send + Sync + 'static>(
     // timeoutSeconds ended it.
     let mut parked_here: Vec<(String, usize)> = Vec::new();
     for _ in 0..MAX_ACTIONS_PER_CALL {
-        if began.elapsed() >= ACTIONS_CALL_CEILING {
+        if began.elapsed() >= pass_ceiling {
             return;
         }
         let claimed = {
@@ -405,7 +449,7 @@ pub async fn advance_automation_actions<Eng: Send + Sync + 'static>(
             {
                 return;
             }
-            store.claim_automation_action(region, about, now, &parked_here)
+            store.claim_automation_action(region, about, now, &parked_here, performable)
         };
         let Some(claimed) = claimed else {
             return;
@@ -525,6 +569,39 @@ pub(crate) fn text_input(inputs: &Map<String, Value>, member: &str) -> Option<St
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
         .map(str::to_string)
+}
+
+/// The input document ONE call of an action that carries ANOTHER API's parameters travels
+/// with: everything the step declared besides `action_inputs`, the action's own, stated as the
+/// called API's own model declares each member.
+///
+/// A runbook's step inputs are the TEXT its document carries — a `{{ … }}` reference resolves
+/// to the text of what the execution holds for it — while the API the step names declares
+/// every member of its request as a TYPE. So a step that writes the text of a truth for a
+/// member that API declares a boolean, the text of a number for one it declares a number, or
+/// ONE value for one it declares a list is calling that API with those values, and this is
+/// where each is stated as the type that API declares
+/// (`::service_com_amazonaws_lambda_awsgirapiservice::state::execution::typed_inputs`, the one
+/// reading of a called service's own model this workspace holds — the same place the rest of
+/// the client half of such a call is done). A value that reading cannot place travels exactly
+/// as the runbook wrote it, for the called API to judge.
+pub(crate) fn called_api_document(
+    inputs: &Map<String, Value>,
+    action_inputs: &[&str],
+    service: &str,
+    api: &str,
+) -> String {
+    let mut parameters = Map::new();
+    for (member, value) in inputs {
+        if !action_inputs.contains(&member.as_str()) {
+            parameters.insert(member.clone(), value.clone());
+        }
+    }
+    let body = Value::Object(parameters).to_string();
+    ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::typed_inputs::as_the_api_declares(
+        service, api, &body,
+    )
+    .unwrap_or(body)
 }
 
 #[cfg(test)]

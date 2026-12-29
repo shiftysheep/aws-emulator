@@ -364,8 +364,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|vpc| vpc.vpc_id.as_deref())
             .map(crate::state::encode_page_token);
 
+        let mut vpcs: Vec<Vpc> = page.iter().take(limit).map(|vpc| reported(vpc)).collect();
+        // The main store is finished with before the VPC Encryption Control store is taken:
+        // the two are never held at once, so they have no lock order to invert.
+        drop(store);
+        // "Information about the VPC" includes the encryption control configuration in force
+        // for it (`Vpc$EncryptionControl`), which lives in its own store — filled through the
+        // one reader of that store, so this report and the create that recorded a
+        // configuration answer the same words.
+        crate::ops::create_vpc_encryption_control::vpc_encryption_controls::
+            attach_encryption_controls(&*self.engine, &mut vpcs)?;
+
         Ok(DescribeVpcsOutput {
-            vpcs: Some(page.iter().take(limit).map(|vpc| reported(vpc)).collect()),
+            vpcs: Some(vpcs),
             next_token,
         })
     }

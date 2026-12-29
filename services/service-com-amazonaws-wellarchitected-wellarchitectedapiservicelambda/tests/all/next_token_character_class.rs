@@ -10,14 +10,23 @@
 //! because a client does not read a token — it hands the value back as it was given. Two
 //! things follow for the value, and they are what this suite pins:
 //!
-//! 1. A token is handed back AS IT WAS HANDED OUT, so it must survive the wire that way.
-//!    Every read that binds `NextToken` to the query string reaches the server through a
-//!    query component, where a `+` is form-decoded to a space and a space is outside the
-//!    member's own pattern — so a token carrying a `+` would be refused at the boundary for
-//!    a caller that returned it verbatim rather than percent-escaped. The service therefore
-//!    spells its tokens in the one base64 alphabet no wire rewrites (`A-Za-z0-9`, `-`, `_`
-//!    and the `=` padding), and a token returned VERBATIM in the query string continues the
-//!    enumeration.
+//! 1. A token is handed back AS IT WAS HANDED OUT, so it must survive the wire that way,
+//!    and the CHARACTER CLASS it is drawn from is itself observable — a client stores, logs
+//!    or pattern-checks the value. Every read that binds `NextToken` to the query string
+//!    reaches the server through a query component, where a `+` is form-decoded to a space
+//!    and a space is outside the member's own pattern — so a token carrying a `+` would be
+//!    refused at the boundary for a caller that returned it verbatim rather than
+//!    percent-escaped; and the class a Well-Architected continuation token is drawn from
+//!    admits neither the `-` nor the `_` of a URL-safe alphabet. The service therefore spells
+//!    its tokens in `A-Za-z0-9` alone, and a token returned VERBATIM in the query string
+//!    continues the enumeration.
+//!
+//!    Where each half of that comes from, since the model's `@pattern` is wider than both:
+//!    the `+` exclusion is this emulator's own wire — the framework decodes a query
+//!    component the `application/x-www-form-urlencoded` way, which no handler can opt out
+//!    of — while the `-`/`_` exclusion is recorded behaviour, the one property the recorded
+//!    AWS token for this service establishes about its class. The bytes of a token are
+//!    per-run and are asserted nowhere here.
 //! 2. A token names a POSITION and carries nothing else: the same position, reached at a
 //!    different page size and therefore issued on a different page of the walk, is a
 //!    byte-identical token — so neither the size of the page nor its ordinal is inside the
@@ -186,21 +195,24 @@ async fn page_of(
     (ids, next_token)
 }
 
-/// Rule 1 over one token: every character is one the member's pattern admits AND one no
-/// wire rewrites, so the value a caller returns is the value it was handed.
+/// Rule 1 over one token: every character is one the member's pattern admits, one no wire
+/// rewrites, and one of the alphanumeric class this service's tokens are drawn from — so the
+/// value a caller returns is the value it was handed, and its form is the form AWS hands out.
 fn assert_token_characters(case: &str, token: &str) {
     assert!(
-        !token.is_empty()
-            && token
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '=')),
-        "case {case:?}: a NextToken must be spelled with characters no wire rewrites, got \
+        !token.is_empty() && token.chars().all(|c| c.is_ascii_alphanumeric()),
+        "case {case:?}: a NextToken must be spelled in the alphanumeric class alone, got \
          {token:?}"
     );
     assert!(
         !token.contains('+'),
         "case {case:?}: a '+' is form-decoded to a space in a query component, which is \
          outside NextToken's pattern, got {token:?}"
+    );
+    assert!(
+        !token.contains('-') && !token.contains('_'),
+        "case {case:?}: '-' and '_' are outside the character class a Well-Architected \
+         NextToken is drawn from, got {token:?}"
     );
 }
 

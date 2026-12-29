@@ -9,8 +9,9 @@
 //! A data product "combines data assets with their associated metadata" (smithy_query
 //! query="doc" shape="CreateDataProduct"), so every item it packages has to name one of
 //! the domain's own assets — an item naming an asset the domain holds no record of, or
-//! pinning a revision that asset has no record of, is refused as a missing resource
-//! ([`crate::state::absent_data_product_item`]). The documented prerequisites are the rest
+//! pinning a revision that asset has no record of, makes the item list itself invalid and
+//! the REQUEST is refused ([`crate::state::absent_data_product_item`],
+//! [`crate::state::DATA_PRODUCT_ITEMS_INVALID_MESSAGE`]). The documented prerequisites are the rest
 //! of what this handler settles before it stores anything: the domain must exist and be
 //! available, the owning project must be one of that domain's, and "the name must be
 //! unique within the domain".
@@ -204,8 +205,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             absent_data_product_item, acting_identity_arn, name_conflict_message, now_ms,
             stored_data_product_items, stored_forms, DataProduct, DataProductRevisionRecord,
-            ResourceKind, API_TYPE_NAME_DATA_PRODUCT, DATA_PRODUCT_STATUS_CREATED,
-            DOMAIN_STATUS_AVAILABLE, FIRST_REVISION_NUMBER, MAX_DATA_PRODUCTS_PER_DOMAIN,
+            ResourceKind, API_TYPE_NAME_DATA_PRODUCT, DATA_PRODUCT_ITEMS_INVALID_MESSAGE,
+            DATA_PRODUCT_STATUS_CREATED, DOMAIN_STATUS_AVAILABLE, FIRST_REVISION_NUMBER,
+            MAX_DATA_PRODUCTS_PER_DOMAIN,
         };
 
         // WHO is calling, resolved before this service's own store is locked: that answer
@@ -300,14 +302,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // Every item packages one of the DOMAIN's own data assets, so an item naming an
         // asset this store holds no record of — or pinning a revision that asset has no
-        // record of — names nothing to package, and the request is reported as addressing
-        // a resource that cannot be found: the one answer this service gives for an asset
-        // it cannot resolve (`crate::state::ASSET_NOT_FOUND_MESSAGE`), whichever operation
-        // names it.
+        // record of — names nothing to package. The item SET is what the request is
+        // refused over: the identifiers are weighed as part of the payload rather than as
+        // resources this call addresses, so the refusal is the operation's
+        // `ValidationException` with the one text this service answers for an item list it
+        // cannot resolve (`crate::state::DATA_PRODUCT_ITEMS_INVALID_MESSAGE`), which names
+        // neither the asset nor the revision.
         if absent_data_product_item(domain, &items).is_some() {
-            return Err(CreateDataProductErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: ResourceKind::Asset.not_found_message(),
+            return Err(CreateDataProductErrorModeled::ValidationException(
+                ValidationException {
+                    message: DATA_PRODUCT_ITEMS_INVALID_MESSAGE.to_string(),
                 },
             )
             .into());

@@ -32,7 +32,6 @@
 //! Nothing here sleeps for a span the emulator owes: every wait polls for the CONDITION it is
 //! waiting on.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -41,7 +40,12 @@ use smithy_server_runtime::MultiServiceRouter;
 // The awsQuery form encoder and the XML readers are written ONCE in this crate, and so is
 // Certificate Manager's `awsJson1_1` wire caller.
 use crate::elbv2_certificate_in_use_by_acm::acm;
-use crate::query_wire::{blocks_of, elements, form_encode, members_of};
+use crate::query_wire::{blocks_of, elements, members_of};
+// ...and the router these two services are mounted on, together with CloudFormation's own
+// awsQuery caller and the wait a stack operation is polled with
+// (`tests/all/cloudformation_acm_acme_estate.rs`): every copy of a caller carries another copy of
+// the router's whole dispatch future into the one test binary this crate links.
+use crate::cloudformation_acm_acme_estate::{build_router, cloudformation, settled_stack};
 
 /// The Region every request here is signed for — the one the sibling suite's Certificate
 /// Manager caller signs for, since that caller is this crate's one writer of that wire.
@@ -89,58 +93,6 @@ const STACK_UPDATE_ROLLBACK_COMPLETE: &str = "UPDATE_ROLLBACK_COMPLETE";
 
 /// The status `CreateAcmeEndpoint` stores, which is what a settled endpoint reports.
 const ENDPOINT_ACTIVE: &str = "ACTIVE";
-
-/// A SigV4 `Authorization` header whose credential scope names `service`, which is what routes
-/// the request. The signature is never checked: this router runs with authentication off.
-fn authorization(service: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{REGION}/{service}/\
-         aws4_request, SignedHeaders=host, Signature=0000000000000000000000000000000000000000"
-    )
-}
-
-/// The two services this rule spans, over ONE engine: CloudFormation plans and deploys, and
-/// Certificate Manager owns the ACME endpoint the template declares.
-fn build_router() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_cloudformation_cloudformation::EmulatedService::new(Arc::clone(
-            &engine,
-        )),
-    );
-    router.register_service(
-        service_com_amazonaws_acm_certificatemanager::EmulatedService::new(engine),
-    );
-    router
-}
-
-/// Call one CloudFormation operation over its awsQuery wire.
-async fn cloudformation(
-    router: &MultiServiceRouter,
-    action: &str,
-    members: &[(&str, &str)],
-) -> (u16, String) {
-    let mut body = format!("Action={action}&Version=2010-05-15");
-    for (key, value) in members {
-        body.push('&');
-        body.push_str(&form_encode(key));
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("cloudformation.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization("cloudformation"))
-        .body(bytes::Bytes::from(body))
-        .expect("a well-formed request");
-    let response = Box::pin(router.dispatch(request)).await;
-    let status = response.status().as_u16();
-    (status, String::from_utf8_lossy(response.body()).to_string())
-}
 
 /// The revision every row starts from: one ACME endpoint, declared with each property the type
 /// publishes that `CreateAcmeEndpoint` carries a member for.
@@ -236,6 +188,7 @@ async fn settled_change_set(
     loop {
         let (status, body) = cloudformation(
             router,
+            REGION,
             "DescribeChangeSet",
             &[("ChangeSetName", change_set), ("StackName", stack)],
         )
@@ -257,32 +210,6 @@ async fn settled_change_set(
     }
 }
 
-/// Poll `DescribeStacks` the way a client's waiter does, and answer the ANSWER the stack settled
-/// with — the first read whose `StackStatus` is not an operation in flight.
-async fn settled_stack(router: &MultiServiceRouter, case: &str, stack: &str) -> String {
-    let deadline = Instant::now() + SETTLE_DEADLINE;
-    loop {
-        let (status, body) =
-            cloudformation(router, "DescribeStacks", &[("StackName", stack)]).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: DescribeStacks must answer 200, got {status} with {body}"
-        );
-        let reported = elements(&body, "StackStatus")
-            .into_iter()
-            .next()
-            .unwrap_or_default();
-        if !reported.is_empty() && !reported.ends_with("_IN_PROGRESS") {
-            return body;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected {stack:?} to settle, last saw {reported:?}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-}
-
 /// The `StackStatus` of a settled answer.
 fn stack_status(settled: &str) -> String {
     elements(settled, "StackStatus")
@@ -296,6 +223,7 @@ async fn create_the_stack(router: &MultiServiceRouter, case: &str, stack: &str) 
     let template = base_template().to_string();
     let (status, body) = cloudformation(
         router,
+        REGION,
         "CreateStack",
         &[("StackName", stack), ("TemplateBody", &template)],
     )
@@ -304,7 +232,7 @@ async fn create_the_stack(router: &MultiServiceRouter, case: &str, stack: &str) 
         status, 200,
         "case {case:?}: CreateStack must answer 200, got {status} with {body}"
     );
-    let settled = settled_stack(router, case, stack).await;
+    let settled = settled_stack(router, case, REGION, stack).await;
     assert_eq!(
         stack_status(&settled),
         STACK_CREATE_COMPLETE,
@@ -323,6 +251,7 @@ async fn planned(
 ) -> String {
     let (status, body) = cloudformation(
         router,
+        REGION,
         "CreateChangeSet",
         &[
             ("StackName", stack),
@@ -357,6 +286,7 @@ async fn executed(
 ) -> String {
     let (status, body) = cloudformation(
         router,
+        REGION,
         "ExecuteChangeSet",
         &[("ChangeSetName", change_set), ("StackName", stack)],
     )
@@ -365,7 +295,7 @@ async fn executed(
         status, 200,
         "case {case:?}: ExecuteChangeSet must answer 200, got {status} with {body}"
     );
-    settled_stack(router, case, stack).await
+    settled_stack(router, case, REGION, stack).await
 }
 
 /// One stack resource as `DescribeStackResources` reports it: the physical resource the stack
@@ -377,7 +307,7 @@ async fn stack_resource(
     logical_id: &str,
 ) -> (String, String, String) {
     let (status, body) =
-        cloudformation(router, "DescribeStackResources", &[("StackName", stack)]).await;
+        cloudformation(router, REGION, "DescribeStackResources", &[("StackName", stack)]).await;
     assert_eq!(
         status, 200,
         "case {case:?}: DescribeStackResources must answer 200, got {status} with {body}"

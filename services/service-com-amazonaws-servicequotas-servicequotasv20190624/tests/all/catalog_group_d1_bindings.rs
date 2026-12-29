@@ -196,15 +196,11 @@ const SCOPED_ROWS: &[(&str, &str, &str)] = &[
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
     (
         "sns",
-        "L-21C7FFA6",
-        "GetDataProtectionPolicy Transactions per Second",
+        "L-6635B4C9",
+        "PutDataProtectionPolicy Transactions per Second",
     ),
+    ("sns", "L-BCD4AAF3", "FIFO Topics per Account"),
     ("sns", "L-CC5551AD", "Message Attributes per Message"),
-    (
-        "workspaces",
-        "L-34278094",
-        "Rate of RebuildWorkspaces requests",
-    ),
 ];
 
 /// The quota NAMES these catalogs publish under NO code: the planes the bindings above
@@ -212,6 +208,7 @@ const MOVED_ONTO: &[(&str, &str, &str)] = &[
 /// code would publish a quota under an identity AWS never assigned it.
 const UNPUBLISHED: &[(&str, &str)] = &[
     ("sns", "Message Size"),
+    ("sns", "GetDataProtectionPolicy Transactions per Second"),
     ("timestream", "Measure values per record"),
     ("timestream", "Query request rate"),
     ("timestream", "DescribeEndpoints request rate"),
@@ -223,6 +220,8 @@ const UNPUBLISHED: &[(&str, &str)] = &[
     ("wafv2", "Request sampling window"),
     ("wafv2", "Labels per rule"),
     ("workspaces", "Rate of DeleteTags requests"),
+    ("workspaces", "Rate of RebuildWorkspaces requests"),
+    ("workspaces", "Rate of ModifyWorkspaceProperties requests"),
     ("workspaces", "Images"),
     ("workspaces", "Tags per resource"),
 ];

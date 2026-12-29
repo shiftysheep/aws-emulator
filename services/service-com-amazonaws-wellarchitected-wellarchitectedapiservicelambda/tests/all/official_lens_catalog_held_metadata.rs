@@ -27,10 +27,11 @@
 //!
 //! The rows differ along what rule 1 generalises over: the form of the published text (a
 //! sentence of the lens's own, the catalog's short form over the lens's subject, a short
-//! wording that is neither, and no published text at all), whether the lens has been revised
-//! since it was created, whether its publication instants are held, and whether the version
-//! it carries is one AWS publishes or this catalog's own content revision. They include
-//! lenses this issue did not cite.
+//! wording that is neither, a sentence AWS words about the workloads rather than the lens,
+//! and no published text at all), whether the lens has been revised since it was created,
+//! whether its publication instants are held, and whether the version it carries is one AWS
+//! publishes or this catalog's own content revision. They include lenses this issue did not
+//! cite.
 //!
 //! SOURCE of every published value stated below: the data AWS's lens catalog publishes for
 //! those lenses (<https://docs.aws.amazon.com/wellarchitected/latest/userguide/lenses.html>),
@@ -103,19 +104,26 @@ const PUBLISHED_ROWS: &[PublishedRow] = &[
         created_at: Some("2025-04-16T17:47:48Z"),
         updated_at: Some("2025-04-16T17:47:48Z"),
     },
-    // Two lenses whose publication instants this emulator holds and whose published text it
-    // does not: they report the instants and no description at all.
+    // Two lenses whose publication instants this emulator holds and whose published text is
+    // the lens's own wording rather than the catalog's short form over its name.
     PublishedRow {
-        case: "instants-held-text-not-held",
+        case: "instants-held-and-a-sentence-of-its-own",
         alias: "government",
-        description: None,
+        description: Some(
+            "The Government Lens helps people understand the special context and \
+             requirements of government and how to best deliver meaningful service and \
+             policy outcomes on AWS.",
+        ),
         created_at: Some("2024-03-21T18:30:54Z"),
         updated_at: Some("2024-03-21T18:30:54Z"),
     },
     PublishedRow {
-        case: "another-lens-with-instants-but-no-text",
+        case: "another-lens-worded-by-aws-itself",
         alias: "healthcare",
-        description: None,
+        description: Some(
+            "Best practices and guidance for how to design, deploy, and manage your \
+             healthcare workloads in the AWS Cloud.",
+        ),
         created_at: Some("2024-06-27T16:11:09Z"),
         updated_at: Some("2024-06-27T16:11:09Z"),
     },
@@ -228,8 +236,9 @@ async fn a_summary_reports_the_published_metadata_the_catalog_holds_and_no_other
         let case = row.case;
         let summary = summary_of(&summaries, row.alias, case);
 
-        // The published text, where this emulator holds it — and NO `Description` member
-        // where it does not, rather than the short form over the lens's own name.
+        // The published text, where this emulator holds it — the lens's own wording rather
+        // than the short form over its name, except where that form IS the text AWS
+        // publishes for the lens — and NO `Description` member where it holds none.
         assert_eq!(
             text(&summary, "Description").as_deref(),
             row.description,

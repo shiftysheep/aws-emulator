@@ -1588,7 +1588,10 @@ pub fn certificate_count_message(limit: usize, requested: usize) -> String {
 /// Certificate Manager. Stated as a requirement of the shared ARN reader, which already
 /// carries the Certificate Manager one (`service_common::arn::ACM_CERTIFICATE`), so both
 /// forms are read by the workspace's one parse of a caller-supplied ARN.
-pub(crate) const IAM_SERVER_CERTIFICATE: ::service_common::arn::Requirement =
+///
+/// Public because the CLASSIC surface reads the same form off its own `SSLCertificateId`
+/// member, through the one reading below rather than a second copy of it.
+pub const IAM_SERVER_CERTIFICATE: ::service_common::arn::Requirement =
     ::service_common::arn::Requirement {
         vendor: "iam",
         resource_type: Some("server-certificate"),

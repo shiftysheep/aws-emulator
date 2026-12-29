@@ -8,23 +8,20 @@
 //! whose host was a content-delivery name this process answers nothing on, so a
 //! browser following it left the endpoint under test entirely):
 //!
-//! > A URL this service publishes for a client to FETCH LATER addresses a blob
-//! > this process alone holds — the logo image a `SetUICustomization` uploaded
-//! > (`UICustomizationType.ImageUrl`), which travels in no answer — so it carries
+//! > A URL this service publishes for a client to FETCH LATER addresses a document
+//! > this process holds — the logo image a `SetUICustomization` uploaded
+//! > (`UICustomizationType.ImageUrl`), which travels in no answer, and the style
+//! > sheet of that level beside it (`UICustomizationType.CSSUrl`) — so it carries
 //! > the authority of an endpoint this emulator answers on: the `host[:port]` the
 //! > answering request reached when it reached an endpoint of this emulator, and
 //! > otherwise the address this process is served at. Only a deployment with no
 //! > address of its own — an emulator served on no port, reached by a client that
 //! > resolves AWS's own hostnames — publishes the pool's hosted UI asset
 //! > distribution instead, which is the one case where this process has no
-//! > address to announce at all. The style sheet locator beside it
-//! > (`UICustomizationType.CSSUrl`) states where the pool's hosted UI publishes
-//! > that document, so it carries that asset distribution throughout — and the
-//! > document is served on the published path all the same, this emulator
-//! > answering it by path.
+//! > address to announce at all.
 //!
-//! So on a SERVED emulator the logo locator of a rendered customization names no
-//! content-delivery host, and no locator names a host AWS publishes its own
+//! So on a SERVED emulator no locator of a rendered customization names a
+//! content-delivery host, and none names a host AWS publishes its own
 //! endpoints at, however the caller addressed this emulator: each one is followed
 //! back to the very bytes `SetUICustomization` stored.
 //!
@@ -74,11 +71,11 @@ struct Row {
     /// Whether the customization is stored at an app client rather than at the
     /// pool-level default.
     client_level: bool,
-    /// The authority the LOGO locator of the answer must carry, written out in full
-    /// so the row states the whole value rather than re-deriving it the way the code
-    /// under test does.
-    /// `None` means "the pool's own hosted UI asset distribution", which is read off
-    /// the wire because its label is minted per pool.
+    /// The authority BOTH locators of the answer must carry, written out in full
+    /// so the row states the whole value rather than re-deriving it the way the
+    /// code under test does.
+    /// `None` means "the pool's own hosted UI asset distribution", which is read
+    /// off the wire because its label is minted per pool.
     expected_authority: Option<&'static str>,
 }
 
@@ -195,9 +192,8 @@ fn locators(rendered: &Value) -> Vec<(&'static str, String)> {
 }
 
 /// Both halves of the hosted UI customization round trip announce the uploaded
-/// logo on an address this emulator answers on and the style sheet on the pool's
-/// own asset distribution, and each announced address serves the stored bytes
-/// back.
+/// logo and the stored style sheet on an address this emulator answers on, and
+/// each announced address serves the stored bytes back.
 #[tokio::test]
 async fn a_served_emulator_announces_its_hosted_ui_assets_on_its_own_address() {
     for (index, row) in ROWS.iter().enumerate() {
@@ -209,24 +205,17 @@ async fn a_served_emulator_announces_its_hosted_ui_assets_on_its_own_address() {
         let user_pool_id = pool(&router, &format!("served-authority-{index}")).await;
         let app_client = client(&router, &user_pool_id, &format!("served-authority-{index}")).await;
         // A hosted domain, which a customization belongs to, and the pool's own asset
-        // distribution read off the wire — the authority the style sheet carries
-        // throughout, and the one the ONE deployment with no address of its own is
-        // owed for the logo too.
+        // distribution read off the wire — the authority the ONE deployment with no
+        // address of its own is owed for both locators.
         let distribution =
             hosted_domain_distribution(&router, &user_pool_id, &format!("served-authority-{index}"))
                 .await;
-        let expected_logo_authority = row
+        let expected_own_authority = row
             .expected_authority
             .map_or_else(|| distribution.clone(), ToString::to_string);
-        // Which authority each member is owed: the style sheet is published by the
-        // pool's hosted UI, the logo by this process.
-        let expected_authority = |member: &str| -> String {
-            if member == "CSSUrl" {
-                distribution.clone()
-            } else {
-                expected_logo_authority.clone()
-            }
-        };
+        // Which authority each member is owed: this process serves both documents, so
+        // both carry the address this deployment is served at.
+        let expected_authority = |_member: &str| -> String { expected_own_authority.clone() };
         let level = if row.client_level {
             app_client.clone()
         } else {
@@ -289,11 +278,11 @@ async fn a_served_emulator_announces_its_hosted_ui_assets_on_its_own_address() {
                     "case {case:?}: {answered_by} must announce {member} on \
                      {expected_authority:?}, got {url}"
                 );
-                // On a served emulator the authority announced for the blob this
-                // process alone holds is its own: never a content-delivery name and
+                // On a served emulator the authority announced for the documents this
+                // process holds is its own: never a content-delivery name and
                 // never a host AWS publishes its own endpoints at, both of which
                 // resolve nowhere near this process.
-                if row.served_base.is_some() && member != "CSSUrl" {
+                if row.served_base.is_some() {
                     assert!(
                         !carried_authority.ends_with(CLOUDFRONT_SUFFIX)
                             && !::service_common::data_plane_addressing::addresses_an_aws_endpoint(
@@ -314,23 +303,26 @@ async fn a_served_emulator_announces_its_hosted_ui_assets_on_its_own_address() {
                 );
                 if member == "CSSUrl" {
                     assert!(
-                        published_path.ends_with(CSS_FILE),
+                        published_path.ends_with(CSS_FILE)
+                            && published_path.contains(&format!("/{version}/")),
                         "case {case:?}: {answered_by}'s {member} must address the level's style \
-                         sheet, got {url}"
+                         sheet at version {version}, got {url}"
                     );
                 }
 
                 // ...and the announced address really serves the stored bytes, which is
-                // what makes it an address and not a label. A style sheet locator a
-                // WRITE publishes is a template, so it is followed with the version in
-                // force substituted, exactly as its holder does.
+                // what makes it an address and not a label, fetched as the URL stands.
                 let expected_bytes = if member == "ImageUrl" {
                     logo.clone()
                 } else {
                     css.as_bytes().to_vec()
                 };
-                let (status, served) =
-                    fetch(&router, case, &url.replace(VERSION_PLACEHOLDER, version)).await;
+                assert!(
+                    !url.contains(VERSION_PLACEHOLDER),
+                    "case {case:?}: {answered_by}'s {member} must carry no \
+                     {VERSION_PLACEHOLDER} token, got {url}"
+                );
+                let (status, served) = fetch(&router, case, &url).await;
                 assert_eq!(
                     (status, served == expected_bytes),
                     (200, true),

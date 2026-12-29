@@ -38,14 +38,23 @@ const EXECUTION_STATES: &[&str] = &[
 
 /// A router carrying this one service on a fresh shared engine.
 pub(crate) fn router() -> MultiServiceRouter {
+    router_with_engine().0
+}
+
+/// The same router, beside the engine it shares — what a case that has to reach this
+/// service's store directly needs (to apply what the clock already owes, or to drive a
+/// store path no operation of this service exposes).
+pub(crate) fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // This suite exercises operation behaviour, not request signing.
     router.set_request_authentication(false);
     router.register_service(
-        service_com_amazonaws_arcregionswitch_arcregionswitch::EmulatedService::new(engine),
+        service_com_amazonaws_arcregionswitch_arcregionswitch::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
     );
-    router
+    (router, engine)
 }
 
 /// Call one operation in the Region this suite's requests are scoped to, and return its
@@ -267,7 +276,7 @@ pub(crate) async fn create_plan(
 /// Create a plan whose workflows this emulator cannot run a single step of, and return
 /// its ARN: an execution of it reaches a state it never leaves, which is what a case
 /// about a FINISHED execution needs.
-async fn create_unrunnable_plan(
+pub(crate) async fn create_unrunnable_plan(
     router: &MultiServiceRouter,
     name: &str,
     regions: [&str; 2],
@@ -1610,8 +1619,8 @@ async fn get_plan_execution_refuses_a_next_token_it_never_issued() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {body}"
+            "IllegalArgumentException",
+            "case {case:?}: expected IllegalArgumentException, got {body}"
         );
     }
 

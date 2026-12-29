@@ -146,12 +146,13 @@ impl TierRow {
 
     /// The Change History status every projection of this zone must report: the feature
     /// belongs to the richer tier, so a zone in it reports the feature on and every other
-    /// zone reports it off.
-    fn expected_change_history(&self) -> &'static str {
+    /// PUBLIC zone reports it off — while a private zone outside that tier has no status of
+    /// the feature to report at all.
+    fn expected_change_history(&self) -> Option<&'static str> {
         if self.reported_tier == HOSTED_ZONE_TIER_ADVANCED {
-            CHANGE_HISTORY_ENABLED
+            Some(CHANGE_HISTORY_ENABLED)
         } else {
-            CHANGE_HISTORY_DISABLED
+            (!self.private).then_some(CHANGE_HISTORY_DISABLED)
         }
     }
 }
@@ -187,7 +188,7 @@ fn assert_tier(row: &TierRow, reader: &str, reply: &Reply) {
     let history = reply.first("ChangeHistory/Status");
     assert_eq!(
         history,
-        Some(row.expected_change_history()),
+        row.expected_change_history(),
         "case {case:?}: expected the Change History status {:?}, got {history:?} with body {}",
         row.expected_change_history(),
         reply.body
@@ -195,7 +196,7 @@ fn assert_tier(row: &TierRow, reader: &str, reply: &Reply) {
     let retention = reply.first("ChangeHistory/RetentionStartsAt");
     assert_eq!(
         retention.is_some(),
-        row.expected_change_history() == CHANGE_HISTORY_ENABLED,
+        row.expected_change_history() == Some(CHANGE_HISTORY_ENABLED),
         "case {case:?}: the instant the history can be read from is reported exactly where the \
          feature is on, got {retention:?} with body {}",
         reply.body
@@ -320,17 +321,12 @@ async fn update_fallback(router: &MultiServiceRouter, zone_id: &str, enable: boo
     .await
 }
 
-/// The public-DNS fallback status a zone's own read reports.
-async fn reported_fallback(router: &MultiServiceRouter, zone_id: &str) -> String {
+/// The public-DNS fallback status a zone's own read reports, and `None` for a zone that
+/// reports none — which is a zone no request has configured the feature on.
+async fn reported_fallback(router: &MultiServiceRouter, zone_id: &str) -> Option<String> {
     let read = get_zone(router, zone_id).await;
     read.first("Features/PublicDNSFallbackStatus")
-        .unwrap_or_else(|| {
-            panic!(
-                "a private zone's read reports the public-DNS fallback status; body {}",
-                read.body
-            )
-        })
-        .to_string()
+        .map(str::to_string)
 }
 
 /// The feature name a refusal of public DNS fallback carries.
@@ -399,8 +395,8 @@ async fn public_dns_fallback_can_be_turned_on_only_in_a_tier_that_offers_it() {
     );
     let on_at_create = bare_zone_id(&created);
     assert_eq!(
-        reported_fallback(&router, &on_at_create).await,
-        PUBLIC_DNS_FALLBACK_ENABLED,
+        reported_fallback(&router, &on_at_create).await.as_deref(),
+        Some(PUBLIC_DNS_FALLBACK_ENABLED),
         "a zone created in the richer tier with the feature on reports it on"
     );
 
@@ -417,8 +413,8 @@ async fn public_dns_fallback_can_be_turned_on_only_in_a_tier_that_offers_it() {
     };
     assert_eq!(
         reported_fallback(&router, &zone).await,
-        PUBLIC_DNS_FALLBACK_DISABLED,
-        "a zone nothing turned the feature on for reports it off"
+        None,
+        "a zone nothing turned the feature on for has no status of it to report"
     );
     let refused = update_fallback(&router, &zone, true).await;
     assert_eq!(
@@ -435,7 +431,7 @@ async fn public_dns_fallback_can_be_turned_on_only_in_a_tier_that_offers_it() {
     );
     assert_eq!(
         reported_fallback(&router, &zone).await,
-        PUBLIC_DNS_FALLBACK_DISABLED,
+        None,
         "a refused enable leaves the feature as it was"
     );
 
@@ -452,8 +448,8 @@ async fn public_dns_fallback_can_be_turned_on_only_in_a_tier_that_offers_it() {
         enabled.status, enabled.body
     );
     assert_eq!(
-        reported_fallback(&router, &zone).await,
-        PUBLIC_DNS_FALLBACK_ENABLED,
+        reported_fallback(&router, &zone).await.as_deref(),
+        Some(PUBLIC_DNS_FALLBACK_ENABLED),
         "the zone reports the setting the accepted update left"
     );
 
@@ -484,8 +480,8 @@ async fn public_dns_fallback_can_be_turned_on_only_in_a_tier_that_offers_it() {
         disabled.status, disabled.body
     );
     assert_eq!(
-        reported_fallback(&router, &zone).await,
-        PUBLIC_DNS_FALLBACK_DISABLED,
+        reported_fallback(&router, &zone).await.as_deref(),
+        Some(PUBLIC_DNS_FALLBACK_DISABLED),
         "the zone reports the setting the accepted update left"
     );
     let back = update_tier(&router, &zone, HOSTED_ZONE_TIER_STANDARD, false).await;

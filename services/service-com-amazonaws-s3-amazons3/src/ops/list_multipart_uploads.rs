@@ -444,10 +444,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut uploads: Vec<MultipartUpload> = Vec::new();
         let mut common_prefixes: Vec<String> = Vec::new();
-        // The last entry this page reported, as `(key, upload id)` — `None` for a rolled-up
-        // common prefix, which is no upload and so has no id of its own — and whether
-        // anything was left unreported.
-        let mut last_entry: Option<(String, Option<String>)> = None;
+        // The last UPLOAD this page reported, as `(key, upload id)` — the position the answer
+        // hands back (below). A rolled-up common prefix is no upload, so it is not one of these.
+        let mut last_upload: Option<(String, String)> = None;
         let mut truncated = false;
 
         // `max-uploads=0` asks for no entries at all, which is an empty page and NOT a
@@ -510,7 +509,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         truncated = true;
                         break;
                     }
-                    last_entry = Some((rolled_up.clone(), None));
                     common_prefixes.push(rolled_up);
                     continue;
                 }
@@ -547,7 +545,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     truncated = true;
                     break;
                 }
-                last_entry = Some((key.to_string(), Some(upload_id.to_string())));
+                last_upload = Some((key.to_string(), upload_id.to_string()));
                 uploads.push(MultipartUpload {
                     // The id the store minted for the upload and the key it was initiated
                     // for: "Upload ID that identifies the multipart upload" and "Key of the
@@ -595,24 +593,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the value of true, a NextKeyMarker element, and a NextUploadIdMarker element. To
         // list the remaining multipart uploads … Set the value of key-marker to the
         // NextKeyMarker value from the previous response. Similarly, set the value of
-        // upload-id-marker to the NextUploadIdMarker value" — so the markers name the LAST
-        // entry this page reported, which is the position the next request resumes after.
+        // upload-id-marker to the NextUploadIdMarker value" — so the markers name the last
+        // UPLOAD this page reported, which is the position the next request resumes after.
         // That pair is what makes paging lossless: every upload is reported exactly once,
         // whatever the page size.
         //
         // The pair is part of EVERY answer, like the `KeyMarker`/`UploadIdMarker` that say
-        // where this page began: recorded behaviour reports the position of the last entry
-        // of a page that is not truncated too (a client paging by `IsTruncated` simply stops
-        // reading them), and reports both empty for a page that reported no entry at all,
-        // where there is no position to resume after. A rolled-up `CommonPrefixes` entry is
-        // a key name and no upload, so the key marker names it and the upload-id marker is
-        // the empty value — resuming after a prefix needs no upload id, because the prefix
-        // itself is "filtered out from results if it is not lexicographically greater than
-        // the key-marker" (`ListMultipartUploadsRequest$Delimiter`).
-        let (next_key_marker, next_upload_id_marker) = match last_entry {
-            Some((key, upload_id)) => (key, upload_id.unwrap_or_default()),
-            None => (String::new(), String::new()),
-        };
+        // where this page began, and it names an UPLOAD or nothing at all: recorded behaviour
+        // reports the position of the last upload of a page that is not truncated too (a client
+        // paging by `IsTruncated` simply stops reading the pair), and reports both EMPTY for a
+        // page that reported no upload at all — whether it reported nothing or only rolled-up
+        // prefixes, and whether or not an entry was left over.
+        //
+        // A rolled-up `CommonPrefixes` entry is a key name and no upload, so it is NOT such a
+        // position: the pair names "the multipart upload after which listing should begin"
+        // (`ListMultipartUploadsRequest$UploadIdMarker`) and a prefix is none — recorded
+        // behaviour reports the empty pair for a page whose last entry is one. What resumes a
+        // delimited listing after a prefix is the prefix itself, which the answer reports in
+        // `CommonPrefixes`: it is "filtered out from results if it is not lexicographically
+        // greater than the key-marker" (`ListMultipartUploadsRequest$Delimiter`).
+        let (next_key_marker, next_upload_id_marker) =
+            last_upload.unwrap_or_else(|| (String::new(), String::new()));
 
         // The marker this listing APPLIED within the marker key's own uploads, which is the
         // one the answer reports back: the request's, for a listing that stated the `key-marker`
@@ -666,9 +667,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // position no page of this listing ever began at.
             key_marker: Some(encode(input.key_marker.clone().unwrap_or_default())),
             upload_id_marker: Some(applied_upload_id_marker),
-            // Truncated exactly when an entry was left for the next page; the markers name
-            // the last entry reported here, which the next request resumes after, and are
-            // reported whatever that says.
+            // Truncated exactly when an entry was left for the next page; the markers name the
+            // last UPLOAD this page reported, whatever that says.
             is_truncated: Some(truncated),
             next_key_marker: Some(encode(next_key_marker)),
             next_upload_id_marker: Some(next_upload_id_marker),

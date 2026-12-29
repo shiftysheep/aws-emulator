@@ -328,23 +328,23 @@ async fn a_lifecycle_call_and_an_update_leave_every_container_reported() {
     }
 }
 
-/// RULE: a parameters object an `UpdatePipe` DOES carry REPLACES the stored one — except the
-/// `BatchSize` the pipe polls its source with, which stays in force until a request states
-/// another — and the read reports what the pipe is left configured with: the update path
-/// writes the same configuration a create does.
+/// RULE: a parameters object an `UpdatePipe` DOES carry REPLACES the stored one — a member
+/// it omits is back at its system default, including the `BatchSize`, which leaves the pipe
+/// polled under, and reported with, the service's default — and the read reports what the
+/// pipe is left configured with: the update path writes the same configuration a create does.
 #[tokio::test]
 async fn an_update_that_replaces_a_container_is_reported_with_the_batch_size_in_force() {
     // (the case, the SourceParameters the update carries, what the read must report)
     let cases = [
         (
             // The update restates the batching window only. The rest of the object it names
-            // is back at its default, but the batch size the pipe polls the queue with is
-            // the one the create put in force, so the read still reports that.
+            // is back at its default, the batch size included, so the pipe is polled under
+            // the size the service supplies and the read reports that one.
             "update-omits-the-batch-size",
             json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 5}}),
             json!({
                 "SqsQueueParameters": {
-                    "BatchSize": 3,
+                    "BatchSize": DEFAULT_BATCH_SIZE,
                     "MaximumBatchingWindowInSeconds": 5,
                 },
             }),

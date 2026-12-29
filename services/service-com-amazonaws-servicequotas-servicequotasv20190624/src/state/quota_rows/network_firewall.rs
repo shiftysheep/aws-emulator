@@ -9,16 +9,13 @@ use super::*;
 /// SOURCE: AWS's published Service Quotas data for the `network-firewall` service code (what
 /// `aws service-quotas list-aws-default-service-quotas --service-code network-firewall`
 /// reports), and the recorded default-quota listing of that code for which `QuotaCode` each
-/// quota is published under, the name AWS words it with, its limit and, where the listing
-/// states it, its adjustability.
+/// quota is published under, the name AWS words it with, its limit, the sentence it is
+/// described by and, where the listing states it, its adjustability.
 ///
 /// Every row is published under the `L-` code AWS mints for it, in the order the recorded
 /// listing publishes them. This service's catalog runs far past these rows, and the rest of
 /// it names no code this catalog can cite for the quota it names, so those rows are left to
-/// the default-quota-set gap rather than published under a code guessed at here. The sentence
-/// AWS publishes under each of the codes below is not among the data available here, and this
-/// service has no sourced row whose class could word one, so these rows publish none rather
-/// than a sentence worded in this file.
+/// the default-quota-set gap rather than published under a code guessed at here.
 pub(in crate::state) fn network_firewall_quotas() -> Vec<QuotaRow> {
     vec![
         // The SIZE of one rule group's Suricata rules, which this service publishes as NOT
@@ -26,15 +23,34 @@ pub(in crate::state) fn network_firewall_quotas() -> Vec<QuotaRow> {
         // largest limit of this catalog by far.
         quota("Suricata rules string size", 2_000_000.0)
             .code("L-9E55B2E0")
-            .fixed(),
+            .fixed()
+            .describe(
+                "The maximum size of a Suricata-compatible rules string for a rule group, in \
+                 bytes.",
+            ),
         // The inspection plane of ONE firewall policy: a policy carries one TLS inspection
-        // configuration.
-        quota("TLS inspection configurations per policy", 1.0).code("L-4F6C862E"),
+        // configuration, and this service publishes the plane as NOT adjustable.
+        quota("TLS inspection configurations per policy", 1.0)
+            .code("L-4F6C862E")
+            .fixed()
+            .describe("The maximum number of TLS inspection configurations per policy."),
         // The two SHARING planes, each counted on the resource that may be reused rather
         // than on the account: how many policies may reference one rule group, and how many
-        // firewalls may reference one policy.
+        // firewalls may reference one policy. Both are published as NOT adjustable.
         quota("Number of policies that can use the same rule group", 1000.0)
-            .code("L-9B5B9EFB"),
-        quota("Number of firewalls that can use the same policy", 1000.0).code("L-00042DEC"),
+            .code("L-9B5B9EFB")
+            .fixed()
+            .describe(
+                "The maximum number of firewall policies that can use the same rule group.",
+            ),
+        quota("Number of firewalls that can use the same policy", 1000.0)
+            .code("L-00042DEC")
+            .fixed()
+            .describe(
+                "The maximum number of firewalls that can use the same firewall policy.",
+            ),
+        // The resource-filter plane and the TLS configuration plane of the account.
+        quota("Resource filters", 50.0).code("L-DBC1A782"),
+        quota("TLS configurations", 20.0).code("L-801F8132"),
     ]
 }

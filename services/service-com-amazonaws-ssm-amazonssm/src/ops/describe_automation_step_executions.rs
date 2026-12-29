@@ -284,6 +284,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::automation_bus_events::drive_automation_event_clock`) and reports
         // what the clock has already materialised.
         crate::state::automation_bus_events::drive_automation_event_clock(&self.engine, ctx);
+        // A step the walk has parked for an API call of this emulator is run HERE, for the one
+        // execution this report is about: the run was owed from the instant the walk parked the
+        // step, and a client that polls the steps must not be told one is still running when
+        // nothing has carried it on. Only the runs that answer inside one call's own ceiling
+        // are taken (`crate::state::automation::actions::REPORT_PERFORMED_ACTIONS`) and the
+        // pass is held to `ACTIONS_REPORT_CEILING` — a script run and a command step are the
+        // service's own clock's, because their span is an interpreter's and another service's
+        // rather than a report's.
+        crate::state::automation::actions::advance_automation_actions(
+            &*self.engine,
+            ctx,
+            &region,
+            Some(&input.automation_execution_id),
+            None,
+            Some(crate::state::automation::actions::REPORT_PERFORMED_ACTIONS),
+        )
+        .await;
         // What a step whose work is Amazon EC2's has reached in that service is owed at the
         // same instant whether or not anybody called, and only a CALL can learn it — so it
         // is driven here too, off the store lock

@@ -197,9 +197,59 @@ fn drive<Eng: Send + Sync + 'static>(
     region: &str,
     target: Option<&str>,
 ) {
-    if super::service_state(&**engine).is_none() {
+    let Some(state) = super::service_state(&**engine) else {
+        return;
+    };
+    carry(ctx, &state, region, target, RegionCarrier::arm(&state, region));
+}
+
+/// Carry the stacks of `region` still in flight on AGAIN, for a reporting pass that found an
+/// operation in flight — one more carrier for the Region, and only where none is carrying it.
+///
+/// The carrier a started operation hands its stack to ([`drive_started_operation`]) is NOT
+/// guaranteed to be there: this service holds a bounded number of tasks at once
+/// ([`super::stack_set_events::TaskSlot`]), so a call that found none free started none, and a
+/// DETACHED task dies with the runtime the call that spawned it ran on — which is what a host
+/// driving this emulator in process does when it drops that runtime. Without this, a deployment
+/// whose carrier is gone advances one step per READ: a resource's coming-up span only starts when
+/// the level before it is created, and only a pass creates it, so a client polling on an interval
+/// of its own would need one of its own intervals per link of the chain, and a client with a long
+/// interval would be left polling a stack that never settles. How far a deployment has got is
+/// never its reader's doing, so a read that finds one in flight puts it back on this service's
+/// own clock instead of carrying it a step.
+///
+/// Nothing is decided here that the carrier does not decide: the task materialises what the clock
+/// has already made due, pass after pass, and stops as soon as nothing of the Region is in flight.
+/// It is started only when something IS ([`nothing_left_to_carry`]) and only when no carrier is
+/// already running for the Region ([`RegionCarrier::arm_if_idle`], which decides that and takes the
+/// registration under one lock), so a client polling every few seconds re-arms nothing and cannot
+/// spend this service's task slots.
+pub(super) fn carry_region_again(
+    ctx: &OperationContext<'_>,
+    state: &::engine::ServiceState<super::ComAmazonawsCloudformationCloudformationState>,
+    region: &str,
+) {
+    if nothing_left_to_carry(state, region, None) {
         return;
     }
+    let Some(carrier) = RegionCarrier::arm_if_idle(state, region) else {
+        return;
+    };
+    carry(ctx, state, region, None, carrier);
+}
+
+/// Spawn the task that carries `region`'s stacks — the one body [`drive`] and
+/// [`carry_region_again`] both start, so the two cannot drift about what a pass does.
+///
+/// `carrier` is the registration that task holds for as long as it runs, taken by the caller
+/// because only the caller knows whether the Region had to be unattended for it to start.
+fn carry(
+    ctx: &OperationContext<'_>,
+    state: &::engine::ServiceState<super::ComAmazonawsCloudformationCloudformationState>,
+    region: &str,
+    target: Option<&str>,
+    carrier: RegionCarrier,
+) {
     let Some(slot) = TaskSlot::claim() else {
         ::tracing::warn!(
             "this service's event tasks are all in flight; this stack operation's remaining \
@@ -208,13 +258,16 @@ fn drive<Eng: Send + Sync + 'static>(
         return;
     };
     let reach = ProvisioningReach::of(ctx);
-    let engine = Arc::clone(engine);
+    let state = state.clone();
     let region = region.to_string();
     let target = target.map(ToString::to_string);
     // DETACHED on purpose: the work outlives the call that started it, exactly as the
     // deployment it carries on does. Nothing of it is unbounded, for the reasons above.
     ::tokio::spawn(async move {
         let _slot = slot;
+        // Held for as long as this task runs, so a read of a Region this service is already
+        // carrying does not start a second carrier for it ([`carry_region_again`]).
+        let _carrier = carrier;
         for pass in 0..MAX_PASSES {
             ::tokio::time::sleep(pass_interval(pass)).await;
             // Every STEP this instant allows, one after the other: a step that moved the
@@ -230,9 +283,6 @@ fn drive<Eng: Send + Sync + 'static>(
             // in milliseconds — and a stack whose steps outnumber [`MAX_PASSES`] never
             // report it at all.
             for _ in 0..STEPS_PER_PASS {
-                let Some(state) = super::service_state(&*engine) else {
-                    return;
-                };
                 let before = progress_signature(&state, &region, target.as_deref());
                 // The parts a context is built over name nothing: this task serves no request,
                 // so there is no caller, no credential and no body — the Region the work runs
@@ -311,6 +361,73 @@ fn nothing_left_to_carry(
 fn settled(stack: &super::StoredStack) -> bool {
     !stack.status.ends_with(super::IN_PROGRESS_SUFFIX)
         && !stack.events.iter().any(|event| event.owed_bus_event)
+}
+
+/// How many carrier tasks of this process are running for each Region, so a reporting pass can
+/// tell a Region nothing is carrying from one that is already being carried.
+///
+/// A plain count rather than a set membership: a Region may be carried by more than one task at
+/// once — a stack-set rollout's and a single stack's — and each of them stands down on its own, so
+/// what says the Region is unattended is the count reaching zero. It lives in the STORE the tasks
+/// carry ([`super::ComAmazonawsCloudformationCloudformationState::carried_regions`]) rather than in
+/// a static of the process, so one engine's carrier says nothing about another engine's Region.
+///
+/// ONE carrier's registration, held for as long as the task that took it runs: an RAII guard
+/// rather than a pair of calls, because the task is detached and can be cut short at any await,
+/// and a registration a cancelled task never removed would stop every later read from re-arming
+/// the Region for good. Dropping the task's future drops this.
+struct RegionCarrier {
+    state: ::engine::ServiceState<super::ComAmazonawsCloudformationCloudformationState>,
+    region: String,
+}
+
+impl RegionCarrier {
+    /// Register one more carrier for `region`, whatever is already carrying it.
+    fn arm(
+        state: &::engine::ServiceState<super::ComAmazonawsCloudformationCloudformationState>,
+        region: &str,
+    ) -> Self {
+        *state
+            .lock()
+            .carried_regions
+            .entry(region.to_string())
+            .or_insert(0) += 1;
+        Self {
+            state: state.clone(),
+            region: region.to_string(),
+        }
+    }
+
+    /// Register one carrier for `region`, but ONLY where no carrier of this store is running for
+    /// it — the check and the registration under ONE lock, so two reporting passes for the same
+    /// Region cannot both find it unattended and both start a carrier.
+    fn arm_if_idle(
+        state: &::engine::ServiceState<super::ComAmazonawsCloudformationCloudformationState>,
+        region: &str,
+    ) -> Option<Self> {
+        let mut store = state.lock();
+        if store.carried_regions.get(region).copied().unwrap_or(0) != 0 {
+            return None;
+        }
+        store.carried_regions.insert(region.to_string(), 1);
+        drop(store);
+        Some(Self {
+            state: state.clone(),
+            region: region.to_string(),
+        })
+    }
+}
+
+impl Drop for RegionCarrier {
+    fn drop(&mut self) {
+        let mut store = self.state.lock();
+        if let Some(held) = store.carried_regions.get_mut(&self.region) {
+            *held = held.saturating_sub(1);
+            if *held == 0 {
+                store.carried_regions.remove(&self.region);
+            }
+        }
+    }
 }
 
 /// WHERE the stacks this task carries have got to, as a value two steps apart can be compared

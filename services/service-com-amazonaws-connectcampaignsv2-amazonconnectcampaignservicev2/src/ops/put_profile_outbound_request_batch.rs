@@ -9,8 +9,9 @@
 //! `PutOutboundRequestBatch` applies to a dial batch, and both are decided once on the
 //! store (`dialable_campaign`) rather than in either handler, which words the refusal
 //! too (`crate::state::DialRejected::message`), so the two report an absent campaign
-//! alike; the two differ only in which buffer they write and in the per-request failure
-//! catalog they report through.
+//! alike. What is per-operation about that gate — what this handler still owns, and so
+//! where the two batch handlers are NOT interchangeable — is stated once where the gate
+//! is, in `dialable_campaign`'s own doc, and not restated here.
 //!
 //! Each request of the batch is then reported on its own, as the response's two lists
 //! say: the `clientToken` is resolved against the campaign's buffer FIRST, since the
@@ -195,10 +196,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Resolving the campaign and judging whether it takes requests at all is the
         // store's own decision, shared with `PutOutboundRequestBatch` (see
         // `crate::state::...::dialable_campaign`), so the two batch operations cannot
-        // disagree about which campaign reaches out. What is this operation's own is
-        // the mapping below to the error variants its model declares; the not-found
-        // sentence is the shared one the plane that ACTS on a campaign states, so the two
-        // batch operations report an absent campaign alike.
+        // disagree about which campaign reaches out. What this handler does with a
+        // rejection is the mapping below to the error variants its model declares; the
+        // not-found sentence is the shared one the plane that ACTS on a campaign states,
+        // so the two batch operations report an absent campaign alike.
         if let Err(rejected) = store.dialable_campaign(
             crate::state::CampaignRef {
                 region: &region,

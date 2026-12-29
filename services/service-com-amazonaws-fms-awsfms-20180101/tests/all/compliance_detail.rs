@@ -348,8 +348,11 @@ async fn only_the_accounts_the_policy_applies_to_have_a_compliance_detail() {
         },
         ScopeRow {
             name: "organizational-units-only",
-            // An OU is "the equivalent of specifying all accounts in the OU",
-            // which is membership Organizations holds and this emulator does not.
+            // An OU is "the equivalent of specifying all accounts in the OU and in
+            // any of its child OUs", and no account of this organisation sits in
+            // any unit at all — the hierarchy is AWS Organizations' state, which
+            // the `member_account_policy_scope::organizational_unit_scope` suite
+            // seeds to read the same rule the other way.
             include: Some(json!({ "ORG_UNIT": ["ou-abc1-12345678"] })),
             exclude: None,
             in_scope: &[],

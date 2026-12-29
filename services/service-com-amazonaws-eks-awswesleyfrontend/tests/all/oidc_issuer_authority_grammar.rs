@@ -4,16 +4,16 @@
 //! cluster publishes one issuer however often and through whichever call it is read.
 //!
 //! RULE under test: `Cluster$identity.oidc.issuer` — "the issuer URL for the OIDC identity
-//! provider" (`smithy_query(query="shape", shape="OIDC")`) — is consumed VERBATIM, as a
-//! `<host><path>` pair rather than as a URL a client re-assembles: IAM keys an OpenID
-//! Connect provider on `<host><path>`, mints `…:oidc-provider/<host><path>` from it and
-//! reports that same text back, and an IRSA trust policy embeds it as its federated
-//! principal and as the prefix of its `:sub`/`:aud` condition keys. So the member is an
-//! `https` URL whose AUTHORITY is exactly the `oidc.` label and the service endpoint's
-//! host and NOTHING else — no port, no userinfo, no query, no fragment — and whose PATH is
-//! exactly `/id/` and the cluster's 32 UPPER-case hex resource id. A port inside that
-//! authority is a character no reader of `<host><path>` splits off, and an authority
-//! WITHOUT the label is indistinguishable from the control-plane endpoint itself.
+//! provider" (`smithy_query(query="shape", shape="OIDC")`) — is an address a relying party
+//! DEREFERENCES: IAM fetches it to register the cluster's OpenID Connect provider and a
+//! holder of a projected service account token fetches it to verify that token. So the
+//! member is an `https` URL whose AUTHORITY is the address THIS emulator is reached at —
+//! its host and the PORT it answers on, with no userinfo, no query and no fragment, and no
+//! label composed onto the host, because a resolver answers the names a zone holds and not
+//! labels somebody prepended to them — and whose PATH is exactly `/id/` and the cluster's
+//! 32 UPPER-case hex resource id. An address no client can dial (a wildcard bind, a
+//! bracketed IPv6 literal) is published under the name reserved for the loopback interface
+//! at that same port.
 //!
 //! The value is derived ONCE, by the create, and stored on the record, so every call that
 //! answers with a Cluster publishes the same string: this suite reads it back through the
@@ -23,14 +23,14 @@
 //! moment the control plane behind the cluster is provisioned, which is why the first read
 //! is polled for it.
 //!
-//! The rows differ along what the rule generalises over: WHERE the endpoint host comes from
-//! (the address the create itself reached, and the address this process is served at when
-//! the create states none) and the FORM that address takes — a loopback literal with a
+//! The rows differ along what the rule generalises over: WHERE the endpoint address comes
+//! from (the address the create itself reached, and the address this process is served at
+//! when the create states none) and the FORM that address takes — a loopback literal with a
 //! port, a loopback name on another port, a name an operator serves the emulator under, a
 //! bracketed IPv6 literal and a wildcard bind (two addresses no client can dial a NAME at,
-//! so the label sits on the zone RFC 6761 reserves for the loopback interface) — plus the
-//! boundary where this emulator is served nowhere and states no address of its own, where
-//! the regional host Amazon EKS itself labels stands.
+//! so the loopback name carries their port instead) — plus the boundary where this emulator
+//! is served nowhere and states no address of its own, where the host such a deployment
+//! reports for itself stands, since it has no reachable address to publish at all.
 //!
 //! What the two suites beside it cover: `cluster_oidc_provider_documents.rs` the CONTENTS
 //! of the documents published under the issuer, and
@@ -48,12 +48,9 @@ use crate::wire::{call, call_at_host, emulator, encode_label, read_until, Answer
 /// The Region every request here is signed for.
 const REGION: &str = "us-west-2";
 
-/// The label Amazon EKS publishes a cluster's issuer host under, written out here rather
-/// than imported so a wrong constant in the implementation cannot make this suite pass.
-const ISSUER_LABEL: &str = "oidc";
-
 /// How many characters the `/id/` segment of the issuer carries: the cluster's resource id
-/// is 32 hex characters (`https://oidc.eks.<region>.amazonaws.com/id/<32 upper-case hex>`).
+/// is 32 hex characters (`https://<endpoint>/id/<32 upper-case hex>` here, which is
+/// `https://oidc.eks.<region>.amazonaws.com/id/<32 upper-case hex>` on AWS).
 const RESOURCE_ID_LENGTH: usize = 32;
 
 /// One row: where the endpoint host comes from and which authority the issuer must carry.
@@ -64,7 +61,7 @@ struct Row {
     reached: Option<&'static str>,
     /// The base this emulator is served at, or `None` for one served nowhere.
     served: Option<&'static str>,
-    /// The authority — host alone — the published issuer must carry.
+    /// The authority — `host[:port]` — the published issuer must carry.
     authority: &'static str,
 }
 
@@ -74,37 +71,37 @@ const ROWS: &[Row] = &[
         case: "a create addressed at a loopback literal with a port",
         reached: Some("127.0.0.1:45923"),
         served: None,
-        authority: "oidc.127.0.0.1",
+        authority: "127.0.0.1:45923",
     },
     Row {
         case: "a create addressed at the loopback name on another port",
         reached: Some("localhost:9297"),
         served: None,
-        authority: "oidc.localhost",
+        authority: "localhost:9297",
     },
     Row {
         case: "a create addressed at a bracketed IPv6 literal",
         reached: Some("[::1]:9443"),
         served: None,
-        authority: "oidc.localhost",
+        authority: "localhost:9443",
     },
     Row {
         case: "a create that states no address, on an emulator served under an operator's name",
         reached: None,
         served: Some("https://emulator.test:8443"),
-        authority: "oidc.emulator.test",
+        authority: "emulator.test:8443",
     },
     Row {
         case: "a create that states no address, on an emulator bound to the wildcard address",
         reached: None,
         served: Some("https://0.0.0.0:9297"),
-        authority: "oidc.localhost",
+        authority: "localhost:9297",
     },
     Row {
         case: "a create that states no address, on an emulator served nowhere at all",
         reached: None,
         served: None,
-        authority: "oidc.eks.us-west-2.amazonaws.com",
+        authority: "emulator.invalid",
     },
 ];
 
@@ -175,23 +172,15 @@ fn assert_grammar(case: &str, what: &str, issuer: &str, authority: &str) {
         published_authority, authority,
         "case {case:?}: {what} must publish the authority {authority:?}, got {issuer:?}"
     );
-    // The authority is the label and the host ALONE: everything a reader of `<host><path>`
-    // would otherwise carry into the provider's key and its ARN.
-    for forbidden in [':', '@', '?', '#', '[', ']'] {
+    // The authority is an address and nothing else: no credential a URL of this member may
+    // not carry, and no bracketed literal, which is folded onto the loopback name instead.
+    for forbidden in ['@', '?', '#', '[', ']'] {
         assert!(
             !published_authority.contains(forbidden),
             "case {case:?}: {what} must publish an authority carrying no {forbidden:?}, got \
              {issuer:?}"
         );
     }
-    assert!(
-        published_authority
-            .split('.')
-            .next()
-            .is_some_and(|first| first == ISSUER_LABEL),
-        "case {case:?}: {what} must publish the issuer under the {ISSUER_LABEL:?} label, got \
-         {issuer:?}"
-    );
     assert!(
         !issuer.contains('?') && !issuer.contains('#'),
         "case {case:?}: {what} must publish no query and no fragment, got {issuer:?}"
@@ -210,11 +199,11 @@ fn assert_grammar(case: &str, what: &str, issuer: &str, authority: &str) {
     );
 }
 
-/// RULE: see the module docs — every cluster-returning response publishes the labelled
-/// endpoint host alone over the `/id/<32 upper-case hex>` path, and publishes the same
+/// RULE: see the module docs — every cluster-returning response publishes the address this
+/// emulator is reached at over the `/id/<32 upper-case hex>` path, and publishes the same
 /// string every time.
 #[tokio::test]
-async fn every_cluster_response_publishes_the_labelled_endpoint_host_alone() {
+async fn every_cluster_response_publishes_the_reached_endpoint_address() {
     for (index, row) in ROWS.iter().enumerate() {
         let Row {
             case,

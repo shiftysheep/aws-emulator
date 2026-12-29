@@ -127,6 +127,15 @@ impl Emulator {
         }
     }
 
+    /// A bucket of this account carrying NO policy: a destination that exists and grants the
+    /// delivery nothing.
+    ///
+    /// `pub(crate)` beside [`Self::bucket_with`], so a sibling suite that needs the outcome a
+    /// bucket's mere existence decides reaches it through this harness.
+    pub(crate) async fn ungranted_bucket(&self, case: &str, bucket: &str) {
+        self.bucket_with(case, bucket, None).await;
+    }
+
     /// `PUT /<bucket>?policy` — Amazon S3's `PutBucketPolicy`.
     pub(crate) async fn put_bucket_policy(&self, case: &str, bucket: &str, document: &Value) {
         let (status, body) = self

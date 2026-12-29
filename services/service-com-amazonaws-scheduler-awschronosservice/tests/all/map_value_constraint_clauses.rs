@@ -38,9 +38,14 @@ fn role() -> String {
     format!("arn:aws:iam::{}:role/scheduled", account_id())
 }
 
-/// The event bus every target below publishes onto.
+/// The event bus every target below publishes onto: one of the event bus V2 API, whose
+/// `PutRawEvents` this parameter block templates, in the form that API's own `EventBusArn`
+/// pattern pins (`event-busv2/<name>/[a-z0-9]{25}`).
 fn bus() -> String {
-    format!("arn:aws:events:eu-west-2:{}:event-bus/orders", account_id())
+    format!(
+        "arn:aws:events:eu-west-2:{}:event-busv2/orders/abcdefghijklmnopqrstuvwxy",
+        account_id()
+    )
 }
 
 /// The member path a clause about those metadata names them by: the dotted lowerCamel path

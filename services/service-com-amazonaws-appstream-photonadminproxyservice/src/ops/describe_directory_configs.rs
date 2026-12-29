@@ -169,10 +169,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         return Err(
                             DescribeDirectoryConfigsErrorModeled::ResourceNotFoundException(
                                 ResourceNotFoundException {
-                                    message: Some(crate::state::resource_not_found_message(
-                                        crate::state::DIRECTORY_CONFIG_KIND,
-                                        directory_name,
-                                    )),
+                                    // The sentence AWS words for THIS resource kind: a
+                                    // Directory Config object is addressed by its directory
+                                    // name alone, so the refusal names that name and no
+                                    // account.
+                                    message: Some(
+                                        crate::state::directory_config_not_found_message(
+                                            directory_name,
+                                        ),
+                                    ),
                                 },
                             )
                             .into(),

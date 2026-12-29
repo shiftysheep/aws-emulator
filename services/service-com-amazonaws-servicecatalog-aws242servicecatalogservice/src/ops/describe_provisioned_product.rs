@@ -149,7 +149,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with every execution still in flight is materialised before this read, so one
         // whose automation is still running still reports the provisioned product as under
         // change (`crate::state::settle_service_action_executions`).
-        crate::state::settle_service_action_executions(ctx, &state, now).await;
+        crate::state::settle_service_action_executions(ctx, &state).await;
 
         // A pure read: this operation reports the provisioned product
         // `ProvisionProduct` stored and writes nothing, so a later caller sees exactly

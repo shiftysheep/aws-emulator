@@ -84,6 +84,20 @@ use super::*;
 /// `web AC` where that quota's own name reads `web ACL`, which is the text AWS publishes and
 /// is therefore carried as published rather than copy-edited here.
 ///
+/// It states four further bindings once more: the REQUEST RATE one regional web ACL may
+/// inspect is the quota published under `L-A85235F6` (100000 a second, in `Unit` `None`
+/// because the window is stated in the quota's own name), the BYTES of one string match
+/// (byte match) string the quota published under `L-5E8DF1EF` (200), the CUSTOM HEADERS of
+/// one CUSTOM RESPONSE definition the quota published under `L-45C90A8A` (10, the
+/// response-side sibling of the custom REQUEST definition plane published under
+/// `L-CCCD1D7B`) and the IP ADDRESSES one RATE-BASED RULE may block the quota published
+/// under `L-74EBD1DD`; and the `Description` published under `L-030B54CC` words its plane as
+/// the statements ALLOWED WITHIN a rule group or web ACL rather than as a count PER one. The
+/// CAPTCHA immunity time, the managed rule groups of one web ACL, the logging configurations
+/// of one web ACL and the token domains of one web ACL those four bindings displaced name no
+/// code any source available here states, so they are published under no row rather than
+/// under another quota's code.
+///
 /// THE ADJUSTABILITY OF A CODE is reported by the recorded listing per CODE rather than per
 /// plane, so every row below carries the adjustability recorded for ITS code — and, for a
 /// row scoped to the web ACL, the level that follows from it: a plane the service raises
@@ -149,9 +163,9 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
              for regional.",
         ),
         // The REFERENCED STATEMENTS of one rule group or web ACL, which the recorded listing
-        // publishes under this code at 50. Its published sentence is not among the data
-        // available here, so the row carries the sentence of the regional class with its own
-        // plane in it (see the header), marked here rather than cited. The custom headers
+        // publishes under this code at 50, with the sentence it states for the plane: AWS
+        // words this one as the statements ALLOWED WITHIN a rule group or web ACL rather than
+        // as a count PER one. The custom headers
         // of one rule this code had carried are left with no code of their own and are
         // therefore published under no row (see the header).
         quota(
@@ -164,8 +178,8 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
         .counted_per_resource()
         .describe(
-            "The maximum number of referenced statements per rule group or web ACL for \
-             regional.",
+            "The maximum number of referenced statements allowed within a rule group or web \
+             ACL for regional.",
         ),
         // The TEXT TRANSFORMATIONS of one RULE STATEMENT, which the recorded listing publishes
         // under this code under the name and the sentence it states for the plane — the plane
@@ -328,10 +342,22 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             "The maximum number of AWS App Runner service associations per web ACL for \
              regional.",
         ),
-        quota("Logging configurations per web ACL", 1.0)
-            .code("L-45C90A8A")
-            .fixed()
-            .describe("The maximum number of logging configurations on one web ACL."),
+        // The CUSTOM HEADERS of one CUSTOM RESPONSE DEFINITION, which the recorded listing
+        // publishes under this code at 10 — the response-side sibling of the custom REQUEST
+        // definition plane published under `L-CCCD1D7B`, a bare count rather than a measured
+        // window. The logging configurations of one web ACL this code had carried are left
+        // with no code of their own and are therefore published under no row (see the header).
+        quota(
+            "Maximum number of custom headers for a single custom response definition for \
+             regional",
+            10.0,
+        )
+        .code("L-45C90A8A")
+        .fixed()
+        .describe(
+            "The maximum number of custom headers for a single custom response definition \
+             for regional.",
+        ),
         // The AWS AppSync GraphQL API associations of ONE regional web ACL, which AWS
         // publishes as adjustable for an individual web ACL as well as for the account,
         // counted on the web ACL.
@@ -347,12 +373,24 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             "The maximum number of AWS AppSync GraphQL API associations per web ACL for \
              regional.",
         ),
-        quota("Managed rule groups per web ACL", 10.0)
-            .code("L-5E8DF1EF")
-            .fixed()
-            .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
-            .counted_per_resource()
-            .describe("The maximum number of managed rule groups referenced by one web ACL."),
+        // The BYTES one string match (byte match) string may hold, which the recorded listing
+        // publishes under this code at 200 — a measured size the service states the unit of in
+        // the quota's own name, so the row is published in `Unit` `None`. The managed rule
+        // groups of one web ACL this code had carried are left with no code of their own and
+        // are therefore published under no row (see the header).
+        quota(
+            "Maximum number of bytes in a string match (byte match) string in WAF for \
+             regional",
+            200.0,
+        )
+        .code("L-5E8DF1EF")
+        .fixed()
+        .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
+        .counted_per_resource()
+        .describe(
+            "The maximum number of bytes allowed in a string match (byte match) string in WAF \
+             for regional.",
+        ),
         // The combined SIZE IN KILOBYTES of all RESPONSE BODY CONTENT of one rule group or one
         // web ACL, which the recorded listing publishes under this code: the service states the
         // unit in the quota's own name, so the row is published in `Unit` `None` rather than in
@@ -390,10 +428,22 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             "The maximum number of custom response bodies per web ACL or rule group for \
              regional.",
         ),
-        quota("Token domains per web ACL", 10.0)
-            .code("L-74EBD1DD")
-            .fixed()
-            .describe("The maximum number of token domains configured on one web ACL."),
+        // The IP ADDRESSES one RATE-BASED RULE may block, which the recorded listing publishes
+        // under this code at 10,000. Its published name and sentence are not among the data
+        // available here beyond the plane itself, so the row carries them in the wording of the
+        // regional class (see the header), marked here rather than cited. The token domains of
+        // one web ACL this code had carried are left with no code of their own and are
+        // therefore published under no row.
+        quota(
+            "Maximum number of blocked IP addresses per rate-based rule in WAF for regional",
+            10_000.0,
+        )
+        .code("L-74EBD1DD")
+        .fixed()
+        .describe(
+            "The maximum number of blocked IP addresses per rate-based rule in WAF for \
+             regional.",
+        ),
         // The request body AWS WAF inspects for the two protections this row's own name lists,
         // which the recorded listing publishes under this code: the service states the unit in
         // the name, so the row is published in `Unit` `None` rather than in bytes, and its
@@ -467,15 +517,20 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             "The maximum number of Amazon Cognito user pool associations per web ACL for \
              regional.",
         ),
-        quota("CAPTCHA immunity time", 300.0)
-            .code("L-A85235F6")
-            .unit("Seconds")
-            .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
-            .counted_per_resource()
-            .describe(
-                "The time, in seconds, that a client is immune from CAPTCHA after solving \
-                 one.",
-            ),
+        // The REQUEST RATE one regional web ACL may inspect, which the recorded listing
+        // publishes under this code at 100,000 requests a second: a rate the service states
+        // the window of in the quota's own name, so the row is published in `Unit` `None`
+        // rather than in a measured unit, with the sentence it states for the plane. The
+        // CAPTCHA immunity time this code had carried is left with no code of its own and is
+        // therefore published under no row (see the header).
+        quota(
+            "Maximum number of requests per second per web ACL for regional",
+            100_000.0,
+        )
+        .code("L-A85235F6")
+        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .counted_per_resource()
+        .describe("The maximum number of requests per second per web ACL for regional."),
         // The RATE-BASED STATEMENTS of one regional web ACL, which the recorded listing
         // publishes under this code at 10 as a bare COUNT — `Unit` `None` rather than a
         // measure — with the sentence of the regional class. The challenge immunity time

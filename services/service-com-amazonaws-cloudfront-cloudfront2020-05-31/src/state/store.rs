@@ -2386,7 +2386,7 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
             None => DEFAULT_CONNECTION_GROUP_NAME.to_string(),
             Some(_) => format!("{DEFAULT_CONNECTION_GROUP_NAME}-{id}"),
         };
-        let routing_endpoint = self.minted_routing_endpoint(endpoint.as_ref());
+        let routing_endpoint = self.minted_routing_endpoint();
         let etag = self.next_etag();
         let stored = StoredConnectionGroup {
             arn: connection_group_arn(&id),
@@ -2420,25 +2420,38 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         id
     }
 
-    /// The routing endpoint a connection group PUBLISHES: the address assigned to it.
+    /// The routing endpoint a connection group PUBLISHES: the DNS NAME assigned to it.
     ///
     /// `ConnectionGroup$RoutingEndpoint` is "the routing endpoint (also known as the DNS name)
-    /// that is assigned to the connection group, such as `d111111abcdef8.cloudfront.net`" — the
-    /// address a client points a tenant's own domain at, and the one it dials to reach the
-    /// group itself. So it has to be an address a client of THIS emulator can reach, which is
-    /// what [`Self::published_address`] derives: a name in the zone CloudFront assigns its own
-    /// resources names in resolves to nothing on the machine this process runs on, so a client
-    /// handed one reaches no group at all and may leave the emulated environment looking for
-    /// it. What is published is therefore the authority of the listener this emulator opened
-    /// for the group, exactly as a distribution publishes the authority of its own edge
-    /// listener in `Distribution$DomainName`.
+    /// that is assigned to the connection group, such as `d111111abcdef8.cloudfront.net`", so
+    /// the value is a host NAME — the name a client installs as the target of the DNS record
+    /// for a tenant's own domain. A record's target is a name and nothing else: an address
+    /// literal and an authority carrying a port are both values no DNS record can hold, so
+    /// neither is a routing endpoint. What is published is therefore a name in the zone
+    /// CloudFront assigns its own resources names in ([`Self::allocate_domain_name`]), and a
+    /// name this service's own DNS view resolves to that very endpoint
+    /// ([`Self::resolved_cloudfront_endpoint`]) so a domain can be pointed at it at all.
+    ///
+    /// WHERE the group's viewers are actually served is this plane's own addressing and no
+    /// modelled member of the group: the listener opened for it
+    /// ([`Self::connection_group_listener_authority`]) resolves a request that arrives on it by
+    /// the tenant DOMAIN the viewer addressed ([`crate::state::edge_endpoint`]).
     ///
     /// The ONE derivation, read by `CreateConnectionGroup` and by the automatic creation of
-    /// the account's default group, so the two cannot publish addresses of different kinds —
-    /// and the same [`Self::published_address`] a distribution's own published address takes,
-    /// so neither member can drift away from the other.
-    pub fn minted_routing_endpoint(&mut self, endpoint: Option<&EdgeEndpoint>) -> String {
-        self.published_address(endpoint)
+    /// the account's default group, so the two cannot publish endpoints of different kinds. The
+    /// name is drawn until no group of this store already publishes it, since a routing
+    /// endpoint resolves the ONE group it was assigned to
+    /// ([`Self::connection_group_by_routing_endpoint`]).
+    pub fn minted_routing_endpoint(&mut self) -> String {
+        loop {
+            let candidate = self.allocate_domain_name();
+            if self
+                .connection_group_by_routing_endpoint(&candidate)
+                .is_none()
+            {
+                break candidate;
+            }
+        }
     }
 
     /// The address this service PUBLISHES for a resource it opened `endpoint` for: the
@@ -2451,9 +2464,11 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// to give, one created on an engine that vends no listeners, carries the name CloudFront's
     /// own zone would give it ([`Self::allocate_domain_name`]) instead.
     ///
-    /// ONE derivation, shared by every member of this service that publishes such an address —
-    /// `Distribution$DomainName` and `ConnectionGroup$RoutingEndpoint` — so the two cannot
-    /// publish addresses of different kinds.
+    /// ONE derivation, shared by every member of this service that publishes an address a
+    /// client DIALS — `Distribution$DomainName`, which a client composes a URL from. It is NOT
+    /// what a connection group publishes: `ConnectionGroup$RoutingEndpoint` is the DNS NAME a
+    /// record is pointed at rather than an address anything dials
+    /// ([`Self::minted_routing_endpoint`]).
     pub fn published_address(&mut self, endpoint: Option<&EdgeEndpoint>) -> String {
         match endpoint {
             Some(endpoint) => endpoint.authority().to_string(),
@@ -2633,7 +2648,8 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// `cloudfront.net`, in the lowercase DNS labels take.
     ///
     /// The one rendering of the name CloudFront's own zone would give a resource: the name a
-    /// connection group publishes as its `RoutingEndpoint` ([`Self::minted_routing_endpoint`]),
+    /// connection group publishes as its `RoutingEndpoint`
+    /// ([`Self::minted_routing_endpoint`]),
     /// and the name a distribution carries where this emulator has no address of its own to
     /// publish for it — an engine that vends no listener (see [`Self::create_distribution`]). A
     /// distribution this emulator opened a listener for publishes that listener's address

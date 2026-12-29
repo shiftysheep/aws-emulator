@@ -144,6 +144,78 @@ pub fn validation_envelope(clauses: &[String]) -> String {
     }
 }
 
+/// The status and the error code a request refused for breaking a modelled constraint is
+/// answered with. Source: every operation of this model declares `ValidationException`,
+/// `errorKind=client`, `@httpError 400` (`smithy_query(query="operation", operation=…)`).
+pub const CONSTRAINT_REFUSAL: (u16, &str) = (400, "ValidationException");
+
+// The declared constraints the suites about refusal WORDING break, as a clause must state
+// them. Source: `smithy_query(query="shape", shape="DomainName,RepositoryName,AccountId")` —
+// `DomainName` @length 2..50 @pattern `^[a-z][a-z0-9\-]{0,48}[a-z0-9]$`, `RepositoryName`
+// @length 2..100 @pattern `^[A-Za-z0-9][A-Za-z0-9._\-]{1,99}$`, `AccountId` @length 12..12
+// @pattern `^[0-9]{12}$`. A clause quotes the expression without the whole-value anchors, so
+// these are the expressions as published rather than as declared.
+pub const DOMAIN_NAME_PATTERN: &str = r"[a-z][a-z0-9\-]{0,48}[a-z0-9]";
+pub const DOMAIN_NAME_MIN: usize = 2;
+pub const DOMAIN_NAME_MAX: usize = 50;
+pub const REPOSITORY_NAME_PATTERN: &str = r"[A-Za-z0-9][A-Za-z0-9._\-]{1,99}";
+pub const REPOSITORY_NAME_MIN: usize = 2;
+pub const REPOSITORY_NAME_MAX: usize = 100;
+pub const ACCOUNT_ID_PATTERN: &str = r"[0-9]{12}";
+pub const ACCOUNT_ID_MIN: usize = 12;
+pub const ACCOUNT_ID_MAX: usize = 12;
+
+/// WHICH `@length` bound a value broke, which the clause the bound states names — the order
+/// of that value's clauses is the same either way ([`stated_over_bound_and_expression`]).
+#[derive(Debug, Clone, Copy)]
+pub enum LengthBound {
+    /// Past the ceiling: the bound clause states the maximum.
+    Ceiling(usize),
+    /// Under the floor: the bound clause states the minimum.
+    Floor(usize),
+}
+
+/// The message required of a `value` at `member` that broke `bound` AND the expression
+/// `pattern`: the two clauses in the order the rule puts them in, inside one counted
+/// envelope.
+///
+/// The ORDER is the rule the clause-order suites pin — the BOUND the value broke opens that
+/// member's clauses and the expression read over the value follows it, whichever of the two
+/// bounds it is — so it is written here once and the suites differ only in the requests they
+/// drive it over.
+pub fn stated_over_bound_and_expression(
+    value: &str,
+    member: &str,
+    bound: LengthBound,
+    pattern: &str,
+) -> String {
+    let expression = validation_clause(value, member, &pattern_requirement(pattern));
+    let bound_clause = match bound {
+        LengthBound::Ceiling(max) => validation_clause(value, member, &length_at_most(max)),
+        LengthBound::Floor(min) => validation_clause(value, member, &length_at_least(min)),
+    };
+    validation_envelope(&[bound_clause, expression])
+}
+
+/// Assert one refused request: the status, the error code and the whole message, naming the
+/// case and the actual answer on every failure.
+pub fn assert_constraint_refusal(label: &str, expected: &str, answer: &Answer) {
+    assert_eq!(
+        (answer.status, answer.code()),
+        (CONSTRAINT_REFUSAL.0, CONSTRAINT_REFUSAL.1.to_string()),
+        "case {label:?}: expected {CONSTRAINT_REFUSAL:?}, got {} {:?} ({:?})",
+        answer.status,
+        answer.code(),
+        answer.body
+    );
+    assert_eq!(
+        answer.message(),
+        expected,
+        "case {label:?}: expected {expected:?}, got {:?}",
+        answer.message()
+    );
+}
+
 /// One HTTP answer, reduced to what a client branches on.
 #[derive(Debug)]
 pub struct Answer {

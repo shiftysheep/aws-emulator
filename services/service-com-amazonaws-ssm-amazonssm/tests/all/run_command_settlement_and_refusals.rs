@@ -500,7 +500,9 @@ async fn a_send_is_refused_for_its_notification_configuration_before_its_nodes()
     }
 
     // The other direction: a block this service can serve leaves the refusal to the nodes,
-    // which is what the request is wrong about then.
+    // which is what the request is wrong about then. The block names the role it publishes by,
+    // which a configuration asking for notifications has to name
+    // (`SendCommandRequest$ServiceRoleArn`).
     let case = "a topic beside the events, addressed to a node nothing registered";
     let (status, parsed) = call(
         &router,
@@ -508,6 +510,7 @@ async fn a_send_is_refused_for_its_notification_configuration_before_its_nodes()
         &json!({
             "DocumentName": AGENT,
             "InstanceIds": [UNREGISTERED],
+            "ServiceRoleArn": "arn:aws:iam::123456789012:role/SSMRunCommandNotifications",
             "NotificationConfig": {
                 "NotificationArn": "arn:aws:sns:us-west-2:123456789012:run-command",
                 "NotificationEvents": ["All"],
@@ -534,6 +537,7 @@ async fn a_send_is_refused_for_its_notification_configuration_before_its_nodes()
         &json!({
             "DocumentName": AGENT,
             "InstanceIds": [LINUX],
+            "ServiceRoleArn": "arn:aws:iam::123456789012:role/SSMRunCommandNotifications",
             "NotificationConfig": {
                 "NotificationArn": "arn:aws:sns:us-west-2:123456789012:run-command",
                 "NotificationEvents": ["All"],

@@ -96,7 +96,48 @@ impl Logs {
         operation: &str,
         body: &Value,
     ) -> (u16, http::HeaderMap, bytes::Bytes) {
-        let request = http::Request::builder()
+        self.dispatch(region, operation, body, false).await
+    }
+
+    /// Call one operation the way ANOTHER emulated service reaches this one: through the
+    /// in-process callback, which the framework's callback transport stamps the chain's
+    /// recursion depth on (`smithy_server_runtime::CallbackRecursionDepth`). That stamp is a
+    /// request EXTENSION, so nothing a client sends — on any socket, signed with any
+    /// credential — carries one, and it is the one thing about a request that tells a call
+    /// this emulator's own plumbing made from a call a client made itself.
+    ///
+    /// A suite reaches for this only for a rule that is ABOUT which of the two a request is.
+    pub async fn call_in_process(&self, operation: &str, body: &Value) -> (u16, Value) {
+        let (status, _headers, payload) = self.dispatch(REGION, operation, body, true).await;
+        let parsed = if payload.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&payload).unwrap_or(Value::Null)
+        };
+        (status, parsed)
+    }
+
+    /// Call one operation that must succeed on the in-process path, returning its response
+    /// body.
+    pub async fn ok_in_process(&self, operation: &str, body: &Value) -> Value {
+        let (status, parsed) = self.call_in_process(operation, body).await;
+        assert_eq!(
+            status, 200,
+            "{operation} {body} in process: expected HTTP 200, got {status} {parsed}"
+        );
+        parsed
+    }
+
+    /// The one exchange every call above goes through: `in_process` decides whether the
+    /// request carries the callback transport's own stamp.
+    async fn dispatch(
+        &self,
+        region: &str,
+        operation: &str,
+        body: &Value,
+        in_process: bool,
+    ) -> (u16, http::HeaderMap, bytes::Bytes) {
+        let mut builder = http::Request::builder()
             .method("POST")
             .uri("/")
             .header("content-type", "application/x-amz-json-1.1")
@@ -107,7 +148,11 @@ impl Logs {
                     "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/logs/aws4_request, \
                      SignedHeaders=host;x-amz-target, Signature=0123456789abcdef"
                 ),
-            )
+            );
+        if in_process {
+            builder = builder.extension(smithy_server_runtime::CallbackRecursionDepth(1));
+        }
+        let request = builder
             .body(bytes::Bytes::from(
                 serde_json::to_vec(body).expect("the request body serializes"),
             ))

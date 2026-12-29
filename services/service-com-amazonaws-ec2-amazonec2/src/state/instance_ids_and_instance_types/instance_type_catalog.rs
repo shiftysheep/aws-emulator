@@ -1269,7 +1269,10 @@ const WHOLE_HOST_ENA_QUEUES_PER_CARD: i32 = 768;
 /// The most ENA queues ONE interface of that card may be given
 /// (`NetworkCardInfo$MaximumEnaQueueCountPerInterface`): four times the count an interface is
 /// given by default, which an interface reaches on queues the card's others give up.
-const WHOLE_HOST_ENA_QUEUES_PER_INTERFACE: i32 = 128;
+///
+/// The ceiling of the ADAPTER rather than of one size, so it is where the per-size ladder the
+/// module above derives ([`super::derived_ena_queue_limit_per_interface`]) stops climbing.
+pub(super) const WHOLE_HOST_ENA_QUEUES_PER_INTERFACE: i32 = 128;
 
 /// The interfaces a card takes BEYOND the ones its instance type publishes once its ENA queues
 /// are configured (`NetworkCardInfo$AdditionalFlexibleNetworkInterfaces`, "in addition to the
@@ -1379,11 +1382,14 @@ const GRAVITON3_NARROW_BURST_GBPS: f64 = 12.5;
 /// ceiling is a figure of the size's own row rather than one the family shares.
 const GRAVITON3_WIDE_BURST_GBPS: f64 = 15.0;
 
-/// The sustained EBS bandwidth, in Mbps, published for the `xlarge` size of the AWS Graviton3
-/// compute optimized family: a figure that carries a fraction FINER than a tenth of an Mbps, so
-/// the integer `baselineBandwidthInMbps` member reports the whole 1,250 Mbps below it while the
-/// published MB/s column carries this figure's own megabytes.
-const GRAVITON3_XLARGE_BASELINE_MBPS: f64 = 1_250.003_2;
+/// The MB/s column published for the `xlarge` size of the AWS Graviton3 compute optimized
+/// family, which the `d` family on the same host publishes at that width too.
+///
+/// The sustained bandwidth of this one width carries a fraction FINER than a tenth of an Mbps, so
+/// the integer `baselineBandwidthInMbps` member reports the whole 1,250 Mbps below it and the two
+/// readings of the figure do not divide into each other: the megabytes are carried as PUBLISHED
+/// rather than computed back from the integer member, which is a different number.
+const GRAVITON3_XLARGE_BASELINE_MEGABYTES_PER_SECOND: f64 = 156.250_399_999_999_98;
 
 /// The bandwidth, in Gbps, the NARROW sizes of an AWS Graviton4 compute optimized family can
 /// REACH, on the same terms as [`GRAVITON3_NARROW_BURST_GBPS`]: the ceiling the `Up to`

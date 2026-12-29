@@ -160,9 +160,11 @@ fn rows() -> Vec<ScopeRow> {
             maps_name_the_members: false,
         },
         ScopeRow {
-            // An OU names accounts Organizations holds under a hierarchy this
-            // service cannot read, so it contributes no account of its own —
-            // but it is still an `IncludeMap` that specifies the scope.
+            // An OU names the accounts the organization holds in it and in any of
+            // its child OUs, and this organization holds none of its accounts in
+            // any unit — the hierarchy is seeded by the sibling suite
+            // [`super::organizational_unit_scope`] — but it is still an
+            // `IncludeMap` that specifies the scope.
             name: "organizational-units-only",
             include: Some(json!({ "ORG_UNIT": ["ou-abc1-12345678"] })),
             exclude: None,

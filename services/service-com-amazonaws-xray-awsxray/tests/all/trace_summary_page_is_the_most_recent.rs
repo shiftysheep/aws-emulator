@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_xray_awsxray::ops::get_trace_summaries::TRACE_SUMMARIES_PAGE_SIZE;
 
 use super::xray_wire::{
-    array, reported, reported_trace_ids, root_document, trace_id, Answer, Xray, ALIGNED,
+    array, next_token, reported, reported_trace_ids, root_document, trace_id, Xray, ALIGNED,
 };
 
 /// How long the window every case below asks about is: minutes wide, far shorter
@@ -219,11 +219,6 @@ fn query(case: &Case, token: Option<&str>) -> Value {
         body["NextToken"] = json!(token);
     }
     body
-}
-
-/// The `NextToken` of an answer.
-fn next_token(answer: &Answer) -> Option<String> {
-    answer.get("NextToken").as_str().map(str::to_string)
 }
 
 #[tokio::test]

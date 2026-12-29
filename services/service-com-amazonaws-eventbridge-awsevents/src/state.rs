@@ -769,23 +769,28 @@ pub const WILDCARD_PRINCIPAL: &str = "*";
 /// The policy language writes "every principal" as the bare string `"*"` and a
 /// NAMED principal as an object keyed by the kind of principal it is, so an
 /// account is an Amazon Web Services principal under `AWS` while the wildcard is
-/// the string itself. A whole ACCOUNT is written under `AWS` in the spelling the
-/// REQUEST supplied — "the 12-digit Amazon Web Services account ID that you are
-/// permitting" (`PutPermission$Principal`) — and is not canonicalised to that
-/// account's root ARN: what a read of the bus reports is the value the grant named
-/// (RECORDED). The bare id and the root ARN name one principal all the same, and
-/// a request presenting either is authorized against this statement
+/// the string itself. A whole ACCOUNT named by the bare id the request supplied —
+/// "the 12-digit Amazon Web Services account ID that you are permitting"
+/// (`PutPermission$Principal`) — is written under `AWS` as that account's ROOT
+/// ARN, which is the spelling a policy store reports an account principal in
+/// ([`::service_common::iam_policy_principals::account_root_principal`], shared
+/// with every other policy store of this tree): a read of the bus reports the
+/// principal in that one spelling whichever of the two the grant named (RECORDED).
+/// The bare id and the root ARN name one principal all the same, and a request
+/// presenting either is authorized against this statement
 /// (`service_common::iam_authorization::account_principals` answers both spellings
 /// for one caller).
 ///
-/// It is a FIXED POINT — the value it writes is the value it was given — which is
-/// what lets a client read the document back and install it again as a whole
-/// `Policy` unchanged.
+/// It is a FIXED POINT — a root ARN is no account id, so a value it wrote is one it
+/// leaves alone — which is what lets a client read the document back and install it
+/// again as a whole `Policy` unchanged.
 fn rendered_principal(principal: &str) -> String {
     if principal == WILDCARD_PRINCIPAL {
         return json_text(principal);
     }
-    format!("{{\"AWS\":{}}}", json_text(principal))
+    let named = ::service_common::iam_policy_principals::account_root_principal(principal)
+        .unwrap_or_else(|| principal.to_string());
+    format!("{{\"AWS\":{}}}", json_text(&named))
 }
 
 /// The policy a caller supplied as one whole document, or why it is not a

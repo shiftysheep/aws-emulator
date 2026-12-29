@@ -826,6 +826,11 @@ async fn every_flow_of_a_cluster_settles_for_the_client_that_drives_them() {
             &replica_key,
         )
         .await;
+        // The add-on arm above ends by REMOVING the add-on, and the arms below drive
+        // autoscalers, whose controller reads the usage of a target's pods from the
+        // metrics API that add-on serves — so a client that drives both installs it again
+        // before it autoscales ([`crate::kubernetes_metrics_api::serving_metrics_api`]).
+        crate::kubernetes_metrics_api::serving_metrics_api(&router, cluster).await;
         drive_autoscaler_admission(
             &published,
             case,

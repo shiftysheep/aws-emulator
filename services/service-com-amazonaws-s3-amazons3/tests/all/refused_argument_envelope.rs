@@ -11,8 +11,8 @@
 //! the refusal that says WHICH field the caller must change and what it sent; an SDK error
 //! object surfaces them as `ArgumentName` / `ArgumentValue`. The name is the field as the API
 //! publishes it, and the value is the one the request carried — a string as the request
-//! spelled it, and a TIMESTAMP as the service renders a date (see
-//! [`super::served_envelope_values`]).
+//! spelled it, a TIMESTAMP in a HEADER as the request spelled it too, and one in a request
+//! DOCUMENT as the service renders a date (see [`super::served_envelope_values`]).
 //!
 //! Beside it, the same envelope rule for an object-scoped NOT-FOUND: the document names the
 //! `<Key>` the request addressed, and the `<VersionId>` when the request named one, because
@@ -26,9 +26,9 @@
 //!   metadata read, the delete, the attributes read), so one argument is named the same way
 //!   wherever it arrives;
 //! * the retention table over WHERE the rejected date arrived — the `Retention` document of
-//!   `PutObjectRetention` and the `x-amz-object-lock-retain-until-date` header of the three
-//!   writes that carry one — and over the SPELLING the request used for it, which the
-//!   envelope renders as the service renders a date rather than echoing back; the table of
+//!   `PutObjectRetention`, which reports the instant as the service renders a date, and the
+//!   `x-amz-object-lock-retain-until-date` header of the three writes that carry one, which
+//!   echoes the text as sent — and over the SPELLING the request used for it; the table of
 //!   instants and renderings that rule spans is [`super::served_envelope_values`]'s;
 //! * the not-found table over whether the request named a version at all, and over a key
 //!   carrying XML metacharacters — which the envelope has to escape, so a caller-chosen key
@@ -211,7 +211,7 @@ async fn a_malformed_version_id_is_refused_by_name_wherever_it_arrives() {
 }
 
 #[tokio::test]
-async fn a_retention_date_that_has_passed_is_refused_by_name_and_rendered_as_a_date() {
+async fn a_retention_date_that_has_passed_is_refused_by_name_in_the_field_it_arrived_in() {
     let router = router();
     let name = "argument-envelope-retention";
     lock_enabled_bucket(&router, name).await;
@@ -225,10 +225,11 @@ async fn a_retention_date_that_has_passed_is_refused_by_name_and_rendered_as_a_d
 
     // (case, the text the request spells the date in). Every row is the SAME instant that
     // has gone by, spelled the way a client may send it: the canonical ISO 8601 date-time,
-    // one with a fraction of a second, and one whose fraction is explicitly zero. The
-    // envelope renders the INSTANT rather than echoing the text, so every row — and every
-    // call it arrives on — must carry one and the same value; which rendering that is, over
-    // a table of instants, is pinned by [`super::served_envelope_values`].
+    // one with a fraction of a second, and one whose fraction is explicitly zero. A
+    // DOCUMENT's refusal renders the instant, so every row earns one and the same value
+    // there; a HEADER's echoes the text, so each row earns its own. Which rendering the
+    // document carries, over a table of instants, is pinned by
+    // [`super::served_envelope_values`].
     let a_day_ago = now_seconds() - 24 * 3_600;
     let spellings: Vec<(&str, String)> = vec![
         ("the canonical date-time", iso8601(a_day_ago)),
@@ -268,7 +269,7 @@ async fn a_retention_date_that_has_passed_is_refused_by_name_and_rendered_as_a_d
         );
 
         // And in the `x-amz-object-lock-retain-until-date` HEADER of the writes that carry
-        // one: the field is that header, and the value is that same rendering.
+        // one: the field is that header, and the value is the text the request sent.
         let headers = vec![
             ("x-amz-object-lock-mode", GOVERNANCE_RETENTION_MODE),
             ("x-amz-object-lock-retain-until-date", spelled.as_str()),
@@ -294,7 +295,7 @@ async fn a_retention_date_that_has_passed_is_refused_by_name_and_rendered_as_a_d
                 &answer,
                 &format!("{case}/{call}"),
                 "x-amz-object-lock-retain-until-date",
-                &expected,
+                spelled,
                 RETAIN_UNTIL_MESSAGE,
             );
         }

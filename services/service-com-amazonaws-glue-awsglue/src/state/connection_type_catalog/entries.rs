@@ -1269,7 +1269,9 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
     entry(
         // Amazon Redshift runs a job's SQL either as a database user or as the identity the
         // caller's credentials speak for, which is the pair the view validation of the same
-        // engine is published with too.
+        // engine is published with too. A FEDERATED QUERY reaches the warehouse as a database
+        // user alone, which is what that environment's own row publishes
+        // ([`FEDERATED_WAREHOUSE_ENVIRONMENTS`]).
         "REDSHIFT",
         ConnectionFamily::Relational,
         CONNECTOR_VENDOR_SELF,

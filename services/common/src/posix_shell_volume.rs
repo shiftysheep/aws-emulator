@@ -97,7 +97,12 @@
 //!
 //! Every write is bounded by [`VolumeLimits`], held here rather than in the program's
 //! reach: how many files the tree holds and how many bytes they come to, how long one path
-//! may be, and how many lines and bytes one device keeps. A write past a bound does not
+//! may be, and how many lines and bytes one device keeps. Beside those, the holder of a
+//! filesystem may state how deeply its directories NEST below a path of it
+//! ([`ShellVolume::bound_nesting_under`]), which is the capacity a filesystem reaches by
+//! nesting rather than by bytes. A create refused because a bound is reached is refused for
+//! want of ROOM ([`ShellVolume::has_no_room_for_directory`]), which is not the same answer as
+//! a path that is not there. A write past a bound does not
 //! happen and is reported as the failure it is, so a caller-supplied program cannot grow
 //! this process without a stated ceiling. A write that lands in a MOUNTED filesystem is
 //! bounded by that filesystem's own limits, held by whoever holds its files.
@@ -624,6 +629,10 @@ pub struct ShellVolume {
     sealed_roots: BTreeSet<String>,
     /// The directories the tree has, by absolute path, always including the root.
     directories: BTreeSet<String>,
+    /// How many levels of directories the filesystem at each of these paths holds BELOW that
+    /// path, for the paths whose holder stated a bound ([`ShellVolume::bound_nesting_under`]):
+    /// what a filesystem whose capacity is reached by NESTING rather than by bytes holds.
+    nesting_bounds: BTreeMap<String, usize>,
     /// The devices the tree has, by absolute path.
     devices: BTreeMap<String, Device>,
     /// When each entry of the tree was last written, by absolute path — what
@@ -841,6 +850,7 @@ impl ShellVolume {
             sealed: BTreeSet::new(),
             sealed_roots: BTreeSet::new(),
             directories: BTreeSet::from([ROOT.to_string()]),
+            nesting_bounds: BTreeMap::new(),
             devices: BTreeMap::new(),
             modified: BTreeMap::from([(ROOT.to_string(), SystemTime::now())]),
             held_bytes: 0,
@@ -1168,6 +1178,95 @@ impl ShellVolume {
         }
     }
 
+    /// State that the filesystem at `path` holds directories at most `levels` deep BELOW
+    /// `path` itself, which is the nesting its capacity comes to: a directory deeper than that
+    /// is not created, and the create is refused for want of room
+    /// ([`Self::has_no_room_for_directory`]) rather than as a path that is not there.
+    ///
+    /// A statement about PATHS, as [`Self::seal_directory`] is: it holds for everything under
+    /// `path` whether or not this tree holds anything there yet, and the DEEPEST bound a path
+    /// lies under is the one that bounds it — so a filesystem whose directory carries another
+    /// bounded one keeps its own. Bounding the root bounds the whole tree.
+    pub fn bound_nesting_under(&mut self, path: &str, levels: usize) {
+        if let Some(resolved) = self.resolve(path) {
+            self.nesting_bounds.insert(resolved, levels);
+        }
+    }
+
+    /// Whether the resolved `path` nests deeper than the filesystem it lies in holds
+    /// ([`Self::bound_nesting_under`]) — `false` for a path under no stated bound at all.
+    fn past_the_nesting_bound(&self, resolved: &str) -> bool {
+        let under_the_bound = |root: &str| format!("{}/", root.trim_end_matches('/'));
+        let Some((root, levels)) = self
+            .nesting_bounds
+            .iter()
+            .filter(|(root, _)| resolved.starts_with(&under_the_bound(root)))
+            .max_by_key(|(root, _)| root.len())
+        else {
+            return false;
+        };
+        let below = resolved
+            .strip_prefix(&under_the_bound(root))
+            .unwrap_or_default();
+        below
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .count()
+            > *levels
+    }
+
+    /// The directories this tree would have to make for the resolved `path` to be one of its
+    /// directories — the components of it it does not hold yet, shallowest first — and `None`
+    /// where one of those components is a FILE or a DEVICE of this tree, which is nothing to
+    /// make a directory of and no want of room either.
+    fn directories_missing_for(&self, resolved: &str) -> Option<Vec<String>> {
+        let mut built = String::new();
+        let mut missing: Vec<String> = Vec::new();
+        for segment in resolved.split('/').filter(|segment| !segment.is_empty()) {
+            built.push('/');
+            built.push_str(segment);
+            if self.files.contains_key(&built) || self.devices.contains_key(&built) {
+                return None;
+            }
+            if !self.directories.contains(&built) {
+                missing.push(built.clone());
+            }
+        }
+        Some(missing)
+    }
+
+    /// Whether this tree has NO ROOM for the directory `path`: making it would take the tree
+    /// past how many directories it holds at once ([`VolumeLimits::directories`]), or `path`
+    /// nests deeper than the filesystem it lies in holds ([`Self::bound_nesting_under`]).
+    ///
+    /// The `ENOSPC` of it, and the question the utility that failed to make the directory asks
+    /// to word its own diagnostic: a create a filesystem refuses because it has no room is not
+    /// a create of a path that is not there, so the two are reported differently — a caller
+    /// cannot tell a storage limit from a mistyped parent otherwise.
+    #[must_use]
+    pub fn has_no_room_for_directory(&self, path: &str) -> bool {
+        let Some(resolved) = self.resolve(path) else {
+            return false;
+        };
+        if let Some(answer) = self.in_mount(&resolved, |files, inside| {
+            files.has_no_room_for_directory(inside)
+        }) {
+            return answer;
+        }
+        if self.past_the_nesting_bound(&resolved) {
+            return true;
+        }
+        let Some(missing) = self.directories_missing_for(&resolved) else {
+            return false;
+        };
+        !missing.is_empty()
+            && self
+                .directories
+                .len()
+                .saturating_add(missing.len())
+                > self.limits.directories
+    }
+
     /// Whether `path` is one a program may not write: a sealed FILE, or a path at or under a
     /// sealed DIRECTORY ([`Self::seal_directory`]).
     ///
@@ -1208,9 +1307,10 @@ impl ShellVolume {
 
     /// Make `path` a directory, with every directory above it — `mkdir -p`'s whole effect.
     ///
-    /// `false` when the tree is at [`VolumeLimits::directories`], when a FILE already
-    /// holds one of those paths, which is what makes the command fail rather than replace
-    /// it, or when the path is one a program may not write ([`Self::is_read_only`]).
+    /// `false` when the tree is at [`VolumeLimits::directories`], when the path nests deeper
+    /// than the filesystem it lies in holds ([`Self::bound_nesting_under`]), when a FILE
+    /// already holds one of those paths, which is what makes the command fail rather than
+    /// replace it, or when the path is one a program may not write ([`Self::is_read_only`]).
     pub fn make_directories(&mut self, path: &str) -> bool {
         if self.is_read_only(path) {
             return false;
@@ -1230,18 +1330,14 @@ impl ShellVolume {
         }) {
             return made;
         }
-        let mut built = String::new();
-        let mut made: Vec<String> = Vec::new();
-        for segment in resolved.split('/').filter(|segment| !segment.is_empty()) {
-            built.push('/');
-            built.push_str(segment);
-            if self.files.contains_key(&built) || self.devices.contains_key(&built) {
-                return false;
-            }
-            if !self.directories.contains(&built) {
-                made.push(built.clone());
-            }
+        // The nesting the filesystem this path lies in holds: a directory below that is one it
+        // has no room for, so it is not made at all.
+        if self.past_the_nesting_bound(&resolved) {
+            return false;
         }
+        let Some(made) = self.directories_missing_for(&resolved) else {
+            return false;
+        };
         if self.directories.len().saturating_add(made.len()) > self.limits.directories {
             return false;
         }

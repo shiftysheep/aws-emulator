@@ -16,17 +16,17 @@
 //!    the text. It holds for every operation that resolves such a reference,
 //!    `CreateVpcConnection` included — the shape is this SERVICE's, so an
 //!    operation whose own union does not list it widens it in and answers the
-//!    same payload (`vpc_connection_target_resolution.rs`). Every
-//!    cluster-keyed resource family of this service states that one sentence,
-//!    whether or not this endpoint ever held one, while the REPLICATOR surface
-//!    states it behind the `Invalid parameter <member>: ` framing it puts in
-//!    front of every refusal it makes about one of its own parameters — naming
-//!    its member in `invalidParameter` as well.
-//! 2. A request is READ before what it names is resolved: a member the operation
-//!    reads as an ARN of a particular kind is refused on that reading whatever
-//!    the resource the request addresses resolves to, while the VALUE of a member
-//!    the operation does not read as such a reference is judged only once that
-//!    resource has resolved.
+//!    same payload (`vpc_connection_target_resolution.rs`). EVERY resource family
+//!    of this service states that one sentence whole, the REPLICATOR surface
+//!    included and whether or not this endpoint ever held one: the
+//!    `Invalid parameter <member>: ` framing that surface puts in front of a
+//!    refusal about the VALUE of one of its own parameters is not how an absence
+//!    is stated.
+//! 2. The resource a request is ADDRESSED to is resolved before the VALUE of any
+//!    body member is judged: a request addressed to a resource this endpoint
+//!    holds no record of is refused as that absence whatever its body carries,
+//!    and the body member's own value is answered only once that resource has
+//!    resolved.
 //! 3. The tagging operations take the ARN of a resource of a kind this service
 //!    TAGS; a `ResourceArn` naming any other kind is the caller's own input to
 //!    fix — HTTP 400 `BadRequestException` in a fixed sentence — whether or not
@@ -53,20 +53,19 @@ use crate::kafka_harness::{pct, ClusterRequest, Emulator, Reply, ACCOUNT, REGION
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The member the replicator surface resolves its target through, as the wire
-/// spells it — the one surface of this service that states the member at fault in
-/// the not-found message as well as in `invalidParameter`.
+/// spells it.
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
 /// The WHOLE not-found message the surface that carried `member` answers: the
-/// fixed sentence, behind the `Invalid parameter <member>: ` framing on the
-/// replicator surface and bare on the cluster-keyed families — the member at fault
-/// travels in `invalidParameter` either way.
+/// fixed sentence, on every family of this service alike — the member at fault
+/// travels in `invalidParameter` and nowhere else, the REPLICATOR surface
+/// ([`REPLICATOR_ARN_MEMBER`]) included.
 fn not_found_message(member: &str) -> String {
-    if member == REPLICATOR_ARN_MEMBER {
-        format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}")
-    } else {
-        RESOURCE_NOT_FOUND.to_string()
-    }
+    assert!(
+        !member.is_empty(),
+        "a refusal of an absence names the member it was handed, got {member:?}"
+    );
+    RESOURCE_NOT_FOUND.to_string()
 }
 
 /// The whole message the tagging operations answer a well-formed `ResourceArn` they cannot
@@ -113,9 +112,8 @@ fn ghost_replicator(name: &str) -> String {
 /// parameter at fault and carrying NOTHING of `reference` — the reference itself,
 /// the region or the account — in its message.
 fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str) {
-    // The WHOLE message of the surface that carried the reference: the member at
-    // fault is reported in `invalidParameter` on every family, and stated in the
-    // sentence as well on the one surface that frames it there.
+    // The WHOLE message of the surface that carried the reference: one sentence on
+    // every family, with the member at fault reported in `invalidParameter` alone.
     let expected = not_found_message(member);
     let expected = expected.as_str();
     assert_eq!(
@@ -281,9 +279,9 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
 }
 
 /// RULE 1, on the replicator surface: the replicator APIs word every reference
-/// they resolve nothing for the same way — the service's one fixed sentence behind this
-/// surface's framing of the parameter at fault, with `replicatorArn` reported in
-/// `invalidParameter` as well —
+/// they resolve nothing for the same way — the service's one fixed sentence whole, with
+/// `replicatorArn` reported in
+/// `invalidParameter` —
 /// whether
 /// the ARN names a replicator this region HELD and released or one it never
 /// minted. Both are the same 404 `NotFoundException`, both name `replicatorArn`
@@ -440,16 +438,16 @@ async fn a_released_replicator_is_worded_like_one_that_never_existed() {
     }
 }
 
-/// RULE 2: what the REQUEST ALONE decides is settled before the resource it is
-/// addressed to is resolved, so a `SecretArnList` entry the association cannot
-/// read as a Secrets Manager secret reference answers ahead of the cluster the
-/// batch addresses — while the DISASSOCIATION, which reads no entry at all (it
-/// answers every entry that names no association of the cluster per item), is
-/// answered about that cluster
+/// RULE 2: the resource a request is ADDRESSED to is resolved before the VALUE of
+/// any body member is judged, so a `SecretArnList` entry the association cannot
+/// read as a Secrets Manager secret reference is answered only once the cluster
+/// the batch addresses has resolved — a batch addressed to a cluster this endpoint
+/// holds no record of is the absence, whatever its entries carry, on the
+/// association exactly as on the DISASSOCIATION
 /// (`scram_secret_reference_order.rs` carries the table over both kinds of
 /// unreadable entry).
 #[tokio::test]
-async fn a_scram_batch_answers_an_unreadable_secret_before_the_cluster_miss() {
+async fn a_scram_batch_answers_the_cluster_miss_before_an_unreadable_secret() {
     let emulator = Emulator::new();
     let ghost = ghost_cluster("scram-order-ghost");
     let live = emulator
@@ -494,9 +492,9 @@ async fn a_scram_batch_answers_an_unreadable_secret_before_the_cluster_miss() {
             .await;
         assert_not_found(&reply, &case, "clusterArn", &ghost);
 
-        // The ASSOCIATION reads every entry before it resolves the cluster: the
-        // unreadable entry answers whatever cluster the batch addresses — the one
-        // this endpoint holds no record of included.
+        // The ASSOCIATION resolves the cluster the batch is addressed to first: a
+        // cluster this endpoint holds no record of is the absence, whatever the
+        // entries carry.
         let case =
             format!("BatchAssociateScramSecret with {list_case} against an absent cluster");
         let reply = emulator
@@ -506,19 +504,7 @@ async fn a_scram_batch_answers_an_unreadable_secret_before_the_cluster_miss() {
                 Some(json!({ "secretArnList": secrets })),
             )
             .await;
-        assert_eq!(
-            (reply.status, reply.error_code()),
-            (400, "BadRequestException"),
-            "case {case}: expected the parameter refusal of an unreadable entry, got {} {}",
-            reply.status,
-            reply.body
-        );
-        assert_eq!(
-            reply.at("/invalidParameter").as_str(),
-            Some("secretArnList"),
-            "case {case}: expected the refusal to name secretArnList, got {}",
-            reply.body
-        );
+        assert_not_found(&reply, &case, "clusterArn", &ghost);
 
         let case = format!("BatchAssociateScramSecret with {list_case} against a live cluster");
         let reply = emulator
@@ -543,9 +529,9 @@ async fn a_scram_batch_answers_an_unreadable_secret_before_the_cluster_miss() {
         );
     }
 
-    // The other side of the rule, so the rows above are not a blanket answer: a
-    // batch the association CAN read is answered about the cluster the request
-    // addresses — the absence for the ghost, and service for the live one.
+    // The other side of the rule, so the rows above are not a blanket answer about
+    // the cluster: the same unreadable entries ARE answered once the cluster
+    // resolves, and a batch the association can read is served there.
     let readable = json!([GOOD_SECRET]);
     let reply = emulator
         .call(

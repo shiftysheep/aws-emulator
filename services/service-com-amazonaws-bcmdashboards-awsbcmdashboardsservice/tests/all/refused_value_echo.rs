@@ -4,11 +4,10 @@
 //! domain a member's declared `@range` refuses.
 //!
 //! The rule: a refusal of a numeric value outside its member's modelled `@range` names the
-//! member the number sat at and the bound it broke, and states NO value — whatever the
-//! magnitude or sign of what was submitted, the sentence is the one template over that member
-//! and that bound, with nothing of the refused number in it. The rule is the constraint
-//! CLASS's: it holds for every `@range` member of this service's surface, where a string class
-//! quotes the value it was given.
+//! member it sat at and the bound it broke and states NO value — whatever the magnitude or sign
+//! of what was submitted, the sentence is the one template over that member and that bound. The
+//! rule is the constraint CLASS's: it holds for every `@range` member of this service's
+//! surface, where a string class quotes the value it was given instead.
 //!
 //! This suite is the domain sweep behind the sibling table in
 //! `tests/all/range_refusal_wording.rs`, whose helpers it states the clause with: that table
@@ -17,7 +16,7 @@
 //! VALUE varies — exhaustively through the integers either side of each bound, then out to
 //! the extremes an `integer` member admits — at a top-level member of both listings and at a
 //! member nested under a list element. The bound check widens a value to compare it, so an
-//! extreme magnitude is where a rendering of it could leak into the sentence while the
+//! extreme magnitude is where a value could leak back into the sentence while the
 //! neighbourhood of the bound still looked right.
 //!
 //! Sources for the bounds: `smithy_query(query="closure",
@@ -77,7 +76,7 @@ pub(crate) fn outside(min: i64, max: i64) -> Vec<(i64, String)> {
 }
 
 #[tokio::test]
-async fn a_page_size_outside_its_range_names_its_member_and_bound_and_states_no_value() {
+async fn a_page_size_outside_its_range_names_its_member_and_bound_alone() {
     let router = router();
 
     // The same member on both listings: the form of the clause belongs to the class, not to
@@ -105,20 +104,20 @@ async fn a_page_size_outside_its_range_names_its_member_and_bound_and_states_no_
             );
             assert!(
                 message.contains(&format!("{VALUELESS_OPENING}maxResults'")),
-                "case {operation} maxResults {submitted}: the clause must name the member it \
-                 refused the number at, got {body}"
+                "case {operation} maxResults {submitted}: the clause must name the member with \
+                 no value half, got {body}"
             );
             assert!(
                 !message.contains(VALUE_HALF_OPENING),
-                "case {operation} maxResults {submitted}: the refusal must state no value \
-                 half, got {body}"
+                "case {operation} maxResults {submitted}: the refusal must state no value, \
+                 got {body}"
             );
         }
     }
 }
 
 #[tokio::test]
-async fn a_nested_member_outside_its_range_states_no_number_either() {
+async fn a_nested_member_outside_its_range_states_no_value_either() {
     let router = router();
 
     // The rule holds wherever a `@range` member sits: a widget's `width` (2..6) and
@@ -165,8 +164,8 @@ async fn a_nested_member_outside_its_range_states_no_number_either() {
                 );
                 assert!(
                     !message.contains(VALUE_HALF_OPENING),
-                    "case {operation} {member} {submitted}: the refusal must state no value \
-                     half, got {body}"
+                    "case {operation} {member} {submitted}: the refusal must state no value, \
+                     got {body}"
                 );
             }
         }
@@ -250,8 +249,8 @@ async fn both_layers_applying_the_page_size_range_state_one_sentence() {
             assert!(
                 at_the_guard.contains(&format!("{VALUELESS_OPENING}maxResults'"))
                     && !at_the_guard.contains(VALUE_HALF_OPENING),
-                "case {operation} maxResults {submitted}: the refusal must state no value, got \
-                 {at_the_guard:?}"
+                "case {operation} maxResults {submitted}: the refusal must state no value, \
+                 got {at_the_guard:?}"
             );
         }
 

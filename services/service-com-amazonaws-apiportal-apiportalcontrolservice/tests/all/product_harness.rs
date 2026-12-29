@@ -35,8 +35,9 @@ pub const DISPLAY_NAME_MAX: usize = 255;
 /// `ProductDescription`'s modelled `@length`, from the same operation.
 pub const DESCRIPTION_MAX: usize = 1024;
 
-/// `MaxResults`' modelled `@range`, from
-/// `smithy_query(query="operation", operation="ListProducts")`.
+/// `MaxResults`' modelled `@range`, the same bound every listing of this service carries,
+/// from `smithy_query(query="operation", operation="ListProducts")` and
+/// `smithy_query(query="operation", operation="ListDiscoveryStatuses")`.
 pub const MAX_RESULTS_MIN: i64 = 1;
 pub const MAX_RESULTS_MAX: i64 = 100;
 
@@ -119,6 +120,41 @@ impl Emulator {
         }
     }
 
+    /// Dispatch a request and hand back the status and the RAW body, for an address this
+    /// emulator serves something other than a modelled API envelope at — a page a caller
+    /// FOLLOWS rather than calls.
+    pub async fn call_raw(&self, method: &str, uri: &str) -> RawAnswer {
+        let request = http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "apiportal.us-west-2.amazonaws.com")
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential=AKIDEXAMPLE/20260101/{REGION}/apiportal/aws4_request, \
+                     SignedHeaders=host, Signature=deadbeef"
+                ),
+            )
+            .body(bytes::Bytes::new())
+            .expect("a well-formed test request");
+
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let body = String::from_utf8_lossy(&response.into_body()).into_owned();
+        RawAnswer {
+            status,
+            content_type,
+            body,
+        }
+    }
+
     pub async fn create_product(&self, request: &Value) -> Answer {
         self.call("POST", "/products", request).await
     }
@@ -166,6 +202,22 @@ impl Emulator {
         self.call(
             "GET",
             &format!("/portals/{}", encode(portal_id)),
+            &Value::Null,
+        )
+        .await
+    }
+
+    /// `UpdatePortal`: `PATCH /portals/{portalId}`.
+    pub async fn update_portal(&self, portal_id: &str, request: &Value) -> Answer {
+        self.call("PATCH", &format!("/portals/{}", encode(portal_id)), request)
+            .await
+    }
+
+    /// `CreatePortalPreview`: `POST /portals/{portalId}/preview`.
+    pub async fn create_portal_preview(&self, portal_id: &str) -> Answer {
+        self.call(
+            "POST",
+            &format!("/portals/{}/preview", encode(portal_id)),
             &Value::Null,
         )
         .await
@@ -382,6 +434,14 @@ impl Default for Emulator {
     }
 }
 
+/// What the emulator answered at an address it serves a document at: the HTTP status, the
+/// media type it announced and the document itself.
+pub struct RawAnswer {
+    pub status: u16,
+    pub content_type: String,
+    pub body: String,
+}
+
 /// What the emulator answered: the HTTP status, the JSON body and the wire error code the
 /// answer names in `x-amzn-errortype` — the header `restJson1` resolves an error shape from,
 /// which is where a refusal stated AHEAD of the service's own envelope carries its code.
@@ -445,6 +505,88 @@ impl Answer {
     pub fn display_order(&self) -> &Value {
         &self.body["displayOrder"]
     }
+}
+
+/// `ListDiscoveryStatuses` with the query string `query` (already assembled, without
+/// `?`), shared by every suite that lists the account's discovery statuses.
+pub async fn list_statuses(emulator: &Emulator, query: &str) -> Answer {
+    let uri = if query.is_empty() {
+        "/discovery/statuses".to_string()
+    } else {
+        format!("/discovery/statuses?{query}")
+    };
+    emulator.call("GET", &uri, &Value::Null).await
+}
+
+/// `PutDiscoveryConfiguration` naming `sources`, omitting the member entirely when there
+/// are none — which is what removes every source from the configuration.
+pub async fn put_sources(emulator: &Emulator, sources: &[&str]) -> Answer {
+    let request = if sources.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::json!({ "discoverySources": sources })
+    };
+    emulator
+        .call("PUT", "/discovery-configuration", &request)
+        .await
+}
+
+/// A colour set every portal fixture carries, since `CustomColors` makes all six members
+/// `@required` (`smithy_query(query="shape", shape="CustomColors")`). Stated once here, so
+/// every suite that creates a portal sends the one shape the model admits.
+pub fn portal_custom_colors() -> Value {
+    serde_json::json!({
+        "backgroundColor": "#ffffff",
+        "navigationColor": "#f2f3f3",
+        "headerColor": "#232f3e",
+        "textColor": "#16191f",
+        "accentColor": "#0073bb",
+        "errorValidationColor": "#d13212",
+    })
+}
+
+/// `portalContent` with `display_name` and `description` — the two members a caller
+/// chooses (`smithy_query(query="shape", shape="PortalContent")`) — over that colour set.
+/// An absent `description` leaves the member out of the request entirely.
+pub fn portal_content(display_name: &str, description: Option<&str>) -> Value {
+    let mut content = serde_json::json!({
+        "displayName": display_name,
+        "theme": {"customColors": portal_custom_colors()},
+    });
+    if let Some(description) = description {
+        content["description"] = serde_json::json!(description);
+    }
+    content
+}
+
+/// `authorization` for a portal readers do not sign in to, with fine-grained access
+/// control off (`smithy_query(query="shape", shape="Authorization")`).
+pub fn portal_public_authorization() -> Value {
+    serde_json::json!({
+        "authorizationConfig": {"none": {}},
+        "fineGrainedAccessControl": "DISABLED",
+    })
+}
+
+/// A `CreatePortal` request for a portal readers do not sign in to, served on
+/// `endpoint_configuration` — the union alternative the request brings
+/// (`smithy_query(query="shape", shape="EndpointConfigurationRequest")`).
+pub fn portal_create_request(
+    display_name: &str,
+    description: Option<&str>,
+    endpoint_configuration: Value,
+) -> Value {
+    serde_json::json!({
+        "portalContent": portal_content(display_name, description),
+        "endpointConfiguration": endpoint_configuration,
+        "authorization": portal_public_authorization(),
+    })
+}
+
+/// The `none` alternative of `EndpointConfigurationRequest`: "serve the portal only on its
+/// default domain".
+pub fn no_custom_domain() -> Value {
+    serde_json::json!({"none": {}})
 }
 
 /// Percent-encode a value for one URI path segment, the way an AWS SDK encodes an

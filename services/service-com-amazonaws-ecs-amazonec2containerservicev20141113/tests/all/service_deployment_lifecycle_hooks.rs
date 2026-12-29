@@ -9,7 +9,9 @@
 //! moves it on — `CONTINUE` to the next such stage, or to the end of the rollout when it
 //! has none left, and `ROLLBACK` onto the service revision the rollout before it released —
 //! and a request that names a rollout nothing recorded, or a hook that is not the one
-//! waiting for an action, is refused and changes nothing.
+//! waiting for an action, is refused and changes nothing. The action a hook was closed BY is
+//! the exception: presented again it is the call that has already had its effect, answered
+//! rather than refused, and it reopens nothing.
 //!
 //! The docs the rows are read off:
 //!
@@ -891,6 +893,180 @@ async fn requests_that_name_no_waiting_hook_are_refused() {
             hook["status"],
             json!("FAILED"),
             "case \"ended rollout\": expected the unanswered hook to have failed, got {hook}"
+        );
+    }
+}
+
+/// RULE: the action a `PAUSE` hook was closed BY is idempotent — the same action presented on
+/// that hook again is the call that has already had its effect, so it is answered with the
+/// rollout's own ARN and reopens nothing — while the OTHER action names a hook this call can no
+/// longer act on and is refused.
+///
+/// The rows differ along how often the action is presented again and the stage it is taken at;
+/// each configures a second hooked stage behind that one, so the rollout stands at a hook for
+/// as long as the presentations take and no row depends on how fast the host runs.
+#[tokio::test]
+async fn the_action_a_hook_was_closed_by_is_idempotent() {
+    let router = service();
+    cluster_with_capacity(&router, CLUSTER, "capacity").await;
+
+    // (case, how many times the action is presented AGAIN, the stage it is taken at, the stage
+    //  configured behind it)
+    let rows: &[(&str, usize, &str, &str)] = &[
+        ("presented again", 1, "PRE_SCALE_UP", "POST_SCALE_UP"),
+        (
+            "presented three times over",
+            3,
+            "RECONCILE_SERVICE",
+            "POST_PRODUCTION_TRAFFIC_SHIFT",
+        ),
+    ];
+    for (index, (case, repeats, stage, behind)) in rows.iter().enumerate() {
+        let family = format!("idempotent{index}");
+        let definition = register_definition(&router, &family, case).await;
+        let name = format!("idempotent-service-{index}");
+        // A `CONTINUE` takes the rollout on to the stage behind the one it was waiting at, so
+        // every row configures one there: the rollout then waits at that hook however long the
+        // presentations below take, rather than reaching an end its own status would be read
+        // for.
+        let arn = create_service(
+            &router,
+            &name,
+            &definition,
+            Some(configuration(vec![
+                pause_hook(&[stage], None),
+                pause_hook(&[behind], None),
+            ])),
+            case,
+        )
+        .await;
+        let deployment = poll_awaiting_hook(&router, &arn, case).await;
+        let (hook, _) = awaiting_hook(&deployment, case);
+        let hook_id = string(&hook, "hookId", case);
+
+        // The call that closes the hook, and then the same call again: each of them answers
+        // with the rollout's own ARN, and the hook keeps the status its action left it in.
+        for presented in 0..=*repeats {
+            let answered =
+                continue_deployment(&router, &arn, &hook_id, Some("CONTINUE"), case).await;
+            assert_eq!(
+                answered, arn,
+                "case {case:?}: presentation {presented}: expected the rollout's own ARN, got \
+                 {answered:?}"
+            );
+            let after = describe_deployment(&router, &arn, case).await;
+            let standing = list(&after, "lifecycleHookDetails", case)
+                .into_iter()
+                .find(|held| held["hookId"] == json!(hook_id))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected the rollout to keep reporting its own hook, \
+                         got {after}"
+                    )
+                });
+            assert_eq!(
+                standing["status"],
+                json!(SUCCEEDED),
+                "case {case:?}: presentation {presented}: expected the hook to stay {SUCCEEDED}, \
+                 got {standing}"
+            );
+        }
+
+        // The OTHER action is not the call that was made: it names a hook this call can no
+        // longer act on, and the rollout is still under way, so the hook is the only thing the
+        // refusal can be about.
+        let (code, message) = refusal(
+            &router,
+            "ContinueServiceDeployment",
+            json!({
+                "serviceDeploymentArn": &arn,
+                "hookId": &hook_id,
+                "action": "ROLLBACK",
+            }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            ("InvalidParameterException", HOOK_UNAVAILABLE),
+            "case {case:?}: expected the other action on a closed hook to be refused, got {code} \
+             with {message:?}"
+        );
+    }
+}
+
+/// RULE: the action a hook was closed by is taken ONCE — a `ROLLBACK` presented again rolls
+/// nothing back a second time, and once the rollback the first one started has run its course
+/// the rollout stands in a terminal `ServiceDeploymentStatus`, which this operation reads
+/// before any hook of it.
+///
+/// The idempotency rule's own BOUNDARY, asserted on the rollout rather than on the hook: the
+/// end is waited for as a condition, so what the row asserts holds whatever the host's pace.
+#[tokio::test]
+async fn a_rollback_taken_at_a_hook_is_not_taken_twice() {
+    let case = "a ROLLBACK presented again";
+    let router = service();
+    cluster_with_capacity(&router, CLUSTER, "capacity").await;
+    let definition = register_definition(&router, "rolledback", case).await;
+
+    // A `ROLLBACK` goes back to "the previous service revision", so the service has to have
+    // released one: the rollout acted on below is the SECOND.
+    let first = create_service(&router, "rolledback-service", &definition, None, case).await;
+    poll_deployment_status(&router, &first, "SUCCESSFUL", case).await;
+    let next = register_definition(&router, "rolledback", case).await;
+    let arn = update_service(
+        &router,
+        "rolledback-service",
+        &next,
+        Some(configuration(vec![pause_hook(&["PRE_SCALE_UP"], None)])),
+        case,
+    )
+    .await;
+    let deployment = poll_awaiting_hook(&router, &arn, case).await;
+    let (hook, _) = awaiting_hook(&deployment, case);
+    let hook_id = string(&hook, "hookId", case);
+
+    let answered = continue_deployment(&router, &arn, &hook_id, Some("ROLLBACK"), case).await;
+    assert_eq!(
+        answered, arn,
+        "case {case:?}: expected the rolled-back rollout's own ARN, got {answered:?}"
+    );
+
+    // The rollback runs its course: the rollout ends in the status that names it, carrying the
+    // revision it put back.
+    let ended = poll_deployment_status(&router, &arn, "ROLLBACK_SUCCESSFUL", case).await;
+    let rolled_back = ended["rollback"].clone();
+    assert!(
+        rolled_back["serviceRevisionArn"].is_string(),
+        "case {case:?}: expected the rollback to name the revision it put back, got {ended}"
+    );
+
+    // And the same ROLLBACK again takes none: the rollout it names has ended, which is what the
+    // operation reports, and nothing of the rollback or of the hook moves.
+    let (code, message) = refusal(
+        &router,
+        "ContinueServiceDeployment",
+        json!({ "serviceDeploymentArn": &arn, "hookId": &hook_id, "action": "ROLLBACK" }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        ("InvalidParameterException", TERMINAL_STATES),
+        "case {case:?}: expected the ended rollout's own refusal, got {code} with {message:?}"
+    );
+    let after = describe_deployment(&router, &arn, case).await;
+    assert_eq!(
+        (after["status"].clone(), after["rollback"].clone()),
+        (ended["status"].clone(), rolled_back),
+        "case {case:?}: expected the repeat to roll nothing back a second time, got {after}"
+    );
+    for held in list(&after, "lifecycleHookDetails", case) {
+        assert_eq!(
+            held["status"],
+            json!(FAILED),
+            "case {case:?}: expected the hook the rollback was taken at to stay {FAILED}, got \
+             {held}"
         );
     }
 }

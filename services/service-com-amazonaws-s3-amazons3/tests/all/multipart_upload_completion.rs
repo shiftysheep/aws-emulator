@@ -2176,11 +2176,13 @@ async fn a_completion_of_a_composed_upload_requires_every_parts_checksum() {
     }
 }
 
-/// RULE, same rule from the other side: what a part has to carry is the checksum under the
-/// upload's OWN algorithm, so a part naming another algorithm's checksum is still missing
-/// the one the composition needs.
+/// RULE, same rule from the other side: the only digest S3 holds for a stored part is the one
+/// it computed when the part arrived, under the algorithm that write settled — so a value a
+/// completion states for a part under ANY other algorithm is not what S3 received for it,
+/// whatever the part's bytes would digest to, and the completion is refused `BadDigest` naming
+/// that algorithm and that part rather than assembled.
 #[tokio::test]
-async fn a_part_naming_another_algorithms_checksum_is_still_missing_the_uploads() {
+async fn a_part_naming_another_algorithms_checksum_is_not_a_digest_s3_holds_for_it() {
     let router = router();
     let name = "multipart-other-algorithm-checksum-bucket";
     bucket(&router, name).await;
@@ -2225,9 +2227,15 @@ async fn a_part_naming_another_algorithms_checksum_is_still_missing_the_uploads(
             text(&refused)
         );
         let expected_message = format!(
-            "The upload was created using a {} checksum. The complete request must include \
-             the checksum for each part. It was missing for part 1 in the request.",
-            algorithm.to_ascii_lowercase()
+            "The {} you specified for part 1 did not match what we received.",
+            other.to_ascii_lowercase()
+        );
+        assert_eq!(
+            refused.error_code(),
+            "BadDigest",
+            "case {case:?}: expected the digest refusal BadDigest, got {:?} with body {:?}",
+            refused.error_code(),
+            text(&refused)
         );
         assert_eq!(
             refused.error_message(),

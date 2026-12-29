@@ -145,24 +145,24 @@ impl From<ListRuleExecutionsErrorModeled> for ListRuleExecutionsError {
 /// 100", so the default is also the maximum a page may carry.
 const DEFAULT_RULE_EXECUTIONS_PER_PAGE: usize = 100;
 
-/// Every execution id the filter names: `pipelineExecutionId` and the one
-/// `latestInPipelineExecution` requires. Both members name a pipeline execution, so
-/// both are checked against the store the same way.
-fn filtered_execution_ids(filter: Option<&RuleExecutionFilter>) -> Vec<&str> {
+/// Every execution id the filter names, each with the text a refusal states it by:
+/// `pipelineExecutionId` and the one `latestInPipelineExecution` requires. Both members
+/// name a pipeline execution, so both are checked against the store the same way
+/// ([`crate::state::filtered_execution_ids`], which `ListActionExecutions` resolves the
+/// same two members of its own filter through).
+fn filtered_execution_ids(
+    filter: Option<&RuleExecutionFilter>,
+) -> Vec<crate::state::FilteredExecutionId<'_>> {
     let Some(filter) = filter else {
         return Vec::new();
     };
-    filter
-        .pipeline_execution_id
-        .as_deref()
-        .into_iter()
-        .chain(
-            filter
-                .latest_in_pipeline_execution
-                .as_ref()
-                .map(|latest| latest.pipeline_execution_id.as_str()),
-        )
-        .collect()
+    crate::state::filtered_execution_ids(
+        filter.pipeline_execution_id.as_deref(),
+        filter
+            .latest_in_pipeline_execution
+            .as_ref()
+            .map(|latest| latest.pipeline_execution_id.as_str()),
+    )
 }
 
 /// The `ListRuleExecutions` operation.
@@ -243,15 +243,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `PipelineExecutionNotFoundException` is documented for exactly this: an
         // execution that "cannot be found, or an execution ID does not belong to the
-        // specified pipeline". As in `ListActionExecutions`, the id arrives in a FILTER
-        // that is resolved before the sentence is formatted, so the id slot carries
-        // `crate::state::UNRESOLVED_EXECUTION_ID` for a filter that resolved to no
-        // execution.
+        // specified pipeline". As in `ListActionExecutions`, the refusal names the
+        // execution the REQUEST named as the filter member that carried the id states it
+        // ([`filtered_execution_ids`]), so a caller learns which id was rejected.
         let selected = filtered_execution_ids(input.filter.as_ref());
-        for execution_id in &selected {
+        for filtered in &selected {
             let belongs = state
                 .executions
-                .get(*execution_id)
+                .get(filtered.id)
                 .is_some_and(|record| record.pipeline_name == input.pipeline_name);
             if !belongs {
                 return Err(
@@ -261,7 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 crate::state::pipeline_execution_not_found_message(
                                     crate::state::PipelineExecutionNotFoundWording::Named,
                                     &input.pipeline_name,
-                                    crate::state::UNRESOLVED_EXECUTION_ID,
+                                    filtered.reported,
                                 ),
                             ),
                         },
@@ -283,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 selected.is_empty()
                     || selected
                         .iter()
-                        .any(|id| *id == record.pipeline_execution_id)
+                        .any(|filtered| filtered.id == record.pipeline_execution_id)
             })
             .collect();
 

@@ -674,6 +674,117 @@ async fn each_header_line_is_its_own_block() {
     }
 }
 
+/// Where one plan section's plan body ends: the index of the `]` line that closes the
+/// Neptune step list of the section headed `name`.
+fn plan_body_end(lines: &[&str], name: &str, case: &str, report: &str) -> usize {
+    let heading = lines.iter().position(|line| *line == name).unwrap_or_else(|| {
+        panic!("case {case:?}: the report has no {name:?} section:\n{report}");
+    });
+    lines
+        .iter()
+        .skip(heading)
+        .position(|line| *line == "]")
+        .map(|offset| offset + heading)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the {name:?} section's plan body is never closed:\n{report}");
+        })
+}
+
+/// RULE: every section of the report is closed the same way, whatever the plan pushed down —
+/// a plan section by its plan body's `]`, then the `+ not converted into Neptune steps:`
+/// trailer position (an EMPTY line where the plan left no step to the step iterators), then
+/// the blank line that separates the section from the next heading; and the LAST section is
+/// terminated by that blank line too, so the whole blob is a sequence of blank-line-delimited
+/// blocks however much of the traversal went down.
+#[tokio::test]
+async fn every_section_is_closed_by_its_trailer_position_and_blank_line() {
+    let Emulator { router, .. } = emulator();
+    for case in CASES {
+        let report = explain(&router, case.query).await.text();
+        let lines: Vec<&str> = report.lines().collect();
+
+        for (name, trailer, next) in [
+            (
+                "Converted Traversal",
+                case.not_converted.0,
+                "Optimized Traversal",
+            ),
+            ("Optimized Traversal", case.not_converted.1, "Predicates"),
+        ] {
+            let closed = plan_body_end(&lines, name, case.case, &report);
+            let closing: Vec<&str> = lines.iter().skip(closed + 1).take(3).copied().collect();
+            assert_eq!(
+                closing,
+                vec![trailer.unwrap_or(""), "", next],
+                "case {:?}: the {name:?} section must close with its trailer line, the blank \
+                 line that terminates it and then {next:?}; got {closing:?}",
+                case.case
+            );
+        }
+
+        // Nothing was written to this graph, so the count the last section states is zero —
+        // and it is terminated like every section before it.
+        let tail: Vec<&str> = lines.split_at(lines.len().saturating_sub(2)).1.to_vec();
+        assert_eq!(
+            tail,
+            vec!["# of predicates: 0", ""],
+            "case {:?}: the report's last section must be terminated by its blank line like \
+             every earlier one, it ends {tail:?}",
+            case.case
+        );
+        assert!(
+            report.ends_with("\n\n"),
+            "case {:?}: the blob must end with the newline terminating its last content line \
+             and the empty line terminating the section, it ends {tail:?}",
+            case.case,
+        );
+    }
+}
+
+/// RULE (continued): the last section is terminated by its blank line whatever the count it
+/// states, which is a fact of the graph and not of the report's layout.
+#[tokio::test]
+async fn the_last_section_is_terminated_whatever_it_counts() {
+    for case in PREDICATE_COUNTS {
+        let Emulator { router, .. } = emulator();
+        for write in case.writes {
+            let answer = call(
+                &router,
+                "POST",
+                "/opencypher",
+                Some(json!({ "query": write })),
+            )
+            .await;
+            assert_eq!(
+                answer.status,
+                200,
+                "case {:?}: the write {write:?} must be taken, got {} with {:?}",
+                case.case,
+                answer.status,
+                answer.text()
+            );
+        }
+
+        let report = explain(&router, "g.V().hasLabel('Airport').count()")
+            .await
+            .text();
+        let terminated = format!("\n# of predicates: {}\n\n", case.count);
+        let tail: Vec<&str> = report
+            .lines()
+            .rev()
+            .take(2)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        assert!(
+            report.ends_with(&terminated),
+            "case {:?}: the report must end {terminated:?}, its last lines are {tail:?}",
+            case.case,
+        );
+    }
+}
+
 /// One instant an explain ran at, and the text the header must state it as.
 ///
 /// The rows differ along everything the form generalises over: a reading with no fraction

@@ -44,11 +44,16 @@
 //! value whose REGION FIELD names a region this endpoint does not serve is placed at another
 //! endpoint and will not be served here, which a family whose region this service reads words
 //! its own way ([`SelfReadIdentifier::not_served`]), while every other covered value — one
-//! carrying no region field to disagree with among them — is an identifier this service could
-//! not read. Recorded too: the export of a policy version answers the region sentence for a
-//! policy ARN of another region whatever its expression then makes of the service namespace,
-//! the policy id or the version behind that field, and the sentence for an unreadable ARN for
-//! a value naming this endpoint's own region that it could not read.
+//! carrying no region field to disagree with among them, a field no region could be included —
+//! is an identifier this service could not read. WHICH values carry a region field to read is
+//! the FAMILY's own reading, and each of them reads one only off a value this service reads as
+//! an ARN at all — one no longer than [`super::ARN_READ_MAX_LENGTH`].
+//!
+//! Recorded too: the export of a policy version answers the region sentence for a
+//! policy ARN of another region this service READS whatever its expression then makes of the
+//! service namespace, the policy id or the version behind that field; the sentence for
+//! an unreadable ARN for a value naming this endpoint's own region that it could not read; and
+//! that same sentence for one too long to read as an ARN.
 //!
 //! WHICH OPERATIONS answer an entry's sentence is recorded too
 //! ([`SelfReadIdentifier::operations`]): Amazon Bedrock's control plane answers one endpoint
@@ -164,6 +169,18 @@ pub struct SelfReadIdentifier {
     /// own resource ids look like, is the family's rule and not this catalog's. `None` where
     /// [`Self::not_served`] is.
     pub reads_another_endpoint: Option<fn(&str, &str) -> bool>,
+    /// How this family reads a value as the ARN of ONE of its resources, where what its
+    /// resource field holds is more than a type and a non-empty id
+    /// ([`Self::reads_the_arn_of_a_resource`], which is the reading for a family that states
+    /// none of its own).
+    ///
+    /// The FAMILY's own reading, for the reason [`Self::reads_another_endpoint`] is: an
+    /// Automated Reasoning policy is addressed by the ARN of one REVISION of it, so a resource
+    /// field carrying something other than a policy id with the version of a cut version behind
+    /// it names no policy revision anywhere — while what that id and that version SPELL is the
+    /// member's own expression, which the modelled walk states its own clause for. Read beside
+    /// [`RefusedValues::NoArnOfItsResourceType`], which is the coverage that asks it.
+    pub reads_the_resource: Option<fn(&str) -> bool>,
     /// The operations whose refusals this service is recorded wording with [`Self::sentence`]
     /// rather than with the modelled constraint envelope, or EMPTY for a form every operation
     /// reaching the shape words that way.
@@ -205,7 +222,7 @@ impl SelfReadIdentifier {
     /// nothing but the ARN (`requires_an_arn`) is every value the form refused.
     /// [`RefusedValues::NoArnOfItsResourceType`] covers a value outside the member's own
     /// `@length` (`outside_the_length`), and otherwise only a value this service does not read
-    /// as the ARN of a resource of the entry's own type ([`Self::reads_the_arn_of_a_resource`]).
+    /// as the ARN of a resource of the entry's own type ([`Self::reads_one_of_its_resources`]).
     #[must_use]
     pub fn answers(&self, value: &str, requires_an_arn: bool, outside_the_length: bool) -> bool {
         match self.refused {
@@ -213,7 +230,7 @@ impl SelfReadIdentifier {
                 requires_an_arn || !self.reads_as_the_arn(value)
             }
             RefusedValues::NoArnOfItsResourceType => {
-                outside_the_length || !self.reads_the_arn_of_a_resource(value)
+                outside_the_length || !self.reads_one_of_its_resources(value)
             }
         }
     }
@@ -256,6 +273,23 @@ impl SelfReadIdentifier {
         })
     }
 
+    /// Whether `value` is an ARN this service reads as naming ONE resource of this entry's
+    /// family: its own reading where it states one ([`Self::reads_the_resource`]), and
+    /// otherwise an ARN of the entry's resource type carrying a resource id
+    /// ([`Self::reads_the_arn_of_a_resource`]).
+    ///
+    /// What the family's reading adds is the rest of what its resource field holds: a family
+    /// addressed by the ARN of one REVISION of a resource reads the version behind the id too,
+    /// so a value carrying something else there is one it could not read — a value no resource
+    /// of that family could be named by, at this endpoint or any other.
+    #[must_use]
+    pub fn reads_one_of_its_resources(&self, value: &str) -> bool {
+        match self.reads_the_resource {
+            Some(reads) => reads(value),
+            None => self.reads_the_arn_of_a_resource(value),
+        }
+    }
+
     /// Whether `value` is an ARN of this service's own namespace naming a resource of this
     /// entry's type — one this service READ, whatever the member's modelled form then made
     /// of the resource id inside it.
@@ -284,7 +318,9 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
     // one past the member's own length, one whose addressing fields are not a policy's, and one
     // whose resource field carries something other than a version where the version of a cut
     // version belongs — is an identifier it could not use ([`super::PROVIDED_ARN_INVALID`]). A
-    // value whose REGION FIELD names another region is one it will not serve, which is
+    // value whose REGION FIELD names another region, read off a value this service reads as an
+    // ARN at all, is one it
+    // will not serve, which is
     // the region sentence ([`ARN_INVALID_FOR_SERVICE_REGION`]) — the same answer the export
     // gives a well-formed ARN of another region ahead of its lookup
     // (`crate::ops::export_automated_reasoning_policy_version`) and an ARN of a partition this
@@ -301,23 +337,30 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
         sentence: PROVIDED_ARN_INVALID,
         not_served: Some(ARN_INVALID_FOR_SERVICE_REGION),
         reads_another_endpoint: Some(policy_arn_names_another_endpoint),
+        reads_the_resource: Some(policy_arn_reads_as_a_policy_revision),
         operations: &["ExportAutomatedReasoningPolicyVersion"],
         refused: RefusedValues::OutsideTheMembersForm,
     },
     // `AutomatedReasoningPolicyArn` on every OTHER operation, for the values this service does
-    // not read as the ARN of a policy: the corpus records the read of a policy answering this
-    // sentence for such a value, and the modelled constraint envelope for an ARN that NAMES a
-    // policy and whose form the member refused otherwise — so what this service reads ahead of
-    // the walk is the policy the ARN names, and what its id and the version behind it spell is
-    // the model's own rule. The same sentence an identifier this service read and could not
-    // resolve draws ([`super::PROVIDED_ARN_INVALID`]), the two being one answer to a caller:
-    // the ARN is not one this service can use.
+    // not read as the ARN of a policy REVISION: the corpus records the read of a policy
+    // answering this sentence for such a value, and the modelled constraint envelope for an ARN
+    // that NAMES one and whose form the member refused otherwise — so what this service reads
+    // ahead of the walk is the revision the ARN names, and what the policy id and the version
+    // behind it spell is the model's own rule. The same sentence an identifier this service read
+    // and could not resolve draws ([`super::PROVIDED_ARN_INVALID`]), the two being one answer to
+    // a caller: the ARN is not one this service can use.
+    //
+    // A value whose resource field holds more than a policy id with a cut version's version
+    // behind it ([`super::policy_arn_reads_as_a_revision`]) is one of the values it could not
+    // read: no policy of any endpoint is named by such an ARN, so there is nothing for the
+    // member's expression to state a clause about.
     SelfReadIdentifier {
         pattern: AUTOMATED_REASONING_POLICY_ARN_PATTERN,
         resource_type: AUTOMATED_REASONING_POLICY_RESOURCE_TYPE,
         sentence: PROVIDED_ARN_INVALID,
         not_served: None,
         reads_another_endpoint: None,
+        reads_the_resource: Some(policy_arn_reads_as_a_policy_revision),
         operations: &[],
         refused: RefusedValues::NoArnOfItsResourceType,
     },
@@ -332,6 +375,7 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
         sentence: JOB_ARN_INVALID,
         not_served: None,
         reads_another_endpoint: None,
+        reads_the_resource: None,
         operations: &[],
         refused: RefusedValues::OutsideTheMembersForm,
     },
@@ -355,6 +399,7 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
         sentence: CUSTOM_MODEL_DEPLOYMENT_IDENTIFIER_INVALID,
         not_served: Some(ARN_INVALID_FOR_SERVICE_REGION),
         reads_another_endpoint: Some(arn_region_field_names_another_region),
+        reads_the_resource: None,
         operations: &["GetCustomModelDeployment", "DeleteCustomModelDeployment"],
         refused: RefusedValues::OutsideTheMembersForm,
     },
@@ -365,6 +410,7 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
         sentence: TRUSTED_ACCESS_PROGRAM_IDENTIFIER_INVALID,
         not_served: None,
         reads_another_endpoint: None,
+        reads_the_resource: None,
         operations: &[],
         refused: RefusedValues::OutsideTheMembersForm,
     },
@@ -498,11 +544,13 @@ mod tests {
                 Some(ARN_INVALID_FOR_SERVICE_REGION),
             ),
             (
+                // Past the member's own bound: that bound is read ahead of anything inside the
+                // value, so the region field behind it places nothing.
                 "the export, for an ARN of another region carrying an id past that ARN's length",
                 Some("ExportAutomatedReasoningPolicyVersion"),
                 policy_arn_of("eu-west-1", &"a".repeat(2048)),
                 true,
-                Some(ARN_INVALID_FOR_SERVICE_REGION),
+                Some(PROVIDED_ARN_INVALID),
             ),
             (
                 "the export, for an ARN of another region naming a policy",
@@ -516,7 +564,7 @@ mod tests {
                 Some("ExportAutomatedReasoningPolicyVersion"),
                 policy_arn_of("ap-southeast-2", &"a".repeat(4096)),
                 true,
-                Some(ARN_INVALID_FOR_SERVICE_REGION),
+                Some(PROVIDED_ARN_INVALID),
             ),
             (
                 "the export, for an ARN of another region carrying a version that is not one",
@@ -542,6 +590,8 @@ mod tests {
                 Some(ARN_INVALID_FOR_SERVICE_REGION),
             ),
             (
+                // Inside what this service reads as an ARN, so the region field behind it
+                // places what the value names however wide the resource field runs.
                 "the export, for an ARN of another region whose resource field fills its extent",
                 Some("ExportAutomatedReasoningPolicyVersion"),
                 policy_arn_of("eu-west-1", &"a".repeat(25)),
@@ -549,11 +599,13 @@ mod tests {
                 Some(ARN_INVALID_FOR_SERVICE_REGION),
             ),
             (
+                // Longer than any value this service reads as an ARN, so its region field
+                // places nothing.
                 "the export, for an ARN of another region whose resource field is far past it",
                 Some("ExportAutomatedReasoningPolicyVersion"),
-                policy_arn_of("eu-west-1", &"a".repeat(2000)),
+                policy_arn_of("eu-west-1", &"a".repeat(1900)),
                 false,
-                Some(ARN_INVALID_FOR_SERVICE_REGION),
+                Some(PROVIDED_ARN_INVALID),
             ),
             (
                 "the export, for an ARN of another region one character past that extent",
@@ -580,14 +632,14 @@ mod tests {
                 Some(ARN_INVALID_FOR_SERVICE_REGION),
             ),
             (
-                // The region FIELD is what places the resource: a field this endpoint does
-                // not serve places it elsewhere whatever that field spells, so a field no
-                // region could be is still not this endpoint's.
+                // The region FIELD is what places the resource, and a field no region could
+                // be places it nowhere: it names neither this endpoint nor another, so what
+                // carries it is a value this service could not read.
                 "the export, for an ARN whose region field is past a region's length",
                 Some("ExportAutomatedReasoningPolicyVersion"),
                 policy_arn_of(&"a".repeat(21), "abcdef123456"),
                 false,
-                Some(ARN_INVALID_FOR_SERVICE_REGION),
+                Some(PROVIDED_ARN_INVALID),
             ),
             (
                 "the export, for an ARN whose region field is region-shaped at its bound",
@@ -597,11 +649,12 @@ mod tests {
                 Some(ARN_INVALID_FOR_SERVICE_REGION),
             ),
             (
+                // A field carrying characters no region does is no region either.
                 "the export, for an ARN whose region field is spelled in another case",
                 Some("ExportAutomatedReasoningPolicyVersion"),
                 policy_arn_of("EU-WEST-1", "abcdef123456"),
                 false,
-                Some(ARN_INVALID_FOR_SERVICE_REGION),
+                Some(PROVIDED_ARN_INVALID),
             ),
             (
                 // The IAM role ARN carries an EMPTY region field, which names no region to
@@ -654,11 +707,28 @@ mod tests {
                 Some(PROVIDED_ARN_INVALID),
             ),
             (
-                "a read, for an ARN whose policy id is padded inside the member's length",
+                // The resource field holds a policy id and the version of a cut version, so a
+                // field padded past that extent names no policy revision anywhere — which is a
+                // value this service could not read rather than an id its expression refused.
+                "a read, for an ARN whose resource field is padded past a revision's extent",
                 Some("GetAutomatedReasoningPolicy"),
                 policy_arn(&"a".repeat(1024)),
                 false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "a read, for an ARN whose resource field fills that extent",
+                Some("GetAutomatedReasoningPolicy"),
+                policy_arn(&"a".repeat(AUTOMATED_REASONING_POLICY_RESOURCE_MAX_LENGTH)),
+                false,
                 None,
+            ),
+            (
+                "a read, for an ARN one character past that extent",
+                Some("GetAutomatedReasoningPolicy"),
+                policy_arn(&"a".repeat(AUTOMATED_REASONING_POLICY_RESOURCE_MAX_LENGTH + 1)),
+                false,
+                Some(PROVIDED_ARN_INVALID),
             ),
             (
                 "a read, for an ARN whose policy id is padded PAST the member's length",

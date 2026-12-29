@@ -15,13 +15,22 @@ use super::*;
 /// a value that names no role are different faults, fixed in different places.
 ///
 /// The form is read through `service_common::iam_role::role_name`, the tree's one resolution
-/// of a caller-supplied IAM ARN onto a role (the `iam` vendor, no Region, an account that is
-/// this one or NONE, a `role/<path><name>` resource). An EMPTY account field reads as this
-/// account, exactly as that shared reading takes it: a value that names no account names no
-/// OTHER account either, so the role it names is one this service may be passed (RECORDED).
+/// of a caller-supplied IAM ARN onto a role (the `iam` vendor, no Region, a `role/<path><name>`
+/// resource), and the ACCOUNT field is then required to be this account's, spelled out: IAM
+/// holds a role under an account AND a name, so a value whose account field is EMPTY reaches no
+/// role of this account for Cognito to be passed, however short or long the name under it
+/// (RECORDED). That is the one place this service's question is narrower than the shared
+/// reading, which takes an empty account field as this account because several members'
+/// modelled patterns make the field optional.
 pub fn names_an_assumable_role(role_arn: &str) -> bool {
     ::service_common::iam_role::role_name(role_arn).is_some()
+        && ::service_common::arn::parse_of(role_arn, IAM_ARN_VENDOR)
+            .is_some_and(|arn| arn.account == ::engine::emulator_account_id())
 }
+
+/// The vendor field of every IAM ARN, which a value this service is handed has to carry to name
+/// an IAM entity at all.
+const IAM_ARN_VENDOR: &str = "iam";
 
 /// How AWS words the refusal of a role a service may not be passed: a value that names
 /// ANOTHER account's role.
@@ -88,7 +97,7 @@ pub fn passed_role_refusal(role_arn: &str) -> Option<PassedRoleRefusal> {
 /// [`names_an_assumable_role`]'s reading resolves — so the two readings of one value cannot
 /// disagree about what an IAM role ARN is.
 fn names_another_accounts_role(role_arn: &str) -> bool {
-    let Some(arn) = ::service_common::arn::parse_of(role_arn, "iam") else {
+    let Some(arn) = ::service_common::arn::parse_of(role_arn, IAM_ARN_VENDOR) else {
         return false;
     };
     if !arn.region.is_empty()

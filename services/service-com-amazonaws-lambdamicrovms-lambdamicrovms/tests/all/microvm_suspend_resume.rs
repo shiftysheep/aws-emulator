@@ -551,8 +551,8 @@ async fn an_idle_policy_suspends_and_then_terminates_a_microvm_on_the_platforms_
 }
 
 /// RULE: a transition addressed at an identifier naming no stored MicroVM answers 404
-/// `ResourceNotFoundException` built from the identifier the request carried — never a
-/// 501, and never a hollow 200.
+/// `ResourceNotFoundException` naming the address the request carried — never a 501, and
+/// never a hollow 200.
 #[tokio::test]
 async fn a_transition_on_an_unknown_identifier_answers_resource_not_found() {
     let router = emulator();
@@ -560,23 +560,41 @@ async fn a_transition_on_an_unknown_identifier_answers_resource_not_found() {
     let id = microvm_in_state(&router, "present", RUNNING).await;
 
     // Rows span the identifier FORMS `MicrovmIdentifier` admits ("The ARN or ID of the
-    // MicroVm"): an id nothing holds, the longest id the member admits (len 1..256), an
-    // ARN of this service's own form that was never minted, and another account's ARN
-    // of the MicroVM that does exist.
-    let rows: Vec<(&str, String)> = vec![
-        ("an id no MicroVM carries", "mvm-does-not-exist".to_string()),
-        ("the longest id the member admits", "m".repeat(256)),
+    // MicroVm"): an id of this service's own form that nothing holds, an ARN of that form
+    // that was never minted, another account's ARN of the MicroVM that does exist, a label
+    // inside the width a name of this API takes, and one past it — which the refusal names by
+    // the fixed token instead of the caller's value
+    // (`microvm_not_found_identifier_forms` owns that rule).
+    let absent_id = "microvm-00000000-0000-0000-0000-000000000000";
+    let rows: Vec<(&str, String, String)> = vec![
+        (
+            "an id of this service's form nothing holds",
+            absent_id.to_string(),
+            absent_id.to_string(),
+        ),
         (
             "an ARN this service never minted",
-            expected_microvm_arn("mvm-00000000deadbeef"),
+            expected_microvm_arn(absent_id),
+            expected_microvm_arn(absent_id),
         ),
         (
             "another account's ARN for a MicroVM that exists",
             format!("arn:aws:lambda:{REGION}:999999999999:microvm:{id}"),
+            format!("arn:aws:lambda:{REGION}:999999999999:microvm:{id}"),
+        ),
+        (
+            "a label this API holds no MicroVM under",
+            "mvm-does-not-exist".to_string(),
+            "mvm-does-not-exist".to_string(),
+        ),
+        (
+            "the longest label the member admits",
+            "m".repeat(256),
+            "<invalid-microvm-id>".to_string(),
         ),
     ];
 
-    for (case, identifier) in rows {
+    for (case, identifier, named) in rows {
         for asked in [SUSPEND, RESUME] {
             let (status, refusal) = transition(&router, asked, &identifier).await;
             assert_eq!(
@@ -585,8 +603,8 @@ async fn a_transition_on_an_unknown_identifier_answers_resource_not_found() {
             );
             assert_eq!(
                 refusal["message"].as_str(),
-                Some(format!("MicroVM not found: {identifier}").as_str()),
-                "case {case:?} ({asked}): the 404 names the identifier the request carried, got {refusal}"
+                Some(format!("MicroVM not found: {named}").as_str()),
+                "case {case:?} ({asked}): the 404 names the address the request carried, got {refusal}"
             );
         }
     }

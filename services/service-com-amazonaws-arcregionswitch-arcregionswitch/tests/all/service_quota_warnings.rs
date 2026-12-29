@@ -405,8 +405,8 @@ async fn the_listing_pages_by_position() {
     );
     assert_eq!(
         error_code(&body),
-        "ValidationException",
-        "case \"a token past the end\": expected a validation refusal, got {body}"
+        "IllegalArgumentException",
+        "case \"a token past the end\": expected the invalid-argument refusal, got {body}"
     );
 }
 

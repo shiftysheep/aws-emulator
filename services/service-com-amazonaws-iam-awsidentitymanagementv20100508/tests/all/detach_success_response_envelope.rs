@@ -204,7 +204,7 @@ async fn attached(
 
 /// The content the single `<wrapper>` element of the body holds, with the wrapper's own
 /// attributes (the protocol's XML namespace) left out.
-fn wrapper_content<'a>(body: &'a str, wrapper: &str, case: &str) -> &'a str {
+pub(crate) fn wrapper_content<'a>(body: &'a str, wrapper: &str, case: &str) -> &'a str {
     let open = format!("<{wrapper}");
     let close = format!("</{wrapper}>");
     let start = body
@@ -228,7 +228,7 @@ fn wrapper_content<'a>(body: &'a str, wrapper: &str, case: &str) -> &'a str {
 /// (`smithy_query(query="operation", operation="DetachRolePolicy")`), so there is no
 /// member to report: what may be left beside the metadata is the protocol's own result
 /// element, carrying nothing, in either of the two spellings an empty element has.
-fn reports_no_output_member(rest: &str, result_element: &str) -> bool {
+pub(crate) fn reports_no_output_member(rest: &str, result_element: &str) -> bool {
     let rest = rest.trim();
     rest.is_empty()
         || rest == format!("<{result_element}></{result_element}>")

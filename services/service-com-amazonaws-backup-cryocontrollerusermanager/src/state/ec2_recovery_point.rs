@@ -34,6 +34,12 @@
 //! here. A protected resource of any OTHER type has no EC2 artefact, and its recovery point
 //! keeps this service's own identity ([`super::recovery_point_arn`]).
 //!
+//! The same holds of the recovery point a COPY of such a backup writes into its destination
+//! vault: it is a recovery point of its own, so it is an INDEPENDENT artefact of Amazon EC2's —
+//! the snapshot or the AMI that service COPIES from the source's — created in the destination
+//! vault's Region and addressed by its own ARN there
+//! ([`copied_ec2_recovery_point`]).
+//!
 //! A backup Amazon EC2 does not create the artefact for has produced nothing to name: the job
 //! then writes no recovery point at all and settles in its terminal failure state carrying what
 //! EC2 answered ([`super::BackupFailure`]), the way a backup of a resource no service holds
@@ -51,12 +57,15 @@ pub const RESOURCE_TYPE_EC2: &str = "EC2";
 
 /// The resource portion an Amazon EBS volume's ARN carries, and the one an Amazon EC2
 /// instance's does: what the id of the resource the backup is taken of follows.
-const VOLUME_RESOURCE_PREFIX: &str = "volume/";
-const INSTANCE_RESOURCE_PREFIX: &str = "instance/";
+///
+/// `pub(crate)` because the RESTORE of such a recovery point reads the same resource portions
+/// back ([`super::ec2_restore`]), so the two directions of one identity cannot drift apart.
+pub(crate) const VOLUME_RESOURCE_PREFIX: &str = "volume/";
+pub(crate) const INSTANCE_RESOURCE_PREFIX: &str = "instance/";
 
 /// The resource portion of the artefact each of those backups produces.
-const SNAPSHOT_RESOURCE_PREFIX: &str = "snapshot/";
-const IMAGE_RESOURCE_PREFIX: &str = "image/";
+pub(crate) const SNAPSHOT_RESOURCE_PREFIX: &str = "snapshot/";
+pub(crate) const IMAGE_RESOURCE_PREFIX: &str = "image/";
 
 /// What asking Amazon EC2 to create the artefact of a backup came to.
 #[derive(Debug, Clone)]
@@ -111,7 +120,8 @@ pub async fn ec2_recovery_point<Eng: Send + Sync + 'static>(
         _ => Ec2RecoveryPoint::NotMinted,
     };
     if let Ec2RecoveryPoint::Created(artefact_arn) = &created {
-        if let Some(register) = ::service_common::service_managed_resources::ManagedResources::of(engine)
+        if let Some(register) =
+            ::service_common::service_managed_resources::ManagedResources::of(engine)
         {
             register.managing(artefact_arn, MANAGING_SERVICE);
         }
@@ -192,6 +202,113 @@ pub async fn delete_ec2_recovery_point<Eng: Send + Sync + 'static>(
 /// what a caller has to act through for a recovery point, so it is this service's name as such a
 /// refusal words it (`::service_common::service_managed_resources`).
 pub const MANAGING_SERVICE: &str = "AWS Backup";
+
+/// Create, in Amazon EC2, the artefact a COPY of the recovery point `source_recovery_point_arn`
+/// IS, and answer how it is addressed.
+///
+/// The other half of the identity this module implements: a copy of a recovery point is a
+/// recovery point of its own in the destination vault, so for a point that IS an Amazon EC2
+/// resource the copy is a SECOND resource of that kind — an EBS snapshot copied by
+/// `ec2:CopySnapshot`, an AMI copied by `ec2:CopyImage` — with an identifier of its own, and the
+/// copy's `DestinationRecoveryPointArn` is that resource's own ARN. Deleting the copy therefore
+/// removes only the copy's artefact, the source's being a different resource.
+///
+/// `destination_region` is the Region of the vault the copy is written into, which is where the
+/// artefact is created; the source's own Region is read off its ARN, since that is where Amazon
+/// EC2 holds it. `tags` are the recovery point's, which the copy carries, applied through that
+/// service's own tagging once the artefact exists. `copy_job_id` is the job asking, which the AMI
+/// of a copy is named after for the reason an instance backup's AMI is ([`image_name`]).
+///
+/// A point that is no artefact of Amazon EC2's leaves the copy this service's own to name
+/// ([`Ec2RecoveryPoint::NotMinted`]), exactly as a backup of such a resource does.
+///
+/// Asked with NO store guard held: it makes at most two in-process calls and opens no socket.
+pub async fn copied_ec2_recovery_point<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    callback: &EmbeddedEmulator,
+    source_recovery_point_arn: &str,
+    destination_region: &str,
+    tags: &::std::collections::BTreeMap<String, String>,
+    copy_job_id: &str,
+) -> Ec2RecoveryPoint {
+    if !names_ec2_recovery_artefact(source_recovery_point_arn) {
+        return Ec2RecoveryPoint::NotMinted;
+    }
+    let Some(source) = ::service_common::arn::parse(source_recovery_point_arn) else {
+        return Ec2RecoveryPoint::NotMinted;
+    };
+    let client = ec2_client(callback, destination_region);
+    let copied: Option<(&str, String)> = if let Some(snapshot_id) =
+        source.resource.strip_prefix(SNAPSHOT_RESOURCE_PREFIX)
+    {
+        match client
+            .copy_snapshot()
+            .source_snapshot_id(snapshot_id)
+            .source_region(source.region)
+            .send()
+            .await
+        {
+            Ok(answer) => answer
+                .snapshot_id
+                .map(|id| (SNAPSHOT_RESOURCE_PREFIX, id)),
+            Err(error) => return refused_artefact(source_recovery_point_arn, &error),
+        }
+    } else if let Some(image_id) = source.resource.strip_prefix(IMAGE_RESOURCE_PREFIX) {
+        match client
+            .copy_image()
+            .source_image_id(image_id)
+            .source_region(source.region)
+            .name(copy_image_name(image_id, copy_job_id))
+            .send()
+            .await
+        {
+            Ok(answer) => answer.image_id.map(|id| (IMAGE_RESOURCE_PREFIX, id)),
+            Err(error) => return refused_artefact(source_recovery_point_arn, &error),
+        }
+    } else {
+        return Ec2RecoveryPoint::NotMinted;
+    };
+    // An answer naming no artefact is this emulator failing to READ one rather than Amazon EC2
+    // refusing the copy, so it is one of that service's silences.
+    let Some((resource_prefix, created_id)) = copied.filter(|(_, id)| !id.is_empty()) else {
+        return Ec2RecoveryPoint::NotMinted;
+    };
+    let created = ec2_resource_arn(destination_region, resource_prefix, &created_id);
+    // The TAGS the recovery point carries: a copy carries them, and Amazon EC2 applies tags to a
+    // resource through its own tagging call, so they are written once the artefact exists. A copy
+    // of a point that carries none asks for nothing.
+    if !tags.is_empty() {
+        let mut tagging = client.create_tags().resources(&created_id);
+        for (key, value) in tags {
+            tagging = tagging.tags(
+                ::aws_sdk_ec2::types::Tag::builder()
+                    .key(key)
+                    .value(value)
+                    .build(),
+            );
+        }
+        if let Err(error) = tagging.send().await {
+            ::tracing::warn!(
+                artefact = %created,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "the tags a copied recovery point carries could not be applied to the artefact it \
+                 is"
+            );
+        }
+    }
+    // And the artefact is this service's to manage, exactly as the one a backup created is.
+    if let Some(register) = ::service_common::service_managed_resources::ManagedResources::of(engine)
+    {
+        register.managing(&created, MANAGING_SERVICE);
+    }
+    Ec2RecoveryPoint::Created(created)
+}
+
+/// The `Name` the AMI of a copy job is created under — see [`image_name`] for why it carries the
+/// job's own identifier.
+fn copy_image_name(source_image_id: &str, copy_job_id: &str) -> String {
+    format!("AwsBackupCopy_{source_image_id}_{copy_job_id}")
+}
 
 /// The Amazon EBS arm: the snapshot `ec2:CreateSnapshot` makes of the volume the ARN names.
 async fn snapshot_of_volume(
@@ -312,7 +429,7 @@ pub fn ec2_resource_arn(region: &str, resource_prefix: &str, resource_id: &str) 
 }
 
 /// The service an EC2 artefact's ARN names.
-const EC2_ARN_NAMESPACE: &str = "ec2";
+pub(crate) const EC2_ARN_NAMESPACE: &str = "ec2";
 
 /// The id of the Amazon EC2 resource `resource_arn` names, for an ARN whose resource portion
 /// is `resource_prefix` followed by that id, or `None` for an ARN that names something else.
@@ -320,7 +437,12 @@ const EC2_ARN_NAMESPACE: &str = "ec2";
 /// The resource portion is the sixth field of the ARN, read through the tree's one parse of one
 /// (`::service_common::arn::parse`, whose `resource` is "the sixth field and everything after
 /// it, colons included").
-fn ec2_resource_id_of<'arn>(resource_arn: &'arn str, resource_prefix: &str) -> Option<&'arn str> {
+///
+/// `pub(crate)` for the reason given on [`VOLUME_RESOURCE_PREFIX`].
+pub(crate) fn ec2_resource_id_of<'arn>(
+    resource_arn: &'arn str,
+    resource_prefix: &str,
+) -> Option<&'arn str> {
     ::service_common::arn::parse(resource_arn)?
         .resource
         .strip_prefix(resource_prefix)
@@ -413,7 +535,10 @@ pub const MESSAGE_CATEGORY_INVALID_PARAMETERS: &str = "INVALIDPARAMETERS";
 const UNSTATED_REFUSAL: &str =
     "The service that owns the resource refused to create the backup's recovery point";
 
-/// The Amazon EC2 client the artefact of a backup is created through.
+/// The Amazon EC2 client the artefact of a backup is created through, and that the capture of a
+/// protected EC2 resource and the restore of one read that service through
+/// ([`super::ec2_restore`]) — ONE construction of the hop for every direction of a question about
+/// one resource.
 ///
 /// Configured as every other in-process client in this tree is
 /// (`::service_common::eventbridge_client`, [`super::dynamodb_client`]): the callback routes
@@ -423,7 +548,7 @@ const UNSTATED_REFUSAL: &str =
 /// callback's, which sign this hop and never appear in a response. There is nothing to retry,
 /// time out or watch for a stalled stream over an in-process transport, and each of those
 /// would need a sleep implementation this client is not given.
-fn ec2_client(callback: &EmbeddedEmulator, region: &str) -> ::aws_sdk_ec2::Client {
+pub(crate) fn ec2_client(callback: &EmbeddedEmulator, region: &str) -> ::aws_sdk_ec2::Client {
     let config = ::aws_sdk_ec2::Config::builder()
         .behavior_version(::aws_sdk_ec2::config::BehaviorVersion::latest())
         .region(::aws_sdk_ec2::config::Region::new(region.to_string()))

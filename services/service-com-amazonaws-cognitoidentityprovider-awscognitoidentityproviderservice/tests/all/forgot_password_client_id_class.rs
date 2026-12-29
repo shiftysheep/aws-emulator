@@ -4,24 +4,24 @@
 //! all, over the wire (`POST /` with
 //! `X-Amz-Target: AWSCognitoIdentityProviderService.ForgotPassword`).
 //!
-//! RULE under test: `ForgotPassword` holds its `ClientId` to the class `ClientIdType` declares
-//! — the word characters and the plus sign, `^[\w+]+$`
-//! (`smithy_query(query="operation",operation="ForgotPassword")`) — and applies it BEFORE any
-//! client lookup: a value outside that class is refused as an invalid parameter (HTTP 400,
-//! `__type` `InvalidParameterException`, and the constraint report this endpoint words a
-//! refused member with, quoting the submitted value). The expression that report QUOTES is the
-//! one that refused the value: the wider class this operation's validation layer ADVERTISES
-//! (the modelled characters with the HYPHEN beside them) for a value outside even that, and the
-//! modelled class for a value the wider class admits and the model does not. A value both admit
-//! is carried through to the lookup; this operation models no `UserPoolId`, so the lookup
-//! resolves the `Username` and the `ClientId` TOGETHER and answers a pair that resolves to
-//! nothing with one fixed sentence, whichever half of the pair failed.
+//! RULE under test: `ForgotPassword` holds its `ClientId` to the class its own validation
+//! layer advertises — the word characters and the plus sign `ClientIdType` declares
+//! (`^[\w+]+$`, `smithy_query(query="operation",operation="ForgotPassword")`) with the HYPHEN
+//! beside them — and applies it BEFORE any
+//! client lookup: a value outside the class this operation's validation layer ADVERTISES (the
+//! modelled characters with the HYPHEN beside them) is refused as an invalid parameter (HTTP
+//! 400, `__type` `InvalidParameterException`, and the constraint report this endpoint words a
+//! refused member with, quoting the submitted value and that advertised expression). A value
+//! the advertised class admits — the hyphen included — is carried through to the lookup; this
+//! operation models no `UserPoolId`, so the lookup resolves the `Username` and the `ClientId`
+//! TOGETHER and answers a pair that resolves to nothing with one fixed sentence, whichever
+//! half of the pair failed.
 //!
 //! The rows span what the rule generalises over — WHICH character takes a value outside the
 //! advertised class (a full stop, a space, an equals sign, a slash and a percent sign), WHERE
 //! and how often the hyphen that class alone admits sits in a value (one hyphen, several, and
 //! the hyphen-and-underscore form a user pool id is issued in, which a caller sends when it
-//! mistakes a pool for an app client), and the ways a value both classes admit can resolve to
+//! mistakes a pool for an app client), and the ways a value the class admits can resolve to
 //! nothing: an app client nothing minted, a single word character, the plus sign the class
 //! names, and a username the client's own pool holds no user for.
 //!
@@ -48,11 +48,6 @@ const USER_NOT_FOUND: &str = "UserNotFoundException";
 /// it with) with the hyphen beside it. A value outside this one is refused quoting it.
 const ADVERTISED_PATTERN: &str = r"[\w+-]+";
 
-/// The expression `ClientIdType` DECLARES, written as a clause quotes one — without the
-/// whole-value anchors (`smithy_query(query="shape",shape="ClientIdType")` writes it
-/// `^[\w+]+$`). This is the class the reset holds the member to, so a value only the advertised
-/// class admits is refused quoting this one.
-const MODELLED_PATTERN: &str = r"[\w+]+";
 
 /// The one sentence this operation words for a `Username`/`ClientId` pair that resolves to
 /// nothing, written out here rather than read off the service so the WORDING is what the
@@ -159,11 +154,11 @@ async fn a_client_id_outside_the_published_class_is_refused_for_its_form() {
     }
 }
 
-/// RULE: a `ClientId` only the ADVERTISED class admits — one carrying the hyphen the modelled
-/// class refuses — is refused for its form too, ahead of any lookup, with the clause quoting
-/// the MODELLED expression that refused it.
+/// RULE: a `ClientId` the ADVERTISED class admits — one carrying the hyphen only that class
+/// names — is carried through to the lookup, which answers the pair it could not resolve with
+/// one fixed sentence, exactly as it answers a value the modelled class admits too.
 #[tokio::test]
-async fn a_client_id_the_modelled_class_refuses_is_refused_quoting_that_class() {
+async fn a_client_id_the_advertised_class_admits_reaches_the_lookup() {
     let router = router();
 
     // (case, the `ClientId` submitted) — the hyphen the advertised class alone admits, at
@@ -190,8 +185,8 @@ async fn a_client_id_the_modelled_class_refuses_is_refused_quoting_that_class() 
             &router,
             case,
             &json!({ "ClientId": client_id, "Username": USERNAME }),
-            INVALID_PARAMETER,
-            &pattern_report(client_id, MODELLED_PATTERN),
+            NOT_FOUND,
+            PAIR_NOT_FOUND,
         )
         .await;
     }

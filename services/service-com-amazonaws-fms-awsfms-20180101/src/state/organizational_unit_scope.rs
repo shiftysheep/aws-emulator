@@ -66,6 +66,27 @@ impl AccountOrganizationalUnits {
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
+
+    /// The accounts the organization holds in ANY of `units`, in account-id
+    /// order.
+    ///
+    /// A unit holds the accounts in it and in any of its child units, which is
+    /// what carrying every unit on an account's path makes a key lookup: an
+    /// account is held by a named unit exactly when that unit is on its path.
+    /// EMPTY for a value that names no unit of this organization — a scope map's
+    /// `CustomerPolicyScopeId` is a free-form string — and where there is no
+    /// hierarchy this caller can read at all.
+    pub fn accounts_in(&self, units: &[String]) -> BTreeSet<String> {
+        self.0
+            .iter()
+            .filter(|(_, holding)| {
+                holding
+                    .iter()
+                    .any(|unit| units.iter().any(|named| named == unit))
+            })
+            .map(|(account, _)| account.clone())
+            .collect()
+    }
 }
 
 /// Every account AWS Organizations records in the hierarchy of the organization

@@ -25,9 +25,11 @@
 //!   this one by their secondary designators ([`crate::state::RelatedPlaces`]):
 //!   `SecondaryAddresses` for a main address, `MainAddress` for a place of type
 //!   Secondary Address.
-//! * `Phonemes` and `CrossReferences` ask for data no record holds (no
-//!   transcription of the address components, no other data source's id for the
-//!   place), so those members stay absent whether or not they are asked for.
+//! * `Phonemes` reports how the place's own name and the components of the
+//!   address this response reports are pronounced
+//!   ([`crate::state::pronunciation`]), and `CrossReferences` the third-party
+//!   suppliers' identifiers for the place
+//!   ([`crate::state::CrossReferenceRecord`]).
 //!
 //! ## Shape of an operation
 //!
@@ -348,6 +350,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             contacts: features.contacts(place),
             access_points: features.access_points(place),
             time_zone: features.time_zone(place),
+            // How the place's own name and the components of the address this
+            // response reports are pronounced, and the third-party suppliers'
+            // identifiers for the place.
+            phonemes: features.phonemes(place, view, language),
+            cross_references: features.cross_references(place),
             // "The main address corresponding to a place of type Secondary
             // Address" and "all secondary addresses that are associated with a
             // main address": the two directions of one relation, both asked for

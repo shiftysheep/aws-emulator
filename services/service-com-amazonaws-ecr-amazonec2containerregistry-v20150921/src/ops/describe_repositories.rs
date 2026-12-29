@@ -217,8 +217,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(fault_error)?;
 
         let region = crate::state::request_region(ctx.parts());
-        // Every repository of a registry is published at the ADDRESS this emulator serves
-        // that registry at (`crate::state::registry_socket`), which is the authority its
+        // Every repository of a registry is published at that registry's own documented NAME over
+        // an address this emulator serves it at (`crate::state::registry_socket`), which is the
+        // authority its
         // `repositoryUri` carries ahead of its own name — the same authority the create
         // reported, so a read and the create cannot disagree.
         let announced_authority =

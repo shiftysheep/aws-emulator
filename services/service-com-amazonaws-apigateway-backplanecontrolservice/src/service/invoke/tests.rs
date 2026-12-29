@@ -660,10 +660,10 @@ fn customization(
 /// and nothing else — a body the response type's own default template rendered, the envelope
 /// the service serializes itself, the refusal it states as text and a developer's own template
 /// all end at the document, with none of the template's own line terminator taken off it — and
-/// the `Content-Length` the answer announces is that body's own byte length. The one response
-/// type whose own default body is TERMINATED is the sibling tables' subject
-/// ([`every_refusal_class_is_served_under_the_ending_its_serialization_states`]); no row here
-/// is answered through it.
+/// the `Content-Length` the answer announces is that body's own byte length. That no response
+/// type's own default body is terminated at all is the sibling tables' subject
+/// ([`every_refusal_class_is_served_under_the_ending_its_serialization_states`]), which spans
+/// every value of the modelled type rather than the classes written out here.
 ///
 /// Rows span what the rule generalises over: the refusal CLASS (4xx and 5xx, a class the
 /// gateway sets a sentence for and one it sets none for), both serializations of the default

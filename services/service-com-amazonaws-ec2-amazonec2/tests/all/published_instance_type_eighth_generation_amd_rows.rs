@@ -23,8 +23,8 @@
 
 use super::ec2_query::{
     self, assert_published_ebs, core_counts_in_domains_of, described_instance_type,
-    instance_type_member_number, reported_instance_type_list, reported_instance_type_member,
-    required_instance_type_member,
+    instance_type_member_number, paired_core_counts_in_domains_of, reported_instance_type_list,
+    reported_instance_type_member, required_instance_type_member,
 };
 
 /// The Region the catalog is read for; every row below is published the same in each.
@@ -212,13 +212,15 @@ const PUBLISHED_LADDER: [PublishedRow; 12] = [
         ena_srd: "true",
     },
     PublishedRow {
-        // The whole host's attachment pool is SHARED between its volumes and its interfaces,
-        // which is the other kind of limit — on the same family, at the widest size.
+        // The whole host's volumes are attached to the same EBS hardware of its own that every
+        // other size of this host publishes, so its limit is the volumes' own kind too — the kind
+        // being a fact of that hardware rather than of the hypervisor a bare metal size has none
+        // of — at its own count.
         case: "the bare metal size of a whole host",
         instance_type: "m8a.metal-48xl",
         ebs: (60_000.0, 240_000.0, 60_000.0, 240_000.0),
         attachments: "79",
-        attachment_limit: "shared",
+        attachment_limit: "dedicated",
         network: "75 Gigabit",
         interfaces: "24",
         ipv4_per_interface: "64",
@@ -403,33 +405,68 @@ async fn two_families_of_one_host_publish_one_hosts_columns() {
     }
 }
 
+/// How the cores of ONE memory domain of a size are handed out, where its cores are spread over
+/// the host's domains.
+#[derive(Debug, Clone, Copy)]
+struct DomainLadder {
+    /// The cores of one of those domains.
+    cores: i64,
+    /// Whether that domain hands its cores out a PAIR at a time, which is what the widest sizes
+    /// of this host publish.
+    paired: bool,
+}
+
 /// Rule: a family shipped with simultaneous multithreading disabled publishes every vCPU of a
 /// size as a CORE of its own and one thread per core, and the core counts it can be configured
 /// with are the counts its hardware enables — every count up to the cores of one memory domain
 /// and the multiples of them above that, on a size whose cores are spread over the host's
-/// domains, and every count up to its own on a narrower size.
+/// domains, the even counts of a domain wide enough for its cores to be configured a pair at a
+/// time, and every count up to its own on a narrower size.
 #[tokio::test]
 async fn cores_and_threads_are_the_published_counts() {
     let (router, _engine) = ec2_query::emulator();
     // The size, its vCPUs — each of them a core — and the cores of ONE of the eight memory
-    // domains this host presents a guest, where the size's cores are spread over them.
-    let rows: [(&str, &str, i64, Option<i64>); 6] = [
+    // domains this host presents a guest, where the size's cores are spread over them, with
+    // whether that domain hands its cores out in PAIRS.
+    let rows: [(&str, &str, i64, Option<DomainLadder>); 6] = [
         ("the narrowest size", "m8a.medium", 1, None),
         ("a size inside one domain", "m8a.2xlarge", 8, None),
         (
             "the narrowest size whose cores sit in domains of their own",
             "m8a.8xlarge",
             32,
-            Some(4),
+            Some(DomainLadder {
+                cores: 4,
+                paired: false,
+            }),
         ),
         (
             "the first size whose cores are spread over the domains",
             "m8a.12xlarge",
             48,
-            Some(6),
+            Some(DomainLadder {
+                cores: 6,
+                paired: false,
+            }),
         ),
-        ("a wider size of the same host", "m8a.24xlarge", 96, Some(12)),
-        ("the size that holds the whole host", "m8a.48xlarge", 192, Some(24)),
+        (
+            "a wider size of the same host",
+            "m8a.24xlarge",
+            96,
+            Some(DomainLadder {
+                cores: 12,
+                paired: false,
+            }),
+        ),
+        (
+            "the size that holds the whole host, whose domain is configured a pair at a time",
+            "m8a.48xlarge",
+            192,
+            Some(DomainLadder {
+                cores: 24,
+                paired: true,
+            }),
+        ),
     ];
 
     for (case, instance_type, vcpus, domain_cores) in rows {
@@ -454,7 +491,14 @@ async fn cores_and_threads_are_the_published_counts() {
             "case {case:?}: expected {instance_type} to publish one thread count, got {threads:?}"
         );
         let expected_cores: Vec<String> = match domain_cores {
-            Some(domain) => core_counts_in_domains_of(vcpus, domain),
+            Some(DomainLadder {
+                cores,
+                paired: true,
+            }) => paired_core_counts_in_domains_of(vcpus, cores),
+            Some(DomainLadder {
+                cores,
+                paired: false,
+            }) => core_counts_in_domains_of(vcpus, cores),
             None => (1..=vcpus).collect(),
         }
         .iter()

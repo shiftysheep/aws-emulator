@@ -19,10 +19,12 @@
 //!
 //! ## What the tree looks like
 //!
-//! An archive holds ONE directory, named after the bot the definition was taken from, and
-//! [`EXPORT_ARCHIVE_MANIFEST`], the bot's own definition and the `BotLocales` directory sit
-//! inside it — so unpacking one leaves that single folder behind. The copy a `filePassword`
-//! protects is that whole tree placed inside a directory of its own again
+//! An archive describes ITSELF at its own root: [`EXPORT_ARCHIVE_MANIFEST`] is a root entry
+//! of the archive, and beside it sits one directory, named after the bot the definition was
+//! taken from, holding the bot's own definition and the `BotLocales` directory. The manifest
+//! is what a consumer of the archive reads FIRST — before it knows which resource the tree
+//! below belongs to — so it can sit in no resource's directory. The copy a `filePassword`
+//! protects is that whole archive placed inside a directory of its own again
 //! ([`password_protected_archive`]).
 //!
 //! ## The address it is served from
@@ -164,13 +166,14 @@ pub const EXPORT_ARCHIVE_MAX_BYTES: usize = 32 * 1024 * 1024;
 /// The media type an export archive is served under: the zip archive it is.
 pub const EXPORT_ARCHIVE_MEDIA_TYPE: &str = "application/zip";
 
-/// The file every archive states what it holds in, inside the archive's own root directory.
+/// The file every archive states what it holds in, at the archive's OWN ROOT.
 ///
-/// An export archive is ONE tree: it holds a single directory, named after the bot the
-/// definition was taken from, and the manifest, the bot's own definition and the
-/// `BotLocales` directory sit inside it. A client that unpacks one therefore gets that one
-/// directory, and the copy a `filePassword` protects is that whole archive placed inside a
-/// directory of its own again ([`password_protected_archive`]).
+/// An export archive self-describes: this entry is read before anything else in it, and what
+/// it states ([`manifest`]) is how a consumer learns the file format and the kind of resource
+/// the rest of the tree is written as — so it belongs to the archive rather than to any one
+/// resource inside it, and sits at the root beside the directory named after the bot the
+/// definition was taken from. The copy a `filePassword` protects is that whole archive placed
+/// inside a directory of its own again ([`password_protected_archive`]).
 pub const EXPORT_ARCHIVE_MANIFEST: &str = "manifest.json";
 
 /// The member of that file every statement about the archive is written under.
@@ -314,8 +317,11 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             .ok_or(ExportArchiveRefused::Unresolved)?;
         let root = path_segment(&bot.bot_name);
         let mut files = ExportArchiveFiles::empty();
+        // The manifest describes the ARCHIVE, not a resource in it, so it is a ROOT entry:
+        // what reads an archive reads it before it knows which resource the tree below
+        // belongs to.
         files.add(
-            format!("{root}/{EXPORT_ARCHIVE_MANIFEST}"),
+            EXPORT_ARCHIVE_MANIFEST.to_string(),
             &manifest(file_format, exported.resource_type()),
         )?;
         // An export of the whole bot version carries the bot's own definition; an export
@@ -1024,7 +1030,7 @@ mod tests {
     fn an_archive_reads_back_under_the_paths_it_was_written_with() {
         let files = vec![
             ExportArchiveFile {
-                path: format!("ArchivedBot/{EXPORT_ARCHIVE_MANIFEST}"),
+                path: EXPORT_ARCHIVE_MANIFEST.to_string(),
                 document: "{}".to_string(),
             },
             ExportArchiveFile {

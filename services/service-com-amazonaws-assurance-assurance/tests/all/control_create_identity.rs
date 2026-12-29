@@ -224,8 +224,11 @@ async fn read_back(case: &str, emulator: &Assurance, input: &CreateControlInput)
     );
     assert_eq!(
         requirement_pairs(control.requirements.as_ref()),
-        requirement_pairs(input.requirements.as_ref()),
-        "case {case:?}: expected the requirements the create supplied, got {:?}",
+        requirement_pairs(
+            state::issued_requirements(&input.control_id, input.requirements.as_ref()).as_ref()
+        ),
+        "case {case:?}: expected the requirements the create supplied, under the identifiers this \
+         service issues for them, got {:?}",
         control.requirements
     );
     control
@@ -256,12 +259,12 @@ async fn set_up(emulator: &Assurance, name: &str) -> String {
 fn held_identifiers() -> Vec<(&'static str, String)> {
     vec![
         ("a dotted identifier", "A.1".to_string()),
-        ("a parenthesised identifier", "A.1(a)".to_string()),
+        ("a parenthesised identifier", "A.1(A)".to_string()),
         ("a hyphenated identifier", "PAY-1-2".to_string()),
         ("an identifier of the minimum length", "C".to_string()),
         (
             "an identifier of the maximum length",
-            "c".repeat(256),
+            "C".repeat(256),
         ),
     ]
 }
@@ -277,7 +280,7 @@ async fn a_second_create_of_a_held_identifier_is_refused_and_keeps_the_stored_re
         let first = CreateControlInput {
             description: Some("As the first create worded it.".to_string()),
             requirements: Some(vec![Requirement {
-                id: "REQ-1".to_string(),
+                id: "R1".to_string(),
                 description: "Checked by the first create.".to_string(),
             }]),
             ..leaf_control(&environment, FRAMEWORK, VERSION, GROUP_ID, &control_id)
@@ -298,7 +301,7 @@ async fn a_second_create_of_a_held_identifier_is_refused_and_keeps_the_stored_re
             title: "Rewritten by the second create".to_string(),
             description: Some("As the second create worded it.".to_string()),
             requirements: Some(vec![Requirement {
-                id: "REQ-2".to_string(),
+                id: "R2".to_string(),
                 description: "Checked by the second create.".to_string(),
             }]),
             control_intents: Some(vec!["encryption-at-rest".to_string()]),
@@ -318,8 +321,9 @@ async fn a_second_create_of_a_held_identifier_is_refused_and_keeps_the_stored_re
         // left it, including the instant it was created at.
         let kept = read_back(case, &emulator, &first).await;
         assert_eq!(
-            kept.control_intents, None,
-            "case {case:?}: expected no control intents from the refused create, got {:?}",
+            kept.control_intents,
+            Some(Vec::new()),
+            "case {case:?}: expected the empty classification from the refused create, got {:?}",
             kept.control_intents
         );
         assert_eq!(
@@ -352,7 +356,7 @@ struct VersionCase {
 async fn one_identifier_names_a_different_control_in_every_framework_version() {
     let emulator = Assurance::new();
     let environment = emulator.environment("control-identity-scoping").await;
-    let control_id = "A.1(a)";
+    let control_id = "A.1(A)";
 
     // The rows differ along what the identity is scoped BY: the framework version, and the
     // framework name.
@@ -478,7 +482,7 @@ async fn a_create_whose_owner_is_missing_stores_nothing() {
         MissingOwner {
             case: "a parent control group the framework version holds none under",
             input: |environment| leaf_control(environment, FRAMEWORK, VERSION, "PAY-9", "A.1"),
-            message: |_environment| state::control_group_not_found_message(FRAMEWORK, "PAY-9"),
+            message: |_environment| state::named_control_group_not_found_message("PAY-9"),
         },
     ] {
         let emulator = Assurance::new();

@@ -307,7 +307,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    `numResults` decide which of them come back. The seed is composed by the
         //    same shared helper the sibling operations score through, without the
         //    `context` member this operation's model does not carry.
-        let seed = scoring::Seed::without_context(&campaign.arn, user_id);
+        //
+        //    Its personalization part is the ONE input the RESOLVED campaign uses, asked
+        //    of the registry predicate that answers it
+        //    ([`crate::state::RequiredInput::personalization`]) — the same required input
+        //    this handler already asked for the missing-input refusal and for the
+        //    interaction rows, so the handler states nowhere of its own which input its
+        //    recipe type personalizes by. This operation models no item input at all, so
+        //    the item side of that question is never supplied.
+        let seed = scoring::Seed::without_context(
+            &campaign.arn,
+            campaign.required_input().personalization(user_id, ""),
+        );
         // The reported score of an action is the model's certainty for the (campaign,
         // userId, action) triple, so the denominator is the WHOLE scored catalog and is
         // settled before any member that only selects which actions come back — the

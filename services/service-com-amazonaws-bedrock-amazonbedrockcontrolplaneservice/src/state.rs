@@ -416,6 +416,15 @@ pub use policy_decision::*;
 mod policy_translation;
 pub use policy_translation::*;
 
+/// The policy definition a build workflow PRODUCES: the definition it was started on, with the
+/// corrections its own source content states composed into it.
+mod policy_ingestion;
+pub use policy_ingestion::*;
+
+/// Applying the repair annotations a build workflow was started with to the policy definition
+/// that build produces.
+mod policy_repair;
+
 /// What a build-workflow start's `clientRequestToken` is bound to: the start it accepted,
 /// and the digest of the request it accepted it under.
 mod build_workflow_requests;

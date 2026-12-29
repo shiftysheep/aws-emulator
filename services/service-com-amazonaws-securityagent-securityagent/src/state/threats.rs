@@ -9,9 +9,9 @@
 //! create, the batch read, and the update and listing paths implemented after them — reads
 //! and writes THIS record, so none of them keeps a second copy of a threat.
 //!
-//! A threat is a finding-like record rather than a job: it carries a status the caller
-//! moves ([`THREAT_STATUS_OPEN`] and the other `ThreatStatus` values) and nothing about it
-//! is owed by the clock, so a read of one reports exactly what the last write left.
+//! A threat is a finding-like record rather than a job: its `ThreatStatus` is a caller's to
+//! set and is UNSET until one does, and nothing about it is owed by the clock, so a read of
+//! one reports exactly what the last write left — and omits a member no write has filled.
 
 use std::time::SystemTime;
 
@@ -29,11 +29,6 @@ use super::timestamp;
 /// [`super::THREAT_MODEL_JOB_ID_PREFIX`]), so a client can tell a threat's id from the id
 /// of the job that holds it.
 pub const THREAT_ID_PREFIX: &str = "t-";
-
-/// The `ThreatStatus` a threat carries until something moves it: "Status of a threat",
-/// whose `OPEN` value is the one a threat nobody has resolved or dismissed yet is in
-/// (source: `smithy_query(query="shape",shape="ThreatStatus")`).
-pub const THREAT_STATUS_OPEN: &str = "OPEN";
 
 /// The `ThreatActor` a threat created through this API carries: "Threat was created or
 /// updated by a customer" (source: the `ThreatActor$CUSTOMER` value's own doc). The other
@@ -81,7 +76,7 @@ pub fn threat_list_violation(entries: usize) -> Option<String> {
 }
 
 /// One stored threat: the record `CreateThreat` wrote, carrying the members the caller
-/// supplied plus the identity, the status and the timestamps the service mints.
+/// supplied plus the identity and the timestamps the service mints.
 ///
 /// A threat belongs to exactly ONE threat model job, which belongs to exactly one agent
 /// space — every operation that names a threat names the space beside it — so both owning
@@ -121,8 +116,15 @@ pub struct ThreatRecord {
     pub statement: Option<String>,
     /// The threat's `ThreatSeverity`.
     pub severity: Option<String>,
-    /// The threat's `ThreatStatus`.
-    pub status: String,
+    /// The threat's `ThreatStatus`, or `None` while no caller has set one.
+    ///
+    /// A status is a CALLER's to set: no operation that creates a threat takes one
+    /// (`smithy_query(query="operation",operation="CreateThreat")` declares no `status`
+    /// input member) and the member is optional on every threat shape with no `@default`,
+    /// so the service assigns none and the record holds "unset" until an update writes one.
+    /// [`Self::modelled`] omits the member for exactly that state, so a client can tell a
+    /// threat whose status has never been set from one set to any value of the enum.
+    pub status: Option<String>,
     pub comments: Option<String>,
     /// The threat's `StrideCategory` list.
     pub stride: Option<Vec<String>>,
@@ -168,7 +170,10 @@ impl ThreatRecord {
             title: self.title.clone(),
             statement: self.statement.clone(),
             severity: self.severity.clone(),
-            status: Some(self.status.clone()),
+            // Omitted while the record holds no status: an optional enum member nothing has
+            // written is absent from the body rather than carried with a service-chosen
+            // value (see the field's own documentation).
+            status: self.status.clone(),
             comments: self.comments.clone(),
             threat_source: self.threat_source.clone(),
             prerequisites: self.prerequisites.clone(),

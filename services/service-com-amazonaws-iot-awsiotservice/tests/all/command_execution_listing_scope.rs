@@ -22,8 +22,8 @@
 //!   satisfies its modelled pattern and names no execution of the device the `targetArn`
 //!   names is 404 `ResourceNotFoundException` naming that `executionId`, whatever else the
 //!   account holds of that device — including an ARN that can name no device of the account
-//!   at all, this operation modelling no access-denied error — while a REMOVAL, authorized
-//!   against the device it deletes from, answers that case 403.
+//!   at all, this operation modelling no access-denied error, while a REMOVAL, which models
+//!   no not-found error either, has nothing to delete in that case and answers 200.
 //!
 //! Every sentence is spelled out here rather than imported, so an assertion cannot agree
 //! with a constant that is wrong, and each table spans what its rule generalises over: which
@@ -61,10 +61,6 @@ const BOTH_SCOPES_MESSAGE: &str = "Both 'targetArn' and 'commandArn' parameter v
 const BOTH_WINDOWS_MESSAGE: &str = "Both 'startedTimeFilter' and 'completedTimeFilter' \
                                     parameter values were provided. Only one valid parameter \
                                     value is accepted.";
-
-/// The error code the authorization refusal carries, as the service locates it.
-const ACCESS_DENIED_ERROR_TYPE: &str =
-    "AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/";
 
 /// One response, reduced to what a client branches on.
 #[derive(Debug)]
@@ -563,9 +559,8 @@ async fn a_status_filter_is_refused_for_a_listing_scoped_to_a_command() {
 
 /// RULE: a REPORT of one command execution answers from the execution store — an
 /// `executionId` that names no execution of the device the `targetArn` names is the modelled
-/// 404, whatever else the account holds of that device — while an ARN that can name no device
-/// of the account stays the authorization refusal, and a REMOVAL keeps that refusal for a
-/// device the account holds nothing of.
+/// 404, whatever else the account holds of that device — while a REMOVAL, modelling no
+/// not-found error, has nothing to delete for such a device and answers the modelled success.
 #[tokio::test]
 async fn a_report_of_an_execution_nothing_is_stored_under_is_not_found() {
     let emulator = Emulator::new();
@@ -635,6 +630,10 @@ async fn a_report_of_an_execution_nothing_is_stored_under_is_not_found() {
     // the REPORT answers its modelled not-found, this operation modelling no access-denied
     // error, while the REMOVAL — authorized against the device it deletes from — answers the
     // authorization refusal.
+    // An ARN that can name no device of the account at all names no execution of it either:
+    // the REPORT answers its modelled not-found, this operation modelling no access-denied
+    // error, while the REMOVAL — which models no not-found error either — has nothing to
+    // delete.
     let outside = format!("arn:aws:iot:{REGION}:111122223333:thing/scope-registered");
     let reported = emulator.get_execution(absent_id, &outside).await;
     assert_eq!(
@@ -648,26 +647,22 @@ async fn a_report_of_an_execution_nothing_is_stored_under_is_not_found() {
     );
     let deleted = emulator.delete_execution(absent_id, &outside).await;
     assert_eq!(
-        (deleted.status, deleted.code(), deleted.sentence().as_str()),
-        (
-            403,
-            ACCESS_DENIED_ERROR_TYPE,
-            "targetArn not found in account"
-        ),
-        "deleting through another account's ARN stays the authorization refusal, got \
-         {deleted:?}"
+        (deleted.status, deleted.code()),
+        (200, ""),
+        "deleting through another account's ARN removes nothing and answers the modelled \
+         success, got {deleted:?}"
     );
 
-    // A REMOVAL is authorized against the device it deletes from, so a device of this
-    // account's own form the account holds nothing of keeps that refusal there.
+    // A device of this account's own form the account holds nothing of holds no execution to
+    // remove either, so that delete is the same modelled success.
     let deleted = emulator
         .delete_execution(absent_id, &thing_arn("scope-nobody-created"))
         .await;
     assert_eq!(
         (deleted.status, deleted.code()),
-        (403, ACCESS_DENIED_ERROR_TYPE),
-        "deleting from a device the account holds nothing of stays the authorization \
-         refusal, got {deleted:?}"
+        (200, ""),
+        "deleting from a device the account holds nothing of removes nothing and answers the \
+         modelled success, got {deleted:?}"
     );
     // While the same removal against a device the account holds something of is served, and
     // removes nothing it holds nothing of.

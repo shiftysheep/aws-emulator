@@ -112,111 +112,90 @@ pub fn derive_cluster_endpoint(resource_id: &str, region: &str) -> String {
     format!("https://{resource_id}.{shard}.{region}.eks.amazonaws.com")
 }
 
-/// The address a cluster publishes its OIDC issuer on: the endpoint of THIS
-/// emulator the request reached, and `None` only for an emulator served on no
-/// address at all.
+/// The `host[:port]` a cluster publishes its OIDC issuer at: the address of THIS
+/// emulator the create was made through.
 ///
 /// The issuer is a URL its holder FETCHES later — a relying party reads
 /// `<issuer>/.well-known/openid-configuration` and the key set it names to
-/// validate a token the cluster signed — so it has to lead back to this emulator
-/// rather than to a host only AWS answers on. It is the endpoint the request
-/// itself reached when that endpoint is the emulator's own
-/// ([`::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`]),
-/// which is a client that resolves nothing else; otherwise the one address this
-/// process answers on
-/// ([`::service_common::data_plane_addressing::served_endpoint_authority`]), so a
-/// cluster created by an in-process call of another service publishes an address
-/// that service's caller can reach too.
+/// validate a token the cluster signed — and it is STORED on the cluster and handed
+/// to callers that did not create it, so the reading is the workspace's own one for
+/// an address of that kind
+/// ([`::service_common::data_plane_addressing::announced_bound_emulator_authority`]):
+/// the emulator's own endpoint this request reached, port included, where this
+/// process answers on it; else the port the request was dialled at; else the one
+/// address this process is served at, so a cluster created by an in-process call of
+/// another service publishes an address that service's caller can reach too; and for
+/// an emulator served on no port at all, the host nothing resolves that such a
+/// deployment reports for itself.
 ///
-/// Both readings are the workspace's shared ones, so this service writes no
-/// second rule for which host is the emulator's own.
+/// The reading is the shared one, so this service writes no second rule for which
+/// address is the emulator's own.
 #[must_use]
-pub fn oidc_issuer_authority(
-    parts: &::http::request::Parts,
-    served_base: &str,
-) -> Option<String> {
-    ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(parts)
-        .or_else(|| ::service_common::data_plane_addressing::served_endpoint_authority(served_base))
+pub fn oidc_issuer_authority(parts: &::http::request::Parts, served_base: &str) -> String {
+    ::service_common::data_plane_addressing::announced_bound_emulator_authority(
+        parts,
+        served_base,
+    )
 }
 
-/// The cluster's OIDC identity provider issuer URL: the service endpoint host under
-/// the [`OIDC_ISSUER_HOST_LABEL`] label, followed by the `/id/<resource id>` path EKS
-/// publishes a cluster's issuer under.
+/// The cluster's OIDC identity provider issuer URL: the `https` address this emulator
+/// is reached at, followed by the `/id/<resource id>` path EKS publishes a cluster's
+/// issuer under.
 ///
-/// The FORM is the one AWS gives it: "the issuer URL for the OIDC identity provider"
-/// (`OIDC$issuer`) is an `https` URL whose AUTHORITY is exactly the `oidc.` label and
-/// the service endpoint's host — and NOTHING else: no port, no userinfo, no query and
-/// no fragment — and whose PATH is exactly `/id/` and the cluster's 32 upper-case hex
-/// resource id (`https://oidc.eks.<region>.amazonaws.com/id/<resource id>` on AWS).
+/// "The issuer URL for the OIDC identity provider" (`OIDC$issuer`) is an address a
+/// relying party DEREFERENCES — IAM fetches it to register the cluster's OpenID
+/// Connect provider, and a holder of a projected service account token fetches it to
+/// verify that token — so it is published the way every fetchable address of this tree
+/// is: the endpoint this emulator is reached at, port and all, followed by the
+/// resource's own path, and never a host of the form `<service>.<region>.amazonaws.com`
+/// (the form AWS itself serves the documents at, `https://oidc.eks.<region>.amazonaws.com/id/<resource id>`,
+/// which resolves nowhere near this process). No label is composed onto that host
+/// either: a resolver answers the names a zone holds and not labels prepended to them,
+/// so a composed name is reachable only inside this process.
 ///
-/// That grammar is the requirement because the string is consumed VERBATIM by whoever
-/// reads it: `iam:CreateOpenIDConnectProvider` keys a provider on `<host><path>` and
-/// derives its ARN from that, `iam:GetOpenIDConnectProvider` reports the same
-/// `<host><path>` back, and an IRSA trust policy embeds that very `<host>/id/<id>` as
-/// its federated principal and as the prefix of its `:sub`/`:aud` condition keys. A
-/// port inside the authority splits none of those the way a reader does, and an issuer
-/// published WITHOUT the label is indistinguishable from the control-plane endpoint
-/// itself.
-///
-/// The host the label sits in front of is the one the caller reached this emulator at
-/// ([`::service_common::data_plane_addressing::host_only`] of
-/// [`oidc_issuer_authority`]), so the documents the issuer names are served by the
-/// process the caller is already talking to. An address no client can name a host at —
-/// a bracketed IPv6 literal, a wildcard bind, a host AWS serves its own endpoints at
-/// ([`::service_common::data_plane_addressing::is_announceable_host`]) — is labelled
-/// onto the zone RFC 6761 reserves for the loopback interface
-/// ([`::service_common::data_plane_addressing::LOOPBACK_ZONE`]) instead, which is the
-/// interface this process is reached on. A host that already carries the label as its
-/// first one keeps it rather than carrying it twice.
+/// `endpoint_authority` is that address ([`oidc_issuer_authority`]). It is published as
+/// the authority of the issuer with the userinfo a URL of this member may not carry
+/// dropped ([`::service_common::data_plane_addressing::host_only`]) and the PORT kept,
+/// because a name is only half of an address and the port is the one this process
+/// answers on. An address no client can dial —  a wildcard bind, a bracketed IPv6
+/// literal, a host AWS serves its own endpoints at
+/// ([`::service_common::data_plane_addressing::is_announceable_host`]) — is published
+/// under the zone RFC 6761 reserves for the loopback interface
+/// ([`::service_common::data_plane_addressing::LOOPBACK_ZONE`]) at the same port, which
+/// is the interface this process is reached on.
 ///
 /// The documents under the issuer are served by PATH
 /// ([`crate::service::cluster_oidc_provider`]), so a fetch of the published URL reaches
 /// them whichever authority it names — including the in-process fetch this service's own
-/// Kubernetes API makes of the key set it validates a projected token against. A cluster
-/// created on an emulator with no address of its own to publish falls back to the
-/// regional host AWS's own form names.
+/// Kubernetes API makes of the key set it validates a projected token against.
+///
+/// NOT [`::service_common::data_plane_addressing::announced_dialable_authority`], which
+/// answers the neighbouring question — how a plane reached at an authority is announced to
+/// a client that resolves the host ITSELF — and differs on both halves of this one: it
+/// folds a loopback ADDRESS LITERAL onto a name, where the address a relying party is
+/// handed here is the one the request reached this emulator at, character for character,
+/// and it passes an authority's userinfo through, which a URL of this member may not
+/// carry. The shared readings it is built from are the ones composed above.
 ///
 /// It is computed once, when the cluster is created, and stored on the record, so
 /// one cluster announces ONE issuer however its later callers address this
 /// emulator.
-pub fn derive_oidc_issuer(
-    resource_id: &str,
-    region: &str,
-    endpoint_authority: Option<&str>,
-) -> String {
-    let host = match endpoint_authority {
-        Some(authority) => {
-            let reached = ::service_common::data_plane_addressing::host_only(authority);
-            match ::service_common::data_plane_addressing::is_announceable_host(reached) {
-                true => reached.to_string(),
-                false => ::service_common::data_plane_addressing::LOOPBACK_ZONE.to_string(),
-            }
-        }
-        // The regional endpoint host of this service, in the zone the region's own
-        // partition publishes its endpoints in — the host AWS itself labels the issuer
-        // onto.
-        None => ::service_common::data_plane_addressing::partition_service_endpoint_host(
-            "eks", region,
-        ),
+pub fn derive_oidc_issuer(resource_id: &str, endpoint_authority: &str) -> String {
+    let addressing = ::service_common::data_plane_addressing::host_only(endpoint_authority);
+    let host = match ::service_common::data_plane_addressing::is_announceable_host(addressing) {
+        true => addressing,
+        false => ::service_common::data_plane_addressing::LOOPBACK_ZONE,
     };
-    let labelled = match host
-        .split('.')
-        .next()
-        .is_some_and(|first| first.eq_ignore_ascii_case(OIDC_ISSUER_HOST_LABEL))
+    let authority = match ::service_common::data_plane_addressing::addressed_port(Some(
+        endpoint_authority,
+    ))
+    .and_then(|port| u16::try_from(port).ok())
     {
-        true => host,
-        false => format!("{OIDC_ISSUER_HOST_LABEL}.{host}"),
+        Some(port) => ::service_common::data_plane_addressing::host_port_authority(host, port),
+        None => host.to_string(),
     };
-    format!("https://{labelled}/id/{resource_id}")
+    format!("https://{authority}/id/{resource_id}")
 }
-
-/// The label Amazon EKS publishes a cluster's OIDC issuer host under, ahead of the
-/// regional endpoint host itself (`oidc.eks.<region>.amazonaws.com` for the regional
-/// endpoint `eks.<region>.amazonaws.com`): the label is part of the authority the issuer
-/// carries, so every reader that keys an OpenID Connect provider on `<host><path>` keys
-/// it on a host of the OIDC gallery rather than on the control-plane endpoint. See
-/// [`derive_oidc_issuer`].
-pub const OIDC_ISSUER_HOST_LABEL: &str = "oidc";
 
 /// A fresh 32-hex-character resource identifier, in the shape
 /// [`derive_cluster_resource_id`] gives a cluster.
@@ -530,96 +509,62 @@ mod tests {
     /// characters a cluster's own id carries ([`derive_cluster_resource_id`]).
     const RESOURCE_ID: &str = "2B6EB643B85E6AAD92C38B3A3EF35FAE";
 
-    /// RULE: the authority a cluster's issuer publishes is exactly the `oidc.` label and
-    /// the service endpoint's host, and NOTHING else — no port, no userinfo, no query
-    /// and no fragment — over the `/id/<32 upper-case hex>` path; an address no client
-    /// can name a host at carries the label onto the zone reserved for the loopback
-    /// interface, and an emulator served nowhere falls back to the regional host AWS
-    /// itself publishes.
+    /// RULE: the issuer a cluster publishes is the `https` address this emulator is
+    /// reached at — the host AND the port, with no label composed onto it and no userinfo
+    /// — over the `/id/<32 upper-case hex>` path; an address no client can dial is
+    /// published under the zone reserved for the loopback interface at the same port.
     ///
     /// The rows span the forms the reached authority takes: a loopback literal with a
     /// port, a loopback NAME on another port, a routable address, a name with no port at
-    /// all, a name carrying userinfo, a host that already carries the label, a bracketed
-    /// IPv6 literal, both wildcard binds (which name no one interface), a Region of
-    /// another partition, and the emulator with no address of its own.
+    /// all, a name carrying userinfo, a bracketed IPv6 literal, both wildcard binds (which
+    /// name no one interface), a host AWS serves its own endpoints at, and the host an
+    /// emulator served on no port at all reports for itself.
     #[test]
-    fn the_published_issuer_authority_is_the_labelled_endpoint_host_alone() {
-        let rows: &[(&str, &str, Option<&str>, &str)] = &[
+    fn the_published_issuer_is_the_address_this_emulator_is_reached_at() {
+        let rows: &[(&str, &str, &str)] = &[
             (
                 "a loopback literal with a port",
-                "us-west-2",
-                Some("127.0.0.1:45923"),
-                "oidc.127.0.0.1",
+                "127.0.0.1:45923",
+                "127.0.0.1:45923",
             ),
             (
                 "a loopback name on another port",
-                "us-west-2",
-                Some("localhost:9297"),
-                "oidc.localhost",
+                "localhost:9297",
+                "localhost:9297",
             ),
             (
                 "a routable address",
-                "us-west-2",
-                Some("198.51.100.7:8443"),
-                "oidc.198.51.100.7",
+                "198.51.100.7:8443",
+                "198.51.100.7:8443",
             ),
-            (
-                "a name with no port",
-                "us-west-2",
-                Some("emulator-host"),
-                "oidc.emulator-host",
-            ),
+            ("a name with no port", "emulator-host", "emulator-host"),
             (
                 "an authority carrying userinfo",
-                "us-west-2",
-                Some("someone@emulator-host:9297"),
-                "oidc.emulator-host",
+                "someone@emulator-host:9297",
+                "emulator-host:9297",
+            ),
+            ("a bracketed IPv6 literal", "[::1]:9297", "localhost:9297"),
+            ("the IPv4 wildcard bind", "0.0.0.0:9297", "localhost:9297"),
+            ("the IPv6 wildcard bind", "[::]:9297", "localhost:9297"),
+            (
+                "a host AWS serves its own endpoints at",
+                "eks.us-west-2.amazonaws.com",
+                "localhost",
             ),
             (
-                "a host that already carries the label",
-                "us-west-2",
-                Some("oidc.emulator-host:9297"),
-                "oidc.emulator-host",
-            ),
-            (
-                "a bracketed IPv6 literal",
-                "us-west-2",
-                Some("[::1]:9297"),
-                "oidc.localhost",
-            ),
-            (
-                "the IPv4 wildcard bind",
-                "us-west-2",
-                Some("0.0.0.0:9297"),
-                "oidc.localhost",
-            ),
-            (
-                "the IPv6 wildcard bind",
-                "us-west-2",
-                Some("[::]:9297"),
-                "oidc.localhost",
-            ),
-            (
-                "an emulator served on no address of its own",
-                "us-west-2",
-                None,
-                "oidc.eks.us-west-2.amazonaws.com",
-            ),
-            (
-                "an emulator served nowhere, in a Region of another partition",
-                "cn-north-1",
-                None,
-                "oidc.eks.cn-north-1.amazonaws.com.cn",
+                "the host an emulator served on no port reports for itself",
+                "emulator.invalid",
+                "emulator.invalid",
             ),
         ];
 
-        for (case, region, authority, expected_host) in rows {
-            let issuer = derive_oidc_issuer(RESOURCE_ID, region, *authority);
+        for (case, authority, expected_authority) in rows {
+            let issuer = derive_oidc_issuer(RESOURCE_ID, authority);
             assert_eq!(
                 issuer,
-                format!("https://{expected_host}/id/{RESOURCE_ID}"),
+                format!("https://{expected_authority}/id/{RESOURCE_ID}"),
                 "case {case:?}: expected the issuer published under \
-                 https://{expected_host}/id/…, got {issuer:?}"
+                 https://{expected_authority}/id/…, got {issuer:?}"
             );
             // The id is read back out of the very URL the issuer is, so a published
             // host that is not a host keys an OpenID Connect provider nothing names.
@@ -628,15 +573,15 @@ mod tests {
                 Some(RESOURCE_ID),
                 "case {case:?}: the issuer must name the cluster's own id, got {issuer:?}"
             );
-            // The authority carries the label and the host ALONE: a reader that keys a
-            // provider on `<host><path>` gets one host, and nothing a URL of this member
-            // may not carry.
+            // The authority carries no credential a URL of this member may not hold, and
+            // the whole URL no query or fragment — a reader that keys a provider on
+            // `<host><path>` gets the address and the path alone.
             let authority_of = issuer
                 .trim_start_matches("https://")
                 .split('/')
                 .next()
                 .unwrap_or_default();
-            for forbidden in [':', '@', '?', '#', '['] {
+            for forbidden in ['@', '?', '#', '['] {
                 assert!(
                     !authority_of.contains(forbidden),
                     "case {case:?}: the issuer's authority must carry no {forbidden:?}, got \

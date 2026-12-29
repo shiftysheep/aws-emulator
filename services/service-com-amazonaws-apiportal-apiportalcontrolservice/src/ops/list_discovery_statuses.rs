@@ -4,7 +4,7 @@
 //! IMPLEMENTED: reports the state of API discovery for each source the account's
 //! discovery configuration names — `STOPPED` until a start reaches it, `PROVISIONING`
 //! while a started source is coming up and `RUNNING` once it has — one page at a time,
-//! and refuses with `ResourceNotFoundException` while the account holds no configuration.
+//! and reports the empty list while the account has no source to report a status for.
 //! Reads only: nothing but the transitions the clock already made due is written here.
 //!
 //! ## Shape of an operation
@@ -199,22 +199,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(now);
 
         // A discovery status is the state of discovery for one source of the account's
-        // configuration, so an account that never wrote one has no configuration whose
-        // sources could be reported.
-        let Some(configuration) = store.discovery_configuration.as_ref() else {
-            return Err(
-                ListDiscoveryStatusesErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: crate::state::DISCOVERY_CONFIGURATION_NOT_FOUND_MESSAGE
-                            .to_string(),
-                    },
-                )
-                .into(),
-            );
-        };
+        // configuration, so an account that never wrote one — like a configuration that
+        // names no source — has nothing to report. That is an EMPTY collection, not a
+        // resource this account-scoped listing could have failed to find: this operation
+        // takes no resource identifier, so `ResourceNotFoundException` has no resource to
+        // name here and the required `items` member is emitted as an empty list.
+        let statuses = store
+            .discovery_configuration
+            .as_ref()
+            .map(|configuration| configuration.discovery_statuses())
+            .unwrap_or_default();
 
-        let matching: Vec<DiscoveryStatus> = configuration
-            .discovery_statuses()
+        let matching: Vec<DiscoveryStatus> = statuses
             .into_iter()
             .filter(|status| {
                 resume_after

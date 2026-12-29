@@ -609,6 +609,18 @@ pub const RETAIN_UNTIL_DATE_ARGUMENT: &str = "RetainUntilDate";
 pub const RETAIN_UNTIL_DATE_NOT_IN_FUTURE_MESSAGE: &str =
     "The retain until date must be in the future!";
 
+/// The `<Message>` S3 refuses a retain-until date whose TEXT names no instant at all with —
+/// fixed text, with no variable part: the FORM such a date has to be written in.
+///
+/// The member carries "the date and time when you want this object's Object Lock to expire"
+/// (`PutObjectRequest$ObjectLockRetainUntilDate`, a timestamp whose `timestampFormat` is
+/// `date-time`), so text that is no such date states no expiry at all: the value is a bad
+/// ARGUMENT in a named field, which is why it is refused with [`INVALID_ARGUMENT_CODE`] and
+/// HTTP 400 beside the `<ArgumentName>` / `<ArgumentValue>` pair naming the header and the text
+/// it carried — and never with a report of the type a deserializer could not build.
+pub const RETAIN_UNTIL_DATE_NOT_ISO_8601_MESSAGE: &str =
+    "The retain until date must be provided in ISO 8601 format";
+
 /// The request field a `x-amz-object-lock-retain-until-date` a WRITE carries is reported
 /// against: the header itself, which is where that write's retention date arrives
 /// (`smithy_query(query="operation",operation="PutObject")` reports

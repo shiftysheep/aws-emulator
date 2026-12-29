@@ -54,23 +54,27 @@ pub const INLINE_TAGGING_ENCODING_MESSAGE: &str =
 /// Whether `header` is in the grammar [`INLINE_TAGGING_ENCODING_MESSAGE`] states: a URL query
 /// string of UTF-8 text that names no tag twice.
 ///
-/// Three conditions, two about each pair's VALUE half and one about the header as a whole:
+/// Four conditions, one about each pair's NAME half, two about its VALUE half and one about the
+/// header as a whole:
 ///
-/// 1. the value half is the URL-ENCODED form of text at all: its escapes decode, and the bytes
+/// 1. the pair NAMES a parameter at all: a query string is a list of `name=value` pairs, so a
+///    pair whose name half is empty names none — it encodes no tag, and what the caller has to
+///    fix is the header rather than a tag key it never spelled;
+/// 2. the value half is the URL-ENCODED form of text at all: its escapes decode, and the bytes
 ///    they decode to are UTF-8 (the text having been encoded "as UTF-8 then URLEncoded") —
 ///    bytes no encoder of text produced are not the encoding of any tag value, so the header is
 ///    not the URL query string it is declared to be;
-/// 2. the value half leaves LITERAL only what that encoding leaves literal
+/// 3. the value half leaves LITERAL only what that encoding leaves literal
 ///    ([`leaves_literal_only_what_an_encoded_tag_value_does`]);
-/// 3. no tag NAME appears twice, because a query string maps one parameter to one value.
+/// 4. no tag NAME appears twice, because a query string maps one parameter to one value.
 ///
-/// The NAME half is judged by neither: a pair's name is the tag's KEY as it stands, read out of
-/// the header literally, so the published restrictions on a tag are what judge it
-/// ([`super::validate_tag_set`]) and a key carrying a character no tag may hold is refused as
-/// that TAG. Nor is what the value half DECODES to judged here: that text is the tag's value, so
-/// an ESCAPE naming a character no tag may hold, or text longer than a tag may hold, is refused
-/// as that tag too — the header encoded it faithfully and what the caller has to change is the
-/// tag.
+/// What a name half CARRIES is judged by none of them: a pair's name is the tag's KEY as it
+/// stands, read out of the header literally, so the published restrictions on a tag are what
+/// judge it ([`super::validate_tag_set`]) and a key carrying a character no tag may hold is
+/// refused as that TAG. Nor is what the value half DECODES to judged here: that text is the
+/// tag's value, so an ESCAPE naming a character no tag may hold, or text longer than a tag may
+/// hold, is refused as that tag too — the header encoded it faithfully and what the caller has
+/// to change is the tag.
 ///
 /// An EMPTY header carries no pair, which is the empty tag set and is in the grammar.
 pub fn inline_tagging_header_is_well_formed(header: &str) -> bool {
@@ -78,8 +82,9 @@ pub fn inline_tagging_header_is_well_formed(header: &str) -> bool {
         .split('&')
         .filter(|pair| !pair.is_empty())
         .all(|pair| {
-            let encoded = pair.split_once('=').map(|(_, value)| value).unwrap_or("");
-            leaves_literal_only_what_an_encoded_tag_value_does(encoded)
+            let (name, encoded) = pair.split_once('=').unwrap_or((pair, ""));
+            !name.is_empty()
+                && leaves_literal_only_what_an_encoded_tag_value_does(encoded)
                 && decoded_tag_value(encoded).is_some()
         })
         && names_each_tag_once(header)
@@ -169,7 +174,7 @@ mod tests {
     #[test]
     fn the_header_is_a_url_query_string_of_utf8_naming_each_tag_once() {
         // (case, the header as sent, whether it is in the grammar)
-        let rows: [(&str, &str, bool); 23] = [
+        let rows: [(&str, &str, bool); 26] = [
             ("the example the member's documentation gives", "Key1=Value1", true),
             ("no header text at all", "", true),
             ("several pairs", "zeta=3&alpha=1&middle=2", true),
@@ -184,6 +189,12 @@ mod tests {
             // The `=` beyond the first is one a tag may carry, so a query string's own split at
             // the FIRST one leaves the rest as the value's text.
             ("a second = left literal", "expression=a=b", true),
+            // A pair that names no parameter at all: a query string is a list of
+            // `name=value` pairs, so a pair whose name half is empty encodes no tag however
+            // its value half is written.
+            ("a pair naming no parameter", "=", false),
+            ("a value under no name", "=value", false),
+            ("a nameless pair among pairs that are fine", "a=1&=2", false),
             ("an escape cut short", "project=two%2", false),
             ("an escape that is not hexadecimal", "project=two%zzwords", false),
             ("the same tag name twice", "project=first&project=second", false),

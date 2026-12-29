@@ -52,8 +52,12 @@ const POLICY_NAME: &str = "embedded";
 
 /// The three entity types an inline policy is embedded in, each with the operations that
 /// write and read one and the fixture that creates the entity.
+///
+/// `pub(crate)` for the sibling suite over the principal clause of the same documents
+/// (`crate::inline_policy_states_no_principal`): the two judge one write, so they drive it
+/// through one harness.
 #[derive(Clone, Copy, Debug)]
-enum Embeds {
+pub(crate) enum Embeds {
     Role,
     User,
     Group,
@@ -61,10 +65,10 @@ enum Embeds {
 
 impl Embeds {
     /// Every entity type, so each row runs against all three.
-    const ALL: [Self; 3] = [Self::Role, Self::User, Self::Group];
+    pub(crate) const ALL: [Self; 3] = [Self::Role, Self::User, Self::Group];
 
     /// The awsQuery action that embeds an inline policy in this entity type.
-    fn put(self) -> &'static str {
+    pub(crate) fn put(self) -> &'static str {
         match self {
             Self::Role => "PutRolePolicy",
             Self::User => "PutUserPolicy",
@@ -73,7 +77,7 @@ impl Embeds {
     }
 
     /// The awsQuery action that reads one back.
-    fn get(self) -> &'static str {
+    pub(crate) fn get(self) -> &'static str {
         match self {
             Self::Role => "GetRolePolicy",
             Self::User => "GetUserPolicy",
@@ -82,7 +86,7 @@ impl Embeds {
     }
 
     /// The name of the input member that names the entity.
-    fn member(self) -> &'static str {
+    pub(crate) fn member(self) -> &'static str {
         match self {
             Self::Role => "RoleName",
             Self::User => "UserName",
@@ -91,7 +95,7 @@ impl Embeds {
     }
 
     /// Create the entity the policy is embedded in, with the account's own credentials.
-    async fn create(self, router: &MultiServiceRouter, name: &str) {
+    pub(crate) async fn create(self, router: &MultiServiceRouter, name: &str) {
         let mut params: Vec<(&str, &str)> = vec![(self.member(), name)];
         let action = match self {
             Self::Role => {
@@ -109,7 +113,7 @@ impl Embeds {
     }
 
     /// Embed `document` under [`POLICY_NAME`].
-    async fn embed(
+    pub(crate) async fn embed(
         self,
         router: &MultiServiceRouter,
         name: &str,
@@ -128,7 +132,7 @@ impl Embeds {
     }
 
     /// Read the embedded policy back.
-    async fn read(self, router: &MultiServiceRouter, name: &str) -> (u16, String) {
+    pub(crate) async fn read(self, router: &MultiServiceRouter, name: &str) -> (u16, String) {
         call(
             router,
             self.get(),

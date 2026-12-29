@@ -15,7 +15,8 @@
 //! `@length` measures a string in — and cut to that many characters when it would pass it.
 //!
 //! The table spans the class the rule generalises over: which operation answers
-//! (`CreateApprovalTeam`, `UpdateApprovalTeam`, `ListSessions`, `DeleteIdentitySource`),
+//! (`CreateApprovalTeam`, `UpdateApprovalTeam`, `StartActiveApprovalTeamDeletion`,
+//! `ListSessions`, `DeleteIdentitySource`),
 //! which error shape carries the message (`ValidationException` 400, `ConflictException`
 //! 409), whether the quoted value comes out of the request alone or out of the request AND
 //! the store (the in-use conflict quotes the `IdentitySourceArn` asked for and the
@@ -23,6 +24,12 @@
 //! the thing the bound keys on — how long that value is: an ordinary short value (the
 //! message names it in full and is NOT cut), a value at its member's published maximum, and
 //! a value just short of and just past the length that makes the message overflow.
+//!
+//! A member modelled as an `Integer` is quoted back the same way, so the rows for the
+//! refusals that quote one (`MofNApprovalStrategy$MinApprovalsRequired` on either write
+//! path, `StartActiveApprovalTeamDeletion$PendingWindowDays`) carry an ordinary value and
+//! the WIDEST rendering that member can have — the bound belongs to the message, not to
+//! the argument each constructor happens to interpolate.
 //!
 //! `GetPolicyVersion` rows (`ResourceNotFoundException` 404, beside the
 //! `ValidationException` 400 the other rows carry) are the CONTROL: a refusal this service
@@ -145,19 +152,37 @@ fn identity_id(total: usize) -> String {
     format!("identity-{}", "0".repeat(total - "identity-".len()))
 }
 
+/// `count` approvers no two of which name the same identity: a repeated identity is refused
+/// ahead of the rules the M-of-N rows are about, so each seat names an identity of its own.
+/// `IdentityId` is `@length(1..100)`, and these are the same 13 characters [`identity_id`]
+/// builds.
+fn distinct_approvers(count: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|n| (format!("identity-{n:04}"), identity_source_arn(60)))
+        .collect()
+}
+
+/// `approvers` as the `Approvers` list of a request body.
+fn approver_entries(approvers: &[(String, String)]) -> Value {
+    approvers
+        .iter()
+        .map(|(id, source)| {
+            json!({
+                "PrimaryIdentityId": id,
+                "PrimaryIdentitySourceArn": source,
+            })
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
 /// A `CreateApprovalTeam` body every modelled constraint accepts.
 fn create_body(name: &str, approvers: &[(String, String)], policies: &[String]) -> Value {
     json!({
         "Name": name,
         "Description": "refusal message bound",
         "ApprovalStrategy": { "MofN": { "MinApprovalsRequired": 1 } },
-        "Approvers": approvers
-            .iter()
-            .map(|(id, source)| json!({
-                "PrimaryIdentityId": id,
-                "PrimaryIdentitySourceArn": source,
-            }))
-            .collect::<Vec<_>>(),
+        "Approvers": approver_entries(approvers),
         "Policies": policies
             .iter()
             .map(|arn| json!({ "PolicyArn": arn }))
@@ -184,6 +209,22 @@ enum Probe {
     /// authenticate through: the `ConflictException` (409) quotes the `IdentitySourceArn`
     /// the request carried AND the `ApprovalTeamArn` the reference belongs to.
     IdentitySourceInUse(String),
+    /// `CreateApprovalTeam$ApprovalStrategy` asking for more approvals than the
+    /// `Approvers` the same request carries could ever give: the refusal quotes the
+    /// `MinApprovalsRequired` the request named.
+    CreateUnsatisfiableMofN {
+        min_approvals: i64,
+        approvers: usize,
+    },
+    /// The same refusal from the other write path that sets a team's strategy, measured
+    /// against the approver set the update produces.
+    UpdateUnsatisfiableMofN {
+        min_approvals: i64,
+        approvers: usize,
+    },
+    /// `StartActiveApprovalTeamDeletion$PendingWindowDays` outside the window this service
+    /// records: the refusal quotes the day count the request named.
+    PendingWindowDays(i64),
 }
 
 impl Probe {
@@ -211,6 +252,21 @@ impl Probe {
                 "Identity source '{source}' is used by approval team '{}', so it cannot be \
                  deleted. Delete the approval teams that use it, and try again.",
                 expected_arn(TEAM_NAME)
+            ),
+            Self::CreateUnsatisfiableMofN {
+                min_approvals,
+                approvers,
+            }
+            | Self::UpdateUnsatisfiableMofN {
+                min_approvals,
+                approvers,
+            } => format!(
+                "ApprovalStrategy.MofN.MinApprovalsRequired ({min_approvals}) must not exceed \
+                 the number of Approvers ({approvers})."
+            ),
+            Self::PendingWindowDays(days) => format!(
+                "PendingWindowDays ({days}) must be between 1 and {} days.",
+                state::MAX_PENDING_WINDOW_DAYS
             ),
         }
     }
@@ -301,6 +357,57 @@ impl Probe {
                     "the team naming the identity source was not created: {created:?}"
                 );
                 delete_source(harness, source).await
+            }
+            Self::CreateUnsatisfiableMofN {
+                min_approvals,
+                approvers,
+            } => {
+                let mut body = create_body(
+                    TEAM_NAME,
+                    &distinct_approvers(*approvers),
+                    &[attachable_policy()],
+                );
+                body["ApprovalStrategy"]["MofN"]["MinApprovalsRequired"] = json!(min_approvals);
+                harness.create(&body).await
+            }
+            Self::UpdateUnsatisfiableMofN {
+                min_approvals,
+                approvers,
+            } => {
+                let (status, created) = harness
+                    .create(&create_body(
+                        TEAM_NAME,
+                        &[ordinary_approver],
+                        &[attachable_policy()],
+                    ))
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "the team an update row patches was not created: {created:?}"
+                );
+                harness
+                    .update(
+                        &expected_arn(TEAM_NAME),
+                        &json!({
+                            "ApprovalStrategy": {
+                                "MofN": { "MinApprovalsRequired": min_approvals },
+                            },
+                            "Approvers": approver_entries(&distinct_approvers(*approvers)),
+                        }),
+                    )
+                    .await
+            }
+            Self::PendingWindowDays(days) => {
+                // The window a request names is settled from the request ALONE, ahead of
+                // the store this operation reads the team out of, so this row drives the
+                // refusal the way a caller earns it: with the member the service will not
+                // record and nothing else.
+                harness
+                    .start_deletion(
+                        &expected_arn(TEAM_NAME),
+                        Some(json!({ "PendingWindowDays": days })),
+                    )
+                    .await
             }
             Self::UnknownStatusFilter(value) => {
                 harness
@@ -437,6 +544,53 @@ fn cases() -> Vec<(String, Probe)> {
             // and the whole bound of the message it goes into.
             "an in-use identity source ARN at IdentitySourceArn's maximum".to_string(),
             Probe::IdentitySourceInUse(identity_source_arn(1000)),
+        ),
+        (
+            "an unsatisfiable M of N of ordinary size".to_string(),
+            Probe::CreateUnsatisfiableMofN {
+                min_approvals: 2,
+                approvers: 1,
+            },
+        ),
+        (
+            // `MofNApprovalStrategy$MinApprovalsRequired` is `@range(min: 1)` with NO
+            // maximum, so the widest value a conforming request can make the refusal quote
+            // is the largest `Integer` there is.
+            "an unsatisfiable M of N with M at an Integer's widest rendering".to_string(),
+            Probe::CreateUnsatisfiableMofN {
+                min_approvals: i64::from(i32::MAX),
+                approvers: 1,
+            },
+        ),
+        (
+            // `Approvers` is `@length(1..20)`, so 20 is the largest N a request carries.
+            "an update asking for one approval more than the team would have approvers"
+                .to_string(),
+            Probe::UpdateUnsatisfiableMofN {
+                min_approvals: 21,
+                approvers: 20,
+            },
+        ),
+        (
+            "an update asking for an M at an Integer's widest rendering".to_string(),
+            Probe::UpdateUnsatisfiableMofN {
+                min_approvals: i64::from(i32::MAX),
+                approvers: 1,
+            },
+        ),
+        (
+            "a pending window of no days at all".to_string(),
+            Probe::PendingWindowDays(0),
+        ),
+        (
+            "a pending window one day past the longest this service records".to_string(),
+            Probe::PendingWindowDays(i64::from(state::MAX_PENDING_WINDOW_DAYS) + 1),
+        ),
+        (
+            // `PendingWindowDays` is a plain `Integer` with no `@range`, so the widest
+            // rendering it can carry is the smallest `Integer` there is.
+            "a pending window at an Integer's widest rendering".to_string(),
+            Probe::PendingWindowDays(i64::from(i32::MIN)),
         ),
     ]
 }

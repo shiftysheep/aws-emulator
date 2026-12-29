@@ -259,10 +259,10 @@ async fn a_constraint_violation_is_stated_in_the_validation_envelope() {
                 .to_string(),
         ),
         (
-            // Both ends of this member's bound state the member and the bound alone, with
-            // nothing of the list echoed (`tests/all/transact_items_cap_refusal.rs` drives the
-            // maximum, `tests/all/capped_list_refusal_forms.rs` stands it beside the one list
-            // whose refusal does quote what it carried).
+            // The MINIMUM of this member states the member and the bound alone, there being
+            // no element to echo; past the MAXIMUM the same member quotes the list it carried
+            // (`tests/all/transact_items_cap_refusal.rs` drives that end,
+            // `tests/all/capped_list_refusal_forms.rs` stands the two ends side by side).
             "an empty transaction, one below the member's minimum",
             "TransactGetItems",
             json!({"TransactItems": []}),

@@ -58,7 +58,7 @@
 //! envelope every other bad value is stated in, while a request stating the member NOT AT ALL
 //! leaves out a member the MODEL does not require and is delegated, like every other optional
 //! member it omits, to the handler that takes it — where what the absence earns is the handler's
-//! to answer, and differs by the resource the call is about
+//! to answer: every create refuses it for the member
 //! ([`super::idempotency_token`], [`super::stated_client_token`]).
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};

@@ -648,8 +648,8 @@ pub fn metrics_config_refusal(
 /// the Amazon SQS event source can invoke" — so one carrying no value for it limits nothing.
 /// The calls that STATE a scaling configuration read such a value as no configuration rather
 /// than storing a structure that limits nothing, and every reader of the mapping then reports
-/// the member not at all. The same rule `FilterCriteria` carrying no filter is held to
-/// ([`crate::state::criteria_carry_no_filter`]).
+/// the member not at all. The same rule the EMPTY `FilterCriteria` object is held to
+/// ([`crate::state::criteria_state_no_filters`]).
 #[must_use]
 pub fn scaling_config_sets_no_limit(scaling_config: &crate::ops::types::ScalingConfig) -> bool {
     scaling_config.maximum_concurrency.is_none()

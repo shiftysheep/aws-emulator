@@ -76,7 +76,9 @@
 //!   criteria, Compute Optimizer implements the action at the scheduled run time. You can
 //!   specify up to 20 conditions per filter criteria and 20 values per condition.
 //! * `maxResults` (Integer) — The maximum number of automation rule preview summaries to
-//!   return in a single response. Valid range is 1-1000.
+//!   return in a single response. Valid range is 1-1000. (The shape itself carries
+//!   `range(min: 1, max: 100)`, which is the constraint the protocol boundary enforces; see
+//!   the header above.)
 //! * `nextToken` (NextToken, pattern ^[A-Za-z0-9+/=]+$) — A token used for pagination to
 //!   retrieve the next set of results when the response is truncated.
 //! * `organizationScope` (OrganizationScope) — The organizational scope for the rule preview.

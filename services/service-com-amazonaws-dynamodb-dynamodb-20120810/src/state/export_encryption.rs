@@ -69,6 +69,41 @@ pub fn resolved_destination_sse_algorithm<'a>(
     }
 }
 
+/// Why a destination's encryption members CANNOT both be served, where they cannot: "specify
+/// this value when `S3SseAlgorithm` is `KMS`. Don't specify it when the algorithm is `AES256`"
+/// (`OutputS3Configuration$S3SseKmsKeyId`, whose algorithm declares the two values `AES256` and
+/// `KMS`).
+///
+/// A request naming a key beside the S3-managed algorithm has asked for two encryptions at
+/// once: the objects cannot be sealed both with an Amazon S3 managed key and with the customer
+/// key the request named, and resolving it either way would leave the caller believing its
+/// output is sealed under something it is not. So such a request is REFUSED, with the
+/// `ValidationException` this surface answers a request it cannot serve with and the documented
+/// rule as its sentence: the member that may not be carried, the member that rules it out and
+/// the value that does so — the member names as the model spells them and the algorithm as the
+/// request stated it, with nothing of the key the request named. It is a BARE sentence, with
+/// neither the counted envelope nor a parameter-value opening, because that is how this
+/// surface's own refusals read ([`INVALID_BULK_OPERATION_ARN`],
+/// [`BULK_OPERATION_IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE`]): what is wrong is a pair of
+/// members the request cannot carry together rather than one member's value failing a declared
+/// bound.
+///
+/// `None` for every pair that CAN be served: the algorithm alone, the key alone (an output
+/// sealed under that key, which is the resolution [`resolved_destination_sse_algorithm`]
+/// makes), the key beside `KMS`, and neither member at all.
+pub fn output_encryption_defect(
+    s3_sse_algorithm: Option<&str>,
+    s3_sse_kms_key_id: Option<&str>,
+) -> Option<RequestError> {
+    let named_a_key = s3_sse_kms_key_id.is_some();
+    (named_a_key && s3_sse_algorithm == Some(DEFAULT_S3_SSE_ALGORITHM)).then(|| {
+        RequestError::Validation(format!(
+            "S3SseKmsKeyId cannot be specified when S3SseAlgorithm is \
+             {DEFAULT_S3_SSE_ALGORITHM}"
+        ))
+    })
+}
+
 /// What a request that named an encryption for the objects it writes ASKED the destination
 /// for, in the object store's own `ServerSideEncryption` values — `None` for a request that
 /// named neither an algorithm nor a key, whose objects are stored under the destination

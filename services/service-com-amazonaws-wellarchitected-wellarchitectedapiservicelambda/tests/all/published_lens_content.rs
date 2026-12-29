@@ -75,7 +75,7 @@ const CONTAINER_BUILD_PUBLISHED_AT: f64 = 1_711_463_669.0;
 ///
 /// (case, LensAlias, whether the row is in the catalog's short form, `None` for a lens this
 /// catalog holds no published description of)
-const DESCRIPTION_FORMS: [(&str, &str, Option<bool>); 5] = [
+const DESCRIPTION_FORMS: [(&str, &str, Option<bool>); 6] = [
     ("short-form", "connectedmobility", Some(true)),
     ("published-paragraph", "dataanalytics", Some(false)),
     (
@@ -84,7 +84,8 @@ const DESCRIPTION_FORMS: [(&str, &str, Option<bool>); 5] = [
         Some(false),
     ),
     ("published-paragraph-of-the-devops-lens", "devops", Some(false)),
-    ("no-published-description", "government", None),
+    ("published-sentence-of-its-own", "government", Some(false)),
+    ("no-published-description", "iot", None),
 ];
 
 /// The published prose of three of the best practices the framework lens asks about under

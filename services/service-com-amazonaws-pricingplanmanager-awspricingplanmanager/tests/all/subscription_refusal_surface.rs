@@ -62,14 +62,18 @@ use super::subscription_wire_form::{call, create, create_body, router, Answer};
 const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
 /// One operation that takes a subscription ARN, with whatever else it requires.
-struct ArnOperation {
-    name: &'static str,
+///
+/// Visible to the sibling suites of this test crate: this is the ONE table of the
+/// operations that resolve a subscription by ARN, so a rule about that resolution is
+/// carried over all of them from here rather than from a second list.
+pub(crate) struct ArnOperation {
+    pub(crate) name: &'static str,
     /// Body members beyond `arn` the model marks `@required`.
-    extra: fn() -> Value,
+    pub(crate) extra: fn() -> Value,
     /// The `If-Match` header, for the operations whose `ifMatch` is `@required`.
-    if_match: Option<&'static str>,
+    pub(crate) if_match: Option<&'static str>,
     /// The `approvalMode` a subject must be created with for this operation to apply.
-    approval: Option<&'static str>,
+    pub(crate) approval: Option<&'static str>,
 }
 
 /// Every implemented operation whose input carries a `SubscriptionArn` and whose success
@@ -79,7 +83,7 @@ struct ArnOperation {
 /// [`the_remaining_arn_taking_operations_share_the_gate`] here, and
 /// `DisassociateResourcesFromSubscription` carries the rest beside its own rows in the
 /// `subscription_lifecycle` suite.
-const ARN_OPERATIONS: &[ArnOperation] = &[
+pub(crate) const ARN_OPERATIONS: &[ArnOperation] = &[
     ArnOperation {
         name: "GetSubscription",
         extra: || json!({}),
@@ -114,12 +118,12 @@ const ARN_OPERATIONS: &[ArnOperation] = &[
 
 /// A resource of no plan family's required kind, so associating it with a subject of any
 /// family is a change that family allows.
-const HOSTED_ZONE: &str = "arn:aws:route53:::hostedzone/Z1EXAMPLE1EXAMPLE";
+pub(crate) const HOSTED_ZONE: &str = "arn:aws:route53:::hostedzone/Z1EXAMPLE1EXAMPLE";
 
 /// The ARN-taking operations outside [`ARN_OPERATIONS`]: both mutate something a fresh
 /// subscription does not have, so only the two gates that are decided before the store is
 /// consulted are asserted for them.
-const SUBJECT_BOUND_ARN_OPERATIONS: &[ArnOperation] = &[
+pub(crate) const SUBJECT_BOUND_ARN_OPERATIONS: &[ArnOperation] = &[
     ArnOperation {
         name: "CancelSubscriptionChange",
         extra: || json!({}),
@@ -134,15 +138,27 @@ const SUBJECT_BOUND_ARN_OPERATIONS: &[ArnOperation] = &[
     },
 ];
 
-/// Call `operation` with `arn` and whatever else the operation requires.
-async fn call_with_arn(
+/// Call `operation` with `arn` and whatever else the operation requires, under the
+/// `If-Match` the operation takes — `None` for an operation that takes none, and the
+/// table's placeholder tag when the caller holds no current one.
+///
+/// Visible to the sibling suites of this test crate, so the body an ARN-taking operation
+/// needs is assembled in one place.
+pub(crate) async fn call_with_arn_under(
     router: &MultiServiceRouter,
     operation: &ArnOperation,
     arn: &str,
+    if_match: Option<&str>,
 ) -> Answer {
     let mut body = (operation.extra)();
     body["arn"] = json!(arn);
-    call(router, operation.name, body, operation.if_match).await
+    call(router, operation.name, body, if_match).await
+}
+
+/// Call `operation` with `arn` under the table's own placeholder `If-Match`, which is what
+/// a refusal decided before the record is read is weighed under.
+async fn call_with_arn(router: &MultiServiceRouter, operation: &ArnOperation, arn: &str) -> Answer {
+    call_with_arn_under(router, operation, arn, operation.if_match).await
 }
 
 /// Rule 1: a value outside the subscription-ARN grammar is a 400 `ValidationException`

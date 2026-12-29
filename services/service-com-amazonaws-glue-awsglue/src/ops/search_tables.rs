@@ -69,6 +69,14 @@
 //! modelled type declares: a request that asks for NO results is a served search whose
 //! `TableList` is empty, because asking for nothing is a well-formed search.
 //!
+//! WHICH tables a caller can discover at all is Lake Formation's: a Data Catalog resource is
+//! governed by it, so the search is PERMISSION-FILTERED — a table the caller holds no Lake
+//! Formation permission on is not a hit, and a table it holds a column-scoped grant on is
+//! answered with the columns that grant covers and no others, exactly as the database's own
+//! listing and the single-table read answer them ([`crate::state::lake_formation`]). An
+//! emulator with no Lake Formation mounted beside this service governs nothing, so every table
+//! is searched there.
+//!
 //! Members this slice does not act on, and why: `IncludeStatusDetails` asks for the
 //! status of a Data Catalog view create or update, which this slice does not keep, so
 //! ASKING for it is refused rather than answered without the detail — the same refusal
@@ -885,6 +893,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // What the caller holds in this Data Catalog, asked BEFORE the store is locked: Lake
+        // Formation reads this same Data Catalog to resolve the resources its grants name. A
+        // table the caller holds no permission on is left OUT of the search, exactly as it is
+        // left out of the database's own listing (`crate::ops::get_tables`); `None` is Lake
+        // Formation saying nothing, under which every table is searched.
+        // Boxed: the decision's own state machine is large, and holding it inside this
+        // handler's would put another copy of it in every binary that links this crate.
+        let permissions = Box::pin(crate::state::lake_formation::catalog_permissions(
+            &*self.engine,
+            ctx,
+            &region,
+            &catalog_id,
+        ))
+        .await;
+
         let store = state.lock();
         // A catalog this store does not hold holds no tables, so the search over it is
         // empty rather than a refusal: the operation models no not-found error, and a
@@ -906,6 +929,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for database in databases {
             for table in database.tables.values() {
                 if !share.admits(table) {
+                    continue;
+                }
+                // A table Lake Formation grants the caller nothing on is not one this caller
+                // can discover: the search is permission-filtered, so such a table is left out
+                // before any term of the request is matched against it — the grants are read
+                // against the database that HOLDS the table, under the name the catalog stores
+                // it by.
+                if permissions
+                    .as_ref()
+                    .is_some_and(|held| !held.may_describe_table(&database.name, &table.name))
+                {
                     continue;
                 }
                 let values = searchable_values(table, database);
@@ -948,10 +982,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Each hit is served in the SAME projection the single-table read serves, so a
         // client that works from a search is never less informed than one that re-reads
-        // each table.
+        // each table — narrowed, as that read is, to the columns the caller's grants on THAT
+        // table cover.
         let table_list: Vec<Table> = page
             .iter()
-            .map(|(_, table, database)| table.to_table(&database.database_id))
+            .map(|(_, table, database)| {
+                let answered = table.to_table(&database.database_id);
+                match permissions
+                    .as_ref()
+                    .and_then(|held| held.table_metadata_scope(&database.name, &table.name))
+                {
+                    Some(scope) => crate::state::lake_formation::narrowed_table(answered, &scope),
+                    None => answered,
+                }
+            })
             .collect();
         let next_token = if end < matching.len() {
             page.last().map(|(key, _, _)| key.clone())

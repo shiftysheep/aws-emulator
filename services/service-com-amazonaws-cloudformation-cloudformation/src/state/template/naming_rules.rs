@@ -1664,6 +1664,22 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
             Some("StatementName")
         }
         "AWS::BedrockAgentCore::Runtime" => Some("AgentRuntimeName"),
+        // An ACM ACME ENDPOINT is named by the `AcmeEndpointArn` its declaration may state:
+        // that ARN is the endpoint's PRIMARY IDENTIFIER — the handle `DescribeAcmeEndpoint`,
+        // `UpdateAcmeEndpoint` and `DeleteAcmeEndpoint` each address one by — and no other
+        // property of the type identifies an endpoint, so a declaration that states it asks for
+        // the endpoint that ARN belongs to. Reading it as the resource's name is what puts such
+        // a declaration to the PRE-DEPLOYMENT EXISTENCE CHECK
+        // ([`crate::state::early_validation`]): the identifier is the template's, so the stage
+        // can read it back and refuse a deployment that would create a second endpoint under an
+        // ARN ACM already holds one for. A declaration that states it nowhere names no endpoint
+        // at all and takes the identity `CreateAcmeEndpoint` mints, which no naming rule
+        // computes ([`super::identity_is_service_assigned`] names the type for that reason), and
+        // the ARN reaches no member of any call ACM publishes for a create (the provisioner's
+        // own `ACME_ENDPOINT_CREATE_MEMBERS` is the list of the members it does).
+        crate::state::template::ACM_ACME_ENDPOINT => {
+            Some(crate::state::provisioner::acm_resources::ACME_ENDPOINT_ARN)
+        }
         // Amazon AppStream 2.0's `CreateDirectoryConfig` takes the directory's own fully
         // qualified name as its `DirectoryName` member — the name every call of that service on
         // a Directory Config object addresses it by — so
@@ -2167,14 +2183,42 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         crate::state::provisioner::transcribe_resources::TRANSCRIBE_CALL_ANALYTICS_CATEGORY => {
             Some("CategoryName")
         }
+        // An `AWS::Glue::UserDefinedFunction` states the function's name inside the
+        // `FunctionInput` its owning API takes the definition in
+        // ([`declared_name_paths`]); a declaration that publishes it as a property of its own
+        // spells it `FunctionName`, where the type's last segment is `UserDefinedFunction`:
+        // neither `UserDefinedFunctionName` nor `Name` finds it, and a generated
+        // `<stack>-<logical id>-<unique id>` would name no function the declaration asked for.
+        crate::state::provisioner::glue_user_defined_functions::GLUE_USER_DEFINED_FUNCTION => {
+            Some(crate::state::provisioner::glue_user_defined_functions::GLUE_FUNCTION_NAME_MEMBER)
+        }
+        // AWS Glue's `RegisterConnectionType` takes the registered type's own name as its
+        // `ConnectionType` member — the one value `DescribeConnectionType` and
+        // `DeleteConnectionType` each address a registration by — so `AWS::Glue::ConnectionType`
+        // publishes `ConnectionType`, where the type's last segment is `ConnectionType`: the
+        // convention would look for `ConnectionTypeName`, which finds nothing, and a generated
+        // `<stack>-<logical id>-<unique id>` would name no registration the declaration asked
+        // for.
+        crate::state::provisioner::glue_connections::GLUE_CONNECTION_TYPE => {
+            Some(crate::state::provisioner::glue_connections::GLUE_CONNECTION_TYPE_PROPERTY)
+        }
+        // An `AWS::Glue::IntegrationResourceProperty` declares no name at all: the record is the
+        // processing properties OF one integration resource, which every call about them
+        // addresses by that resource's `ResourceArn` alone, so the ARN the declaration states is
+        // what identifies the resource and what its `Ref` returns
+        // ([`crate::state::provisioner::glue_integration_properties`]).
+        crate::state::provisioner::glue_integration_properties::GLUE_INTEGRATION_RESOURCE_PROPERTY => {
+            Some(crate::state::provisioner::glue_integration_properties::GLUE_RESOURCE_ARN_PROPERTY)
+        }
         _ => None,
     }
 }
 
-/// The nested member path a resource type states its NAME at, for a type whose owning API
+/// The nested member paths a resource type can state its NAME at, for a type whose owning API
 /// takes that name inside an INPUT STRUCTURE rather than as a member of the create's own
 /// request — so neither convention [`physical_name`] reads, nor the per-type property
-/// [`declared_name_property`] names, can reach it.
+/// [`declared_name_property`] names, can reach it. The EMPTY list for a type that states its
+/// name nowhere nested.
 ///
 /// AWS Glue's `CreateDatabase` takes the database's name as `DatabaseInput$Name` and its
 /// `CreateTable` the table's as `TableInput$Name`, and `AWS::Glue::Database` and
@@ -2182,10 +2226,29 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
 /// is still the name the resource is CREATED under and the identifier every operation on it
 /// takes, so it is the physical id — read here, before the conventions, because a type
 /// naming itself this way carries no name property at all.
-pub(super) fn declared_name_path(resource_type: &str) -> Option<&'static [&'static str]> {
+///
+/// SEVERAL paths, because a type can publish the input structure under one of several
+/// properties: an `AWS::Glue::Classifier` declares exactly ONE of four classifier definitions
+/// and the name lives inside whichever it declares, so the first path the declaration carries
+/// is the one that names the resource.
+pub(super) fn declared_name_paths(resource_type: &str) -> &'static [&'static [&'static str]] {
     match resource_type {
-        GLUE_DATABASE => Some(&["DatabaseInput", "Name"]),
-        GLUE_TABLE => Some(&["TableInput", "Name"]),
+        GLUE_DATABASE => &[&["DatabaseInput", "Name"]],
+        GLUE_TABLE => &[&["TableInput", "Name"]],
+        // The four AWS Glue resources whose owning API takes the name inside the input
+        // structure its own create carries: a classifier's inside the ONE of four definitions
+        // the declaration states, a connection's inside its `ConnectionInput`, and a
+        // user-defined function's inside its `FunctionInput` — spelled `FunctionName` there
+        // rather than `Name`, a function's name being its full noun on both sides.
+        crate::state::provisioner::glue_classifiers::GLUE_CLASSIFIER => {
+            crate::state::provisioner::glue_classifiers::GLUE_CLASSIFIER_NAME_PATHS
+        }
+        crate::state::provisioner::glue_connections::GLUE_CONNECTION => {
+            crate::state::provisioner::glue_connections::GLUE_CONNECTION_NAME_PATHS
+        }
+        crate::state::provisioner::glue_user_defined_functions::GLUE_USER_DEFINED_FUNCTION => {
+            crate::state::provisioner::glue_user_defined_functions::GLUE_FUNCTION_NAME_PATHS
+        }
         // `AWS::Budgets::Budget` states the budget's name as the `BudgetName` INSIDE its one
         // `Budget` property — the type's own syntax publishes that property, the notifications
         // created with it and its tags, and nothing else — while AWS Budgets takes that name
@@ -2195,7 +2258,7 @@ pub(super) fn declared_name_path(resource_type: &str) -> Option<&'static [&'stat
         // name"), so it is the physical id: a generated `<stack>-<logical id>-<unique id>`
         // would name no budget the declaration asked for.
         crate::state::provisioner::budgets::BUDGETS_BUDGET => {
-            Some(&["Budget", "BudgetName"])
+            &[&["Budget", "BudgetName"]]
         }
         // `AWS::SES::ConfigurationSetEventDestination` states the destination's name as the
         // `Name` INSIDE its `EventDestination` property — the type's own syntax publishes that
@@ -2210,9 +2273,9 @@ pub(super) fn declared_name_path(resource_type: &str) -> Option<&'static [&'stat
         // `EventDestinationName` property the registry schema publishes beside it is read by
         // [`declared_name_property`] instead; either names the same destination.
         crate::state::provisioner::ses_v2_resources::SES_CONFIGURATION_SET_EVENT_DESTINATION => {
-            Some(&["EventDestination", "Name"])
+            &[&["EventDestination", "Name"]]
         }
-        _ => None,
+        _ => &[],
     }
 }
 

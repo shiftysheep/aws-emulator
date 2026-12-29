@@ -399,18 +399,13 @@ async fn a_destination_on_another_registry_is_still_refused() {
     let region = ROWS[0].region;
     // One repository is published first, so the refusals below are decided with published
     // addresses on the record rather than against an empty registry.
-    let published =
-        published_repository_uri(&router, "the published repository", region, "omics-refusals")
-            .await;
-    let host = published
-        .split_once('/')
-        .map_or("", |(authority, _path)| authority)
-        .rsplit_once(':')
-        .map_or("127.0.0.1", |(host, _port)| host)
-        .to_string();
-    // A port no registry of this emulator answers on: the core binds its listeners on
-    // ephemeral ports, so this low one is never one of them.
-    let unpublished = format!("{host}:9/omics-refusals:task");
+    let _ = published_repository_uri(&router, "the published repository", region, "omics-refusals")
+        .await;
+    // A BARE address of this emulator — one carrying none of the labels that name a private
+    // registry — on a port no registry of this emulator answers on: the core binds its listeners
+    // on ephemeral ports, so this low one is never one of them. Such an authority names a private
+    // registry only while one is published there, which is the refusal this row holds.
+    let unpublished = "127.0.0.1:9/omics-refusals:task".to_string();
 
     for (case, destination) in [
         ("the public registry", UPSTREAM_IMAGE.to_string()),

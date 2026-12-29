@@ -11,23 +11,21 @@
 //! > reports carries the hosted zone id of the endpoint it describes**, beside that
 //! > endpoint's `ApiGatewayDomainName` — it is what a caller needs to point a Route 53
 //! > ALIAS record at the domain. It is a fact about the ENDPOINT rather than about the
-//! > resource: an `EDGE` endpoint is fronted by CloudFront, so every one of them reports
-//! > the one zone id Route 53 publishes for a CloudFront distribution
-//! > ([`CLOUDFRONT_HOSTED_ZONE_ID`], which `AliasTarget$HostedZoneId` states as
-//! > "CloudFront distribution: Specify Z2FDTNDATAQYW2"), in every Region; a `REGIONAL`
-//! > endpoint reports one id per Region, the same for every domain name and every read in
-//! > that Region and a different one in another, and never the CloudFront one. Where AWS's
-//! > own answer for the Region is known, a regional endpoint reports THAT id
+//! > resource: a `REGIONAL` endpoint reports one id per Region, the same for every domain
+//! > name and every read in that Region and a different one in another, and never the id
+//! > Route 53 publishes for a CloudFront distribution ([`CLOUDFRONT_HOSTED_ZONE_ID`], which
+//! > `AliasTarget$HostedZoneId` states as "CloudFront distribution: Specify Z2FDTNDATAQYW2")
+//! > — this api type fronts a domain name with no distribution, serving the `REGIONAL`
+//! > endpoint type alone and refusing every other (`crate::domain_name_endpoint_type`).
+//! > Where AWS's own answer for the Region is known, a regional endpoint reports THAT id
 //! > ([`REGIONAL_ENDPOINT_HOSTED_ZONES`], pinned here by value in [`PUBLISHED_ZONE_IDS`])
 //! > rather than one of its own. An id is `Z` followed by the twelve or thirteen characters
 //! > AWS's published endpoint zone ids carry.
 //!
-//! The rows span what the rule generalises over: the endpoint type (`REGIONAL` named,
-//! `REGIONAL` left to the default, `EDGE` — the whole `EndpointType` catalog), the Region
-//! the request is signed for, how many configurations one domain name carries, and whether
-//! the entry names a certificate. On top of the table: two domain names in one Region, the
-//! same shape in two Regions, every reader of the resource, and an update that moves an
-//! endpoint from one type to the other.
+//! The rows span what the rule generalises over: the endpoint type (named, and left to the
+//! default), the Region the request is signed for, how many configurations one domain name
+//! carries, and whether the entry names a certificate. On top of the table: two domain names
+//! in one Region, the same shape in two Regions, and every reader of the resource.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -37,7 +35,7 @@ use std::collections::BTreeMap;
 use service_com_amazonaws_apigatewayv2_apigatewayv2::ops::types::ENDPOINT_TYPE_VALUES;
 use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
     published_regional_endpoint_hosted_zone_id, CLOUDFRONT_HOSTED_ZONE_ID, DEFAULT_ENDPOINT_TYPE,
-    EDGE_ENDPOINT_TYPE, REGIONAL_ENDPOINT_HOSTED_ZONES,
+    REGIONAL_ENDPOINT_HOSTED_ZONES, SUPPORTED_ENDPOINT_TYPE,
 };
 
 use crate::api_lifecycle::{as_str, call_in_region, emulator};
@@ -211,45 +209,34 @@ fn rows() -> Vec<Row> {
             endpoint_types: vec!["REGIONAL"],
         },
         Row {
-            case: "an edge-optimized endpoint",
-            region: "eu-central-1",
-            domain: "edge.example.com",
-            configurations: json!([{ "endpointType": EDGE_ENDPOINT_TYPE }]),
-            endpoint_types: vec![EDGE_ENDPOINT_TYPE],
-        },
-        Row {
-            case: "an edge-optimized endpoint in another Region",
+            case: "a regional endpoint in another Region",
             region: "ap-southeast-2",
-            domain: "edge-far.example.com",
-            configurations: json!([{ "endpointType": EDGE_ENDPOINT_TYPE }]),
-            endpoint_types: vec![EDGE_ENDPOINT_TYPE],
+            domain: "regional-far.example.com",
+            configurations: json!([{ "endpointType": "REGIONAL" }]),
+            endpoint_types: vec!["REGIONAL"],
         },
         Row {
-            case: "one domain name carrying both endpoint types, in the order given",
+            case: "one domain name carrying two endpoints, in the order given",
             region: "us-west-2",
-            domain: "both-types.example.com",
+            domain: "two-endpoints.example.com",
             configurations: json!([
-                { "endpointType": EDGE_ENDPOINT_TYPE },
-                { "endpointType": "REGIONAL" }
+                { "endpointType": "REGIONAL" },
+                { "certificateArn": "arn:aws:acm:us-west-2:123456789012:certificate/second" }
             ]),
-            endpoint_types: vec![EDGE_ENDPOINT_TYPE, "REGIONAL"],
+            endpoint_types: vec!["REGIONAL", DEFAULT_ENDPOINT_TYPE],
         },
     ]
 }
 
 /// The zone id an entry of `endpoint_type` in `region` must report, asserted against what
-/// the rule states for that type: the published CloudFront zone for an edge endpoint, and
-/// for a regional one the zone AWS publishes for the Region where that is known — never the
-/// CloudFront one either way round.
+/// the rule states: never the CloudFront zone — this api type fronts no distribution — and,
+/// where AWS's answer for the Region is known, that published id.
 fn assert_zone_for_type(case: &str, index: usize, region: &str, endpoint_type: &str, zone: &str) {
-    if endpoint_type == EDGE_ENDPOINT_TYPE {
-        assert_eq!(
-            zone, CLOUDFRONT_HOSTED_ZONE_ID,
-            "case {case:?}: configuration {index} is an {EDGE_ENDPOINT_TYPE} endpoint, which \
-             is aliased through {CLOUDFRONT_HOSTED_ZONE_ID}, got {zone:?}"
-        );
-        return;
-    }
+    assert_eq!(
+        endpoint_type, SUPPORTED_ENDPOINT_TYPE,
+        "case {case:?}: configuration {index} must describe the one endpoint type this api \
+         type serves, got {endpoint_type:?}"
+    );
     assert_ne!(
         zone, CLOUDFRONT_HOSTED_ZONE_ID,
         "case {case:?}: configuration {index} is a {endpoint_type} endpoint, which is not \
@@ -345,12 +332,11 @@ async fn every_configuration_reports_its_endpoint_s_hosted_zone_id() {
 
 /// A regional endpoint's zone is the REGION's: two domain names created in one Region
 /// report the same id, and the same shape created in another Region reports a different
-/// one — while an edge endpoint reports the one CloudFront zone in every Region.
+/// one — and no endpoint this api type serves reports the CloudFront zone.
 #[tokio::test]
-async fn a_regional_zone_is_per_region_and_an_edge_zone_is_global() {
+async fn a_regional_zone_is_per_region_and_never_the_cloudfront_one() {
     let emulator = emulator();
     let regional = json!([{ "endpointType": "REGIONAL" }]);
-    let edge = json!([{ "endpointType": EDGE_ENDPOINT_TYPE }]);
 
     let case = "two regional domain names in one Region";
     let first = create(&emulator, case, "eu-west-1", "first.example.com", &regional).await;
@@ -370,34 +356,52 @@ async fn a_regional_zone_is_per_region_and_an_edge_zone_is_global() {
         "case {case:?}: a regional endpoint's zone is per Region, got {first} against \
          {elsewhere}"
     );
+    for (case, created) in [
+        ("two regional domain names in one Region", &first),
+        ("the same regional shape in another Region", &elsewhere),
+    ] {
+        for zone in hosted_zone_ids(case, created) {
+            assert_ne!(
+                zone, CLOUDFRONT_HOSTED_ZONE_ID,
+                "case {case:?}: this api type fronts no CloudFront distribution, so no \
+                 endpoint of it reports {CLOUDFRONT_HOSTED_ZONE_ID}, got {zone:?}"
+            );
+        }
+    }
 
-    let case = "an edge endpoint in each of those Regions";
-    let near = create(&emulator, case, "eu-west-1", "near-edge.example.com", &edge).await;
-    let far = create(&emulator, case, "sa-east-1", "far-edge.example.com", &edge).await;
-    assert_eq!(
-        hosted_zone_ids(case, &near),
-        hosted_zone_ids(case, &far),
-        "case {case:?}: every CloudFront-fronted endpoint shares one zone, got {near} \
-         against {far}"
-    );
-
-    // And the catalog is covered: every value `EndpointType` publishes was driven above.
+    // And the catalog is covered: the one value this api type serves was driven above, and
+    // every other is refused rather than created (`crate::domain_name_endpoint_type`).
     for endpoint_type in ENDPOINT_TYPE_VALUES {
-        assert!(
-            [EDGE_ENDPOINT_TYPE, "REGIONAL"].contains(endpoint_type),
-            "the EndpointType catalog grew a value this suite does not drive: \
-             {endpoint_type:?}"
+        if *endpoint_type == SUPPORTED_ENDPOINT_TYPE {
+            continue;
+        }
+        let (status, refused) = call(
+            &emulator,
+            "eu-west-1",
+            "POST",
+            "/v2/domainnames",
+            Some(json!({
+                "domainName": format!("unsupported-{}.example.com", endpoint_type.to_lowercase()),
+                "domainNameConfigurations": [{ "endpointType": endpoint_type }]
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {endpoint_type:?}: an endpoint type this api type does not serve must be \
+             refused 400, got {status} {refused}"
         );
     }
 }
 
-/// The zone follows the ENDPOINT, so an update that moves a domain name onto the other
-/// endpoint type reports the other type's zone from then on.
+/// The zone follows the ENDPOINT, so a patch that rewrites a domain name's configurations
+/// reports the zone of the endpoints it ends up with — the Region's, for every endpoint this
+/// api type serves.
 #[tokio::test]
-async fn moving_the_endpoint_type_moves_the_reported_zone() {
+async fn patching_the_configurations_reports_the_patched_endpoints_zone() {
     let emulator = emulator();
     let region = "us-east-2";
-    let case = "a regional domain name patched onto an edge endpoint";
+    let case = "a regional domain name patched onto a second endpoint";
     let domain = "migrating.example.com";
 
     let created = create(
@@ -417,7 +421,10 @@ async fn moving_the_endpoint_type_moves_the_reported_zone() {
         "PATCH",
         &format!("/v2/domainnames/{domain}"),
         Some(json!({
-            "domainNameConfigurations": [{ "endpointType": EDGE_ENDPOINT_TYPE }]
+            "domainNameConfigurations": [
+                { "endpointType": "REGIONAL" },
+                { "certificateArn": "arn:aws:acm:us-east-2:123456789012:certificate/second" }
+            ]
         })),
     )
     .await;
@@ -426,12 +433,14 @@ async fn moving_the_endpoint_type_moves_the_reported_zone() {
         "case {case:?}: UpdateDomainName must answer 200, got {status} {patched}"
     );
     let after = hosted_zone_ids(case, &patched);
-    assert_zone_for_type(case, 0, region, EDGE_ENDPOINT_TYPE, &after[0]);
-    assert_ne!(
-        before, after,
-        "case {case:?}: the endpoint moved, so its zone must move with it, got {before:?} \
-         against {after:?}"
+    assert_eq!(
+        after.len(),
+        2,
+        "case {case:?}: the patch left two endpoints, so two zones are reported, got {patched}"
     );
+    for (index, zone) in after.iter().enumerate() {
+        assert_zone_for_type(case, index, region, SUPPORTED_ENDPOINT_TYPE, zone);
+    }
 
     let (status, read) = call(
         &emulator,
@@ -448,7 +457,7 @@ async fn moving_the_endpoint_type_moves_the_reported_zone() {
     assert_eq!(
         hosted_zone_ids(case, &read),
         after,
-        "case {case:?}: the read must report the patched endpoint's zone, got {read}"
+        "case {case:?}: the read must report the patched endpoints' zones, got {read}"
     );
 }
 

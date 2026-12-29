@@ -19,13 +19,23 @@
 //! is scoped to — the value `GetApprovalTeam` and `ListApprovalTeams` report.
 //!
 //! `ApprovalTeamArn` names the team whose sessions are asked for, so this read is
-//! ARN-addressed like every other of this service: a value that is not a well-formed MPA
-//! approval-team ARN is refused 400 with the constraint violation reported for that
-//! member ([`crate::state::addressed_arn::malformed_approval_team_arn`]), an ARN outside
-//! the caller's account 403, both BEFORE the lookup and in that order
-//! ([`crate::state::addressed_arn::screen_approval_team_arn`]), and one the store does not
-//! hold earns `ResourceNotFoundException` (404) with the one not-found sentence this
-//! service states.
+//! ARN-addressed like every other of this service. This is the ONE place the order its
+//! refusals are decided in is stated; every step is decided from what the steps in front of
+//! it did not need, so a request at fault in several of them is answered by the first:
+//!
+//! 1. the ARN GRAMMAR — a value that is not a well-formed MPA approval-team ARN names no
+//!    team at all, so it is refused 400 with the constraint violation reported for that
+//!    member ([`crate::state::addressed_arn::malformed_approval_team_arn`]);
+//! 2. the ACCOUNT BOUNDARY — an ARN whose account is not the caller's is refused 403,
+//!    whatever is stored under it, so a client can tell "not permitted" from "does not
+//!    exist". Those two are the ordered screen every operation keyed by this member shares
+//!    ([`crate::state::addressed_arn::screen_approval_team_arn`]) and both precede the
+//!    lookup;
+//! 3. the REQUEST's OWN SHAPE — a `Filters` entry this operation cannot apply, or a
+//!    `NextToken` in no grammar of this listing's, is refused 400 without a single session
+//!    being read;
+//! 4. EXISTENCE — a team the store does not hold earns `ResourceNotFoundException` (404)
+//!    with the one not-found sentence this service states.
 //!
 //! `NextToken` is this listing's own: it names this listing — this operation, for THIS
 //! team — and the initiation-order position of the last session the previous page
@@ -224,13 +234,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request's metadata narrows it.
         let _ = ctx;
         // Both classes the `ApprovalTeamArn` this listing is scoped to can be refused for,
-        // in the ONE order this service decides them
-        // (`crate::state::addressed_arn::screen_approval_team_arn`): the ARN GRAMMAR first
-        // (400, reported for THIS member — the model names it `ApprovalTeamArn` — and
-        // raised HERE rather than at the framework's constraint boundary so it reaches the
-        // caller on the modelled `ValidationException`'s own `Message` member), then the
-        // ACCOUNT BOUNDARY (403, whatever is stored under the ARN, so a client can tell
-        // "not permitted" from "does not exist").
+        // decided by the screen every operation keyed by this member shares
+        // (`crate::state::addressed_arn::screen_approval_team_arn`) — steps 1 and 2 of the
+        // chain this module's header states. The grammar violation is reported for THIS
+        // member (the model names it `ApprovalTeamArn`) and raised HERE rather than at the
+        // framework's constraint boundary, so it reaches the caller on the modelled
+        // `ValidationException`'s own `Message` member.
         crate::state::addressed_arn::screen_approval_team_arn(
             Self::NAME,
             "ApprovalTeamArn",
@@ -254,10 +263,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The filters are read before any session is: a request carrying one this
         // operation cannot apply is refused, never answered with a page that silently
-        // ignored it. The order of the three refusals is deliberate: the ACCOUNT
-        // boundary above answers first, so a caller outside the account learns nothing
-        // about this request's shape; then the request's own shape (its filters and its
-        // token); then, below, whether the team exists.
+        // ignored it. This is step 3 of the chain this module's header states — the
+        // request's own shape, read after the screen above and before the team is
+        // resolved below.
         let predicates = compile_filters(input.filters.as_deref().unwrap_or_default())?;
 
         // The token is this service's own: it names THIS listing and the initiation-order

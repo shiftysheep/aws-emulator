@@ -208,13 +208,13 @@ pub use ai_recommendation_job::{
 /// so a handler names them as `crate::state::…` like every other slice.
 pub mod job;
 pub use job::{
-    job_already_exists, job_not_deletable, job_not_found, job_not_running, job_type_of_category,
-    Job, JobRun, JobSecondaryStatusPeriod, JobStage, JOB_ARN_KIND, JOB_KIND_LABEL, JOB_QUOTA,
-    JOB_RUN_ENDS_AFTER, JOB_RUN_STAGE_SPAN, JOB_RUN_WORK_STAGES, JOB_SECONDARY_STATUS_COMPLETED,
-    JOB_SECONDARY_STATUS_EVALUATING, JOB_SECONDARY_STATUS_FAILED, JOB_SECONDARY_STATUS_PUBLISHING,
-    JOB_SECONDARY_STATUS_STARTING, JOB_SECONDARY_STATUS_STOPPED, JOB_SECONDARY_STATUS_STOPPING,
-    JOB_STATUS_COMPLETED, JOB_STATUS_FAILED, JOB_STATUS_IN_PROGRESS, JOB_STATUS_STOPPED,
-    JOB_STATUS_STOPPING, JOB_STOPS_AFTER,
+    job_already_exists, job_key_not_found, job_not_deletable, job_not_found, job_not_running,
+    job_type_of_category, Job, JobRun, JobSecondaryStatusPeriod, JobStage, JOB_ARN_KIND,
+    JOB_KIND_LABEL, JOB_QUOTA, JOB_RUN_ENDS_AFTER, JOB_RUN_STAGE_SPAN, JOB_RUN_WORK_STAGES,
+    JOB_SECONDARY_STATUS_COMPLETED, JOB_SECONDARY_STATUS_EVALUATING, JOB_SECONDARY_STATUS_FAILED,
+    JOB_SECONDARY_STATUS_PUBLISHING, JOB_SECONDARY_STATUS_STARTING, JOB_SECONDARY_STATUS_STOPPED,
+    JOB_SECONDARY_STATUS_STOPPING, JOB_STATUS_COMPLETED, JOB_STATUS_FAILED, JOB_STATUS_IN_PROGRESS,
+    JOB_STATUS_STOPPED, JOB_STATUS_STOPPING, JOB_STOPS_AFTER,
 };
 
 /// The RUN of a job whose workload this service performs: the evaluation its configuration
@@ -391,6 +391,13 @@ pub use project_repository::*;
 /// Re-exported below, so a handler names them as `crate::state::…` like every other slice.
 pub mod leaderboard;
 pub use leaderboard::*;
+
+/// The LEADERBOARD CANDIDATE slice: the [`LeaderboardCandidate`] record `AddCandidate`
+/// writes, `GetCandidate` replays and `DeleteCandidate` releases, with the identity SageMaker
+/// derives for it, its bound and its refusal wording. Re-exported below for the same reason
+/// as the slice above.
+pub mod leaderboard_candidate;
+pub use leaderboard_candidate::*;
 
 /// The ARN service namespace (`arnNamespace` in the model's `aws.api#service` trait,
 /// also SageMaker's sigv4 signing name).
@@ -3302,6 +3309,11 @@ pub struct ComAmazonawsSagemakerSagemakerState {
     /// the create holds unique within them. See [`Leaderboard`], whose slice lives in
     /// [`leaderboard`].
     pub leaderboards: BTreeMap<String, Leaderboard>,
+    /// The candidates of those leaderboards, keyed by [`LeaderboardCandidateKey`] — the
+    /// leaderboard's ARN plus the id SageMaker derives from the candidate's configuration,
+    /// the pair `GetCandidate` and `DeleteCandidate` both address one by. See
+    /// [`LeaderboardCandidate`], whose slice lives in [`leaderboard_candidate`].
+    pub leaderboard_candidates: BTreeMap<LeaderboardCandidateKey, LeaderboardCandidate>,
     /// Keyed by `RecommendationJobName`, which AWS documents unique to the account in a
     /// Region. See [`InferenceRecommendationsJob`], with the rest of the Inference
     /// Recommender slice.

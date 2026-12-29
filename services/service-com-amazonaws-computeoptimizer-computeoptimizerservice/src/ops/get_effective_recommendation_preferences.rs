@@ -10,8 +10,8 @@
 //! member. `externalMetricsPreference` is resolved over the account-level and
 //! organization-level records alone, the scope levels its own member documentation names.
 //! A `resourceArn` whose
-//! account field names another account is refused, not resolved: this emulator answers for
-//! one standalone account and records no organization.
+//! account field names another account is refused, not resolved: this operation takes no
+//! `accountIds`, so the account the request is about is the caller's own.
 //!
 //! ## Shape of an operation
 //!
@@ -236,16 +236,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The ARN's ACCOUNT field names the account whose resource this request asks about.
-        // This emulator presents one standalone account (`::engine::emulator_account_id`)
-        // and records no organization, so a resource of any other account is one this
-        // service cannot answer about: refused with the cross-account message the whole
-        // crate shares ([`crate::state::CROSS_ACCOUNT_MESSAGE`], the refusal this service's
-        // other readers answer the same condition with), before the store is read, so the
-        // refusal describes the REQUEST rather than what the store holds. Whether the ARN
-        // names ANOTHER account is the crate's one rule for the condition
-        // ([`crate::state::arn_names_other_account`]): an ARN whose account field is empty
-        // names no account at all, so it is a resource no preference record covers and the
-        // preferences in force for it are the ones below, not a refusal.
+        // Whether the ARN names ANOTHER account is the crate's one rule for the condition
+        // ([`crate::state::arn_names_other_account`]): this operation's modelled input
+        // carries no `accountIds`, the one mechanism this service has for naming another
+        // account ([`crate::state::requested_account_id`]), so the account the request is
+        // about is the caller's own (`::engine::emulator_account_id`) — the reason this
+        // service's projected-metrics readers refuse the same value, and one that holds
+        // whatever organization AWS Organizations records for the caller, since naming a
+        // member account of one is what this input cannot do. A resource of any other
+        // account is therefore one this request never asked about: refused with the
+        // cross-account message the whole crate shares
+        // ([`crate::state::CROSS_ACCOUNT_MESSAGE`], the refusal this service's other readers
+        // answer the same condition with), before the store is read, so the refusal
+        // describes the REQUEST rather than what the store holds. An ARN whose account field
+        // is empty names no account at all, so it is a resource no preference record covers
+        // and the preferences in force for it are the ones below, not a refusal.
         if crate::state::arn_names_other_account(
             resource.account_id,
             ::engine::emulator_account_id(),
@@ -283,8 +288,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::effective_preferences`])
         // so the preferences this operation REPORTS are the same ones a recommendation
         // says it was generated under — and the account-level records it considers are
-        // those of the account this service answers for, which the refusal above makes the
-        // only account a resource reaching here can belong to.
+        // those of the caller's own account, which the refusal above makes the only account a
+        // resource reaching here can belong to.
         let effective = guard.effective_preferences(&input.resource_arn, resource);
 
         Ok(GetEffectiveRecommendationPreferencesOutput {

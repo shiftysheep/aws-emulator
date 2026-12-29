@@ -367,11 +367,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             index_status: view.index_status,
             storage_class: Some(view.storage_class),
             // A point this slice stores was backed up into the vault that holds
-            // it, in this account and Region, and `SourceBackupVaultArn` is
-            // `null` exactly then (its model doc). Backup plans, restores, malware
+            // it, UNLESS a copy job wrote it here: `SourceBackupVaultArn`
+            // "uniquely identifies the source vault where the resource was
+            // originally backed up in" (its model doc), so a copy names that vault
+            // and a backup names none. Backup plans, restores, malware
             // scans and index status messages are all reached only by operations
             // still at 501.
-            source_backup_vault_arn: None,
+            source_backup_vault_arn: view.source_backup_vault_arn,
             created_by: None,
             status_message: None,
             last_restore_time: None,

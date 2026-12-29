@@ -48,13 +48,13 @@ const SCRIPT_LOCATION: &str = "s3://etl-scripts/etl.py";
 
 /// An emulator and the engine behind it, so a suite can move a due instant the clock has not
 /// reached yet instead of waiting for it.
-fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     (emulator_on(engine.clone()), engine)
 }
 
 /// A `CreateJob` body for `name` with `extra` applied over the three required members.
-fn create_body(name: &str, extra: Value) -> Value {
+pub(crate) fn create_body(name: &str, extra: Value) -> Value {
     let mut body = json!({
         "Name": name,
         "Role": ROLE_ARN,
@@ -92,7 +92,7 @@ async fn get_job(router: &MultiServiceRouter, name: &str) -> Value {
 
 /// The `AutoUpgradeMetadata` `GetJob` reports for `name`, which the write that switched the job
 /// onto the channel began.
-async fn observed_metadata(router: &MultiServiceRouter, name: &str) -> Value {
+pub(crate) async fn observed_metadata(router: &MultiServiceRouter, name: &str) -> Value {
     let job = get_job(router, name).await;
     job.get("AutoUpgradeMetadata")
         .cloned()
@@ -103,7 +103,11 @@ async fn observed_metadata(router: &MultiServiceRouter, name: &str) -> Value {
 /// which is the write that owes an assessment: "the source Glue runtime version the job was
 /// running before auto-version was enabled" (`AutoUpgradeMetadata$SourceVersion`) is what the
 /// assessment would upgrade it FROM.
-async fn given_job_switched_to_auto(router: &MultiServiceRouter, name: &str, pinned: &str) {
+pub(crate) async fn given_job_switched_to_auto(
+    router: &MultiServiceRouter,
+    name: &str,
+    pinned: &str,
+) {
     ok(
         router,
         "CreateJob",
@@ -122,7 +126,7 @@ async fn given_job_switched_to_auto(router: &MultiServiceRouter, name: &str, pin
 /// status a consent answers (`StartJobUpgradeAnalysisRequest$AnalysisId`: "the analysis must be
 /// in WAITING_FOR_CONSENT status") — the clock makes it due one window out
 /// ([`JOB_UPGRADE_ANALYSIS_OBSERVES_FOR`]), so a suite moves that instant instead of waiting.
-fn make_consent_due(engine: &Arc<engine::InMemoryEngine>, job: &str) {
+pub(crate) fn make_consent_due(engine: &Arc<engine::InMemoryEngine>, job: &str) {
     let state = engine.state::<ComAmazonawsGlueAwsglueState>();
     let mut store = state.lock();
     let past = SystemTime::now() - Duration::from_secs(60);
@@ -138,7 +142,7 @@ fn make_consent_due(engine: &Arc<engine::InMemoryEngine>, job: &str) {
 /// Make the upgrade an APPROVED analysis of `job` asked about DUE, so a suite reads what the
 /// clock would have reached without waiting the span out
 /// ([`JOB_UPGRADE_ANALYSIS_UPGRADES_FOR`]).
-fn make_upgrades_due(engine: &Arc<engine::InMemoryEngine>, job: &str) {
+pub(crate) fn make_upgrades_due(engine: &Arc<engine::InMemoryEngine>, job: &str) {
     let state = engine.state::<ComAmazonawsGlueAwsglueState>();
     let mut store = state.lock();
     let past = SystemTime::now() - Duration::from_secs(1);

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end wire tests for the referential-integrity guard SageMaker's ML Lineage
-//! entity deletes apply: an entity that is still the SOURCE of an association the account
-//! holds cannot be deleted, and the refusal changes nothing.
+//! entity deletes apply: an ML Lineage entity that is still the SOURCE of an association the
+//! account holds cannot be deleted, and the refusal changes nothing.
 //!
 //! Every case goes over the wire (`POST /` with `X-Amz-Target: SageMaker.<Op>`,
 //! `awsJson1_1`) through the same `MultiServiceRouter` the production router uses, so
@@ -10,16 +10,21 @@
 //!
 //! The tests assert RULES over a TABLE of inputs rather than one recorded call:
 //!
-//! * a lineage entity delete is refused with HTTP 400 `ValidationException` while any
-//!   association the account holds names that entity as its source, whichever entity kind
-//!   it is, whichever identifier form addresses it and however many edges start at it;
+//! * an ML Lineage entity delete is refused with HTTP 400 `ValidationException` while any
+//!   association the account holds names that entity as its source, whichever of the three
+//!   entity kinds it is, whichever identifier form addresses it and however many edges start
+//!   at it;
 //! * the refusal leaves the store exactly as it was — the entity is still readable and
 //!   every edge is still listed, so nothing is cascaded;
 //! * the refusal's message is FIXED text, interpolating neither the entity's name nor its
-//!   ARN; and
+//!   ARN;
 //! * once every outgoing edge is released by `DeleteAssociation` the delete succeeds, as
 //!   it does for an entity that only ever was an association's DESTINATION, or was never
-//!   an end of one at all.
+//!   an end of one at all; and
+//! * an EXPERIMENTS entity an `AssociationEntityArn` also names — an experiment, a trial
+//!   component — is deleted while an edge still starts at it, because its delete has its own
+//!   documented precondition (its trials deleted, its trials disassociated) and the lineage
+//!   graph is no bar to it.
 
 use std::sync::Arc;
 
@@ -34,14 +39,24 @@ use crate::inference_deployment_lifecycle::{error_code, message, str_field};
 /// with. Entirely fixed text: no entity name, ARN or edge count appears in it.
 const GUARD_MESSAGE: &str = "Cannot delete entity with associations.";
 
-/// The lineage entity kinds an `AssociationEntityArn` can name whose create AND delete this
-/// crate implements — the entities whose delete can meet a live association.
+/// The lineage entity kinds an `AssociationEntityArn` can name whose delete SageMaker refuses
+/// while an edge starts at the entity: the ML Lineage entities, whose create AND delete this
+/// crate implements.
 ///
 /// Source: `AssociationEntityArn`'s modelled pattern
 /// (`^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:(experiment|experiment-trial-component|artifact|action|context)/`,
-/// `smithy_query(query="shape",shape="AssociationEntityArn")`) intersected with the deletes
-/// this crate implements: `DeleteArtifact`, `DeleteAction`, `DeleteContext`,
-/// `DeleteTrialComponent` and `DeleteExperiment` — every kind the pattern admits.
+/// `smithy_query(query="shape",shape="AssociationEntityArn")`) narrowed to the ML Lineage
+/// entities of it — `DeleteArtifact`, `DeleteAction`, `DeleteContext`. The two EXPERIMENTS
+/// entities the pattern also admits ([`EXPERIMENTS_KINDS`]) are deleted under their own
+/// documented preconditions instead.
+const GUARDED_KINDS: &[&str] = &["artifact", "action", "context"];
+
+/// The EXPERIMENTS entities an `AssociationEntityArn` names, whose deletes this crate
+/// implements: `DeleteTrialComponent` and `DeleteExperiment`. An edge starting at one of them
+/// does not bar its delete.
+const EXPERIMENTS_KINDS: &[&str] = &["experiment-trial-component", "experiment"];
+
+/// Every lineage entity kind this suite stands up, as a SOURCE or as a DESTINATION.
 const DELETABLE_KINDS: &[&str] = &[
     "artifact",
     "action",
@@ -253,6 +268,24 @@ async fn outgoing_edges(emulator: &Emulator, region: &str, source_arn: &str) -> 
         .len()
 }
 
+/// How many associations `region` holds whose DESTINATION is `destination_arn`, as
+/// `ListAssociations` reports them — the reading left once the edge's own source has been
+/// deleted, which its listing can no longer be asked about.
+async fn incoming_edges(emulator: &Emulator, region: &str, destination_arn: &str) -> usize {
+    let listed = emulator
+        .ok_in(
+            region,
+            "ListAssociations",
+            &json!({ "DestinationArn": destination_arn, "MaxResults": 100 }),
+        )
+        .await;
+    listed
+        .get("AssociationSummaries")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("expected AssociationSummaries in {listed}"))
+        .len()
+}
+
 /// Assert that `status`/`body` is the fixed referential-integrity refusal, and that the
 /// sentence interpolates neither the entity's name nor its ARN.
 fn assert_guard_refusal(case: &str, entity: &Entity, status: u16, body: &Value) {
@@ -290,7 +323,7 @@ async fn an_entity_sourcing_an_association_is_refused_until_the_edge_is_released
     // enum, cycled over the rows.
     let mut row = 0usize;
     for region in ["us-east-1", "eu-west-2"] {
-        for source_kind in DELETABLE_KINDS {
+        for source_kind in GUARDED_KINDS {
             for destination_kind in DELETABLE_KINDS {
                 let association_type = if row.is_multiple_of(EDGE_TYPES.len() + 1) {
                     None
@@ -389,7 +422,7 @@ async fn an_entity_is_refused_until_every_one_of_its_outgoing_edges_is_released(
     // Rows differ along the entity kind and along the COUNT of edges starting at it: the
     // rule is about any edge, so one left behind still refuses the delete.
     let mut row = 0usize;
-    for kind in DELETABLE_KINDS {
+    for kind in GUARDED_KINDS {
         for edge_count in 1..=3usize {
             let case = format!("{kind}/edges={edge_count}");
             let source = create_entity(&emulator, region, kind, &format!("multi{row}")).await;
@@ -507,6 +540,82 @@ async fn an_entity_with_no_outgoing_edge_is_deleted() {
                     edges, 1,
                     "case {case:?}: the incoming edge must survive the delete, got {edges} \
                      edges out of its source"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_experiments_entity_is_deleted_while_an_edge_still_starts_at_it() {
+    let emulator = Emulator::new();
+
+    // The other side of the rule: the referential-integrity refusal is the ML Lineage
+    // entities' own, so an EXPERIMENTS entity sourcing a live edge is released all the same —
+    // which is what the delete of the trial component a run is auto-tracked under depends on,
+    // since that component is joined to the artifact its run produced.
+    //
+    // Rows differ along what the rule generalises over: the Region, the kind of Experiments
+    // entity being deleted, the kind at the other end of the edge, and the `AssociationType`.
+    let mut row = 0usize;
+    for region in ["us-east-1", "eu-west-2"] {
+        for source_kind in EXPERIMENTS_KINDS {
+            for destination_kind in DELETABLE_KINDS {
+                let association_type = EDGE_TYPES[row % EDGE_TYPES.len()];
+                let case =
+                    format!("{region}/{source_kind}->{destination_kind}/type={association_type}");
+
+                let source =
+                    create_entity(&emulator, region, source_kind, &format!("expsrc{row}")).await;
+                let destination =
+                    create_entity(&emulator, region, destination_kind, &format!("expdst{row}"))
+                        .await;
+                row += 1;
+
+                emulator
+                    .ok_in(
+                        region,
+                        "AddAssociation",
+                        &json!({
+                            "SourceArn": source.arn,
+                            "DestinationArn": destination.arn,
+                            "AssociationType": association_type,
+                        }),
+                    )
+                    .await;
+                let edges = outgoing_edges(&emulator, region, &source.arn).await;
+                assert_eq!(
+                    edges, 1,
+                    "case {case:?}: the edge under test must start at the entity, got {edges} \
+                     edges out of it"
+                );
+
+                let (status, body) = delete_entity(&emulator, region, &source).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: an Experiments entity is deleted while an edge starts at \
+                     it, got {status} with {body}"
+                );
+                let (described, read_back) = describe_entity(&emulator, region, &source).await;
+                assert_eq!(
+                    described, 400,
+                    "case {case:?}: the deleted entity must be gone, got {described} with \
+                     {read_back}"
+                );
+
+                // Nothing was cascaded: the edge is still the one the graph holds — read from
+                // the end that still exists — and the entity at that end is untouched.
+                let edges = incoming_edges(&emulator, region, &destination.arn).await;
+                assert_eq!(
+                    edges, 1,
+                    "case {case:?}: the edge must survive the delete, got {edges} edges into \
+                     the destination"
+                );
+                let (described, read_back) = describe_entity(&emulator, region, &destination).await;
+                assert_eq!(
+                    described, 200,
+                    "case {case:?}: the destination entity must be untouched, got {described} \
+                     with {read_back}"
                 );
             }
         }

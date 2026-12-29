@@ -16,13 +16,13 @@
 //! CONNECT TO a cluster over, whose grant can rest only on a document attached to that
 //! cluster (`connectivity_absent_cluster_refusal.rs` owns those rows).
 //!
-//! RULE 2 — the REPLICATOR surface states every refusal it makes about one of its own
+//! RULE 2 — the REPLICATOR surface states a refusal about the VALUE of one of its own
 //! parameters behind the `Invalid parameter <member>: ` framing: a `CurrentVersion` the
-//! replicator has moved past, the one an unresolvable `ReplicatorArn` leaves naming
-//! no version of anything, and the ABSENCE a well-formed `ReplicatorArn` names — which its
-//! two READERS state behind that framing too, with the member that carried the reference
-//! in `invalidParameter` as well, while the cluster-keyed families of rule 1 state the
-//! same sentence bare.
+//! replicator has moved past, and the one an unresolvable `ReplicatorArn` leaves naming
+//! no version of anything. An ABSENCE is not one of those: the two READERS of a
+//! `ReplicatorArn` report a reference they resolve nothing for exactly as rule 1's
+//! cluster-keyed families do — the service's one fixed sentence whole, with the member that
+//! carried the reference in `invalidParameter`.
 //!
 //! The rows differ along what each rule generalises over: for rule 1, the OPERATION that
 //! resolves the cluster (both readers, the updates that reshape the brokers, the
@@ -93,12 +93,6 @@ const CURRENT_VERSION_MEMBER: &str = "currentVersion";
 /// parameter whose value it would not read at all.
 fn parameter_fault_only(member: &str) -> String {
     format!("Invalid parameter {member}.")
-}
-
-/// `sentence` behind that surface's framing of the member at fault — the form every
-/// refusal the replicator surface makes about one of its own parameters is stated in.
-fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
-    format!("Invalid parameter {member}: {sentence}")
 }
 
 /// Assert `reply` reported an absence: `expected` as the WHOLE message, `member` named in
@@ -454,19 +448,19 @@ fn replication_update_body(region: &str, account: &str) -> Value {
     })
 }
 
-/// RULE 2: the replicator surface states behind its framing of the parameter at fault
-/// every refusal it makes about one — the version an unresolvable `ReplicatorArn` leaves
-/// naming nothing, the version a replicator has moved past, and the reference its READERS
-/// resolve no replicator for — whatever the ARN spells and whether or not this
-/// endpoint ever held the replicator, while the cluster-keyed families of rule 1 state the
-/// same sentence bare.
+/// RULE 2: the replicator surface states behind its framing of the parameter at fault the
+/// refusals it makes about the VALUE of one — the version an unresolvable `ReplicatorArn`
+/// leaves naming nothing and the version a replicator has moved past — while the reference
+/// its READERS resolve no replicator for is reported as the absence it is, in the service's
+/// one sentence, whatever the ARN spells and whether or not this endpoint ever held the
+/// replicator, exactly as the cluster-keyed families of rule 1 report it.
 #[tokio::test]
 async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
     let emulator = Emulator::new();
     let unreadable_version = parameter_fault_only(CURRENT_VERSION_MEMBER);
-    // The absence of the replicator the ARN names is stated behind that same framing of
-    // the member that carried the reference, which `invalidParameter` names as well.
-    let absent = parameter_fault_sentence(REPLICATOR_ARN_MEMBER, RESOURCE_NOT_FOUND);
+    // The absence of the replicator the ARN names is the service's one sentence, whole, with
+    // the member that carried the reference named in `invalidParameter` alone.
+    let absent = RESOURCE_NOT_FOUND.to_string();
 
     // Every way a well-formed replicator ARN can name no replicator of the endpoint
     // asked, as `(case, ARN, the endpoint's Region, the account the ARN names)`.
@@ -659,9 +653,8 @@ async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
         updated.body
     );
 
-    // The other end of the generalisation: the cluster-keyed families answer the same
-    // condition in the bare sentence, so the framing is this surface's and the sentence is
-    // the condition's.
+    // Read across the families: the cluster-keyed ones answer that same one sentence, so the
+    // sentence belongs to the condition and the framing above to a refusal about a VALUE.
     let cluster = kafka_arn(
         REGION,
         ACCOUNT,

@@ -417,12 +417,15 @@ pub fn settle_deployment_alarms<Eng: Send + Sync + 'static>(engine: &Eng) {
 /// FAIL a rollout the ECS scheduler owns, and the other controllers deploy by shifting traffic
 /// between task sets instead, so there is no rollout for them to watch — exactly the reason
 /// the sibling monitor is held to the same controller
-/// ([`super::CIRCUIT_BREAKER_ECS_CONTROLLER_ONLY_MESSAGE`]), which is why this API words the
+/// ([`super::CIRCUIT_BREAKER_ECS_CONTROLLER_ONLY_MESSAGE`]), which is why this API builds the
 /// two refusals alike: fixed text naming the feature, the controller it needs and what the
-/// caller has to do about it, and carrying nothing from the request.
+/// caller has to do about it, and carrying nothing from the request. The FEATURE each sentence
+/// names is what that feature DOES, and what the alarms do is roll a rollout back when one of
+/// them fires, so this one is worded about that rollback rather than about the member the
+/// request carried.
 pub const DEPLOYMENT_ALARMS_ECS_CONTROLLER_ONLY_MESSAGE: &str =
-    "Deployment alarms feature is only supported with ECS (rolling update) deployment \
-     controller. Update to ECS deployment controller and try again.";
+    "Alarm based rollback feature is only supported with ECS deployment controller. Update to \
+     ECS deployment controller and try again.";
 
 /// The refusal a deployment configuration and a deployment controller earn TOGETHER when the
 /// pair the request would MAKE is one the alarms cannot watch, or `None` when that pair turns

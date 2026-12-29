@@ -85,7 +85,12 @@ impl<Eng: Send + Sync + 'static> ::service_common::due_queue_deliveries::OwedDel
                 return;
             };
             let metrics = ScheduleMetrics::of(&*engine);
-            super::invocation::perform_due(&state, callback, &metrics, SystemTime::now()).await;
+            // WHO the invocations of this hand-over are made as, read from the same shared
+            // engine the clock's own pass reads them from
+            // ([`super::target_role_session`]).
+            let acting = super::target_role_session::HeldTargetRoleSessions::of(&engine);
+            super::invocation::perform_due(&state, callback, &metrics, &acting, SystemTime::now())
+                .await;
         })
     }
 }

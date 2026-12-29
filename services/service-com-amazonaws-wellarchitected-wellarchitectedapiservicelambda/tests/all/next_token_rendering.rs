@@ -2,7 +2,8 @@
 
 //! End-to-end HTTP tests for ONE rule about the FORM of the `NextToken` a paginated read of
 //! this service hands back: the service RENDERS every continuation token the one way, and
-//! that rendering is a canonical base64 one inside the member's own character class.
+//! that rendering is a canonical one inside the character class a Well-Architected
+//! continuation token is drawn from.
 //!
 //! `NextToken` is "The token to use to retrieve the next set of results", and the only thing
 //! the model states about its value is `@pattern(^[A-Za-z0-9+\/=_-]+$)`
@@ -11,14 +12,22 @@
 //! The bytes of one are therefore the server's own, and differ from one service instance to
 //! the next. What does NOT differ, and is what this suite pins:
 //!
-//! 1. Every character of an issued token is inside the modelled class, so the value a client
-//!    stores, logs, re-encodes or validates against that pattern is the value it was handed.
+//! 1. Every character of an issued token is inside the modelled class AND inside the
+//!    alphanumeric class AWS's own tokens for this service are drawn from, which admits
+//!    neither the `-` nor the `_` of a URL-safe alphabet, and no `+` either (a `+` is
+//!    form-decoded to a space in a query component, and a space is outside the pattern) — so
+//!    the value a client stores, logs, re-encodes or validates against that pattern is the
+//!    value it was handed. The model's own `@pattern` is wider than that on both counts: the
+//!    `+` exclusion comes from this emulator's wire (the framework decodes a query component
+//!    the `application/x-www-form-urlencoded` way), the `-`/`_` exclusion from the character
+//!    class the recorded AWS token for this service is drawn from. The token's BYTES are
+//!    per-run and are asserted nowhere here.
 //! 2. ONE rendering, for every paginated read of the service: the token is the CANONICAL
-//!    base64 rendering of the bytes it carries — decoding it and rendering those bytes again
-//!    reproduces the token exactly, padding included — and one alphabet renders the tokens of
-//!    every read, so no read spells its cursor in a second alphabet, unpadded, or in some
-//!    other coding of its own. A client that keeps tokens from two of this service's reads in
-//!    one column sees one character class.
+//!    rendering of the bytes it carries — decoding it and rendering those bytes again
+//!    reproduces the token exactly — and one coder renders the tokens of every read, so no
+//!    read spells its cursor in a second alphabet or in some other coding of its own. A
+//!    client that keeps tokens from two of this service's reads in one column sees one
+//!    character class.
 //! 3. The token is a FUNCTION of the position: the same page asked for twice hands back the
 //!    same token, so one position in one enumeration is one value.
 //! 4. The token RESUMES, exactly as it was handed out: the page it fetches is the page after
@@ -37,6 +46,7 @@
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE};
 use base64::Engine as _;
+use data_encoding::{BASE32, BASE32_NOPAD, BASE64};
 use serde_json::{json, Value};
 
 use super::workload_harness::{
@@ -186,31 +196,44 @@ async fn page_of(
     (ids, next_token)
 }
 
-/// The base64 alphabets `token` is the CANONICAL rendering in, by the name a failing
-/// assertion calls each: the standard one (`A-Za-z0-9+/`) and the URL-safe one
-/// (`A-Za-z0-9-_`), the two character sets `NextToken`'s own pattern spans.
+/// The codings `token` is the CANONICAL rendering in, by the name a failing assertion calls
+/// each: the base32 one this service's tokens are drawn from (`A-Z2-7`), and the base64
+/// alphabets `NextToken`'s own pattern spans — the standard one (`A-Za-z0-9+/`) and the
+/// URL-safe one (`A-Za-z0-9-_`).
 ///
-/// Canonical means the round trip closes in that alphabet: the token decodes, and rendering
-/// the bytes it decoded to reproduces the token character for character, so a value that
-/// dropped its padding, carries a character the alphabet does not spell, or was written in
-/// some other coding is canonical in neither. A token whose bytes need no character outside
-/// `A-Za-z0-9` is canonical in BOTH, which is why this answers a set rather than one name:
-/// what the rule needs is that one alphabet renders every read's tokens, not which.
-fn canonical_alphabets(token: &str) -> Vec<&'static str> {
-    let mut alphabets = Vec::new();
+/// Canonical means the round trip closes in that coding: the token decodes, and rendering the
+/// bytes it decoded to reproduces the token character for character, so a value that dropped
+/// its padding, carries a character the alphabet does not spell, or was written in some other
+/// coding is canonical in none of them. A token can be canonical in more than one — which is
+/// why this answers a set rather than one name: what the rule needs is that one coding renders
+/// every read's tokens, not which.
+fn canonical_codings(token: &str) -> Vec<&'static str> {
+    let mut codings = Vec::new();
+    for (name, coding) in [
+        ("base32", &BASE32_NOPAD),
+        ("base32-padded", &BASE32),
+        ("base64", &BASE64),
+    ] {
+        if coding
+            .decode(token.as_bytes())
+            .is_ok_and(|bytes| coding.encode(&bytes) == token)
+        {
+            codings.push(name);
+        }
+    }
     if STANDARD
         .decode(token)
         .is_ok_and(|bytes| STANDARD.encode(bytes) == token)
     {
-        alphabets.push("standard");
+        codings.push("standard-base64");
     }
     if URL_SAFE
         .decode(token)
         .is_ok_and(|bytes| URL_SAFE.encode(bytes) == token)
     {
-        alphabets.push("url-safe");
+        codings.push("url-safe-base64");
     }
-    alphabets
+    codings
 }
 
 /// The reads under test, each over a collection holding more than one page's worth at
@@ -282,7 +305,7 @@ async fn reads() -> Vec<(&'static str, Client, Read)> {
 /// Rules 1 to 4, over every read under test.
 #[tokio::test]
 async fn every_paginated_read_renders_its_next_token_in_one_canonical_form() {
-    // The alphabets every read so far renders its tokens in canonically — the intersection,
+    // The codings every read so far renders its tokens in canonically — the intersection,
     // which rule 2 requires to stay non-empty across the whole table.
     let mut shared: Option<Vec<&'static str>> = None;
 
@@ -311,7 +334,8 @@ async fn every_paginated_read_renders_its_next_token_in_one_canonical_form() {
             panic!("case {first:?}: a page with items left behind must carry a NextToken")
         });
 
-        // Rule 1: every character is inside the member's modelled class.
+        // Rule 1: every character is inside the member's modelled class, and inside the
+        // alphanumeric class a Well-Architected continuation token is drawn from.
         assert!(
             !issued.is_empty()
                 && issued
@@ -319,12 +343,17 @@ async fn every_paginated_read_renders_its_next_token_in_one_canonical_form() {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-')),
             "case {first:?}: a NextToken must satisfy ^[A-Za-z0-9+/=_-]+$, got {issued:?}"
         );
+        assert!(
+            issued.chars().all(|c| c.is_ascii_alphanumeric()),
+            "case {first:?}: a NextToken must be drawn from the alphanumeric class alone \
+             ('-', '_' and '+' are outside the form AWS hands out), got {issued:?}"
+        );
 
-        // Rule 2: a canonical base64 rendering, in an alphabet shared with every other read.
-        let canonical = canonical_alphabets(&issued);
+        // Rule 2: a canonical rendering, in a coding shared with every other read.
+        let canonical = canonical_codings(&issued);
         assert!(
             !canonical.is_empty(),
-            "case {first:?}: a NextToken must be the canonical base64 rendering of the bytes \
+            "case {first:?}: a NextToken must be the canonical rendering of the bytes \
              it carries, got {issued:?}"
         );
         let narrowed: Vec<&'static str> = match &shared {
@@ -332,12 +361,12 @@ async fn every_paginated_read_renders_its_next_token_in_one_canonical_form() {
             Some(previous) => previous
                 .iter()
                 .copied()
-                .filter(|alphabet| canonical.contains(alphabet))
+                .filter(|coding| canonical.contains(coding))
                 .collect(),
         };
         assert!(
             !narrowed.is_empty(),
-            "case {first:?}: every paginated read must render its NextToken in ONE alphabet; \
+            "case {first:?}: every paginated read must render its NextToken in ONE coding; \
              {issued:?} is canonical in {canonical:?}, the reads before it in {shared:?}"
         );
         shared = Some(narrowed);

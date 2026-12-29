@@ -45,6 +45,10 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The service's API version, as the model declares it (`version: 2010-12-01`).
 const API_VERSION: &str = "2010-12-01";
 
+/// This service's own signing name, which is what the credential scope of a call to it
+/// carries and so what the router claims the request on.
+const ELASTIC_BEANSTALK_SIGNING_NAME: &str = "elasticbeanstalk";
+
 /// The region the tests sign with, so every region-derived value (ARNs, CNAMEs)
 /// is asserted against something that is not the default.
 pub(crate) const TEST_REGION: &str = "us-west-2";
@@ -127,6 +131,11 @@ struct Mounts {
     /// listeners, the rules and the target groups an environment configured with
     /// one of its families is served by.
     load_balancing: bool,
+    /// CloudFormation, the service a client DECLARES an Elastic Beanstalk estate to:
+    /// it creates the application, the application version and the environment by
+    /// calling this service in process, and holds its stack's own status open until
+    /// this service reports the environment ready.
+    orchestration: bool,
 }
 
 impl Mounts {
@@ -138,6 +147,7 @@ impl Mounts {
         log_service: false,
         compute: false,
         load_balancing: false,
+        orchestration: false,
     };
 }
 
@@ -224,6 +234,29 @@ impl Emulator {
             log_service: true,
             compute: true,
             load_balancing: true,
+            orchestration: false,
+        })
+    }
+
+    /// A fresh emulator with every service above and CloudFormation beside them on
+    /// the SAME engine — the assembled emulator's own arrangement.
+    ///
+    /// For a suite whose rule is about an estate a client DECLARES rather than
+    /// calls for: CloudFormation creates the application, the version built from a
+    /// source bundle in object storage and the environment that deploys it by
+    /// calling this service in process, reads the identities its declaration names
+    /// out of the IAM store, and holds the stack's own status open until this
+    /// service reports the environment ready — so the whole loop needs all of them
+    /// answering on one engine.
+    pub(crate) fn with_every_service_and_orchestration() -> Self {
+        Self::mounting(Mounts {
+            object_storage: true,
+            notifications: true,
+            identity: true,
+            log_service: true,
+            compute: true,
+            load_balancing: true,
+            orchestration: true,
         })
     }
 
@@ -340,6 +373,13 @@ impl Emulator {
         if mounts.load_balancing {
             router.register_service(
                 service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
+            );
+        }
+        if mounts.orchestration {
+            router.register_service(
+                service_com_amazonaws_cloudformation_cloudformation::EmulatedService::new(
                     Arc::clone(&engine),
                 ),
             );
@@ -491,9 +531,60 @@ impl Emulator {
         action: &str,
         params: &[(&str, &str)],
     ) -> Answer {
+        self.query_as(
+            access_key_id,
+            ELASTIC_BEANSTALK_SIGNING_NAME,
+            API_VERSION,
+            region,
+            action,
+            params,
+        )
+        .await
+    }
+
+    /// Call `action` on ANOTHER mounted service's awsQuery front door, signed for
+    /// `region` with that service's own signing name in the credential scope — which
+    /// is what the router claims the request on.
+    ///
+    /// For a suite that drives the service a client DECLARES an estate to
+    /// (CloudFormation) beside this one.
+    pub(crate) async fn query_service(
+        &self,
+        signing_name: &str,
+        api_version: &str,
+        region: &str,
+        action: &str,
+        params: &[(&str, &str)],
+    ) -> Answer {
+        self.query_as(
+            ACCOUNT_KEY_ID,
+            signing_name,
+            api_version,
+            region,
+            action,
+            params,
+        )
+        .await
+    }
+
+    /// The ONE form document every awsQuery call of this harness is: `action` and
+    /// `params` encoded as a form body, signed for `region` with `signing_name` in the
+    /// credential scope and `access_key_id` as the principal it speaks for.
+    ///
+    /// Both callers above go through it, so neither keeps a second copy of the encoder
+    /// or of the credential scope.
+    async fn query_as(
+        &self,
+        access_key_id: &str,
+        signing_name: &str,
+        api_version: &str,
+        region: &str,
+        action: &str,
+        params: &[(&str, &str)],
+    ) -> Answer {
         let mut form = vec![
             format!("Action={}", form_encoded(action)),
-            format!("Version={}", form_encoded(API_VERSION)),
+            format!("Version={}", form_encoded(api_version)),
         ];
         for (name, value) in params {
             form.push(format!("{}={}", form_encoded(name), form_encoded(value)));
@@ -501,12 +592,12 @@ impl Emulator {
         // The router resolves both the service and the region from the SigV4
         // credential scope, exactly as it does for a real signed request.
         let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential={access_key_id}/20261021/{region}/elasticbeanstalk/aws4_request, \
+            "AWS4-HMAC-SHA256 Credential={access_key_id}/20261021/{region}/{signing_name}/aws4_request, \
              SignedHeaders=host;x-amz-date, Signature=0123456789abcdef"
         );
         let request = http::Request::builder()
             .method("POST")
-            .uri("https://elasticbeanstalk.amazonaws.com/")
+            .uri(format!("https://{signing_name}.amazonaws.com/"))
             .header("content-type", "application/x-www-form-urlencoded")
             .header("authorization", authorization)
             .body(bytes::Bytes::from(form.join("&")))

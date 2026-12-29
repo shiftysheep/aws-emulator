@@ -491,6 +491,140 @@ async fn a_guest_measures_the_path_to_another_machine_of_the_account() {
     }
 }
 
+/// RULE: every reply a measurement gets is reported with the round trip it took — a time greater
+/// than zero, in the milliseconds `ping` states to three decimal places — so a client reading the
+/// statistics of a round can tell replies that were timed from packets nothing answered. A round
+/// that got no reply reports no round trip at all.
+///
+/// The rows differ along what the rule generalises over: how many packets the round sends,
+/// whether the per-reply lines are written at all (`-q`, "nothing is displayed except the summary
+/// lines at startup time and when finished"), how large the payload is, and whether anything
+/// answers on the path.
+#[tokio::test]
+async fn every_reply_a_measurement_gets_carries_the_round_trip_it_took() {
+    // (case, the line the round is written as, whether anything answers it, how many per-reply
+    // lines it must write — one per packet for a round that writes them, none for a quiet one)
+    let rounds: [(&str, &str, bool, usize); 5] = [
+        (
+            "the quiet, many-packet form a latency probe is written as",
+            "ping -c 20 -i 0.05 -W 1 -q {address}",
+            true,
+            0,
+        ),
+        (
+            "a single packet with the per-reply line written out",
+            "ping -c 1 {address}",
+            true,
+            1,
+        ),
+        (
+            "a round of a few packets carrying the jumbo payload",
+            "ping -M do -s 8972 -c 3 {address}",
+            true,
+            3,
+        ),
+        (
+            "a quiet round of two packets",
+            "ping -c 2 -q {address}",
+            true,
+            0,
+        ),
+        (
+            "a round nothing on the path answers",
+            "ping -c 3 -q {address}",
+            false,
+            0,
+        ),
+    ];
+
+    // One estate per ADMISSION, built on first use: the rounds the far end answers share the
+    // network they are measured over, and only the row nothing answers needs its own.
+    let mut admitting: Option<Estate> = None;
+    let mut refusing: Option<Estate> = None;
+
+    for (case, program, answered, replies) in rounds {
+        if answered && admitting.is_none() {
+            admitting = Some(estate(case, true).await);
+        }
+        if !answered && refusing.is_none() {
+            refusing = Some(estate(case, false).await);
+        }
+        let estate = if answered {
+            admitting.as_ref().expect("the admitting estate is built")
+        } else {
+            refusing.as_ref().expect("the refusing estate is built")
+        };
+        let script = vec![program.replace("{address}", &estate.server_private)];
+        let (_, output) = run_in_guest(case, &estate.engine, &estate.client, &script);
+        let written = output.join("\n");
+        let statistics = output
+            .iter()
+            .find(|line| line.starts_with("rtt min/avg/max/mdev = "));
+        let Some(statistics) = statistics else {
+            assert!(
+                !answered,
+                "case {case:?}: expected the round to report its round trips, got {written:?}"
+            );
+            continue;
+        };
+        assert!(
+            answered,
+            "case {case:?}: expected no round trip for a round nothing answered, got \
+             {statistics:?}"
+        );
+        // `rtt min/avg/max/mdev = <min>/<avg>/<max>/<mdev> ms`: the figures the line carries.
+        let figures: Vec<f64> = statistics
+            .trim_start_matches("rtt min/avg/max/mdev = ")
+            .trim_end_matches(" ms")
+            .split('/')
+            .map(|figure| {
+                figure.parse::<f64>().unwrap_or_else(|_| {
+                    panic!("case {case:?}: expected a number per figure, got {statistics:?}")
+                })
+            })
+            .collect();
+        assert_eq!(
+            figures.len(),
+            4,
+            "case {case:?}: expected the four figures of the statistics line, got {statistics:?}"
+        );
+        for (name, figure) in ["min", "avg", "max"].iter().zip(&figures) {
+            assert!(
+                *figure > 0.0,
+                "case {case:?}: expected a positive {name} round trip, got {figure} in \
+                 {statistics:?}"
+            );
+        }
+        assert!(
+            figures[0] <= figures[1] && figures[1] <= figures[2],
+            "case {case:?}: expected min <= avg <= max, got {statistics:?}"
+        );
+        // ... and the same for the line a reply of its own is written on: one per packet for a
+        // round that writes them, and none at all for a quiet one.
+        let reply_lines: Vec<&String> = output
+            .iter()
+            .filter(|line| line.contains(&format!("bytes from {}", estate.server_private)))
+            .collect();
+        assert_eq!(
+            reply_lines.len(),
+            replies,
+            "case {case:?}: expected {replies} per-reply line(s), got {reply_lines:?}"
+        );
+        for line in reply_lines {
+            let timed = line
+                .split_once("time=")
+                .and_then(|(_, rest)| rest.trim_end_matches(" ms").trim().parse::<f64>().ok())
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected a reply to carry its time, got {line:?}")
+                });
+            assert!(
+                timed > 0.0,
+                "case {case:?}: expected a positive round trip on the reply line, got {line:?}"
+            );
+        }
+    }
+}
+
 /// RULE: the routes a guest's own kernel holds are the ones its network configured it with — the
 /// DEFAULT route through the VPC router of its own subnet, and the on-link route of that
 /// subnet's range — so a program that asks WHICH route carries a packet to an address is told the

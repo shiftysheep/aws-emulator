@@ -96,19 +96,29 @@ impl IssuerSigningKeys {
 }
 
 /// The OpenID Connect discovery document `issuer` publishes: who the issuer is, where its
-/// key set is, and which algorithms a token of its own is signed under.
+/// key set is, and which algorithms a credential of its own is signed under
+/// (`signing_algorithms`).
 ///
-/// Every value is a function of the issuer and of the algorithms this account publishes keys
-/// for, so the document a relying party reads and the token it then verifies cannot
-/// disagree. It names no authorization, token, revocation or userinfo endpoint, because an
-/// STS web identity issuer serves none of them: what it exists for is to let a relying party
-/// find the key set.
+/// Every value is a function of the issuer and of the algorithms that issuer publishes keys
+/// for, so the document a relying party reads and the credential it then verifies cannot
+/// disagree. `issuer` is stated back as the prefix the document was retrieved under (RFC 8414
+/// §3.3, OpenID Connect Discovery 1.0 §4.3) and `jwks_uri` is the key set published beneath it
+/// ([`::service_common::openid_discovery::jwks_uri`]). It names no authorization, token,
+/// revocation or userinfo endpoint, because an issuer of this service serves none of them:
+/// what it exists for is to let a relying party find the key set.
+///
+/// The ONE discovery document this service renders, for BOTH issuers it hosts — the account's
+/// outbound web identity issuer ([`OutboundWebIdentityFederation::openid_configuration`]) and
+/// the discovery root of a workload identity provider
+/// ([`WorkloadIdentityOutboundSigningKeys::published_signing_algorithms`] names its
+/// algorithms) — so the two cannot drift apart. They differ only in which algorithms they
+/// sign under, which is why that is the parameter.
 #[must_use]
-pub fn openid_configuration(issuer: &str) -> ::serde_json::Value {
+pub fn openid_configuration(issuer: &str, signing_algorithms: &[&str]) -> ::serde_json::Value {
     ::serde_json::json!({
         "issuer": issuer,
         "jwks_uri": ::service_common::openid_discovery::jwks_uri(issuer),
-        "id_token_signing_alg_values_supported": JWT_SIGNING_ALGORITHMS,
+        "id_token_signing_alg_values_supported": signing_algorithms,
         "response_types_supported": ["id_token"],
         "subject_types_supported": ["public"],
         "claims_supported": ["aud", "exp", "iat", "iss", "nbf", "sub"],

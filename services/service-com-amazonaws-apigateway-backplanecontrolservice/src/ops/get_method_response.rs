@@ -81,8 +81,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use super::put_method::method_key;
-
 /// Refuse a request naming a record that does not exist, with the message this service
 /// shares for that identifier.
 fn not_found(message: &str) -> GetMethodResponseError {
@@ -173,10 +171,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = store
             .resource(&input.rest_api_id, &input.resource_id)
             .map_err(|message| not_found(&message))?;
+        // A method response hangs off the METHOD keyed by the verb in the URI, which is the
+        // record this read has to find, so a verb naming no method of the resource is
+        // reported as the method (`crate::state::integration_address`).
         let method = resource
-            .methods
-            .get(&method_key(&input.http_method))
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_METHOD))?;
+            .method(&input.http_method)
+            .map_err(|message| not_found(&message))?;
         // The stored record IS the model's `MethodResponse`, so this reader renders it the
         // same way the method that owns it does in its `methodResponses`.
         method

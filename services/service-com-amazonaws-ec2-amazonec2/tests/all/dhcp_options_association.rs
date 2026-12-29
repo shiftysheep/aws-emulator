@@ -373,11 +373,12 @@ async fn a_bad_request_is_refused_with_the_ec2_error_code_for_it() {
         reported_dhcp_options_id(&router, "the refusal table's VPC", REGION, &vpc_id).await;
     /// A VPC id of the right shape that no VPC of the account has.
     const ABSENT_VPC: &str = "vpc-0000000000000beef";
-    /// A dhcp-options id in the 17-digit form, carrying an identifier this service's mint
-    /// never counted — the long form is an obfuscated identifier the service decodes before
+    /// A dhcp-options id in the 17-digit form, carrying an identifier above the whole run this
+    /// service's mint allots out of, so its mint never spent it — the long form is an
+    /// obfuscated identifier the service decodes before
     /// it resolves anything, so this is a value it cannot READ as an options set id
     /// ([`super::associate_dhcp_options_id_decoding`] reads that rule over the class).
-    const UNISSUED_SET_LONG: &str = "dopt-0000000000000beef";
+    const UNISSUED_SET_LONG: &str = "dopt-000beef0000000000";
     /// A dhcp-options id in the 8-digit short form, which carries no identifier to decode, so
     /// it must be answered as unknown rather than as malformed.
     const ABSENT_SET_SHORT: &str = "dopt-0000beef";

@@ -57,11 +57,17 @@ const ATTRIBUTES: [&str; 2] = [
     SNAPSHOT_ATTRIBUTE_PRODUCT_CODES,
 ];
 
-/// The code EC2 answers for an `attribute` parameter the action cannot act on — here an
-/// `Attribute` outside the `SnapshotAttributeName` enum, which the HANDLER refuses in EC2's own
-/// words rather than the boundary refusing it with a model-constraint report
-/// (`crate::service::attribute_parameter_refusals` holds the rule).
-const UNKNOWN_ATTRIBUTE_CODE: &str = "InvalidParameterValue";
+/// The code EC2 answers this READ for an `attribute` parameter the action cannot act on — here
+/// an `Attribute` outside the `SnapshotAttributeName` enum, which the HANDLER refuses in EC2's
+/// own words rather than the boundary refusing it with a model-constraint report
+/// (`crate::service::attribute_parameter_refusals` holds the rule). The snapshot attribute READ
+/// answers the generic invalid-request refusal, as the AMI attribute read does, where the
+/// WRITERS beside it quote their own sentence.
+const UNKNOWN_ATTRIBUTE_CODE: &str = "InvalidRequest";
+
+/// The sentence that refusal carries, which discloses no reason at all
+/// (`crate::state::attribute_request_is_invalid`).
+const UNKNOWN_ATTRIBUTE_MESSAGE: &str = "The request received was invalid.";
 
 /// A snapshot id of the long form this service mints that no snapshot of the inventory carries
 /// — a well-formed id naming nothing is a different cause from a value that is not a snapshot
@@ -568,8 +574,9 @@ async fn each_refusal_keeps_its_own_cause() {
         );
         assert_eq!(
             error_message(&body),
-            format!("Value ({attribute}) for parameter attribute is invalid. Unknown attribute."),
-            "case {case:?}: expected EC2's sentence for an unknown attribute, got {:?}",
+            UNKNOWN_ATTRIBUTE_MESSAGE,
+            "case {case:?}: expected the sentence this surface words for an unknown attribute, \
+             got {:?}",
             error_message(&body)
         );
     }

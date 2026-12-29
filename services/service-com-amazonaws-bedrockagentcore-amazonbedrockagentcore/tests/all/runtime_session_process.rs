@@ -34,6 +34,9 @@ const BUCKET: &str = "agent-code";
 /// See [`BUCKET`].
 const PREFIX: &str = "process-probe/";
 
+/// The prefix the agent that serves its invocations over a server of its own is stored under.
+const SERVER_PREFIX: &str = "server-probe/";
+
 /// The `AgentManagedRuntimeType` the deployment names.
 const PYTHON_RUNTIME: &str = "PYTHON_3_12";
 
@@ -58,6 +61,46 @@ def answer(payload, context):
     if isinstance(payload, dict) and payload.get("note"):
         _seen.append(str(payload.get("note")))
     return {"tally": _served, "seen": list(_seen)}
+"#;
+
+/// The same probe written the OTHER way an agent serves its invocations: over a server of its
+/// own, counting the POSTs the process it runs in has answered. The count and the notes live in
+/// the module that server was stood up from, so they are that process's own memory either way.
+const SERVER_AGENT_SOURCE: &str = r#"
+"""A probe agent that serves its invocations over the server it stands up."""
+
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+_served = 0
+_seen = []
+
+
+class Invocations(BaseHTTPRequestHandler):
+    def do_POST(self):
+        global _served
+        _served += 1
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+        except ValueError:
+            payload = {}
+        if isinstance(payload, dict) and payload.get("note"):
+            _seen.append(str(payload.get("note")))
+        body = json.dumps({"tally": _served, "seen": list(_seen)}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        return
+
+
+if __name__ == "__main__":
+    HTTPServer(("0.0.0.0", 8080), Invocations).serve_forever()
 "#;
 
 /// The emulator: both AgentCore planes and the object storage the artifact lives in, over one
@@ -109,7 +152,7 @@ async fn send(
 }
 
 /// Store the agent's module in object storage, the way a deployment's artifact is stored.
-async fn given_artifact(router: &MultiServiceRouter) {
+async fn given_artifact(router: &MultiServiceRouter, prefix: &str, source: &str) {
     let host = format!("s3.{REGION}.amazonaws.com");
     let (created, _) = send(router, "s3", &host, "PUT", &format!("/{BUCKET}"), &[], &[]).await;
     assert!(
@@ -121,9 +164,9 @@ async fn given_artifact(router: &MultiServiceRouter) {
         "s3",
         &host,
         "PUT",
-        &format!("/{BUCKET}/{PREFIX}main.py"),
+        &format!("/{BUCKET}/{prefix}main.py"),
         &[("content-type", "text/x-python")],
-        AGENT_SOURCE.as_bytes(),
+        source.as_bytes(),
     )
     .await;
     assert_eq!(
@@ -135,7 +178,12 @@ async fn given_artifact(router: &MultiServiceRouter) {
 }
 
 /// `PUT /runtimes/` on the CONTROL plane, and the ARN it minted.
-async fn create_runtime(router: &MultiServiceRouter, name: &str) -> String {
+async fn create_runtime(
+    router: &MultiServiceRouter,
+    name: &str,
+    prefix: &str,
+    entry_point: Value,
+) -> String {
     let (status, body) = send(
         router,
         "bedrock-agentcore",
@@ -148,9 +196,9 @@ async fn create_runtime(router: &MultiServiceRouter, name: &str) -> String {
             "roleArn": ROLE_ARN,
             "agentRuntimeArtifact": {
                 "codeConfiguration": {
-                    "code": {"s3": {"bucket": BUCKET, "prefix": PREFIX}},
+                    "code": {"s3": {"bucket": BUCKET, "prefix": prefix}},
                     "runtime": PYTHON_RUNTIME,
-                    "entryPoint": ["main.py", "answer"],
+                    "entryPoint": entry_point,
                 }
             },
             "networkConfiguration": {"networkMode": "PUBLIC"},
@@ -248,8 +296,14 @@ async fn stop_session(
 #[tokio::test]
 async fn a_session_keeps_its_process_until_a_stop_ends_the_session() {
     let router = emulator();
-    given_artifact(&router).await;
-    let runtime = create_runtime(&router, "sessionProcessProbe").await;
+    given_artifact(&router, PREFIX, AGENT_SOURCE).await;
+    let runtime = create_runtime(
+        &router,
+        "sessionProcessProbe",
+        PREFIX,
+        json!(["main.py", "answer"]),
+    )
+    .await;
     let session = "session-process-probe-0123456789ab";
     let other = "session-process-other-0123456789ab";
 
@@ -318,8 +372,14 @@ async fn a_session_keeps_its_process_until_a_stop_ends_the_session() {
 #[tokio::test]
 async fn a_refused_stop_leaves_the_sessions_process_running() {
     let router = emulator();
-    given_artifact(&router).await;
-    let runtime = create_runtime(&router, "sessionStopProbe").await;
+    given_artifact(&router, PREFIX, AGENT_SOURCE).await;
+    let runtime = create_runtime(
+        &router,
+        "sessionStopProbe",
+        PREFIX,
+        json!(["main.py", "answer"]),
+    )
+    .await;
     let session = "session-stop-probe-00000123456789ab";
 
     let (first, _) = tally("the first invocation", &router, &runtime, session, "one").await;
@@ -358,5 +418,90 @@ async fn a_refused_stop_leaves_the_sessions_process_running() {
         (counted, seen.join(",").as_str()),
         (2, "one,two"),
         "expected the refused stops to have ended nothing, got tally {counted} with {seen:?}"
+    );
+}
+
+/// The process one session keeps is its process whichever way the deployed agent SERVES its
+/// invocations: an agent that stands a server of its own up answers the second call of a session
+/// from the process the first call started, exactly as one whose entry point is a callable does.
+#[tokio::test]
+async fn a_session_keeps_its_process_whichever_way_the_agent_serves_invocations() {
+    let router = emulator();
+    given_artifact(&router, SERVER_PREFIX, SERVER_AGENT_SOURCE).await;
+    // The deployment names the FILE alone: the invocation is delivered to the server that code
+    // stands up, so no callable of the module is named for it to be handed to instead.
+    let runtime = create_runtime(
+        &router,
+        "sessionServerProbe",
+        SERVER_PREFIX,
+        json!(["main.py"]),
+    )
+    .await;
+    let session = "session-server-probe-00000123456789";
+    let other = "session-server-other-00000123456789";
+
+    // (case, the session the invocation names, the note it carries, the tally it must answer,
+    //  the notes the process it reached must remember)
+    let rows: [(&str, &str, &str, i64, &str); 4] = [
+        (
+            "the first invocation of the session",
+            session,
+            "one",
+            1,
+            "one",
+        ),
+        (
+            "the second invocation of the same session",
+            session,
+            "two",
+            2,
+            "one,two",
+        ),
+        (
+            "the first invocation of another session",
+            other,
+            "elsewhere",
+            1,
+            "elsewhere",
+        ),
+        (
+            "a third invocation of the first session",
+            session,
+            "three",
+            3,
+            "one,two,three",
+        ),
+    ];
+    for (case, named, note, expected, remembered) in rows {
+        let (counted, seen) = tally(case, &router, &runtime, named, note).await;
+        assert_eq!(
+            (counted, seen.join(",").as_str()),
+            (expected, remembered),
+            "case {case:?}: expected the process of session {named:?} to have served \
+             {expected} invocations remembering {remembered:?}, got tally {counted} with \
+             {seen:?}"
+        );
+    }
+
+    // And the stop ends that process here too: the next invocation naming the id meets a fresh
+    // one.
+    let (status, stopped) = stop_session(&router, &runtime, session, None).await;
+    assert_eq!(
+        status, 200,
+        "the stop of a running session must be served, got {status} with {stopped:?}"
+    );
+    let (counted, seen) = tally(
+        "the first invocation after the stop",
+        &router,
+        &runtime,
+        session,
+        "after",
+    )
+    .await;
+    assert_eq!(
+        (counted, seen.join(",").as_str()),
+        (1, "after"),
+        "expected a stopped session to keep nothing of the process it had, got tally {counted} \
+         with {seen:?}"
     );
 }

@@ -172,11 +172,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         if group_name.chars().count() > state::MAX_SECURITY_GROUP_TEXT_CHARS {
-            return Err(state::invalid_parameter_value(format!(
-                "Value ({group_name}) for parameter groupName is invalid. \
-                 Group name accepts at most {max} characters",
-                max = state::MAX_SECURITY_GROUP_TEXT_CHARS,
-            )));
+            return Err(state::invalid_parameter_value(
+                state::length_exceeded_parameter_message(
+                    state::SECURITY_GROUP_NAME_PARAMETER,
+                    Some(group_name),
+                    state::MAX_SECURITY_GROUP_TEXT_CHARS,
+                ),
+            ));
+        }
+        // "Names are case-insensitive" (`$GroupName`), and the one name EC2 keeps for itself
+        // is the one every VPC's default group carries: a request naming it is refused for
+        // naming a RESERVED name, ahead of resolving which VPC the group would be created in
+        // — the name may not be used in any of them, so it is not this VPC having taken it
+        // ([`state::invalid_group_duplicate`], the refusal for a name the VPC already holds).
+        if state::is_reserved_security_group_name(group_name) {
+            return Err(state::reserved_security_group_name(group_name));
+        }
+        // A character beyond ASCII is a refusal of the PARAMETER, worded the one way this
+        // crate words that class ([`state::beyond_ascii_parameter_message`]), so a caller reads
+        // one sentence whichever member of whichever operation carried them.
+        if !group_name.is_ascii() {
+            return Err(state::invalid_parameter_value(
+                state::beyond_ascii_parameter_message(
+                    state::SECURITY_GROUP_NAME_PARAMETER,
+                    Some(group_name),
+                ),
+            ));
         }
         if !state::is_security_group_text(group_name) {
             return Err(state::invalid_parameter_value(format!(
@@ -204,11 +225,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         if description.chars().count() > state::MAX_SECURITY_GROUP_TEXT_CHARS {
-            return Err(state::invalid_parameter_value(format!(
-                "Value ({description}) for parameter groupDescription is invalid. \
-                 Group description accepts at most {max} characters",
-                max = state::MAX_SECURITY_GROUP_TEXT_CHARS,
-            )));
+            return Err(state::invalid_parameter_value(
+                state::length_exceeded_parameter_message(
+                    state::SECURITY_GROUP_DESCRIPTION_PARAMETER,
+                    Some(description),
+                    state::MAX_SECURITY_GROUP_TEXT_CHARS,
+                ),
+            ));
+        }
+        if !description.is_ascii() {
+            return Err(state::invalid_parameter_value(
+                state::beyond_ascii_parameter_message(
+                    state::SECURITY_GROUP_DESCRIPTION_PARAMETER,
+                    Some(description),
+                ),
+            ));
         }
         if !state::is_security_group_text(description) {
             return Err(state::invalid_parameter_value(format!(

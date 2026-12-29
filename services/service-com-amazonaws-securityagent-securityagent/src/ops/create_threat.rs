@@ -286,9 +286,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             title: input.title,
             statement: input.statement,
             severity: input.severity,
-            // The status of a threat nothing has resolved or dismissed yet; the create
-            // takes no status member, so it is the service's to assign.
-            status: crate::state::THREAT_STATUS_OPEN.to_string(),
+            // No status: the create takes no `status` member, and a threat's status is a
+            // caller's to set, so the record holds "unset" until an update writes one and
+            // every read of it omits the member rather than reporting a chosen value.
+            status: None,
             comments: input.comments,
             stride: input.stride,
             threat_source: input.threat_source,

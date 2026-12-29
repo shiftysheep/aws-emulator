@@ -21,7 +21,7 @@
 //! three, six and eight), the form
 //! their pattern names take (`SapHanaHA`, `adAwsManagedNewVpc`, `SQLHAFCIONTAP`,
 //! `ecs-deployment`, `ALB-ECS`, `RDGWNewVpc`) and the version line they are published at
-//! (`1.0.2`, `1.0.27`, `1.0.37`, `1.1.0`, `1.4.5`, `8.1.2`, `4.3.8`).
+//! (`1.0.39`, `1.0.2`, `1.0.37`, `1.1.0`, `1.4.5`, `8.1.2`, `4.3.8`).
 
 use std::collections::BTreeSet;
 
@@ -78,105 +78,30 @@ pub(crate) struct PublishedEntry {
 /// it for the suites that assert on names alone.
 ///
 /// The ORDER of the rows is the catalogue's publication order, which is what the listing
-/// reports and what it pages over — not `workloadName` order, which would put `SAP` ahead
-/// of the solution entry it is published behind. The listing is compared against it
+/// reports and what it pages over — not `workloadName` order, which would put the
+/// application entries ahead of the solution entry published between them, and not
+/// `displayName` order either. The listing is compared against it
 /// POSITIONALLY below, entry by entry, so a row that moves is a divergence at that
 /// position rather than a set that still holds the same names.
 pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
-    PublishedEntry {
-        workload: "MicrosoftActiveDirectory",
-        display_name: "Microsoft Active Directory",
-        description: "AWS Launch Wizard for Active Directory guides you through sizing, \
-                      configuration, and deployment of Microsoft Active Directory (AD) \
-                      workloads on EC2.",
-        documentation_url: Some(
-            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
-             launch-wizard-active-directory-landing.html",
-        ),
-        owner_display_name: Some("AWS Launch Wizard"),
-        version: "1.0.2",
-        patterns: &[
-            (
-                "adAwsManagedExistingVpc",
-                "AWS Managed Microsoft AD - existing VPC",
-                "Deploys AD DS with AWS Directory Service into existing AWS \
-                 infrastructure.",
-            ),
-            (
-                "adAwsManagedNewVpc",
-                "AWS Managed Microsoft AD - new VPC",
-                // Verbatim published text, AWS's own double space before "AD DS"
-                // included: the catalogue's prose is data, so the whitespace in it is too.
-                "Builds a new AWS environment (VPC and other components), deploys  AD DS \
-                 with AWS Directory Service into this new VPC.",
-            ),
-            (
-                "adOnPremiseExistingVpc",
-                "Extend on-premises AD - existing VPC",
-                "Deploys two Windows EC2 instances into existing AWS infrastructure.",
-            ),
-            (
-                "adOnPremiseNewVpc",
-                "Extend on-premises AD - new VPC",
-                "Builds a new AWS environment (VPC and other components), deploys two \
-                 Windows EC2 instances into this new VPC.",
-            ),
-            (
-                "adSelfManagedExistingVpc",
-                "Self-managed AD - existing VPC",
-                "Deploys AD DS into existing AWS infrastructure.",
-            ),
-            (
-                "adSelfManagedNewVpc",
-                "Self-managed AD - new VPC",
-                "Builds a new AWS environment (VPC and other components), and deploys AD \
-                 DS into this new VPC.",
-            ),
-        ],
-    },
-    PublishedEntry {
-        workload: "SO0023",
-        display_name: "Dynamic Image Transformation for Amazon CloudFront",
-        description: "Dynamic Image Transformation for Amazon CloudFront is a solution to \
-                      provide dynamic image handling to help you maintain high-quality \
-                      images on your websites.",
-        documentation_url: Some(
-            "https://docs.aws.amazon.com/solutions/latest/\
-             dynamic-image-transformation-for-amazon-cloudfront/solution-overview.html",
-        ),
-        owner_display_name: Some("AWS Specialist Engineering"),
-        version: "8.1.2",
-        patterns: &[
-            (
-                "ecs-deployment",
-                "ECS architecture deployment",
-                "ECS Architecture deployment for Dynamic Image Transformation for Amazon \
-                 CloudFront.",
-            ),
-            (
-                "lambda-deployment",
-                "Lambda architecture deployment",
-                "Lambda Architecture deployment for Dynamic Image Transformation for \
-                 Amazon CloudFront.",
-            ),
-        ],
-    },
     PublishedEntry {
         workload: "SAP",
         display_name: "SAP",
         description: "AWS Launch Wizard for SAP is a service that guides you through the \
                       sizing, configuration, and deployment of SAP applications on AWS.",
-        // This entry is documented in a page of the Launch Wizard user guide, like its
-        // sibling application entries; only the page name differs per entry.
+        // This entry is documented in the guide Launch Wizard publishes for THIS
+        // application rather than in a page of the general user guide its sibling
+        // application entries are documented in: both the documentation set and the page
+        // inside it are stated per entry.
         documentation_url: Some(
-            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
-             launch-wizard-sap.html",
+            "https://docs.aws.amazon.com/launchwizard-sap/latest/userguide/\
+             lw-sap-what-is.html",
         ),
         // This entry publishes no owner at all: the member is per-entry catalogue
         // metadata, so an entry the catalogue names no owner for reports it by leaving it
         // out.
         owner_display_name: None,
-        version: "1.0.27",
+        version: "1.0.39",
         patterns: &[
             (
                 "SapHanaHA",
@@ -229,6 +154,84 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
                 // the engine swapped.
                 "Deploy an SAP NetWeaver system on the same Amazon EC2 instance as your \
                  SAP HANA database.",
+            ),
+        ],
+    },
+    PublishedEntry {
+        workload: "SO0023",
+        display_name: "Dynamic Image Transformation for Amazon CloudFront",
+        description: "Dynamic Image Transformation for Amazon CloudFront is a solution to \
+                      provide dynamic image handling to help you maintain high-quality \
+                      images on your websites.",
+        documentation_url: Some(
+            "https://docs.aws.amazon.com/solutions/latest/\
+             dynamic-image-transformation-for-amazon-cloudfront/solution-overview.html",
+        ),
+        owner_display_name: Some("AWS Specialist Engineering"),
+        version: "8.1.2",
+        patterns: &[
+            (
+                "ecs-deployment",
+                "ECS architecture deployment",
+                "ECS Architecture deployment for Dynamic Image Transformation for Amazon \
+                 CloudFront.",
+            ),
+            (
+                "lambda-deployment",
+                "Lambda architecture deployment",
+                "Lambda Architecture deployment for Dynamic Image Transformation for \
+                 Amazon CloudFront.",
+            ),
+        ],
+    },
+    PublishedEntry {
+        workload: "MicrosoftActiveDirectory",
+        display_name: "Microsoft Active Directory",
+        description: "AWS Launch Wizard for Active Directory guides you through sizing, \
+                      configuration, and deployment of Microsoft Active Directory (AD) \
+                      workloads on EC2.",
+        documentation_url: Some(
+            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
+             launch-wizard-active-directory-landing.html",
+        ),
+        owner_display_name: Some("AWS Launch Wizard"),
+        version: "1.0.2",
+        patterns: &[
+            (
+                "adAwsManagedExistingVpc",
+                "AWS Managed Microsoft AD - existing VPC",
+                "Deploys AD DS with AWS Directory Service into existing AWS \
+                 infrastructure.",
+            ),
+            (
+                "adAwsManagedNewVpc",
+                "AWS Managed Microsoft AD - new VPC",
+                // Verbatim published text, AWS's own double space before "AD DS"
+                // included: the catalogue's prose is data, so the whitespace in it is too.
+                "Builds a new AWS environment (VPC and other components), deploys  AD DS \
+                 with AWS Directory Service into this new VPC.",
+            ),
+            (
+                "adOnPremiseExistingVpc",
+                "Extend on-premises AD - existing VPC",
+                "Deploys two Windows EC2 instances into existing AWS infrastructure.",
+            ),
+            (
+                "adOnPremiseNewVpc",
+                "Extend on-premises AD - new VPC",
+                "Builds a new AWS environment (VPC and other components), deploys two \
+                 Windows EC2 instances into this new VPC.",
+            ),
+            (
+                "adSelfManagedExistingVpc",
+                "Self-managed AD - existing VPC",
+                "Deploys AD DS into existing AWS infrastructure.",
+            ),
+            (
+                "adSelfManagedNewVpc",
+                "Self-managed AD - new VPC",
+                "Builds a new AWS environment (VPC and other components), and deploys AD \
+                 DS into this new VPC.",
             ),
         ],
     },

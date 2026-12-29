@@ -245,11 +245,12 @@ pub struct UserProfile {
     pub single_sign_on_user_identifier: Option<String>,
     pub single_sign_on_user_value: Option<String>,
     /// The `UserSettings` this profile carries: the collection its CREATE carried — or, once an
-    /// update has replaced it, the one that update sent — exactly as it was sent. `None` for a
-    /// profile no write path ever gave settings, and a reader of such a profile reports no
-    /// `UserSettings` member at all.
+    /// update has replaced it, the one that update sent — with the member the service resolves
+    /// for a profile filled in ([`resolved_user_profile_settings`]). Every profile a write path
+    /// stored carries settings, so a reader reports the collection the profile carries.
     ///
-    /// Nothing is resolved into it: every member under `UserSettings` is an optional
+    /// Only the members SageMaker resolves FOR A PROFILE are resolved into it: every other
+    /// member under `UserSettings` is an optional
     /// input the CALLER states and the model gives it no default, so a reader reports the
     /// collection the profile was given and omits a member nothing gave it. (A DOMAIN's
     /// `DefaultUserSettings` is a different member: it is required on that create, and the

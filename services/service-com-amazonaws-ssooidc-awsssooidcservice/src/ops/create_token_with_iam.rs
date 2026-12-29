@@ -246,10 +246,8 @@ fn invalid_grant(description: &'static str) -> CreateTokenWithIAMError {
 }
 
 /// `InvalidClientException` (401): the request names no client this operation can
-/// issue a token to — the credential-level refusal of this API. A `grantType`
-/// outside the grants this API serves is one no application of it can be configured
-/// for, so it is this refusal too, and the text is the FIXED one of the class either
-/// way: nothing of the request is echoed back in it.
+/// issue a token to — the credential-level refusal of this API. The text is the FIXED
+/// one of the class: nothing of the request is echoed back in it.
 fn invalid_client() -> CreateTokenWithIAMError {
     CreateTokenWithIAMErrorModeled::InvalidClientException(InvalidClientException {
         error: Some("invalid_client".to_string()),
@@ -298,6 +296,19 @@ fn slow_down() -> CreateTokenWithIAMError {
     CreateTokenWithIAMErrorModeled::SlowDownException(SlowDownException {
         error: Some("slow_down".to_string()),
         error_description: Some(st::DESCRIPTION_SLOW_DOWN.to_string()),
+    })
+    .into()
+}
+
+/// `UnsupportedGrantTypeException` (400): the `grantType` names a grant flow this
+/// operation does not serve — "the grant type in the request is not supported by the
+/// service", whose `error` "will be `unsupported_grant_type`"
+/// (`smithy_query(query="shape",shape="com.amazonaws.ssooidc#UnsupportedGrantTypeException")`).
+/// The text is the FIXED one of the class, so the rejected value is not echoed back.
+fn unsupported_grant_type() -> CreateTokenWithIAMError {
+    CreateTokenWithIAMErrorModeled::UnsupportedGrantTypeException(UnsupportedGrantTypeException {
+        error: Some("unsupported_grant_type".to_string()),
+        error_description: Some(st::DESCRIPTION_UNSUPPORTED_GRANT_TYPE.to_string()),
     })
     .into()
 }
@@ -374,8 +385,8 @@ enum StoredGrant {
 /// request names — so a grant this service never issued is refused as the
 /// invalid grant it is, naming the member that carried it, whatever client
 /// presented it. A `grantType` outside the ones this operation serves is settled
-/// here too, as the unusable client it is: nothing further is read for a request
-/// naming a grant flow this endpoint does not have at all.
+/// here too, as the unsupported grant type it is: nothing further is read for a
+/// request naming a grant flow this endpoint does not have at all.
 fn presented_grant(
     store: &crate::state::ComAmazonawsSsooidcAwsssooidcserviceState,
     input: &CreateTokenWithIAMInput,
@@ -443,21 +454,15 @@ fn presented_grant(
         // above and no other
         // (`smithy_query(query="doc",shape="com.amazonaws.ssooidc#CreateTokenWithIAMRequest",member="grantType")`).
         //
-        // This endpoint turns such a request away as a client it will not
-        // authenticate AT ALL rather than as a malformed body: the application a
-        // `clientId` names "has OAuth grants configured", and a grant flow this
-        // API does not serve is one no application of it can have been configured
-        // for, so there is no client here this operation could issue a token to.
-        // That is the credential-level refusal of this API — `InvalidClientException`
-        // (HTTP 401) with the fixed text of its class — and it is settled on the
-        // grant alone, ahead of every record: a `clientId` naming no application
-        // of this account earns the same answer as one naming a configured
-        // application, while a grant this operation DOES serve goes on to grant
-        // resolution and is answered from the record it names. The sibling
-        // `CreateToken`, which authenticates a client credential of its own,
-        // answers its own unserved `grantType` differently; the two are not one
-        // refusal.
-        _ => Err(invalid_client()),
+        // The failure is entirely about the grant type and about no credential and
+        // no record, and the model declares the refusal for exactly that condition:
+        // `UnsupportedGrantTypeException` (HTTP 400) "indicates that the grant type
+        // in the request is not supported by the service". It is settled on the
+        // grant alone, ahead of every record: a `clientId` naming no application of
+        // this account earns the same answer as one naming a configured application,
+        // while a grant this operation DOES serve goes on to grant resolution and is
+        // answered from the record it names.
+        _ => Err(unsupported_grant_type()),
     }
 }
 
@@ -587,11 +592,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
 
                 let narrowed = (!requested_scopes.is_empty()).then(|| requested_scopes.clone());
+                // …and the set finally granted is narrowed to the entitling application's
+                // scopes, so a rotation that asked for none is granted only what the
+                // registration is still entitled to rather than everything the grant
+                // carries.
                 match store.rotate_refresh_token(
                     refresh_token,
                     &input.client_id,
                     &region,
                     narrowed,
+                    &entitled_scopes,
                     now,
                 ) {
                     // The refresh-token grant hands the requester an access token.
@@ -664,6 +674,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 } else {
                     requested_scopes.clone()
                 };
+                // …and the set finally granted is narrowed to the entitling application's
+                // scopes, so an exchange that asked for none is granted only what the
+                // REQUESTER is entitled to rather than everything the subject token — a
+                // token of another client or application — happens to carry.
+                let scopes = st::scopes_restricted_to(scopes, &entitled_scopes);
 
                 // This grant adds a token to the store, so reclaim what the clock
                 // has already expired and then refuse rather than grow the store

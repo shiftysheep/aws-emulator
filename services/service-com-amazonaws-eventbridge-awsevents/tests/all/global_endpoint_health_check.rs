@@ -236,13 +236,13 @@ fn no_such_health_check(arn: &str) -> String {
 ///
 /// `pub(crate)` so a sibling suite's endpoints watch a health check built the same way.
 pub(crate) fn http_check() -> ::aws_sdk_route53::types::HealthCheckConfig {
-    health_check_config(::aws_sdk_route53::types::HealthCheckType::Http, "192.0.2.17", 80)
+    health_check_config(::aws_sdk_route53::types::HealthCheckType::Http, "8.8.8.17", 80)
 }
 
 /// A health-check configuration of the `TCP` type, so the rows differ in what the health
 /// check IS and not only in its id.
 fn tcp_check() -> ::aws_sdk_route53::types::HealthCheckConfig {
-    health_check_config(::aws_sdk_route53::types::HealthCheckType::Tcp, "198.51.100.4", 8443)
+    health_check_config(::aws_sdk_route53::types::HealthCheckType::Tcp, "9.9.9.4", 8443)
 }
 
 /// One endpoint-probing health-check configuration: the type it probes with, and the address

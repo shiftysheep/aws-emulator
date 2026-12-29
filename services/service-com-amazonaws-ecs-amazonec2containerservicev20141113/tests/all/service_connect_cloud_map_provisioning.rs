@@ -243,12 +243,19 @@ async fn a_cluster_default_namespace_is_resolved_or_provisioned_in_cloud_map() {
                 );
             }
 
-            // And Cloud Map holds that namespace, with the name the request named it by.
-            let read = cloud_map(
-                &router,
-                "GetNamespace",
-                json!({ "Id": resolved.clone() }),
+            // And Cloud Map holds that namespace, with the name the request named it by — a
+            // namespace Amazon ECS asked Cloud Map to CREATE appears once that create has
+            // settled, so the read is polled for rather than made once
+            // ([`crate::service_connect_namespace_create`]).
+            let read = poll_until(
                 &case,
+                "Cloud Map to hold the namespace the cluster names",
+                || async {
+                    cloud_map_answered(&router, "GetNamespace", json!({ "Id": resolved.clone() }))
+                        .await
+                        .1
+                },
+                |answered| answered.pointer("/Namespace/Id") == Some(&json!(resolved)),
             )
             .await;
             assert_eq!(
@@ -308,35 +315,38 @@ async fn a_default_namespace_no_namespace_answers_to_is_refused() {
     )
     .await;
 
-    // Every row: the namespace the request names, and the sentence the refusal carries. The
-    // rows span what can leave a reference naming no namespace — one deleted in Cloud Map, one
-    // this account never held, one of another Region, and a value outside the member's own
-    // form, which is refused for that form before anything is resolved.
+    // Every row: the namespace the request names, and what the refusal carries — the sentence
+    // itself for a value refused for its FORM, and `None` for a reference no namespace answers
+    // to, whose message is the namespace lookup's own refusal relayed
+    // ([`crate::service_connect_namespace_create`]). The rows span what can leave a reference
+    // naming no namespace — one deleted in Cloud Map, one this account never held, one of
+    // another Region, and a value outside the member's own form, which is refused for that form
+    // before anything is resolved.
     let unheld = format!("{}ns-0123456789abcdef", namespace_arn_prefix());
     let elsewhere = format!("arn:aws:servicediscovery:eu-west-1:{ACCOUNT}:namespace/{gone_id}");
-    let rows: Vec<(&str, String, String, &str)> = vec![
+    let rows: Vec<(&str, String, Option<String>, &str)> = vec![
         (
             "the ARN of a namespace deleted in Cloud Map",
             gone_arn.clone(),
-            format!("Failed to retrieve namespace for {gone_arn}"),
+            None,
             "NamespaceNotFoundException",
         ),
         (
             "the ARN of a namespace this account never held",
             unheld.clone(),
-            format!("Failed to retrieve namespace for {unheld}"),
+            None,
             "NamespaceNotFoundException",
         ),
         (
             "the ARN of a namespace of another Region",
             elsewhere.clone(),
-            format!("Failed to retrieve namespace for {elsewhere}"),
+            None,
             "NamespaceNotFoundException",
         ),
         (
             "a value outside the form a namespace reference takes",
             "not a namespace".to_string(),
-            "Namespace (not a namespace) must match ^[!-~&&[^<>/\"]]{1,1024}$.".to_string(),
+            Some("Namespace (not a namespace) must match ^[!-~&&[^<>/\"]]{1,1024}$.".to_string()),
             "InvalidParameterException",
         ),
     ];
@@ -354,10 +364,24 @@ async fn a_default_namespace_no_namespace_answers_to_is_refused() {
             }
             let (code, message) = refusal(&router, operation, request, &case).await;
             assert_eq!(
-                (code.as_str(), message.as_str()),
-                (*expected_code, expected.as_str()),
+                code.as_str(),
+                *expected_code,
                 "case {case:?}: expected the namespace refusal, got {code} with {message:?}"
             );
+            match expected {
+                Some(expected) => assert_eq!(
+                    message.as_str(),
+                    expected.as_str(),
+                    "case {case:?}: expected the namespace refusal, got {message:?}"
+                ),
+                // The lookup Amazon ECS made is what refused this reference, so what it reports
+                // is that call's own refusal relayed, with that call's own request id.
+                None => {
+                    crate::service_connect_namespace_create::relayed_namespace_not_found_request_id(
+                        &message, &case,
+                    );
+                }
+            }
             // The refused call set no default: a cluster `CreateCluster` refused is not there
             // at all, and one `UpdateCluster` refused still holds the default it had, which is
             // none.

@@ -2,8 +2,9 @@
 
 //! @op ListDataIntegrations
 //!
-//! Reports a page of the stored data integrations, oldest position first and in a
-//! stable order, with an opaque `NextToken` when a further page exists. A pure read.
+//! Reports a page of the stored data integrations, in the deterministic order of the ids
+//! this service minted for them, with an opaque `NextToken` when a further page exists.
+//! A pure read.
 //!
 //! ## Shape of an operation
 //!
@@ -178,6 +179,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let page_size = crate::state::page_size(input.max_results);
 
+        // The page is the store's ascending walk over the keys it holds the integrations
+        // under — the id this service minted for each — so the sequence is the same on
+        // every call and continues across pages. A minted id carries no instant, so this
+        // is NOT an order over when a record was created, and nothing here sorts on a
+        // stored timestamp.
         let mut remaining = state
             .data_integrations
             .iter()

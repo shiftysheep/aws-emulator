@@ -96,17 +96,21 @@ async fn create(docdb: &Docdb, row: &Row) {
     let_the_clock_catch_up();
 }
 
-/// Assert of one response that both endpoint members name a host this emulator answers on, that
-/// the two are told apart, that neither carries a port of its own, that the `Port` beside them is
-/// the one the cluster was created with, and that the address a client composes for each path —
-/// that path's host with that one port — is one this front door serves the cluster at.
-fn assert_published(
-    docdb: &Docdb,
+/// Assert of one response that both endpoint members are published in the FORM a cluster's
+/// endpoint members carry — an address and nothing else, the two told apart, neither carrying a
+/// port of its own, neither a name in Amazon DocumentDB's own DNS zone — and that the `Port`
+/// beside them is the one the cluster's engine listens on. Answers `(writer, reader, port)`.
+///
+/// The form half of [`assert_published`], kept on its own because EVERY operation that answers a
+/// cluster record publishes the pair this way, the one answering the record of a cluster whose
+/// plane it has just closed included — where the addresses are no longer served but the form of
+/// the record is still the cluster's.
+fn assert_endpoint_pair_form(
     case: &str,
     operation: &str,
     response: &str,
     requested_port: Option<&str>,
-) {
+) -> (String, String, String) {
     let writer = text(response, "Endpoint");
     let reader = text(response, "ReaderEndpoint");
     let port = text(response, "Port");
@@ -148,6 +152,24 @@ fn assert_published(
             "case {case:?} ({operation}): {member} must name the interface the core binds its \
              listeners on — the address it reports, or the name reserved for it — got {value:?}"
         );
+    }
+    (writer, reader, port)
+}
+
+/// Assert of one response that both endpoint members name a host this emulator answers on, that
+/// the two are told apart, that neither carries a port of its own, that the `Port` beside them is
+/// the one the cluster was created with, and that the address a client composes for each path —
+/// that path's host with that one port — is one this front door serves the cluster at.
+fn assert_published(
+    docdb: &Docdb,
+    case: &str,
+    operation: &str,
+    response: &str,
+    requested_port: Option<&str>,
+) {
+    let (writer, reader, port) =
+        assert_endpoint_pair_form(case, operation, response, requested_port);
+    for (member, value) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
         // WHICH pair a client dials for this path: the path's own published host with the
         // cluster's one `Port`, which is the pair the two members hand it.
         let served = served_at(docdb, value, &port);
@@ -650,4 +672,150 @@ async fn the_cluster_s_socket_closes_with_the_cluster() {
         (None, None),
         "case {case:?}: both addresses must be withdrawn with the cluster they led to"
     );
+}
+
+/// How long [`poll_until_available`] keeps looking: far longer than the window the service owes
+/// a new cluster, so a loaded or slow host cannot decide the outcome.
+const AVAILABLE_DEADLINE: ::std::time::Duration = ::std::time::Duration::from_secs(60);
+
+/// Describe `identifier` until the service reports it `available`, and answer that response.
+///
+/// A cluster is created `creating` and the clock owes it `available`; the service never sleeps
+/// for that, so a test that needs the settled cluster looks again until the CONDITION holds
+/// rather than waiting a fixed time.
+async fn poll_until_available(docdb: &Docdb, case: &str, identifier: &str) -> String {
+    let deadline = ::std::time::Instant::now() + AVAILABLE_DEADLINE;
+    loop {
+        let described = docdb
+            .ok(
+                case,
+                "DescribeDBClusters",
+                &[("DBClusterIdentifier", identifier)],
+            )
+            .await;
+        if text(&described, "Status") == "available" {
+            return described;
+        }
+        assert!(
+            ::std::time::Instant::now() < deadline,
+            "case {case:?}: {identifier} never reached `available`, last answer {described}"
+        );
+        // Inside the poll loop: look again shortly rather than spinning the CPU.
+        ::tokio::time::sleep(::std::time::Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn every_operation_that_answers_a_cluster_record_publishes_the_pair_the_same_way() {
+    // RULE: the endpoint pair belongs to the cluster RECORD, not to one operation, so EVERY
+    // operation that answers that record publishes it the same way — each member an address and
+    // nothing else, the two told apart, the port only in `Port` — and the pair a client composes
+    // from either member and that port is one this emulator answers that endpoint at. That holds
+    // for the operation that MOVES the port the pair is completed with, for both of the
+    // cluster's endpoints, and for the one that answers the record of the cluster it deletes,
+    // whose addresses are withdrawn with it.
+    //
+    // The rows span what the rule generalises over: whether the create asked for a port or took
+    // the engine's default, where a modify moves that port to (another port, and back to the
+    // engine's default), and whether the endpoints are encrypted.
+    let docdb = Docdb::new();
+    let rows: &[(&str, &str, Option<&str>, &str, bool)] = &[
+        (
+            "a cluster created on the engine's default port",
+            "answering-default",
+            None,
+            "28217",
+            false,
+        ),
+        (
+            "a cluster created with a port of its own",
+            "answering-ported",
+            Some("28317"),
+            "28417",
+            true,
+        ),
+        (
+            "a cluster moved back to the engine's default port",
+            "answering-back",
+            Some("28517"),
+            DEFAULT_PORT,
+            false,
+        ),
+    ];
+    for (case, identifier, created_port, moved_port, plaintext) in rows.iter().copied() {
+        let cluster = ClusterUnderTest {
+            case,
+            identifier,
+            port: created_port,
+            master_user: None,
+            plaintext,
+        };
+        let created = cluster.create(&docdb).await;
+        assert_published(&docdb, case, "CreateDBCluster", &created, created_port);
+        let settled = poll_until_available(&docdb, case, identifier).await;
+        assert_published(&docdb, case, "DescribeDBClusters", &settled, created_port);
+
+        // The modify MOVES the one port both published hosts are completed with, so the pair
+        // each of the cluster's two endpoints is dialed at moves with it.
+        let modified = docdb
+            .ok(
+                case,
+                "ModifyDBCluster",
+                &[
+                    ("DBClusterIdentifier", identifier),
+                    ("Port", moved_port),
+                    ("ApplyImmediately", "true"),
+                ],
+            )
+            .await;
+        assert_published(&docdb, case, "ModifyDBCluster", &modified, Some(moved_port));
+        // The HOSTS are the cluster's sockets' and do not move with the port it publishes.
+        assert_eq!(
+            (
+                text(&modified, "Endpoint"),
+                text(&modified, "ReaderEndpoint")
+            ),
+            (text(&settled, "Endpoint"), text(&settled, "ReaderEndpoint")),
+            "case {case:?}: moving the published port must not move the published hosts, got \
+             {modified}"
+        );
+
+        // The DELETE answers the record of the cluster it removed: the same pair, in the same
+        // form, with the addresses it led to withdrawn as the cluster goes.
+        let deleted = docdb
+            .ok(
+                case,
+                "DeleteDBCluster",
+                &[
+                    ("DBClusterIdentifier", identifier),
+                    ("SkipFinalSnapshot", "true"),
+                ],
+            )
+            .await;
+        let (writer, reader, port) =
+            assert_endpoint_pair_form(case, "DeleteDBCluster", &deleted, Some(moved_port));
+        assert_eq!(
+            text(&deleted, "Status"),
+            "deleting",
+            "case {case:?}: the delete answers the cluster it is removing, got {deleted}"
+        );
+        assert_eq!(
+            (writer.clone(), reader.clone()),
+            (
+                text(&modified, "Endpoint"),
+                text(&modified, "ReaderEndpoint")
+            ),
+            "case {case:?}: the delete answers the record the cluster had, so it publishes the \
+             pair the cluster published, got {deleted}"
+        );
+        assert_eq!(
+            (
+                served_at(&docdb, &writer, &port),
+                served_at(&docdb, &reader, &port),
+            ),
+            (None, None),
+            "case {case:?}: both published addresses must be withdrawn with the cluster they led \
+             to"
+        );
+    }
 }

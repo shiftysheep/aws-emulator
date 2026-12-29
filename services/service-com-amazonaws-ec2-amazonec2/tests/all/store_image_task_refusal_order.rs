@@ -6,10 +6,10 @@
 //!
 //! RULE: EC2's long id form is an OBFUSCATED identifier the service decodes before it resolves
 //! anything, and the identifiers it could have issued are the ones its own mints' RUNS of that
-//! space cover — the counter every other kind of resource is numbered from, and the AMI mint's
+//! space cover — the run every other kind of resource is allotted out of, and the AMI mint's
 //! own run from the first identifier it allots to the highest it has reached. So a value in the
-//! printed long form whose identifier lies OUTSIDE those runs — above the AMI run's top, or in
-//! the gap between the counter and the first identifier the AMI mint allots — is a value this
+//! printed long form whose identifier lies ABOVE every one those runs have reached is a value
+//! this
 //! service never issued to anything and is no AMI id: `InvalidAMIID.Malformed`, "The image ID
 //! '<id>' is malformed", answered before any image is looked up. An identifier INSIDE the run,
 //! and the retired short form — which carries no identifier to decode at all — are read as AMI
@@ -25,12 +25,12 @@
 //! `InvalidAMIID.NotFound`).
 //!
 //! The rows differ along what the rule generalises over: where in the identifier space the id
-//! sits (far above the run, well below the first identifier the mint allots, one identifier
-//! below it, inside the run, and no identifier at all), and which member the request left
-//! empty.
+//! sits (far above every run, one identifier above the top of the shared mint's run, inside
+//! the AMI run, inside the shared mint's run, and no identifier at all), and which member the
+//! request left empty.
 //!
-//! Nothing here asserts a value this emulator invented: the identifier inside the run is
-//! derived from the id the store itself allotted the image this suite registers, and every
+//! Nothing here asserts a value this emulator invented: the identifier inside the run and the
+//! one just above the shared run are both derived from the store's own mints, and every
 //! expected message is built from the id the request sent.
 
 use ec2::state::{ComAmazonawsEc2Amazonec2State as Ec2State, ImageSpec};
@@ -59,16 +59,33 @@ const STORED_IMAGE_NAME: &str = "store-task-screened-image";
 /// set.
 const ABOVE_THE_RUN: &str = "ami-0ffffffffffffffff";
 
-/// A long-form id BELOW the first identifier the AMI mint ever allots, its leading digits
-/// zero, and clear of the counter every other kind of resource is numbered from.
-const BELOW_THE_RUN: &str = "ami-00000000beef01234";
-
-/// The same, at the boundary: the identifier one below the first the AMI mint allots — that
-/// first identifier being 2^40, so this is 2^40 - 1, ten set hexadecimal digits.
-const ONE_BELOW_THE_RUN: &str = "ami-0000000ffffffffff";
+/// A long-form id just ABOVE the top of the run the SHARED mint allots every other kind of
+/// resource out of: the closest identifier that mint has handed to nothing, written by
+/// `just_above_the_shared_run` from the store's own position rather than fixed here.
+///
+/// An AMI id is allotted out of the AMI mint's own run, which sits below this one, so a value
+/// above both runs is one this service issued to nothing at all.
+fn just_above_the_shared_run(engine: &engine::InMemoryEngine) -> String {
+    let reach = engine
+        .state::<Ec2State>()
+        .lock()
+        .allotted_long_identifier_reach();
+    format!("ami-{:017x}", reach.saturating_add(1))
+}
 
 /// A value in the retired SHORT id form, which carries no identifier to decode.
 const SHORT_FORM: &str = "ami-12345678";
+
+/// A long-form id INSIDE the run the SHARED mint allots every other kind of resource out of —
+/// the top of the block it last drew from — so it is a value this service may have issued and
+/// is looked up rather than refused for its form.
+fn inside_the_shared_run(engine: &engine::InMemoryEngine) -> String {
+    let reach = engine
+        .state::<Ec2State>()
+        .lock()
+        .allotted_long_identifier_reach();
+    format!("ami-{reach:017x}")
+}
 
 /// The codes this suite tells apart.
 const MALFORMED: &str = "InvalidAMIID.Malformed";
@@ -128,6 +145,8 @@ async fn an_id_outside_the_mints_run_is_told_from_an_image_that_is_absent() {
     let (router, engine) = super::ec2_query::emulator();
     let image_id = registered_image(&engine);
     let unused_inside_the_run = inside_the_run(&image_id);
+    let just_above_the_run = just_above_the_shared_run(&engine);
+    let inside_the_shared_run = inside_the_shared_run(&engine);
 
     let rows = vec![
         Row {
@@ -137,22 +156,22 @@ async fn an_id_outside_the_mints_run_is_told_from_an_image_that_is_absent() {
             message: malformed_message(ABOVE_THE_RUN),
         },
         Row {
-            case: "an identifier well below the first one the mint allots",
-            image_id: BELOW_THE_RUN.to_string(),
+            case: "the identifier just above the top of the shared mint's run",
+            image_id: just_above_the_run.clone(),
             code: MALFORMED,
-            message: malformed_message(BELOW_THE_RUN),
-        },
-        Row {
-            case: "the identifier one below the first one the mint allots",
-            image_id: ONE_BELOW_THE_RUN.to_string(),
-            code: MALFORMED,
-            message: malformed_message(ONE_BELOW_THE_RUN),
+            message: malformed_message(&just_above_the_run),
         },
         Row {
             case: "an identifier inside the run that no image carries",
             image_id: unused_inside_the_run.clone(),
             code: NOT_FOUND,
             message: not_found_message(&unused_inside_the_run),
+        },
+        Row {
+            case: "an identifier inside the shared mint's run that no image carries",
+            image_id: inside_the_shared_run.clone(),
+            code: NOT_FOUND,
+            message: not_found_message(&inside_the_shared_run),
         },
         Row {
             case: "the retired short form, which carries no identifier to decode",
@@ -239,7 +258,7 @@ async fn an_empty_member_is_answered_before_either_value_is_read() {
         ),
         (
             "an empty Bucket beside an id outside the mint's run",
-            vec![p("ImageId", BELOW_THE_RUN), p("Bucket", "")],
+            vec![p("ImageId", ABOVE_THE_RUN), p("Bucket", "")],
         ),
     ];
     for (case, params) in &rows {

@@ -73,7 +73,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "an HTTP check of an address, at the smallest threshold",
         label: "http-address",
-        config: "<Type>HTTP</Type><IPAddress>192.0.2.77</IPAddress><Port>80</Port>\
+        config: "<Type>HTTP</Type><IPAddress>8.8.8.77</IPAddress><Port>80</Port>\
                  <ResourcePath>/</ResourcePath><RequestInterval>10</RequestInterval>\
                  <FailureThreshold>1</FailureThreshold>",
     },
@@ -88,14 +88,14 @@ const ROWS: &[Row] = &[
     Row {
         case: "an HTTPS check of an address",
         label: "https-address",
-        config: "<Type>HTTPS</Type><IPAddress>192.0.2.78</IPAddress><Port>443</Port>\
+        config: "<Type>HTTPS</Type><IPAddress>8.8.8.78</IPAddress><Port>443</Port>\
                  <ResourcePath>/</ResourcePath><RequestInterval>10</RequestInterval>\
                  <FailureThreshold>2</FailureThreshold>",
     },
     Row {
         case: "a TCP check, which observes the connection alone",
         label: "tcp-address",
-        config: "<Type>TCP</Type><IPAddress>192.0.2.79</IPAddress><Port>22</Port>\
+        config: "<Type>TCP</Type><IPAddress>8.8.8.79</IPAddress><Port>22</Port>\
                  <RequestInterval>10</RequestInterval><FailureThreshold>3</FailureThreshold>",
     },
     Row {

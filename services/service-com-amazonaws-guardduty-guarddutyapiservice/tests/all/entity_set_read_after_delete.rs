@@ -8,13 +8,17 @@
 //! (the harness lives in the `detector_lifecycle` suite), so routing, restJson1
 //! (de)serialization and the handlers are exercised together.
 //!
-//! The rule under test, asserted over a TABLE rather than over one call: a delete of
-//! an entity set takes that set OUT of the detector's holdings, so the read a deletion
-//! waiter makes next answers the family's absence — 404 `ResourceNotFoundException`
-//! with the one fixed sentence both families word an id that resolves to nothing with —
-//! exactly as an id no create ever minted is answered. Nothing is waited out here: a
-//! read that still reported the set, live or deleting, is the defect, because a client
-//! confirming a deletion by reading the id back would be told the set is still held.
+//! The rule under test, asserted over a TABLE rather than over one call: deleting an
+//! entity set takes that set OUT of the detector's holdings but does NOT take it off
+//! the read surface — the delete is asynchronous and `Status` is `@required` with
+//! `DELETE_PENDING` and `DELETED` among its members
+//! (`smithy_query(shape="ThreatEntitySetStatus")`), so the read a deletion waiter makes
+//! next answers 200 and REPORTS the deletion, still reporting what the create stored.
+//! Nothing is waited out here: a read refusing the id, or reporting a status the
+//! deletion never puts it in, is the defect, because a client confirming a deletion by
+//! reading the id back could not tell a delete in progress from an id that never named
+//! anything. An id no create ever minted is still the family's absence refusal, so the
+//! read stays a lookup.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
 //! the set held when the delete arrived (settled in use, settled unused, and the
@@ -37,7 +41,7 @@ use crate::detector_lifecycle::{call, enabled_detector, new_router};
 use crate::entity_set_delete_window::FAMILIES;
 use crate::set_delete_terminality::{assert_entity_set_absent, ABSENT_SET_ID};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE,
+    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING,
     ENTITY_SET_INACTIVE,
 };
 
@@ -166,7 +170,7 @@ fn settled_status(row: &Row) -> &'static str {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_read_right_after_an_entity_set_delete_reports_the_absence() {
+async fn the_read_right_after_an_entity_set_delete_reports_the_deletion() {
     for family in &FAMILIES {
         for row in rows() {
             if row.with_live_sibling && family.segment == "trustedentityset" {
@@ -235,14 +239,30 @@ async fn the_read_right_after_an_entity_set_delete_reports_the_absence() {
                 "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
 
-            // The rule: the very next read of that id reports the ABSENCE the delete
-            // created — the set is none of the detector's holdings any more.
+            // The rule: the very next read of that id REPORTS the deletion the delete
+            // started — `DELETE_PENDING`, or the terminal `DELETED` where the clock has
+            // already owed it — and still reports what the create stored.
             let (status, body) = family.get(&router, &detector_id, &set_id).await;
-            assert_entity_set_absent(
-                &format!("{case}: the read right after the delete"),
-                status,
-                &body,
-                &set_id,
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the read right after the delete must report the deletion, got \
+                 {status} {body:?}"
+            );
+            let reported = body["status"].as_str().unwrap_or_default();
+            assert!(
+                [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED].contains(&reported),
+                "case {case:?}: expected the deletion to be reported as \
+                 {ENTITY_SET_DELETE_PENDING} or {ENTITY_SET_DELETED}, got {body:?}"
+            );
+            assert_eq!(
+                body["name"], before["name"],
+                "case {case:?}: a record reporting its deletion still reports the stored name, \
+                 got {body:?}"
+            );
+            assert_eq!(
+                body["location"], before["location"],
+                "case {case:?}: a record reporting its deletion still reports the stored \
+                 location, got {body:?}"
             );
 
             // The read is a LOOKUP, not a constant: an id of the same form no create

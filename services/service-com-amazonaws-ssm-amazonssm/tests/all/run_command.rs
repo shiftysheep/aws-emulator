@@ -1130,13 +1130,18 @@ async fn a_member_that_must_name_an_arn_is_refused_when_it_names_none() {
     let rows: Vec<(&str, Value, Option<&str>)> = vec![
         (
             "the service role as an IAM role ARN",
-            json!({"ServiceRoleArn": role}),
+            json!({"ServiceRoleArn": role.clone()}),
             None,
         ),
         (
-            "the notification topic as an SNS topic ARN",
-            json!({"NotificationConfig": {"NotificationArn": topic}}),
+            "the notification topic as an SNS topic ARN, with the role it publishes by",
+            json!({"ServiceRoleArn": role, "NotificationConfig": {"NotificationArn": topic.clone()}}),
             None,
+        ),
+        (
+            "a notification configuration with no publishing role",
+            json!({"NotificationConfig": {"NotificationArn": topic}}),
+            Some("InvalidRole"),
         ),
         (
             "a service role that is an IAM user",

@@ -452,8 +452,8 @@ async fn a_handler_error_and_the_scaffold_report_their_text_in_the_modelled_mess
             // Still scaffolded: the emulator saying nobody has written the operation yet,
             // which is also an error body a client reads the text of.
             "an operation nobody has written yet",
-            "ListTagsForResource",
-            json!({ "ResourceArn": missing_accelerator }),
+            "UntagResource",
+            json!({ "ResourceArn": missing_accelerator, "TagKeys": ["owner"] }),
             501,
             "NotImplemented",
         ),

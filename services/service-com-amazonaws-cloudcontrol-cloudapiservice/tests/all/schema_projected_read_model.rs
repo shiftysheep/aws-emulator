@@ -46,7 +46,7 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 ///
 /// Catalog source: the `properties` object of that type's resource provider schema, as
 /// CloudFormation publishes it (`DescribeType`) — its identity, the class every group carries,
-/// its two read-only ARNs, and the four properties the type's read handler reports whether or
+/// its read-only `Arn`, and the four properties the type's read handler reports whether or
 /// not anything set them. The rest of that object — `KmsKeyId`, `Tags` and `RetentionInDays`
 /// ([`LOG_GROUP_PROPERTIES`]) — a group under none of them does not carry, so they are absent
 /// from a plain group's model rather than from the schema.
@@ -56,7 +56,6 @@ const PLAIN_GROUP_PROPERTIES: &[&str] = &[
     "DataProtectionPolicy",
     "DeletionProtectionEnabled",
     "FieldIndexPolicies",
-    "LogGroupArn",
     "LogGroupClass",
     "LogGroupName",
 ];
@@ -100,7 +99,7 @@ struct Projected {
     declared: &'static [&'static str],
 }
 
-/// `AWS::Logs::LogGroup`'s schema properties: the eight a plain group reports
+/// `AWS::Logs::LogGroup`'s schema properties: the seven a plain group reports
 /// ([`PLAIN_GROUP_PROPERTIES`]) and the three a group carries only where something set them.
 const LOG_GROUP_PROPERTIES: &[&str] = &[
     "Arn",
@@ -109,7 +108,6 @@ const LOG_GROUP_PROPERTIES: &[&str] = &[
     "DeletionProtectionEnabled",
     "FieldIndexPolicies",
     "KmsKeyId",
-    "LogGroupArn",
     "LogGroupClass",
     "LogGroupName",
     "RetentionInDays",
@@ -269,11 +267,10 @@ async fn a_field_the_owning_services_reader_answers_is_no_property_of_the_type()
         "the read-only ARN the schema declares must be the one the owning service's reader \
          answers, got {model:?} against {entry:?}"
     );
-    assert_eq!(
-        model["LogGroupArn"].as_str(),
-        entry["logGroupArn"].as_str(),
-        "the second read-only ARN the schema declares must be the one the owning service's \
-         reader answers, got {model:?} against {entry:?}"
+    assert!(
+        model.get("LogGroupArn").is_none(),
+        "the OTHER ARN spelling that reader answers is no property of the type, so no model \
+         may carry it, got {model:?} against {entry:?}"
     );
 
     // And a request that NAMES the undeclared field is refused as a key the type does not

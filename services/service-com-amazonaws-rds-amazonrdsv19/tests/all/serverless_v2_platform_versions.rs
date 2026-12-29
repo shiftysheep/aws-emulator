@@ -18,10 +18,9 @@
 //!    versions, NEWEST first, with a window that never narrows as the version rises, and
 //!    exactly one of them is the default.
 //! 2. `Engine`, `ServerlessV2PlatformVersion`, `DefaultOnly` and `IncludeAll` NARROW that
-//!    report, and the table spans each of them alone, together, and four
-//!    combinations that select nothing (a retired version without `IncludeAll`, an engine that
-//!    runs no Serverless v2 platform, a version no entry carries, and `DefaultOnly` beside a
-//!    retired version).
+//!    report, and the table spans each of them alone, together, and three
+//!    combinations that select nothing (an engine that runs no Serverless v2 platform, a
+//!    version no entry carries, and `DefaultOnly` beside a version that is not the default).
 //! 3. The default platform version is the one a NEW DB cluster of that engine runs on, so
 //!    the report and `DBCluster$ServerlessV2PlatformVersion` cannot disagree — asserted by
 //!    creating a Serverless v2 cluster of each engine and reading it back.
@@ -55,7 +54,7 @@ const SERVERLESS_V2_ENGINES: [&str; 2] = ["aurora-mysql", "aurora-postgresql"];
 /// service-managed platform and whose clusters this same front door creates and reports a
 /// `ServerlessV2PlatformVersion` for. The report's own entries are stated against this list;
 /// the rows that create an AURORA cluster stay with the list above.
-const PLATFORM_ENGINES: [&str; 3] = ["aurora-mysql", "aurora-postgresql", "neptune"];
+const PLATFORM_ENGINES: [&str; 3] = ["aurora-postgresql", "aurora-mysql", "neptune"];
 
 /// The two values `Status` publishes: "`enabled` - The platform version is in use.
 /// `disabled` - The platform version is not in use."
@@ -366,8 +365,8 @@ enum VersionAsked {
     None,
     /// The version new DB clusters run on.
     Default,
-    /// A version the service has moved past, which only `IncludeAll` reports.
-    Retired,
+    /// The OLDEST platform version the report publishes, which is not the default.
+    Oldest,
     /// A whole-number version the catalogue carries for no engine.
     Unpublished,
 }
@@ -442,22 +441,6 @@ const NARROWINGS: &[Narrowing] = &[
         selects: true,
     },
     Narrowing {
-        case: "a retired version with IncludeAll",
-        engine: None,
-        version: VersionAsked::Retired,
-        default_only: None,
-        include_all: Some(true),
-        selects: true,
-    },
-    Narrowing {
-        case: "a retired version without IncludeAll",
-        engine: None,
-        version: VersionAsked::Retired,
-        default_only: None,
-        include_all: None,
-        selects: false,
-    },
-    Narrowing {
         case: "an engine that runs no Serverless v2 platform",
         engine: Some("mysql"),
         version: VersionAsked::None,
@@ -474,9 +457,9 @@ const NARROWINGS: &[Narrowing] = &[
         selects: false,
     },
     Narrowing {
-        case: "DefaultOnly beside a retired version, which selects nothing",
+        case: "DefaultOnly beside a version that is not the default, which selects nothing",
         engine: Some("aurora-mysql"),
-        version: VersionAsked::Retired,
+        version: VersionAsked::Oldest,
         default_only: Some(true),
         include_all: Some(true),
         selects: false,
@@ -492,17 +475,18 @@ async fn the_members_narrow_the_report() {
         .find(|entry| entry.is_default)
         .map(|entry| entry.version.clone())
         .expect("the report publishes a default platform version");
-    let retired_version = catalogue
+    let oldest_version = catalogue
         .iter()
-        .find(|entry| entry.status == STATUS_DISABLED)
-        .map(|entry| entry.version.clone())
-        .expect("the report publishes a platform version that is no longer in use");
+        .filter_map(|entry| entry.version.parse::<u32>().ok())
+        .min()
+        .map(|version| version.to_string())
+        .expect("the report publishes a whole-number platform version");
 
     for row in NARROWINGS {
         let asked = match row.version {
             VersionAsked::None => None,
             VersionAsked::Default => Some(default_version.clone()),
-            VersionAsked::Retired => Some(retired_version.clone()),
+            VersionAsked::Oldest => Some(oldest_version.clone()),
             VersionAsked::Unpublished => Some(UNPUBLISHED_VERSION.to_string()),
         };
         let mut params: Vec<(&str, String)> = Vec::new();

@@ -158,6 +158,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut guard = store.lock();
         // Resolved and taken out of the store in one step, through the store's own reader:
         // a second delete of the same ARN finds nothing, so it meets that reader's refusal.
+        // That reader also pays the settle this call owes the record it reaches — the
+        // decision a call that ACTS on a record asks — so what is decided below is decided
+        // from the status the clock owes the snapshot, as in every other call of this crate
+        // that reaches a record.
         let mut record = guard
             .remove_snapshot(&input.snapshot_arn)
             .map_err(DeleteClusterSnapshotErrorModeled::ResourceNotFoundException)?;

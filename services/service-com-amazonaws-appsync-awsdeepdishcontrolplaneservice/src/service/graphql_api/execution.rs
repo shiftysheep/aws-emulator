@@ -102,6 +102,11 @@ mod document;
 pub use document::*;
 use rendered::Rendered;
 
+/// The PLAN a field is resolved by, read off the API's own records: the resolver attached to
+/// the field, the steps a pipeline invokes and the data source each step calls.
+mod resolver_plan;
+use resolver_plan::*;
+
 /// The GraphQL request a client POSTs: "a JSON object with a `query`", with the operation to
 /// run and the variables its document is parameterised by.
 #[derive(Debug, Clone, Default)]
@@ -202,6 +207,17 @@ pub struct FieldTrace {
     /// The ARN of the resolver attached to the field, or `None` for a field that carries
     /// none.
     pub resolver_arn: Option<String>,
+    /// The `ResolverKind` of the resolver that resolved the field — `UNIT` or `PIPELINE`, the
+    /// two values `Resolver$kind` holds — and `None` for a field that carries no resolver.
+    pub resolver_kind: Option<String>,
+    /// `Resolver$dataSourceName`, the name of the data source the resolver resolves against,
+    /// and `None` where the resolver names none (a `PIPELINE` resolver resolves through the
+    /// functions it invokes rather than against a data source of its own).
+    pub data_source_name: Option<String>,
+    /// `DataSource$type` of the data source the resolver names, read off that data source's
+    /// own record — `None` where the resolver names none, and where the API no longer holds
+    /// the one it names.
+    pub data_source_type: Option<String>,
     /// How long after the execution started this field began resolving.
     pub start_offset: Duration,
     /// How long resolving it took.
@@ -1392,6 +1408,18 @@ impl Execution<'_> {
             }
         }
         let resolver_arn = plan.as_ref().and_then(|plan| plan.arn.clone());
+        // WHAT resolves this field, as the API reports a resolver to a reader of its traces
+        // ([`FieldTrace`]): which kind of resolver it is, the data source it names, and the
+        // type of that data source as the API's own record of it states it. Taken off the plan
+        // before the field runs, so the resolution reports the resolver it actually ran.
+        let resolver_kind = plan
+            .as_ref()
+            .map(|plan| plan.resolver_kind().to_string());
+        let data_source_name = plan.as_ref().and_then(|plan| plan.data_source_name.clone());
+        let data_source_type = plan
+            .as_ref()
+            .and_then(|plan| plan.data_source.as_ref())
+            .map(|data_source| data_source.kind.clone());
         // The entry this API's cache holds THIS field's result as, where the behavior in
         // force holds one for it ([`super::api_cache`]), and the key it is held under: the
         // caching keys the resolver declares, resolved against the context this field is
@@ -1542,6 +1570,9 @@ impl Execution<'_> {
                 field_name: field.name.clone(),
                 return_type,
                 resolver_arn,
+                resolver_kind,
+                data_source_name,
+                data_source_type,
                 start_offset,
                 duration,
                 error: resolved.as_ref().err().map(Failure::message),
@@ -3667,6 +3698,9 @@ struct ResolverPlan {
     templates: Option<Templates>,
     /// The data source the resolver names, where the API still holds it.
     data_source: Option<StepDataSource>,
+    /// `Resolver$dataSourceName` as the resolver NAMES it, whether or not the API still holds
+    /// a data source under that name, and `None` for a resolver that names none.
+    data_source_name: Option<String>,
     /// The steps of a `PIPELINE` resolver, in the order the pipeline invokes them.
     functions: Vec<PipelineStep>,
     /// "The `SyncConfig` for a resolver attached to a versioned data source"
@@ -3693,6 +3727,16 @@ struct ResolverPlan {
 }
 
 impl ResolverPlan {
+    /// The `ResolverKind` this plan resolves a field by, as `Resolver$kind` spells the two of
+    /// them: a resolver that "invoke[s] a series of `Function` objects in a serial manner" is
+    /// `PIPELINE`, and one that "run[s] a GraphQL query against a single data source" is
+    /// `UNIT`.
+    fn resolver_kind(&self) -> &'static str {
+        match self.is_pipeline {
+            true => crate::state::PIPELINE_KIND,
+            false => crate::state::UNIT_KIND,
+        }
+    }
     /// The step ONE batched invocation of this resolver runs, and whether that step is a
     /// FUNCTION of a pipeline — or `None` for a resolver that is not batched.
     ///
@@ -4063,267 +4107,6 @@ fn item_envelope(element: &Json) -> bool {
                 .keys()
                 .all(|name| ITEM_ENVELOPE_MEMBERS.contains(&name.as_str()))
     })
-}
-
-/// The data source one step resolves against: its type, the name it is held under, and what a
-/// step that CALLS it needs of its configuration — for a data source that IS a function, what
-/// addresses that function; for one that is an event BUS, the bus its events go to; and, for
-/// either, whose role the call is made under.
-#[derive(Debug, Clone)]
-struct StepDataSource {
-    kind: String,
-    name: String,
-    /// `DataSource$metricsConfig`: whether this data source OPTED IN to the enhanced
-    /// data-source-level series, which decides whether it is reported under an API whose
-    /// behavior is `PER_DATA_SOURCE_METRICS` ([`super::enhanced_metrics`]).
-    metrics_config: Option<String>,
-    /// "The Amazon Resource Name (ARN) for the Lambda function"
-    /// (`LambdaDataSourceConfig$lambdaFunctionArn`), for a data source configured with one.
-    function_arn: Option<String>,
-    /// `eventBridgeConfig.eventBusArn` of an `AMAZON_EVENTBRIDGE` data source, and `None` for
-    /// every other type — which configures no bus.
-    event_bus_arn: Option<String>,
-    /// "The Identity and Access Management (IAM) service role Amazon Resource Name (ARN) for
-    /// the data source. The system assumes this role when accessing the data source"
-    /// (`DataSource$serviceRoleArn`) — so it is the principal whose permissions admit the
-    /// call a step makes.
-    service_role_arn: Option<String>,
-    /// `dynamodbConfig.tableName` and `awsRegion` of an `AMAZON_DYNAMODB` data source: the
-    /// table a step resolving against it calls, and the Region it is in. `None` for every
-    /// other type, which configures no table.
-    table_name: Option<String>,
-    table_region: Option<String>,
-    /// `dynamodbConfig.useCallerCredentials` — whether such a call is made under the CALLER's
-    /// own credentials rather than under the data source's role.
-    use_caller_credentials: bool,
-    /// `dynamodbConfig.versioned` and the retention window of the `deltaSyncConfig` beside it:
-    /// whether the data source keeps the item versions AppSync's conflict detection compares,
-    /// and how long the row a versioned delete leaves behind is retained
-    /// ([`super::dynamodb::versioned`]). `false` and `0` for every other type, which keeps no
-    /// versions.
-    versioned: bool,
-    base_table_ttl: i64,
-    /// `dynamodbConfig.deltaSyncConfig.deltaSyncTableName` and `deltaSyncTableTTL` beside it:
-    /// the table every accepted write of a versioned data source logs its change to, and how
-    /// long one such record is kept ([`super::dynamodb::delta_sync`]). `None` and `0` for every
-    /// other type, which logs nothing.
-    delta_sync_table: Option<String>,
-    delta_sync_table_ttl: i64,
-    /// `httpConfig.endpoint` of an `HTTP` data source: the endpoint a step resolving against it
-    /// sends its request to, and `None` for every other type — which configures none.
-    endpoint: Option<String>,
-    /// The `endpoint` and `awsRegion` of an OpenSearch data source — `openSearchServiceConfig`
-    /// of an `AMAZON_OPENSEARCH_SERVICE` one and `elasticsearchConfig` of the same offering
-    /// under its old name: the domain a step resolving against it sends its request to, and the
-    /// Region that request is signed for ([`super::open_search`]). `None` for every other type,
-    /// which configures no domain.
-    search_endpoint: Option<String>,
-    search_region: Option<String>,
-    /// `httpConfig.authorizationConfig.authorizationType` and the `awsIamConfig` it carries:
-    /// whether such a request is signed, and for which service and Region
-    /// ([`super::http_endpoint`]).
-    authorization_type: Option<String>,
-    signing_region: Option<String>,
-    signing_service_name: Option<String>,
-    /// The `relationalDatabaseConfig` of a `RELATIONAL_DATABASE` data source: the source type
-    /// it is reached through and, for the one the model declares, the endpoint settings of the
-    /// cluster holding the database a step runs its statements against
-    /// ([`super::relational_database`]). `None` for every other type, which configures no
-    /// database.
-    relational_source_type: Option<String>,
-    cluster_arn: Option<String>,
-    secret_arn: Option<String>,
-    database_name: Option<String>,
-    database_region: Option<String>,
-}
-
-/// The plan `resolver` is resolved by, over the definitions it is resolved FROM — the API's
-/// own, or the ones a merge carried onto a Merged API, in which case `source` names the
-/// source API the field came from.
-///
-/// One construction for both, so a merged field is resolved by exactly what resolves a field
-/// of a standard API.
-fn planned(
-    definitions: Definitions<'_>,
-    resolver: &ResolverRecord,
-    source: Option<super::merged_api::MergedSource>,
-) -> ResolverPlan {
-    ResolverPlan {
-        arn: Some(resolver.arn.clone()),
-        code: resolver.code.clone(),
-        templates: Templates::of(
-            resolver.request_mapping_template.as_deref(),
-            resolver.response_mapping_template.as_deref(),
-        ),
-        data_source: step_data_source(definitions, resolver.data_source_name.as_deref()),
-        functions: pipeline_steps(definitions, resolver),
-        sync_config: resolver.sync_config.clone(),
-        caching_config: resolver.caching_config.clone(),
-        metrics_config: resolver.metrics_config.clone(),
-        is_pipeline: resolver.kind == crate::state::PIPELINE_KIND,
-        max_batch_size: resolver.max_batch_size,
-        source,
-    }
-}
-
-/// The data source `name` among `definitions`, or `None` when they hold none under that name.
-///
-/// Copied out of the record as it stands NOW, so a data source an update REPOINTED is called
-/// with the configuration it carries at the moment the step runs.
-fn step_data_source(definitions: Definitions<'_>, name: Option<&str>) -> Option<StepDataSource> {
-    let name = name?;
-    definitions
-        .data_sources
-        .get(name)
-        .map(|record: &DataSourceRecord| StepDataSource {
-            kind: record.r#type.clone(),
-            name: record.name.clone(),
-            metrics_config: record.metrics_config.clone(),
-            event_bus_arn: record
-                .event_bridge_config
-                .as_ref()
-                .map(|config| config.event_bus_arn.clone()),
-            function_arn: record
-                .lambda_config
-                .as_ref()
-                .map(|config| config.lambda_function_arn.clone()),
-            service_role_arn: record.service_role_arn.clone(),
-            table_name: record
-                .dynamodb_config
-                .as_ref()
-                .map(|config| config.table_name.clone()),
-            table_region: record
-                .dynamodb_config
-                .as_ref()
-                .map(|config| config.aws_region.clone()),
-            use_caller_credentials: record
-                .dynamodb_config
-                .as_ref()
-                .is_some_and(|config| config.use_caller_credentials),
-            versioned: record
-                .dynamodb_config
-                .as_ref()
-                .is_some_and(|config| config.versioned),
-            base_table_ttl: record
-                .dynamodb_config
-                .as_ref()
-                .and_then(|config| config.delta_sync_config.as_ref())
-                .map_or(0, |delta| delta.base_table_ttl),
-            delta_sync_table: record
-                .dynamodb_config
-                .as_ref()
-                .and_then(|config| config.delta_sync_config.as_ref())
-                .and_then(|delta| delta.delta_sync_table_name.clone()),
-            delta_sync_table_ttl: record
-                .dynamodb_config
-                .as_ref()
-                .and_then(|config| config.delta_sync_config.as_ref())
-                .map_or(0, |delta| delta.delta_sync_table_ttl),
-            endpoint: record
-                .http_config
-                .as_ref()
-                .and_then(|config| config.endpoint.clone()),
-            search_endpoint: record
-                .open_search_service_config
-                .as_ref()
-                .map(|config| config.endpoint.clone())
-                .or_else(|| {
-                    record
-                        .elasticsearch_config
-                        .as_ref()
-                        .map(|config| config.endpoint.clone())
-                }),
-            search_region: record
-                .open_search_service_config
-                .as_ref()
-                .map(|config| config.aws_region.clone())
-                .or_else(|| {
-                    record
-                        .elasticsearch_config
-                        .as_ref()
-                        .map(|config| config.aws_region.clone())
-                }),
-            authorization_type: record
-                .http_config
-                .as_ref()
-                .and_then(|config| config.authorization_config.as_ref())
-                .map(|authorization| authorization.authorization_type.clone()),
-            signing_region: record
-                .http_config
-                .as_ref()
-                .and_then(|config| config.authorization_config.as_ref())
-                .and_then(|authorization| authorization.aws_iam_config.as_ref())
-                .and_then(|iam| iam.signing_region.clone()),
-            signing_service_name: record
-                .http_config
-                .as_ref()
-                .and_then(|config| config.authorization_config.as_ref())
-                .and_then(|authorization| authorization.aws_iam_config.as_ref())
-                .and_then(|iam| iam.signing_service_name.clone()),
-            relational_source_type: record
-                .relational_database_config
-                .as_ref()
-                .and_then(|config| config.relational_database_source_type.clone()),
-            cluster_arn: rds_endpoint(record)
-                .and_then(|endpoint| endpoint.db_cluster_identifier.clone()),
-            secret_arn: rds_endpoint(record)
-                .and_then(|endpoint| endpoint.aws_secret_store_arn.clone()),
-            database_name: rds_endpoint(record)
-                .and_then(|endpoint| endpoint.database_name.clone()),
-            database_region: rds_endpoint(record)
-                .and_then(|endpoint| endpoint.aws_region.clone()),
-        })
-}
-
-/// The `relationalDatabaseConfig.rdsHttpEndpointConfig` of `record`, which is how a
-/// `RELATIONAL_DATABASE` data source of the one source type the model declares is reached
-/// ("Amazon RDS HTTP endpoint settings"), and `None` for a record carrying none.
-fn rds_endpoint(record: &DataSourceRecord) -> Option<&crate::ops::types::RdsHttpEndpointConfig> {
-    record
-        .relational_database_config
-        .as_ref()?
-        .rds_http_endpoint_config
-        .as_ref()
-}
-
-/// The steps a `PIPELINE` resolver invokes, in the order its `pipelineConfig` names them.
-///
-/// A function the API no longer holds contributes a step with no definition, which is
-/// reported as a step that could not run rather than skipped: the pipeline names it.
-///
-/// At most one step past [`MAX_PIPELINE_STEPS`] is built, so a stored pipeline naming more of
-/// them than any AppSync pipeline holds costs nothing to read and is reported as the bound it
-/// met ([`Execution::run`]) rather than run with the steps that fit.
-fn pipeline_steps(definitions: Definitions<'_>, resolver: &ResolverRecord) -> Vec<PipelineStep> {
-    resolver
-        .pipeline_config
-        .as_ref()
-        .and_then(|pipeline| pipeline.functions.clone())
-        .unwrap_or_default()
-        .iter()
-        .take(MAX_PIPELINE_STEPS.saturating_add(1))
-        .map(|function_id| match definitions.functions.get(function_id) {
-            Some(function) => PipelineStep {
-                name: function.name.clone(),
-                code: function.code.clone(),
-                templates: Templates::of(
-                    function.request_mapping_template.as_deref(),
-                    function.response_mapping_template.as_deref(),
-                ),
-                data_source: step_data_source(definitions, Some(&function.data_source_name)),
-                sync_config: function.sync_config.clone(),
-                max_batch_size: function.max_batch_size,
-            },
-            None => PipelineStep {
-                name: function_id.clone(),
-                code: None,
-                templates: None,
-                data_source: None,
-                sync_config: None,
-                max_batch_size: 0,
-            },
-        })
-        .collect()
 }
 
 /// The parts of a field's `ctx` that every step resolving it shares.

@@ -620,11 +620,11 @@ fn check_grantee_forms<E>(direction: &ImageLaunchPermissionGrantees) -> Result<(
     }
     for group in &direction.groups {
         if !PERMISSION_GROUP_VALUES.contains(&group.as_str()) {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Value ({}) for parameter group is invalid. Valid values are {}",
-                echoed_resource_id(group),
-                PERMISSION_GROUP_VALUES.join(", ")
-            )));
+            return Err(crate::state::unpublished_value_refusal(
+                crate::state::PERMISSION_GROUP_MEMBER,
+                PERMISSION_GROUP_VALUES,
+                group,
+            ));
         }
     }
     Ok(())

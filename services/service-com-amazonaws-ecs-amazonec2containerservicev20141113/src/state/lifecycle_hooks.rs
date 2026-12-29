@@ -27,9 +27,12 @@
 //! `deploymentConfiguration` whose `lifecycleHooks` configure a `PAUSE` hook at one of the
 //! stages that admit only a function hook ([`LAMBDA_ONLY_LIFECYCLE_STAGES`]) is refused `400`
 //! `InvalidParameterException` ([`PAUSE_HOOK_STAGE_MESSAGE`]), and so is one whose
-//! `AWS_LAMBDA` hook names no `hookTargetArn` ([`LAMBDA_HOOK_TARGET_REQUIRED_MESSAGE`]) — that
-//! member is "the Amazon Resource Name (ARN) of the hook target. For `AWS_LAMBDA` hooks, this
-//! is the Lambda function ARN", and the hook has nothing to invoke without it.
+//! `AWS_LAMBDA` hook leaves out either of the two members an invocation needs
+//! ([`LAMBDA_HOOK_ARNS_REQUIRED_MESSAGE`]): `hookTargetArn` is "the Amazon Resource Name (ARN)
+//! of the hook target. For `AWS_LAMBDA` hooks, this is the Lambda function ARN", so the hook
+//! has nothing to invoke without it, and `roleArn` is "the ARN of the IAM role that grants
+//! Amazon ECS permission to call Lambda functions on your behalf", so it has no permission to
+//! invoke with.
 //!
 //! Read ONCE for every operation that takes a deployment configuration
 //! ([`super::deployment_configuration_violation`]), so a configuration one of them refuses
@@ -129,22 +132,24 @@ pub(super) fn take_next_stage_hook_stops(
 /// the rule is about, echoing neither the stage nor anything else of the request.
 pub const PAUSE_HOOK_STAGE_MESSAGE: &str = "Invalid lifecycle stage provided for Pause Hook";
 
-/// `InvalidParameterException$message` for an `AWS_LAMBDA` hook that names no hook target.
+/// `InvalidParameterException$message` for an `AWS_LAMBDA` hook that names no hook target or no
+/// role to invoke it under.
 ///
-/// `DeploymentLifecycleHook$hookTargetArn` states the rule in a sentence of its own — "you must
-/// provide this parameter when configuring an `AWS_LAMBDA` lifecycle hook" — so the refusal is
-/// that sentence with the member named in place of the pronoun: the member is the one thing the
-/// caller has to supply, and nothing else of the request narrows it.
-pub const LAMBDA_HOOK_TARGET_REQUIRED_MESSAGE: &str =
-    "You must provide hookTargetArn when configuring an AWS_LAMBDA lifecycle hook.";
+/// RECORDED wording: ONE sentence covering BOTH members an invocation needs, stated of the
+/// configuration as a whole rather than per hook — it names neither which of the two is missing
+/// nor which hook is missing it, and interpolates nothing from the request. A hook missing both
+/// earns the same sentence, which is what tells the caller to check the pair.
+pub const LAMBDA_HOOK_ARNS_REQUIRED_MESSAGE: &str =
+    "Role arn or Hook Target arn is missing for one or more deployment lifecycle hooks";
 
-/// Whether one hook NAMES a hook target: `hookTargetArn` is "the Amazon Resource Name (ARN) of
-/// the hook target", so a member the request left out and one that spells nothing but
-/// whitespace name the same nothing.
-fn names_a_hook_target(hook: &DeploymentLifecycleHook) -> bool {
-    hook.hook_target_arn
-        .as_deref()
-        .is_some_and(|arn| !arn.trim().is_empty())
+/// Whether one hook NAMES both ARNs an invocation needs: `hookTargetArn` is "the Amazon Resource
+/// Name (ARN) of the hook target" and `roleArn` "the ARN of the IAM role that grants Amazon ECS
+/// permission to call Lambda functions on your behalf", so a member the request left out and one
+/// that spells nothing but whitespace name the same nothing.
+fn names_the_hook_arns(hook: &DeploymentLifecycleHook) -> bool {
+    [hook.hook_target_arn.as_deref(), hook.role_arn.as_deref()]
+        .into_iter()
+        .all(|arn| arn.is_some_and(|arn| !arn.trim().is_empty()))
 }
 
 /// The refusal a requested `deploymentConfiguration` earns for a lifecycle hook that cannot run
@@ -152,8 +157,9 @@ fn names_a_hook_target(hook: &DeploymentLifecycleHook) -> bool {
 ///
 /// Two conditions, one per kind of hook, each from the member that states it: a `PAUSE` hook at
 /// a stage reserved for a function hook ([`PAUSE_HOOK_STAGE_MESSAGE`]), and an `AWS_LAMBDA` hook
-/// with nothing to invoke ([`LAMBDA_HOOK_TARGET_REQUIRED_MESSAGE`]). The stage is weighed first,
-/// since a hook configured where it may not run is refused for that whatever it targets.
+/// that could not be invoked as configured ([`LAMBDA_HOOK_ARNS_REQUIRED_MESSAGE`]). The stage is
+/// weighed first, since a hook configured where it may not run is refused for that whatever it
+/// targets.
 pub fn lifecycle_hooks_violation(configuration: &DeploymentConfiguration) -> Option<String> {
     let hooks = || configuration.lifecycle_hooks.iter().flatten();
     let misplaced_pause = hooks()
@@ -165,8 +171,8 @@ pub fn lifecycle_hooks_violation(configuration: &DeploymentConfiguration) -> Opt
     }
     hooks()
         .filter(|hook| hook_target_type(hook) == LIFECYCLE_HOOK_TARGET_LAMBDA)
-        .any(|hook| !names_a_hook_target(hook))
-        .then(|| LAMBDA_HOOK_TARGET_REQUIRED_MESSAGE.to_string())
+        .any(|hook| !names_the_hook_arns(hook))
+        .then(|| LAMBDA_HOOK_ARNS_REQUIRED_MESSAGE.to_string())
 }
 
 /// The custom parameters one hook carries, as JSON: `DeploymentLifecycleHook$hookDetails` is
@@ -225,13 +231,15 @@ mod tests {
     use super::*;
     use crate::ops::types::DEPLOYMENT_LIFECYCLE_HOOK_STAGE_VALUES;
 
-    /// A configuration carrying one hook of `target_type` at `stages`.
+    /// A configuration carrying one hook of `target_type` at `stages`, naming both ARNs an
+    /// invocation needs so the stage is the only thing these rows vary.
     fn configuration(target_type: Option<&str>, stages: &[&str]) -> DeploymentConfiguration {
         DeploymentConfiguration {
             strategy: Some(DEPLOYMENT_STRATEGY_BLUE_GREEN.to_string()),
             lifecycle_hooks: Some(vec![DeploymentLifecycleHook {
                 target_type: target_type.map(str::to_string),
                 hook_target_arn: Some("arn:aws:lambda:us-east-1:000000000000:function:hook".to_string()),
+                role_arn: Some("arn:aws:iam::000000000000:role/hook".to_string()),
                 lifecycle_stages: Some(stages.iter().map(|stage| (*stage).to_string()).collect()),
                 ..DeploymentLifecycleHook::default()
             }]),
@@ -301,19 +309,26 @@ mod tests {
         }
     }
 
-    /// RULE: a hook that INVOKES a function has to name the function it invokes, and a hook
-    /// that pauses the deployment needs no target at all.
+    /// RULE: a hook that INVOKES a function has to name BOTH the function it invokes and the
+    /// role it invokes under, and a hook that pauses the deployment needs neither.
     ///
     /// The rows span both target types and the hook that names none (which is a function hook),
-    /// against a target the request states, one it leaves out, and one that spells nothing.
+    /// against each of the two ARNs stated, left out, and spelling nothing — and the one
+    /// sentence names neither member, so every way of leaving the pair short reads alike.
     #[test]
-    fn a_function_hook_without_a_target_is_refused() {
-        /// A configuration carrying one hook of `target_type` whose `hookTargetArn` is `target`.
-        fn targeting(target_type: Option<&str>, target: Option<&str>) -> DeploymentConfiguration {
+    fn a_function_hook_without_the_arns_it_needs_is_refused() {
+        /// A configuration carrying one hook of `target_type` whose `hookTargetArn` is `target`
+        /// and whose `roleArn` is `role`.
+        fn targeting(
+            target_type: Option<&str>,
+            target: Option<&str>,
+            role: Option<&str>,
+        ) -> DeploymentConfiguration {
             DeploymentConfiguration {
                 lifecycle_hooks: Some(vec![DeploymentLifecycleHook {
                     target_type: target_type.map(str::to_string),
                     hook_target_arn: target.map(str::to_string),
+                    role_arn: role.map(str::to_string),
                     lifecycle_stages: Some(vec!["PRE_SCALE_UP".to_string()]),
                     ..DeploymentLifecycleHook::default()
                 }]),
@@ -321,42 +336,38 @@ mod tests {
             }
         }
 
-        let function = "arn:aws:lambda:us-east-1:000000000000:function:hook";
-        // (case, the target type, the hook target, refused)
-        let rows: &[(&str, Option<&str>, Option<&str>, bool)] = &[
-            (
-                "a function hook naming its function",
-                Some(LIFECYCLE_HOOK_TARGET_LAMBDA),
-                Some(function),
-                false,
-            ),
-            (
-                "a function hook naming no target",
-                Some(LIFECYCLE_HOOK_TARGET_LAMBDA),
-                None,
-                true,
-            ),
-            (
-                "a function hook whose target spells nothing",
-                Some(LIFECYCLE_HOOK_TARGET_LAMBDA),
-                Some("   "),
-                true,
-            ),
-            ("a hook that names no target type", None, None, true),
-            ("a hook that names no target type but a function", None, Some(function), false),
-            (
-                "a pause hook, which needs no target",
-                Some(LIFECYCLE_HOOK_TARGET_PAUSE),
-                None,
-                false,
-            ),
+        let function = Some("arn:aws:lambda:us-east-1:000000000000:function:hook");
+        let role = Some("arn:aws:iam::000000000000:role/hook");
+        let blank = Some("   ");
+        // (case, the hook target, the role, refused for a hook that invokes a function)
+        let pairs: &[(&str, Option<&str>, Option<&str>, bool)] = &[
+            ("both ARNs named", function, role, false),
+            ("no hook target", None, role, true),
+            ("a hook target spelling nothing", blank, role, true),
+            ("no role", function, None, true),
+            ("a role spelling nothing", function, blank, true),
+            ("neither ARN named", None, None, true),
         ];
-        for (case, target_type, target, refused) in rows {
-            let answer = lifecycle_hooks_violation(&targeting(*target_type, *target));
-            let expected = refused.then(|| LAMBDA_HOOK_TARGET_REQUIRED_MESSAGE.to_string());
+        for (case, target, role, refused) in pairs {
+            // A hook that names no target type invokes a function too ("if not specified, the
+            // default value is AWS_LAMBDA"), so it is held to the same pair.
+            for target_type in [Some(LIFECYCLE_HOOK_TARGET_LAMBDA), None] {
+                let answer = lifecycle_hooks_violation(&targeting(target_type, *target, *role));
+                let expected = refused.then(|| LAMBDA_HOOK_ARNS_REQUIRED_MESSAGE.to_string());
+                assert_eq!(
+                    answer, expected,
+                    "case {case:?} of {target_type:?}: expected {expected:?}, got {answer:?}"
+                );
+            }
+            // A PAUSE hook invokes nothing, so neither ARN is owed whatever it carries.
+            let answer = lifecycle_hooks_violation(&targeting(
+                Some(LIFECYCLE_HOOK_TARGET_PAUSE),
+                *target,
+                *role,
+            ));
             assert_eq!(
-                answer, expected,
-                "case {case:?}: expected {expected:?}, got {answer:?}"
+                answer, None,
+                "case {case:?} of PAUSE: expected no refusal, got {answer:?}"
             );
         }
         let answer = lifecycle_hooks_violation(&DeploymentConfiguration::default());

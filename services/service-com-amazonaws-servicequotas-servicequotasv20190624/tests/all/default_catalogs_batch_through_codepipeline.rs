@@ -1034,7 +1034,9 @@ async fn every_row_is_described_in_the_voice_its_service_publishes() {
 
     // Batch opens every sentence with "Maximum "; CodeDeploy states a limit as a COUNT of
     // what it bounds, except the one it publishes as a SHARE — the traffic a Lambda
-    // deployment may shift in one increment is a maximum percentage.
+    // deployment may shift in one increment is a maximum percentage — and the application
+    // plane of a Region, which is the ONE row the recorded listing states an article-opened
+    // sentence for, so that form is keyed to its code below rather than accepted catalog-wide.
     for (service_code, openings) in [
         ("batch", &["Maximum "][..]),
         (
@@ -1045,6 +1047,11 @@ async fn every_row_is_described_in_the_voice_its_service_publishes() {
         for quota in defaults(&caller, service_code).await {
             let case = format!("{service_code}/{}", quota["QuotaCode"]);
             let described = quota["Description"].as_str().unwrap_or_default();
+            let openings: &[&str] = if quota["QuotaCode"].as_str() == Some("L-3F19B6A5") {
+                &["The maximum number of "]
+            } else {
+                openings
+            };
             assert!(
                 openings.iter().any(|opening| described.starts_with(opening)),
                 "case {case}: this service states its limits as one of {openings:?}…, got \

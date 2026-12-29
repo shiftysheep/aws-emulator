@@ -494,8 +494,9 @@ pub fn tuning_job_not_stoppable(name: &str) -> String {
 /// unresolvable cluster fails that operation's documented precondition and is refused 400
 /// `ValidationException` with this sentence, and the node inventory, the node batches and
 /// the delete answer it for an ARN that resolves to no cluster
-/// ([`arn_cluster_not_found`]). Two operations word the same fact with the raising class in
-/// front of it ([`cluster_not_exists`]), which is theirs to state rather than this lookup's.
+/// ([`arn_cluster_not_found`]), and so does the node-volume attachment, which resolves the
+/// same ARN. The cluster's own report words the same fact with the raising class in front of
+/// it ([`cluster_not_exists`]), which is that operation's to state rather than this lookup's.
 pub const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
 
 /// How the ARN-addressed cluster lookup words a cluster this account does not hold: the
@@ -508,15 +509,15 @@ pub fn arn_cluster_not_found() -> String {
     CLUSTER_NOT_FOUND.to_string()
 }
 
-/// How the two operations that address ONE cluster to act on it — the cluster's own report
-/// and the attachment of a volume to a node of it — word a cluster this account does not
-/// hold: the class that answers for the fact, then the condition ([`CLUSTER_NOT_FOUND`]).
+/// How the cluster's own report words a cluster this account does not hold: the class that
+/// answers for the fact, then the condition ([`CLUSTER_NOT_FOUND`]).
 ///
 /// The wording of this fact is not uniform across the surface: the node inventory, the node
-/// batches and the delete state the condition alone ([`arn_cluster_not_found`]), while these
-/// two name the class in the message as well as in the response's error-code field. Stated
-/// here beside the bare sentence so the difference between them is one decision rather than
-/// two spellings, and so the class token is written once.
+/// batches, the delete and the node-volume attachment state the condition alone
+/// ([`arn_cluster_not_found`]), while this reader names the class in the message as well as in
+/// the response's error-code field. Stated here beside the bare sentence so the difference
+/// between them is one decision rather than two spellings, and so the class token is written
+/// once.
 ///
 /// Fixed text end to end: no ARN, name, node id or volume id is echoed into it. The NODE
 /// lookup's sentence ([`CLUSTER_NODE_NOT_FOUND`]) names no class, which is what keeps the

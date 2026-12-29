@@ -21,10 +21,9 @@
 //! * a task tool whose `taskId` was never issued reports the fixed reason
 //!   `Task not found: <taskId>`, whose only variable part is the id the REQUEST carried;
 //! * a `stopTask` that DID stop a task answers `isError` false with the fixed text
-//!   `Successfully canceled a command execution task`, and the task then reports the status a
-//!   KILLED command leaves — RECORDED: `failed`, with both streams empty and with the exit
-//!   code a process ended by the kill signal reports (128 + 9), because the stop signalled the
-//!   command chain rather than withdrawing it.
+//!   `Successfully canceled a command execution task`, and the task then reports the status the
+//!   lifecycle holds for work a caller ended — `canceled`, with both streams empty and with NO
+//!   exit status at all, because the task was cancelled rather than ended by a run of its own.
 //!
 //! `TaskStatus`'s values are `submitted | working | completed | canceled | failed` (source:
 //! `smithy_query(query="shape", shape="TaskStatus")`), and the rows below span every status
@@ -195,10 +194,10 @@ struct Stopped {
     running: bool,
 }
 
-/// RULE: a `stopTask` KILLS the task's command chain rather than withdrawing it, so a task a
-/// stop ended settles in the status a killed command leaves — `failed`, carrying the status a
-/// process the kill signal ended exits with and nothing on either stream, because the command
-/// never reached its own end and what it would have written never arrived.
+/// RULE: a `stopTask` CANCELS the task rather than letting its command reach an end of its own,
+/// so a task a stop ended settles in the status the lifecycle holds for cancelled work —
+/// `canceled`, with nothing on either stream and no exit status at all, because the command
+/// never reached its own end and nothing of it ever exited.
 ///
 /// Rows span what the rule generalises over: WHERE in its lifecycle the stop reaches the task
 /// (one whose command has not fallen due and one whose command is being waited out), the FORM
@@ -206,7 +205,7 @@ struct Stopped {
 /// non-zero status) and the status the command would have come to had nothing stopped it.
 /// Every row is answered the same way, which is what the rule says.
 #[tokio::test]
-async fn a_stopped_task_reports_the_status_a_killed_command_leaves() {
+async fn a_stopped_task_reports_the_canceled_status() {
     let (router, engine) = emulator();
     let session = start_session(&router, json!({})).await;
 
@@ -268,7 +267,7 @@ async fn a_stopped_task_reports_the_status_a_killed_command_leaves() {
             text_of(&stopped)
         );
 
-        // The stop and every later read of the task agree: one killed command, reported the
+        // The stop and every later read of the task agree: one cancelled task, reported the
         // same way by the call that ended it and by the call that reads it back.
         let read_back = tool(
             &router,
@@ -288,14 +287,18 @@ async fn a_stopped_task_reports_the_status_a_killed_command_leaves() {
                     structured(report, "executionTime").clone(),
                 ),
                 (
-                    "failed".to_string(),
-                    Value::from(agentcore::state::KILLED_TASK_EXIT_CODE),
+                    "canceled".to_string(),
+                    Value::Null,
                     String::new(),
                     String::new(),
                     Value::Null,
                 ),
-                "case {case:?}: {reported_by} must report the task as a killed command ended \
-                 it, got {report}"
+                "case {case:?}: {reported_by} must report the task as cancelled work, got \
+                 {report}"
+            );
+            assert!(
+                !is_error(report),
+                "case {case:?}: {reported_by} reports a task nothing failed, got {report}"
             );
         }
     }
@@ -318,9 +321,8 @@ async fn a_stopped_task_reports_the_status_a_killed_command_leaves() {
 }
 
 /// RULE: a `stopTask` that stops a task answers the tool plane's fixed success sentence,
-/// and the stopped task then reports the status a KILLED command leaves — `failed`, with the
-/// exit code the kill signal left and no execution time, because its command never reached
-/// its own end.
+/// and the stopped task then reports the status cancelled work settles in — `canceled`, with no
+/// exit status and no execution time, because its command never reached its own end.
 #[tokio::test]
 async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
     let (router, engine) = emulator();
@@ -354,20 +356,17 @@ async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
     );
     assert_eq!(
         structured_text(&stopped, "taskStatus"),
-        "failed",
-        "expected the status a killed command leaves the task in, got {stopped}"
+        "canceled",
+        "expected the status cancelled work settles in, got {stopped}"
     );
     assert_eq!(
         (
             structured(&stopped, "exitCode").clone(),
             structured(&stopped, "executionTime").clone()
         ),
-        (
-            Value::from(agentcore::state::KILLED_TASK_EXIT_CODE),
-            Value::Null
-        ),
-        "a killed task reports the status the kill signal left and no time a completed run \
-         would be timed by, got {stopped}"
+        (Value::Null, Value::Null),
+        "a cancelled task exited with no status at all and spent no time a completed run would \
+         be timed by, got {stopped}"
     );
     assert_eq!(
         (
@@ -384,10 +383,9 @@ async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
          named it, got {stopped}"
     );
 
-    // A later read of the same task agrees with the stop: the status, the two empty streams
-    // and the status the kill left are the task's own, not the stop call's wording — and the
-    // read reads as the task's own run does, which for a task that ended non-zero is an error
-    // result, while the STOP that asked for it was not.
+    // A later read of the same task agrees with the stop: the status and the two empty streams
+    // are the task's own, not the stop call's wording — and the read reads as the task's own
+    // run does, which for a cancelled task is no error, because nothing of it exited at all.
     let read_back = tool(
         &router,
         "read-the-stopped-task",
@@ -397,8 +395,8 @@ async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
     )
     .await;
     assert!(
-        is_error(&read_back),
-        "a read of a task a kill ended non-zero reads as that run does, got {read_back}"
+        !is_error(&read_back),
+        "a read of a cancelled task is no error result, got {read_back}"
     );
     assert_eq!(
         (
@@ -410,14 +408,14 @@ async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
             structured(&read_back, "taskId").clone(),
         ),
         (
-            "failed".to_string(),
+            "canceled".to_string(),
             String::new(),
             String::new(),
-            Value::from(agentcore::state::KILLED_TASK_EXIT_CODE),
+            Value::Null,
             Value::Null,
             Value::Null
         ),
-        "expected the killed task's own report, got {read_back}"
+        "expected the cancelled task's own report, got {read_back}"
     );
 }
 
@@ -498,7 +496,7 @@ async fn a_stop_of_a_settled_task_names_the_status_it_is_in() {
     assert_eq!(
         text_of(&second),
         "Error executing tool stop_task: Task cannot be canceled (current status: \
-         TaskStatus.FAILED)",
+         TaskStatus.CANCELED)",
         "case {case:?}: expected the fixed reason naming the status the stop left, got {:?}",
         text_of(&second)
     );

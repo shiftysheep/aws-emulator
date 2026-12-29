@@ -10,10 +10,12 @@
 //! your transcript. You can use this URI to access or download your transcript"
 //! (`smithy_query(query="doc", shape="Transcript", member="TranscriptFileUri")`, and
 //! `MedicalTranscript$TranscriptFileUri` says the same of its own) — so
-//! `results.transcripts[0].transcript` is the words the audio carries, `results.items`
-//! holds one entry per token in audio order with the stretch of audio it is spoken over,
-//! and `results.audio_segments` segments those items by utterance. Media this service can
-//! recover no speech from transcribes to an empty result, never an invented one.
+//! `results.transcripts[0].transcript` is the words the audio carries, read as the
+//! sentences the utterances are, `results.items` holds one entry per token (a word, with
+//! the stretch of audio it is spoken over, or the mark that closes an utterance) in audio
+//! order, and `results.audio_segments` segments those items by utterance. Media this
+//! service can recover no speech from transcribes to an empty result, never an invented
+//! one.
 //!
 //! WHERE THE WORDS IN THE MEDIA COME FROM: this emulator's own speech carries what it is
 //! saying in the least significant bit of each sample
@@ -76,6 +78,9 @@ struct Case {
     /// Every word the recording carries, in audio order — spelled out rather than
     /// flattened, so the expectation is stated and not computed the way the code is.
     words: &'static [&'static str],
+    /// The text the document must report for the whole recording: each utterance read as
+    /// the sentence it is, spelled out for the same reason [`Case::words`] is.
+    reading: &'static str,
 }
 
 /// The rows.
@@ -87,6 +92,7 @@ fn rows() -> Vec<Case> {
             names: ["speech-one-word", "medical-one-word"],
             utterances: &[&["metformin"]],
             words: &["metformin"],
+            reading: "metformin.",
         },
         Case {
             case: "a dictated sentence, with a dosage in digits",
@@ -110,6 +116,7 @@ fn rows() -> Vec<Case> {
                 "twice",
                 "daily",
             ],
+            reading: "Patient takes metformin 500 milligrams twice daily.",
         },
         Case {
             case: "a recording spliced from two utterances",
@@ -120,6 +127,7 @@ fn rows() -> Vec<Case> {
                 &["for", "type", "2", "diabetes"],
             ],
             words: &["Patient", "takes", "metformin", "for", "type", "2", "diabetes"],
+            reading: "Patient takes metformin. for type 2 diabetes.",
         },
         Case {
             case: "a recording nothing spoke into",
@@ -127,6 +135,7 @@ fn rows() -> Vec<Case> {
             names: ["speech-wordless", "medical-wordless"],
             utterances: &[&[]],
             words: &[],
+            reading: "",
         },
     ]
 }
@@ -303,19 +312,51 @@ async fn a_finished_jobs_transcript_carries_the_speech_of_its_media() {
 
             assert_eq!(
                 results["transcripts"][0]["transcript"].as_str(),
-                Some(row.words.join(" ").as_str()),
-                "case {case:?}: expected the spoken words, got {results}"
+                Some(row.reading),
+                "case {case:?}: expected the spoken words read as sentences, got {results}"
             );
             let items = results["items"]
                 .as_array()
                 .unwrap_or_else(|| panic!("case {case:?}: results carries an items list, got {results}"));
+            // One audio segment per utterance that carried words, and one closing
+            // punctuation item per such utterance beside the one item a word is.
+            let spoken_utterances = row
+                .utterances
+                .iter()
+                .filter(|words| !words.is_empty())
+                .count();
+            let spoken_items: Vec<&Value> = items
+                .iter()
+                .filter(|item| item["type"].as_str() == Some("pronunciation"))
+                .collect();
+            let marks: Vec<&Value> = items
+                .iter()
+                .filter(|item| item["type"].as_str() == Some("punctuation"))
+                .collect();
             assert_eq!(
-                items.len(),
-                row.words.len(),
-                "case {case:?}: expected one item per spoken word, got {items:?}"
+                (spoken_items.len(), marks.len(), items.len()),
+                (
+                    row.words.len(),
+                    spoken_utterances,
+                    row.words.len() + spoken_utterances
+                ),
+                "case {case:?}: expected one item per spoken word and one closing mark per \
+                 utterance, got {items:?}"
             );
+            for (index, mark) in marks.iter().enumerate() {
+                assert_eq!(
+                    (
+                        mark["alternatives"][0]["content"].as_str(),
+                        mark.get("start_time"),
+                        mark.get("end_time"),
+                    ),
+                    (Some("."), None, None),
+                    "case {case:?}: mark {index} closes a sentence and is spoken over no \
+                     audio, got {mark}"
+                );
+            }
             let mut previous = 0.0f64;
-            for (index, (item, word)) in items.iter().zip(row.words).enumerate() {
+            for (index, (item, word)) in spoken_items.iter().zip(row.words).enumerate() {
                 assert_eq!(
                     item["alternatives"][0]["content"].as_str(),
                     Some(*word),
@@ -335,13 +376,6 @@ async fn a_finished_jobs_transcript_carries_the_speech_of_its_media() {
                 );
                 previous = start;
             }
-            // One audio segment per utterance that carried words, holding the ids of the
-            // items spoken in it.
-            let spoken_utterances = row
-                .utterances
-                .iter()
-                .filter(|words| !words.is_empty())
-                .count();
             let segments = results["audio_segments"].as_array().unwrap_or_else(|| {
                 panic!("case {case:?}: results carries an audio_segments list, got {results}")
             });
@@ -383,14 +417,21 @@ async fn spliced_utterances_are_transcribed_in_audio_order() {
         names: ["speech-ordered", "medical-ordered"],
         utterances: &[&["above", "drifted"], &["orange", "kite"]],
         words: &["above", "drifted", "orange", "kite"],
+        reading: "above drifted. orange kite.",
     };
     given_object(&router, BUCKET, row.key, &media_bytes(row.case, row.utterances)).await;
 
     let document = served_document(&router, &row, Family::Transcription, row.names[0]).await;
     let results = &document["results"];
-    let spoken: Vec<&str> = results["items"]
+    // The WORDS, in the order the audio holds them: the mark closing each utterance is a
+    // token of the document too, which the row's own reading states.
+    let spoken_items: Vec<&Value> = results["items"]
         .as_array()
         .expect("an items list")
+        .iter()
+        .filter(|item| item["type"].as_str() == Some("pronunciation"))
+        .collect();
+    let spoken: Vec<&str> = spoken_items
         .iter()
         .filter_map(|item| item["alternatives"][0]["content"].as_str())
         .collect();
@@ -399,9 +440,15 @@ async fn spliced_utterances_are_transcribed_in_audio_order() {
         "case {:?}: expected the audio order, got {spoken:?}",
         row.case
     );
+    assert_eq!(
+        results["transcripts"][0]["transcript"].as_str(),
+        Some(row.reading),
+        "case {:?}: each utterance reads as the sentence it is, got {results}",
+        row.case
+    );
 
     // The first utterance lasts 1.5 s, so the second one's words are timed from there.
-    let second = &results["items"].as_array().expect("an items list")[2];
+    let second = spoken_items[2];
     let start = at(row.case, second, "start_time");
     assert!(
         start >= 1.5,
@@ -420,7 +467,7 @@ async fn spliced_utterances_are_transcribed_in_audio_order() {
     );
     assert_eq!(
         segments[1]["transcript"].as_str(),
-        Some("orange kite"),
+        Some("orange kite."),
         "case {:?}: the second segment carries its own words, got {}",
         row.case,
         segments[1]

@@ -26,6 +26,10 @@ hex = { workspace = true }
 # The one reading of the IAM JSON policy language this tree shares: whether a
 # `policyDocument` a sharing-policy put carries is a resource-based policy document.
 service-common = { path = "../common" }
+# `html-escape`: the preview page a fetch of a portal's preview address renders writes the
+# stored display name, description and theme colours into HTML, so each is escaped rather
+# than inlined.
+html-escape = "0.2"
 # The front-door planes discovery crawls for the account's API inventory: an API is in the
 # inventory because a resource of one of these services serves it, so every inventory item
 # is read from the plane that owns that resource.

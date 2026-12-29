@@ -14,8 +14,9 @@
 //! The rules under test, each over a SET of inputs rather than one request:
 //!
 //! * `CreateProxy` persists a proxy built from the members the request names, mints an id of
-//!   the modelled form into the ARN and the DNS name it publishes, hashes the configuration
-//!   bytes it stored, and reports that stored record;
+//!   the modelled form into the ARN, publishes the host this emulator is served at as the
+//!   proxy's `dnsName`, hashes the configuration bytes it stored, and reports that stored
+//!   record;
 //! * `GetProxy`, `GetProxyConfigurationContents` and `ListProxies` report the SAME stored
 //!   record — the configuration bytes come back as submitted, selected by the flags the
 //!   request sets;
@@ -486,7 +487,7 @@ async fn a_created_proxy_is_reported_by_every_read_from_the_record_it_stored() {
             config_archive: None,
             customer_kms_key_arn: None,
             tags: &[("env", "dev"), ("owner", "platform")],
-            attributes: &[("access_logs.s3.enabled", "false")],
+            attributes: &[("waf.fail_open.enabled", "false")],
             client_token: Some("tok-1"),
         },
         LifecycleCase {
@@ -597,17 +598,22 @@ async fn a_created_proxy_is_reported_by_every_read_from_the_record_it_stored() {
             is_proxy_id(&id),
             "case {case:?}: expected a generated proxy id, got {id:?} from {arn:?}"
         );
+        // The `dnsName` is the host this emulator is served at, which a client resolves and
+        // dials. This harness serves the router on no endpoint of its own
+        // (`smithy_server_runtime::UNSERVED_URL_BASE`), so the host it publishes is the zone
+        // RFC 6761 reserves for the interface the core binds its listeners on; the rule over
+        // every base this emulator can be served at is asserted by
+        // `proxy_updates_and_published_values`.
         let dns_name = created.dns_name.clone().unwrap_or_default();
         assert_eq!(
-            dns_name.split('.').next().unwrap_or_default(),
-            format!("{}{}-{id}", state::INTERNAL_SCHEME_PREFIX, row.name),
-            "case {case:?}: expected a published name whose first label names this internal \
-             proxy, got {dns_name:?}"
+            dns_name,
+            ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+            "case {case:?}: expected the host this emulator is served at, got {dns_name:?}"
         );
         assert!(
-            dns_name.split('.').any(|label| label == REGION)
+            ::service_common::data_plane_addressing::is_announceable_host(&dns_name)
                 && !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&dns_name),
-            "case {case:?}: expected the Region among the labels of a name outside the zones \
+            "case {case:?}: expected a host a client can resolve and dial, outside the zones \
              AWS serves, got {dns_name:?}"
         );
 

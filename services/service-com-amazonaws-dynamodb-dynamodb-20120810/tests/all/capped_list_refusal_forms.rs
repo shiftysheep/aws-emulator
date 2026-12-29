@@ -5,17 +5,16 @@
 //!
 //! A list member past that maximum is refused 400 `ValidationException` over one clause that
 //! names the member and states the bound it broke — and WHAT ELSE that clause states follows
-//! the member:
+//! the END of the bound the value is outside of:
 //!
-//! * the PartiQL transaction's statement list QUOTES the rejected list in the object form
-//!   this service renders a refused structure value in, under the path the request validator
-//!   reports the member at (`crate::partiql_transaction_statement_cap` drives that form over
-//!   the members a statement states);
-//! * the two TRANSACTIONAL action lists name the member as the API spells it and state the
-//!   bound alone, with nothing of the list echoed (`crate::transact_items_cap_refusal` drives
-//!   that form over the shapes those actions come in);
-//! * below the MINIMUM — the empty list — there is no element to quote, so every one of them
-//!   states the member by its wire spelling and the bound alone.
+//! * past the MAXIMUM every capped list of STRUCTURES QUOTES the rejected list in the object
+//!   form this service renders a refused structure value in, under the path the request
+//!   validator reports the member at — the PartiQL transaction's statement list
+//!   (`crate::partiql_transaction_statement_cap` drives that form over the members a statement
+//!   states) and the two TRANSACTIONAL action lists alike
+//!   (`crate::transact_items_cap_refusal` drives it over the shapes those actions come in);
+//! * below the MINIMUM — the empty list — there is no element to quote, so a transactional
+//!   list states the member by its wire spelling and the bound alone.
 //!
 //! This suite is the one place those lists stand in the SAME test, over the same defect — one
 //! element past a 100-element cap — beside the OTHER end of the same bound, where an empty
@@ -32,7 +31,7 @@ use crate::emulator::{call, emulator, error_code, message};
 use crate::partiql_transaction_statement_cap::{
     coral_statement, quoted_cap_message, statement_text, statements,
 };
-// The transactional lists' own form is the other sibling's to state, over the shapes of the
+// The transactional lists' own quoting is the other sibling's to state, over the shapes of the
 // actions those lists carry.
 use crate::transact_items_cap_refusal::expected_cap_message;
 
@@ -83,13 +82,13 @@ async fn every_capped_list_states_the_form_its_member_is_refused_in() {
             "a transactional read one past the cap",
             "TransactGetItems",
             json!({"TransactItems": gets(CAP + 1)}),
-            expected_cap_message(),
+            expected_cap_message(&gets(CAP + 1)),
         ),
         (
             "a transactional write one past the same cap",
             "TransactWriteItems",
             json!({"TransactItems": puts(CAP + 1)}),
-            expected_cap_message(),
+            expected_cap_message(&puts(CAP + 1)),
         ),
         (
             "a PartiQL transaction one past the same cap",

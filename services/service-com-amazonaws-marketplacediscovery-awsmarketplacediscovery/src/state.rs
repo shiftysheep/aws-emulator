@@ -122,8 +122,8 @@ pub use batch_results::{batch_get_not_found, reject_repeated_batch_identifiers};
 pub(crate) use fulfillment_option_identity::issued_fulfillment_option_id;
 
 pub(crate) use seller_publishing::{
-    publishes_promotional_media, seller_compliance_documents, seller_engagements, seller_resources,
-    SellerContacts,
+    offer_seller_of_record, publishes_promotional_media, seller_compliance_documents,
+    seller_engagements, seller_resources, SellerContacts,
 };
 
 pub use listing_attributes::{ListingAttributes, HAS_TRUST_CENTER};
@@ -4216,6 +4216,12 @@ fn seed_rows(
 
         let (seller_profile_id, seller_name) = row.seller;
         let publisher = seller(seller_profile_id, seller_name);
+        // Who sells this row's product under the offer the catalog publishes for it, which is
+        // the publisher itself unless that seller reaches buyers through a channel partner
+        // ([`offer_seller_of_record`]): `OfferInformation$sellerOfRecord` is "[t]he entity
+        // responsible for selling the product under this offer", a role of the OFFER, while
+        // the record's own `publisher`/`manufacturer` names who published and made it.
+        let seller_of_record = offer_seller_of_record(&publisher);
         let model_type = row.pricing_model;
         let unit_type = row.pricing_unit;
         let unit_name = pricing_unit_display_name(unit_type);
@@ -4358,7 +4364,7 @@ fn seed_rows(
                 name_translations: BTreeMap::new(),
                 expiration_time: Some(next_year),
                 available_from_time: Some(month_ago),
-                seller_of_record: publisher.clone(),
+                seller_of_record: seller_of_record.clone(),
                 product_ids: vec![product_id],
                 offer_set_id: offer_set_id.clone(),
                 agreement_proposal_id: agreement_proposal_id(sequence, slug),
@@ -4367,7 +4373,9 @@ fn seed_rows(
                 // The documents this row's seller of record publishes, which is what an
                 // offer reports: a seller that publishes none gives its offers no such
                 // member at all.
-                seller_compliance_documents: seller_compliance_documents(seller_profile_id),
+                seller_compliance_documents: seller_compliance_documents(
+                    &seller_of_record.seller_profile_id,
+                ),
                 pricing_model: pricing_model(model_type),
                 // The dimension this offer's pricing is expressed in, which the listing it
                 // belongs to restates as its `pricingUnits`.
@@ -4415,7 +4423,7 @@ fn seed_rows(
                     available_from_time: Some(month_ago),
                     expiration_time: Some(next_year),
                     buyer_notes: None,
-                    seller_of_record: publisher,
+                    seller_of_record,
                     offer_ids: vec![offer_id],
                     visibility_scope: VISIBILITY_PUBLIC.to_string(),
                 },

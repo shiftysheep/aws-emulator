@@ -21,6 +21,12 @@
 //!   infrastructure. For the current state of a resource, describe it with the corresponding
 //!   Amazon Web Services service (Elastic Load Balancing, Amazon EC2, …)": every ARN reported is
 //!   asserted against the service that holds that resource.
+//! * `GatewayRoute$serviceUrl` is "the URL for accessing the service, including the `https://`
+//!   scheme" — the one value a client is handed and DIALS — so the authority it carries is an
+//!   address this emulator answers on, asserted through the workspace's one reading of that
+//!   question (`service_common::data_plane_addressing::authority_names_a_bound_socket`). Which
+//!   address that is for each form a published load-balancer address takes is pinned beside the
+//!   derivation itself, in this crate's `state::gateways::route_resources`.
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front door a
 //! client uses, so a response that is not computed from persisted state cannot pass.
@@ -555,13 +561,23 @@ async fn a_route_reports_the_resources_the_gateway_provisioned_for_it() {
         let reported = &answered["gatewayRoute"];
 
         // `serviceUrl`: "The URL for accessing the service, including the `https://` scheme" —
-        // the address the gateway's load balancer publishes.
+        // the address the gateway's load balancer publishes, which is a socket THIS EMULATOR
+        // answers on, since a client that reads the member opens a connection to it.
         let service_url = string(reported, "serviceUrl", case);
         assert_eq!(
             service_url,
             format!("https://{dns_name}"),
             "case {case:?}: expected the route {route_arn} to be reached at the address its \
              gateway's load balancer publishes, got {service_url:?}"
+        );
+        let published_authority =
+            ::service_common::data_plane_addressing::url_authority(&service_url);
+        assert!(
+            ::service_common::data_plane_addressing::authority_names_a_bound_socket(
+                published_authority
+            ),
+            "case {case:?}: expected the route {route_arn} to publish an address this emulator \
+             answers on, got {service_url:?}"
         );
 
         let groups = route_groups(&answered, case);

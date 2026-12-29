@@ -124,6 +124,7 @@ use crate::ops::types::{
 };
 mod acm_certificates;
 mod certificate_consumers;
+mod elemental_inference;
 mod job_clock;
 mod job_events;
 mod job_run;
@@ -138,6 +139,7 @@ mod system_catalog;
 mod version_selection;
 pub use acm_certificates::*;
 pub use certificate_consumers::*;
+pub use elemental_inference::*;
 pub use job_clock::*;
 pub use job_events::*;
 pub use job_run::*;
@@ -2851,6 +2853,17 @@ fn job_input_from_template(template: &InputTemplate) -> Input {
     }
 }
 
+/// Every output of every output group of these settings, in the order the settings state
+/// them — the ONE walk over `Settings.OutputGroups[].Outputs[]` in this module, so every
+/// reader that asks what a job writes asks it of the same list.
+fn settings_outputs(settings: &JobSettings) -> impl Iterator<Item = &Output> + '_ {
+    settings
+        .output_groups
+        .iter()
+        .flatten()
+        .flat_map(|group| group.outputs.iter().flatten())
+}
+
 /// The `FileInput` of every input in these job settings, in the order the settings state
 /// them — the ONE walk over `Settings.Inputs[].FileInput` in this module, so a caller
 /// reading a job's inputs and a caller probing them cannot disagree about what they are.
@@ -3315,13 +3328,10 @@ impl JobRecord {
         settings_input_files(&self.settings)
     }
 
-    /// Every output of every output group of this job's settings.
+    /// Every output of every output group of this job's settings, through the module's one
+    /// walk over them ([`settings_outputs`]).
     fn outputs(&self) -> impl Iterator<Item = &Output> + '_ {
-        self.settings
-            .output_groups
-            .iter()
-            .flatten()
-            .flat_map(|group| group.outputs.iter().flatten())
+        settings_outputs(&self.settings)
     }
 
     /// The `Codec` of every audio description every output of this job is encoded from —
@@ -3358,7 +3368,10 @@ impl JobRecord {
             client_request_token: self.client_request_token.clone(),
             created_at: Some(epoch_seconds(self.created_at)),
             current_phase: None,
-            elemental_inference_configuration: None,
+            // "The Elemental Inference configuration used in this job": the features this
+            // job's stored settings ask Elemental Inference for, read off those settings
+            // ([`elemental_inference_configuration`]).
+            elemental_inference_configuration: elemental_inference_configuration(&self.settings),
             // "The Elemental Inference settings used in this job": the settings the
             // submission stored, which is the request's own or the ones the template it
             // was created from carried.

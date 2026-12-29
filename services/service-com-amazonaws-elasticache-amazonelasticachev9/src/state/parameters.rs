@@ -256,9 +256,9 @@ pub fn version_rank(version: &str) -> (i32, i32) {
 /// engine holds that value to.
 ///
 /// The one row whose set is NOT written out in this column is the command-rename
-/// setting, whose published set is the engine's own command catalog rather than a
-/// literal ([`RENAME_COMMANDS_PARAMETER`]): its column is empty and the set is
-/// taken where the record is built ([`family_default_parameters`]).
+/// setting, whose published set is the engine's renameable-command list rather
+/// than a set of values ([`RENAME_COMMANDS_PARAMETER`]): its column is empty and
+/// the set is taken where the record is built ([`family_default_parameters`]).
 pub(super) struct ParameterRow(
     pub(super) &'static str,
     pub(super) &'static str,
@@ -312,31 +312,45 @@ const LIST_ENCODING_SIZE_IS_MODIFIABLE: bool = false;
 /// Named because it is the one row of either catalog whose published
 /// `Parameter$AllowedValues` lists the COMMANDS the setting may name rather than
 /// the values the setting may take, which both the read that reports it
-/// ([`renameable_commands`]) and the write that checks a value against it
+/// ([`RENAMEABLE_COMMANDS`]) and the write that checks a value against it
 /// ([`check_parameter_value`]) answer from.
 pub const RENAME_COMMANDS_PARAMETER: &str = "rename-commands";
 
 /// The `Parameter$AllowedValues` the command-rename setting publishes: the
-/// commands a rename may name, in one order.
+/// commands a rename may name, in the order the published catalog lists them.
 ///
-/// A rename can only name a command the engine HAS, so the set is this engine's
-/// own command catalog — the one statement of which commands a cache of this
-/// service answers
-/// ([`crate::state::cache_data_plane::commands::CATALOG`]) — spelled the way the
-/// published catalog spells a command name (upper case) and ordered by that
-/// name, so a client reading the set learns exactly the commands it may rename
-/// and the set cannot drift from the surface the data plane serves.
-pub(super) fn renameable_commands() -> String {
-    let mut commands: Vec<String> = super::cache_data_plane::commands::CATALOG
-        .iter()
-        .map(|command| command.name.to_ascii_uppercase())
-        .collect();
-    commands.sort();
-    commands.join(",")
-}
+/// Source: the renameable-command list of the ElastiCache User Guide's
+/// "Renaming commands" section, transcribed. The set is a catalog FACT about
+/// the setting, the same for every family line that publishes the row, and it is
+/// NOT the set of commands a cache answers: the engine withholds the commands a
+/// rename would make the service itself unable to run (the connection,
+/// configuration and cluster-administration commands among them) and it lists
+/// read-only and legacy spellings the published list carries in their own
+/// place. So the list is transcribed in the published ORDER — the engine's
+/// command order, with the spellings a later release appended at the end —
+/// rather than sorted, because a client reads `AllowedValues` as the catalog
+/// publishes it.
+pub const RENAMEABLE_COMMANDS: &str = concat!(
+    "APPEND,BITCOUNT,BITFIELD,BITOP,BITPOS,BLPOP,BRPOP,BRPOPLPUSH,BZPOPMIN,BZPOPMAX,CLIENT,",
+    "COMMAND,DBSIZE,DECR,DECRBY,DEL,DISCARD,DUMP,ECHO,EVAL,EVALSHA,EXEC,EXISTS,EXPIRE,EXPIREAT,",
+    "FLUSHALL,FLUSHDB,GEOADD,GEOHASH,GEOPOS,GEODIST,GEORADIUS,GEORADIUSBYMEMBER,GET,GETBIT,",
+    "GETRANGE,GETSET,HDEL,HEXISTS,HGET,HGETALL,HINCRBY,HINCRBYFLOAT,HKEYS,HLEN,HMGET,HMSET,HSET,",
+    "HSETNX,HSTRLEN,HVALS,INCR,INCRBY,INCRBYFLOAT,INFO,KEYS,LASTSAVE,LINDEX,LINSERT,LLEN,LPOP,",
+    "LPUSH,LPUSHX,LRANGE,LREM,LSET,LTRIM,MEMORY,MGET,MONITOR,MOVE,MSET,MSETNX,MULTI,OBJECT,",
+    "PERSIST,PEXPIRE,PEXPIREAT,PFADD,PFCOUNT,PFMERGE,PING,PSETEX,PSUBSCRIBE,PUBSUB,PTTL,PUBLISH,",
+    "PUNSUBSCRIBE,RANDOMKEY,READONLY,RENAME,RENAMENX,REPLICAOF,RESTORE,ROLE,RPOP,RPOPLPUSH,RPUSH,",
+    "RPUSHX,SADD,SCARD,SCRIPT,SDIFF,SDIFFSTORE,SELECT,SET,SETBIT,SETEX,SETNX,SETRANGE,SHUTDOWN,",
+    "SINTER,SINTERSTORE,SISMEMBER,SLAVEOF,SLOWLOG,SMEMBERS,SMOVE,SORT,SPOP,SRANDMEMBER,SREM,",
+    "STRLEN,SUBSCRIBE,SUNION,SUNIONSTORE,SWAPDB,TIME,TOUCH,TTL,TYPE,UNLINK,UNSUBSCRIBE,UNWATCH,",
+    "WAIT,WATCH,ZADD,ZCARD,ZCOUNT,ZINCRBY,ZINTERSTORE,ZLEXCOUNT,ZPOPMAX,ZPOPMIN,ZRANGE,",
+    "ZRANGEBYLEX,ZREVRANGEBYLEX,ZRANGEBYSCORE,ZRANK,ZREM,ZREMRANGEBYLEX,ZREMRANGEBYRANK,",
+    "ZREMRANGEBYSCORE,ZREVRANGE,ZREVRANGEBYSCORE,ZREVRANK,ZSCORE,ZUNIONSTORE,SCAN,SSCAN,HSCAN,",
+    "ZSCAN,XINFO,XADD,XTRIM,XDEL,XRANGE,XREVRANGE,XLEN,XREAD,XGROUP,XREADGROUP,XACK,XCLAIM,",
+    "XPENDING,GEORADIUS_RO,GEORADIUSBYMEMBER_RO,LOLWUT,XSETID,SUBSTR,BITFIELD_RO,ACL,STRALGO",
+);
 
 /// Whether the engine takes `value` for the command-rename setting whose
-/// published set is `allowed` ([`renameable_commands`]), or the reason it does
+/// published set is `allowed` ([`RENAMEABLE_COMMANDS`]), or the reason it does
 /// not.
 ///
 /// The setting's value is a list of command / new-name PAIRS rather than one of
@@ -1233,11 +1247,10 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         // the setting's own subject.
         "The commands renamed on this cache, each followed by the name it answers under.",
         "string",
-        // The value set of this row is not a literal: it is the commands the
-        // engine serves, taken from the engine's own command catalog where
+        // The value set of this row names COMMANDS rather than values, so it is
+        // taken from the published renameable-command list where
         // [`family_default_parameters`] builds the record (see
-        // [`renameable_commands`]), so the two cannot come to disagree about
-        // which commands exist.
+        // [`RENAMEABLE_COMMANDS`]).
         "",
         true,
         // The release the published catalog first carries the setting in: the
@@ -2089,8 +2102,7 @@ pub(super) fn node_type_specific_value(
     fn rounded_share(value: i64, percent: i64, whole: i64) -> i64 {
         (value * percent + whole / 2) / whole
     }
-    let share = |percent: i64| rounded_share(memory_bytes, percent, 100).to_string();
-    match name {
+    let share = |percent: i64| rounded_share(memory_bytes, percent, 100).to_string();    match name {
         // The data a Redis OSS / Valkey node may hold, in bytes: the node's
         // whole published capacity.
         "maxmemory" => Some(memory_bytes.to_string()),
@@ -2702,12 +2714,12 @@ pub fn family_default_parameters(family: &str) -> Option<BTreeMap<String, Parame
             value: (!node_type_specific).then(|| value.to_string()),
             description: description.to_string(),
             data_type: data_type.to_string(),
-            // The one published row whose value set is not a literal of the
-            // table: the commands the rename setting may name are the commands
-            // the engine serves, so that set is taken from the engine's own
-            // command catalog ([`renameable_commands`]).
+            // The one published row whose value set names commands rather than
+            // values: the commands the rename setting may name are the ones the
+            // published renameable-command list carries, in its own order
+            // ([`RENAMEABLE_COMMANDS`]).
             allowed_values: if name == RENAME_COMMANDS_PARAMETER {
-                Some(renameable_commands())
+                Some(RENAMEABLE_COMMANDS.to_string())
             } else {
                 (!allowed_values.is_empty()).then(|| allowed_values.to_string())
             },

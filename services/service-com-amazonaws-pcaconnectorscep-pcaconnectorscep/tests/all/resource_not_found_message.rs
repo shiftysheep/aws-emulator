@@ -403,10 +403,10 @@ async fn tear_down_connector(
     harness::release_pending(engine, arn);
 }
 
-/// Assert one answer is the 404 the rule requires: the sentence naming the TYPE of the resource
-/// that was not found, the `ResourceId` it was handed, and `kind` in `ResourceType` — a resource
-/// KIND of this service for one of its own resources, whether the call addressed it or referenced
-/// it, and the referenced certificate authority's own type for a resource of Private CA.
+/// Assert one answer is the 404 the rule requires: the sentence naming the word the refusal is
+/// about, the `ResourceId` it was handed, and `kind` in `ResourceType` — a resource KIND of this
+/// service for a call ADDRESSED AT one of its resources, and the request MEMBER that carried it
+/// for a reference a create resolved.
 fn assert_not_found(
     answer: &Answer,
     case: &str,
@@ -848,15 +848,15 @@ async fn a_create_words_its_sentence_from_the_member_its_reference_arrived_in() 
 }
 
 // ---------------------------------------------------------------------------
-// Every 404 of this service states its sentence from the type of the resource that is missing.
+// Every 404 of this service states its sentence from the word the call could not resolve.
 // ---------------------------------------------------------------------------
 
 /// Whichever operation answers this error, and whichever ARN it was handed, the sentence opens
-/// with the resource TYPE of the resource that was not found — a kind of this service for its own
-/// resources, the referenced certificate authority's own type for Private CA's — and closes on
-/// the `ResourceId` field, with `ResourceType` carrying that same word, so a client that parses
-/// the `Message` and a client that branches on `ResourceType` are each told what the call could
-/// not resolve.
+/// with the word the refusal is about — a resource KIND of this service for a call addressed at
+/// one of its resources, the request MEMBER that carried it for a reference a create resolved —
+/// and closes on the `ResourceId` field, with `ResourceType` carrying that same word, so a client
+/// that parses the `Message` and a client that branches on `ResourceType` are each told what the
+/// call could not resolve.
 #[tokio::test]
 async fn every_404_states_its_sentence_from_the_word_the_call_could_not_resolve() {
     for row in DOMAIN_ROWS {

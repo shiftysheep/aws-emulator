@@ -9,7 +9,8 @@
 //! 1. A member is held to the LENGTH its own member documents, per operation:
 //!    `RunTask$clientToken` is "up to 64 characters", `RunTask$startedBy` "up to 128 letters
 //!    ... are allowed" and `StartTask$startedBy` up to 36, so the same text is served by one
-//!    placement and refused by the other.
+//!    placement and refused by the other — each in the sentence that member's own bound is
+//!    stated in.
 //! 2. A request may not ask a resource to carry more tags than one may hold ("Maximum number
 //!    of tags per resource - 50"): the request is refused as the CLIENT error it is, with the
 //!    one fixed sentence this API states that limit in — whichever operation carried the tags.
@@ -17,9 +18,10 @@
 //!    `deploymentConfiguration.alarms` turned on under any other deployment controller is
 //!    refused ("You can only use the `DeploymentAlarms` method to detect failures when the
 //!    `DeploymentController` is set to `ECS`").
-//! 4. An `AWS_LAMBDA` lifecycle hook has to name the function it invokes
-//!    (`DeploymentLifecycleHook$hookTargetArn`: "You must provide this parameter when
-//!    configuring an `AWS_LAMBDA` lifecycle hook").
+//! 4. An `AWS_LAMBDA` lifecycle hook has to name BOTH the function it invokes
+//!    (`DeploymentLifecycleHook$hookTargetArn`) and the role it is invoked under
+//!    (`DeploymentLifecycleHook$roleArn`: "the IAM role that grants Amazon ECS permission to
+//!    call Lambda functions on your behalf"), and one sentence covers either one missing.
 //! 5. A container's `resourceRequirements` may only ask for what its own `ResourceType`
 //!    documents: Neuron devices are reserved whole ("the value must be `ALL`"), in at most one
 //!    container of a task, and only on Managed Instances.
@@ -55,6 +57,11 @@ const TAG_LIMIT: &str = "Tag Limit Exceeded.";
 
 /// How many tags one resource may carry (`state`'s `MAX_TAGS_PER_RESOURCE`).
 const MAX_TAGS: usize = 50;
+
+/// The sentence a deployment lifecycle hook that could not be invoked as configured earns
+/// (`state`'s `LAMBDA_HOOK_ARNS_REQUIRED_MESSAGE`).
+const LAMBDA_HOOK_ARNS_MISSING: &str =
+    "Role arn or Hook Target arn is missing for one or more deployment lifecycle hooks";
 
 /// `tags` holding `count` distinct entries.
 fn tags(count: usize) -> Value {
@@ -103,11 +110,19 @@ async fn a_placement_is_refused_for_text_past_the_length_its_own_member_document
             status, 400,
             "case {case:?}: expected the placement to be refused, got {status} with {parsed}"
         );
+        // The idempotency token has a sentence of its own, naming the token as the API's prose
+        // does and the bound it was weighed against; the other members state the member and its
+        // bound.
+        let expected = if *member == "clientToken" {
+            format!("Client Token must have length less than or equal to {bound}")
+        } else {
+            format!("{member} longer than {bound}.")
+        };
         let code = parsed["__type"].as_str().unwrap_or_default();
         let message = parsed["message"].as_str().unwrap_or_default();
         assert!(
-            code.contains(INVALID_PARAMETER) && message == format!("{member} longer than {bound}."),
-            "case {case:?}: expected the member and its bound to be named, got {parsed}"
+            code.contains(INVALID_PARAMETER) && message == expected,
+            "case {case:?}: expected {expected:?}, got {parsed}"
         );
         assert!(
             !message.contains(&text),
@@ -292,30 +307,41 @@ async fn deployment_alarms_need_the_controller_whose_rollout_they_watch() {
 }
 
 #[tokio::test]
-async fn a_function_lifecycle_hook_must_name_the_function_it_invokes() {
+async fn a_function_lifecycle_hook_must_name_the_arns_it_is_invoked_with() {
     let router = service();
     cluster_with_capacity(&router, "hookscluster", "setup").await;
     register_definition(&router, "hooksfamily", "setup").await;
     let function = "arn:aws:lambda:us-west-2:000000000000:function:gate";
     let role = "arn:aws:iam::000000000000:role/hooks";
 
-    // (case, the hook's target type, the hook target it names, refused)
-    let rows: &[(&str, Option<&str>, Option<&str>, bool)] = &[
-        ("a function hook naming its function", Some("AWS_LAMBDA"), Some(function), false),
-        ("a function hook naming no target", Some("AWS_LAMBDA"), None, true),
-        ("a hook that names no target type at all", None, None, true),
-        ("a pause hook, which needs no target", Some("PAUSE"), None, false),
+    // The case, the hook's target type, the hook target it names, the role it names, and
+    // whether the create is refused.
+    type HookRow = (&'static str, Option<&'static str>, Option<&'static str>, Option<&'static str>, bool);
+
+    let rows: &[HookRow] = &[
+        (
+            "a function hook naming both ARNs",
+            Some("AWS_LAMBDA"),
+            Some(function),
+            Some(role),
+            false,
+        ),
+        ("a function hook naming no target", Some("AWS_LAMBDA"), None, Some(role), true),
+        ("a function hook naming no role", Some("AWS_LAMBDA"), Some(function), None, true),
+        ("a function hook naming neither", Some("AWS_LAMBDA"), None, None, true),
+        ("a hook that names no target type at all", None, None, Some(role), true),
+        ("a pause hook, which invokes nothing", Some("PAUSE"), None, None, false),
     ];
-    for (index, (case, target_type, target, refused)) in rows.iter().enumerate() {
-        let mut hook = json!({
-            "roleArn": role,
-            "lifecycleStages": ["PRE_SCALE_UP"],
-        });
+    for (index, (case, target_type, target, named_role, refused)) in rows.iter().enumerate() {
+        let mut hook = json!({ "lifecycleStages": ["PRE_SCALE_UP"] });
         if let Some(target_type) = target_type {
             hook["targetType"] = json!(target_type);
         }
         if let Some(target) = target {
             hook["hookTargetArn"] = json!(target);
+        }
+        if let Some(named_role) = named_role {
+            hook["roleArn"] = json!(named_role);
         }
         let request = json!({
             "cluster": "hookscluster",
@@ -333,10 +359,11 @@ async fn a_function_lifecycle_hook_must_name_the_function_it_invokes() {
             let code = parsed["__type"].as_str().unwrap_or_default();
             let message = parsed["message"].as_str().unwrap_or_default();
             assert!(
-                status == 400 && code.contains(INVALID_PARAMETER)
-                    && message.contains("hookTargetArn"),
-                "case {case:?}: expected the member the hook needs to be named, got {status} \
-                 with {parsed}"
+                status == 400
+                    && code.contains(INVALID_PARAMETER)
+                    && message == LAMBDA_HOOK_ARNS_MISSING,
+                "case {case:?}: expected 400 {INVALID_PARAMETER} {LAMBDA_HOOK_ARNS_MISSING:?}, \
+                 got {status} with {parsed}"
             );
         } else {
             assert_eq!(
@@ -391,7 +418,19 @@ async fn a_neuron_device_requirement_is_held_to_what_its_own_resource_type_docum
             "every Neuron device on an EC2 revision",
             json!([{ "type": "NeuronDevice", "value": "ALL" }]),
             &["EC2"],
-            Some("NeuronDevice resource is only supported on Managed Instances."),
+            Some("Tasks using the EC2 launch type do not support NeuronDevice resource requirements."),
+        ),
+        (
+            "every Neuron device on a revision validated against nothing",
+            json!([{ "type": "NeuronDevice", "value": "ALL" }]),
+            &[],
+            Some("Tasks using the EC2 launch type do not support NeuronDevice resource requirements."),
+        ),
+        (
+            "every Neuron device on a revision validated against both",
+            json!([{ "type": "NeuronDevice", "value": "ALL" }]),
+            &["MANAGED_INSTANCES", "EC2"],
+            None,
         ),
         (
             "a GPU count, which that kind does take",
@@ -537,15 +576,15 @@ async fn a_service_volume_configuration_names_a_volume_the_revision_configures_a
             "a volume the revision never declared",
             "elsewhere",
             true,
-            "The name of the volume 'elsewhere' must match the name of a volume that was \
-             configuredAtLaunch in the task definition.",
+            "The volume name 'elsewhere' in your request does not have a matching volume in \
+             your Task Definition that is configurable at launch.",
         ),
         (
             "a volume named nothing at all",
             "",
             true,
-            "The name of the volume '' must match the name of a volume that was \
-             configuredAtLaunch in the task definition.",
+            "The volume name '' in your request does not have a matching volume in your Task \
+             Definition that is configurable at launch.",
         ),
     ];
     for (index, (case, volume, with_role, expected)) in rows.iter().enumerate() {

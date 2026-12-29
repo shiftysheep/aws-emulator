@@ -36,12 +36,16 @@ const PIPELINE_TARGET: &str = "CodePipeline_20150709";
 /// A `roleArn` satisfying `RoleArn`'s modelled pattern. IAM is not mounted here, so no
 /// role lookup has an answer and the declarations are accepted (only a definitive "no such
 /// role" refuses one).
-const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/service-role/cp";
+///
+/// `pub(crate)` with the harness below: the `artifact_store_key_in_the_signed_region` suite
+/// drives the same signed, multi-Region emulator through it rather than growing a second
+/// copy of it.
+pub(crate) const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/service-role/cp";
 
 /// The Region a request that states none is served in: "If you don't specify a Region, the
 /// bucket is created in the US East (N. Virginia) Region (us-east-1)" (`CreateBucket`),
 /// which is also the Region this service mints an unsigned request's ARNs in.
-const DEFAULT_REGION: &str = "us-east-1";
+pub(crate) const DEFAULT_REGION: &str = "us-east-1";
 
 /// The stage every pipeline here carries after the one under test, and the manual approval
 /// in it: an approval does no work of its own, so the action before it is what settles its
@@ -62,21 +66,22 @@ const WORKER_PROVIDER: &str = "MyWorker";
 /// Each step of an execution becomes due `state::execution::ACTION_STEP` after the one
 /// before it, so this is a generous ceiling at which a test reports what it last saw
 /// rather than a schedule anything is timed against.
-const WAIT: Duration = Duration::from_secs(60);
+pub(crate) const WAIT: Duration = Duration::from_secs(60);
 
 /// How often a wait looks again.
-const LOOK: Duration = Duration::from_millis(50);
+pub(crate) const LOOK: Duration = Duration::from_millis(50);
 
-/// One emulator with request authentication ON: CodePipeline and Amazon S3 on one engine,
-/// so a source action's read reaches the object store the way the assembled emulator does
-/// — and every request, this suite's own and the ones the execution plane makes for an
-/// action, carries a signature the emulator VERIFIES.
-struct Emulator {
+/// One emulator with request authentication ON: CodePipeline, Amazon S3 and AWS KMS on one
+/// engine, so a source action's read reaches the object store and the data key its artifact
+/// is encrypted under reaches the key service the way the assembled emulator does — and
+/// every request, this suite's own and the ones the execution plane makes for an action,
+/// carries a signature the emulator VERIFIES.
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: std::sync::Arc<engine::InMemoryEngine> =
             std::sync::Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
@@ -89,6 +94,12 @@ impl Emulator {
             ),
         );
         router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+            std::sync::Arc::clone(&engine),
+        ));
+        // The key an artifact store declares is a key of the KMS service: the engine takes
+        // the data key each artifact object is encrypted under from it, so without KMS
+        // mounted there is no key for that encryption to come from.
+        router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
             std::sync::Arc::clone(&engine),
         ));
         Self { router }
@@ -106,6 +117,23 @@ impl Emulator {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> (u16, Vec<u8>) {
+        let (status, _, answered) = self
+            .answered(signing_name, region, method, url, headers, body)
+            .await;
+        (status, answered)
+    }
+
+    /// The same dispatch, with the response HEADERS as well: what Amazon S3 reports about an
+    /// object it answers no body for travels in them.
+    async fn answered(
+        &self,
+        signing_name: &str,
+        region: &str,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> (u16, ::http::HeaderMap, Vec<u8>) {
         let minted = ::emulator_server::SigV4Authenticator::minted_credentials()
             .expect("turning request authentication on publishes this process's key pair");
         let host = url
@@ -137,7 +165,7 @@ impl Emulator {
         let request = ::http::Request::from_parts(parts, bytes::Bytes::from(signed_body));
         let response = self.router.dispatch(request).await;
         let (parts, answered) = response.into_parts();
-        (parts.status.as_u16(), answered.to_vec())
+        (parts.status.as_u16(), parts.headers, answered.to_vec())
     }
 
     /// One CodePipeline operation in `region`, as its status and parsed body.
@@ -169,7 +197,7 @@ impl Emulator {
     }
 
     /// One CodePipeline operation that must succeed.
-    async fn cp_ok(&self, region: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn cp_ok(&self, region: &str, operation: &str, body: &Value) -> Value {
         let (status, response) = self.cp(region, operation, body).await;
         assert_eq!(
             status, 200,
@@ -178,8 +206,75 @@ impl Emulator {
         response
     }
 
+    /// One KMS operation in `region` that must succeed.
+    ///
+    /// KMS speaks `awsJson1_1` under the `TrentService` target prefix
+    /// (`smithy_query query="service_info"` of the KMS model -> `service: TrentService`,
+    /// `protocols: [awsJson1_1]`), at the endpoint of the Region it is signed for.
+    pub(crate) async fn kms(&self, region: &str, operation: &str, body: &Value) -> Value {
+        let (status, answered) = self
+            .send(
+                "kms",
+                region,
+                "POST",
+                &format!("https://kms.{region}.amazonaws.com/"),
+                &[
+                    ("content-type", "application/x-amz-json-1.1"),
+                    ("x-amz-target", &format!("TrentService.{operation}")),
+                ],
+                body.to_string().as_bytes(),
+            )
+            .await;
+        let parsed: Value = serde_json::from_slice(&answered).unwrap_or(Value::Null);
+        assert_eq!(
+            status, 200,
+            "{operation} in {region}: expected HTTP 200, got {status} with {parsed}"
+        );
+        parsed
+    }
+
+    /// What Amazon S3 reports ABOUT one object in `region`: the status of the `HEAD` and the
+    /// headers it answered, which is where the server-side encryption an object carries is
+    /// reported.
+    pub(crate) async fn head_object(
+        &self,
+        region: &str,
+        bucket: &str,
+        key: &str,
+    ) -> (u16, ::http::HeaderMap) {
+        let (status, headers, _) = self
+            .answered(
+                "s3",
+                region,
+                "HEAD",
+                &format!("https://s3.{region}.amazonaws.com/{bucket}/{key}"),
+                &[],
+                b"",
+            )
+            .await;
+        (status, headers)
+    }
+
+    /// Read one object in `region`: the status, and the bytes it answered.
+    pub(crate) async fn get_object(
+        &self,
+        region: &str,
+        bucket: &str,
+        key: &str,
+    ) -> (u16, Vec<u8>) {
+        self.send(
+            "s3",
+            region,
+            "GET",
+            &format!("https://s3.{region}.amazonaws.com/{bucket}/{key}"),
+            &[],
+            b"",
+        )
+        .await
+    }
+
     /// Create a bucket in `region` and write `key` into it.
-    async fn source_object(&self, region: &str, bucket: &str, key: &str, body: &[u8]) {
+    pub(crate) async fn source_object(&self, region: &str, bucket: &str, key: &str, body: &[u8]) {
         // "If you don't specify a Region, the bucket is created in the US East (N.
         // Virginia) Region (us-east-1)" (`CreateBucket`), and a request to another
         // Region's endpoint has to STATE that Region as its location constraint — so a
@@ -277,7 +372,7 @@ async fn action_state(
 
 /// Wait until `action` of `stage` reports a status an action stops at, answering what
 /// `GetPipelineState` then reports for it.
-async fn settled_action(
+pub(crate) async fn settled_action(
     emulator: &Emulator,
     case: &str,
     region: &str,
@@ -308,7 +403,7 @@ async fn settled_action(
 
 /// Wait until the newest execution of `pipeline` reports a status an execution stops at,
 /// answering `(its id, that status)`.
-async fn settled_execution(
+pub(crate) async fn settled_execution(
     emulator: &Emulator,
     case: &str,
     region: &str,
@@ -348,7 +443,12 @@ async fn settled_execution(
 }
 
 /// The action-execution detail `ListActionExecutions` reports for `action`.
-async fn action_execution(emulator: &Emulator, region: &str, pipeline: &str, action: &str) -> Value {
+pub(crate) async fn action_execution(
+    emulator: &Emulator,
+    region: &str,
+    pipeline: &str,
+    action: &str,
+) -> Value {
     let listed = emulator
         .cp_ok(region, "ListActionExecutions", &json!({"pipelineName": pipeline}))
         .await;

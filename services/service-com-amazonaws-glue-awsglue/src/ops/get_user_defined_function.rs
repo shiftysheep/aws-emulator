@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetUserDefinedFunction
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetUserDefinedFunction`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetUserDefinedFunction::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! "Retrieves a specified function definition from the Data Catalog": the record
+//! `CreateUserDefinedFunction` wrote onto [`crate::state::DatabaseEntry::functions`], read back
+//! exactly as it was persisted and attributed to the catalog and the database that hold it. A
+//! catalog this endpoint does not serve, a database it does not hold and a name that database
+//! holds no function under are each `EntityNotFoundException`.
+//!
+//! A read, so nothing is written: the record is reported as it stands.
 //!
 //! ## Shape of an operation
 //!
@@ -90,9 +91,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // here — hence the `GetUserDefinedFunctionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#GetUserDefinedFunction")]
+// `AccessDeniedException` is carried as an EXTRA error, as it is on the catalog's other read
+// paths (`get_partition`): a catalog reachable only through its own resource policy and a
+// caller an identity policy denies are both refusals of the CALLER, which is that shape
+// whatever the operation's own `errors` list spells.
+#[smithy_macros::operation_error(
+    "com.amazonaws.glue#GetUserDefinedFunction",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum GetUserDefinedFunctionErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     EntityNotFoundException(EntityNotFoundException),
     GlueEncryptionException(GlueEncryptionException),
     InternalServiceException(InternalServiceException),
@@ -151,18 +160,91 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetUserDefinedFunction` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetUserDefinedFunctionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetUserDefinedFunction"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetUserDefinedFunctionErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue Data Catalog store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
+        // The CATALOG the request addresses is resolved and judged BEFORE the database inside it
+        // is looked up, so a request addressing no catalog this endpoint serves is never
+        // reported as a missing database (`crate::state::catalog_refusal`).
+        if let Some(refusal) =
+            crate::state::catalog_refusal(&state.lock(), &catalog_id, &region, Self::NAME)
+        {
+            return Err(catalog_refused(refusal));
+        }
+        // Whether IAM lets the CALLER read this database's functions is decided on the database
+        // they belong to, which is the resource a function call is taken on
+        // (`crate::state::identity_authorization`).
+        if let Some(message) = crate::state::identity_refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::database_arn(&region, &catalog_id, &input.database_name),
+        ) {
+            return Err(GetUserDefinedFunctionErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        let store = state.lock();
+        let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
+            return Err(not_found(crate::state::messages::database_not_found(
+                &input.database_name,
+            )));
+        };
+        let Some(function) = database.functions.get(&input.function_name) else {
+            return Err(not_found(crate::state::messages::function_not_found(
+                &input.function_name,
+            )));
+        };
+        Ok(GetUserDefinedFunctionOutput {
+            user_defined_function: Some(
+                function.to_user_defined_function(&catalog_id, &database.name),
+            ),
+        })
     }
+}
+
+/// This operation's modelled refusal for an address that names nothing this endpoint holds.
+fn not_found(message: String) -> GetUserDefinedFunctionError {
+    GetUserDefinedFunctionErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// The catalog's own refusal, raised as the modelled exception its kind names — so a request
+/// addressing a catalog this endpoint does not serve is answered exactly as every other Data
+/// Catalog call answers it.
+fn catalog_refused(refusal: crate::state::CatalogRefusal) -> GetUserDefinedFunctionError {
+    match refusal {
+        crate::state::CatalogRefusal::Invalid(message) => {
+            GetUserDefinedFunctionErrorModeled::InvalidInputException(InvalidInputException {
+                message: Some(message),
+                from_federation_source: None,
+            })
+        }
+        crate::state::CatalogRefusal::NotFound(message) => {
+            GetUserDefinedFunctionErrorModeled::EntityNotFoundException(EntityNotFoundException {
+                message: Some(message),
+                from_federation_source: None,
+            })
+        }
+        crate::state::CatalogRefusal::NotAuthorized(message) => {
+            GetUserDefinedFunctionErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: Some(message),
+            })
+        }
+    }
+    .into()
 }

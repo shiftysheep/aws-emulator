@@ -299,11 +299,13 @@ const MISSING_CONFIGURATION: &str =
 
 /// The sentence a launch earns for a configuration that names no `configuredAtLaunch`
 /// volume of the revision it runs — `RunTaskRequest$volumeConfigurations`: "The `name` of
-/// the volume must match the `name` from the task definition".
+/// the volume must match the `name` from the task definition". Amazon ECS words it about the
+/// name the request sent and the task definition it was matched against, so that name is the
+/// one variable part.
 fn unmatched_configuration(volume_name: &str) -> String {
     format!(
-        "The name of the volume '{volume_name}' must match the name of a volume that was \
-         configuredAtLaunch in the task definition."
+        "The volume name '{volume_name}' in your request does not have a matching volume in \
+         your Task Definition that is configurable at launch."
     )
 }
 

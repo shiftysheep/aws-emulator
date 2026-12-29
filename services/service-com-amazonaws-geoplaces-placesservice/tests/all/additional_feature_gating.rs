@@ -28,7 +28,7 @@ const FEATURE_ACCESS: &str = "Access";
 /// See [`FEATURE_ACCESS`].
 const FEATURE_CONTACT: &str = "Contact";
 /// See [`FEATURE_ACCESS`].
-const FEATURE_TIME_ZONE: &str = "TimeZone";
+pub(crate) const FEATURE_TIME_ZONE: &str = "TimeZone";
 
 /// The reported members an additional feature gates, each with the feature that
 /// asks for it: `Contacts` (`Contact`), `AccessPoints` (`Access`) and `TimeZone`
@@ -40,8 +40,8 @@ const GATED: [(&str, &str); 3] = [
 ];
 
 /// One operation that declares `AdditionalFeatures`.
-struct Projection {
-    operation: &'static str,
+pub(crate) struct Projection {
+    pub(crate) operation: &'static str,
     /// The gated members this operation's own result shape declares. Geocode,
     /// ReverseGeocode and Suggest declare no `Contacts`, so no feature set makes
     /// them report one.
@@ -49,7 +49,7 @@ struct Projection {
     /// The features this operation's own `*AdditionalFeature` enum declares, among
     /// the three above: a value outside the enum is refused before the handler
     /// runs, so a request only ever asks for these.
-    features: &'static [&'static str],
+    pub(crate) features: &'static [&'static str],
 }
 
 /// Every operation that gates a reported member behind `AdditionalFeatures`, with
@@ -58,7 +58,7 @@ struct Projection {
 /// `SearchNearbyAdditionalFeature`, `GeocodeAdditionalFeature`,
 /// `ReverseGeocodeAdditionalFeature` and `SuggestAdditionalFeature` enums and the
 /// matching result shapes).
-const PROJECTIONS: [Projection; 6] = [
+pub(crate) const PROJECTIONS: [Projection; 6] = [
     Projection {
         operation: "GetPlace",
         members: &["Contacts", "AccessPoints", "TimeZone"],
@@ -132,7 +132,7 @@ const ROWS: [Row; 3] = [
 ];
 
 /// The catalog record a row names, found by the place's own name and `PlaceType`.
-fn seeded(emulator: &Emulator, name: &str, place_type: &str) -> Place {
+pub(crate) fn seeded(emulator: &Emulator, name: &str, place_type: &str) -> Place {
     emulator
         .catalog()
         .into_iter()
@@ -158,7 +158,7 @@ fn clear_gated_records(emulator: &Emulator, place_id: &str) {
 
 /// The features of `asked` this operation can be sent: a value its own enum does
 /// not declare is refused at the boundary, so it never reaches a handler.
-fn declared<'a>(projection: &Projection, asked: &'a [&'a str]) -> Vec<&'a str> {
+pub(crate) fn declared<'a>(projection: &Projection, asked: &'a [&'a str]) -> Vec<&'a str> {
     asked
         .iter()
         .copied()
@@ -168,7 +168,7 @@ fn declared<'a>(projection: &Projection, asked: &'a [&'a str]) -> Vec<&'a str> {
 
 /// The request form for one operation, asking for `asked`: `(path, body)`, with no
 /// `AdditionalFeatures` member at all when nothing is asked for.
-fn request(operation: &str, place: &Place, asked: &[&str]) -> (String, Option<Value>) {
+pub(crate) fn request(operation: &str, place: &Place, asked: &[&str]) -> (String, Option<Value>) {
     let at = json!([place.position[0], place.position[1]]);
     let mut body = match operation {
         "GetPlace" => {
@@ -201,7 +201,12 @@ fn request(operation: &str, place: &Place, asked: &[&str]) -> (String, Option<Va
 }
 
 /// Send one request, requiring a success.
-async fn project(emulator: &Emulator, case: &str, path: &str, body: Option<&Value>) -> Value {
+pub(crate) async fn project(
+    emulator: &Emulator,
+    case: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Value {
     match body {
         Some(body) => emulator.post_ok(case, path, body).await,
         None => emulator.get_ok(case, path).await,
@@ -211,7 +216,7 @@ async fn project(emulator: &Emulator, case: &str, path: &str, body: Option<&Valu
 /// The object a response reports FOR one place, found by the `PlaceId` it reports,
 /// whichever member nests it: the GetPlace response itself, a search result item,
 /// or the `Place` a suggestion nests.
-fn reported_for(value: &Value, place_id: &str) -> Option<Value> {
+pub(crate) fn reported_for(value: &Value, place_id: &str) -> Option<Value> {
     match value {
         Value::Object(members) => {
             if members.get("PlaceId").and_then(Value::as_str) == Some(place_id) {

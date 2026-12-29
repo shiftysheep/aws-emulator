@@ -766,6 +766,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::StartKeyMismatchDetail::InvalidToken,
             )
             .map_err(lift)?;
+            // A page resumes at a key the condition SELECTS — "The primary key of the
+            // first item that this operation will evaluate" (`Query$ExclusiveStartKey`)
+            // — whichever schema the query walks; a key outside what the condition
+            // selects is refused rather than paged from, by the half of the condition
+            // it falls outside ([`KeyCondition::starts_within`]).
+            //
+            // WHERE THE TOKEN FALLS IS ASKED FIRST, ahead of the query-shape refusal below: a
+            // token the condition does not select is refused for the boundary it fell outside
+            // whatever shape the condition has, so the sentence about the condition's own
+            // reach is never stated about a token the condition had already placed outside it
+            // ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`] is about the QUERY and nothing about
+            // the token, so it answers only a token the condition does select).
+            if let Some(message) = condition.starts_within(table, start).map_err(lift)? {
+                return Err(crate::scaffolded::Scaffolded::validation(message));
+            }
             // A condition that pins EVERY element of the TABLE'S OWN key leaves at most one
             // row for this query to return — "the primary key uniquely identifies each item
             // in the table" — so it reports no page and there is nothing for a token to
@@ -773,22 +788,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`]). Asked of a base-table query alone,
             // because a SECONDARY INDEX's key identifies no single entry: a fully pinned
             // condition over an index still walks a page of entries and resumes from the
-            // token this handler itself reported. Asked BEFORE the token is placed against
-            // the condition's boundaries below: a query that can return at most one row
-            // cannot be restarted from a token inside that one key or from one outside it,
-            // so where the token falls decides nothing.
+            // token this handler itself reported.
             if index.is_none() && condition.selects_one_key() {
                 return Err(crate::scaffolded::Scaffolded::validation(
                     START_KEY_ON_ONE_KEY_QUERY_MESSAGE,
                 ));
-            }
-            // A page resumes at a key the condition SELECTS — "The primary key of the
-            // first item that this operation will evaluate" (`Query$ExclusiveStartKey`)
-            // — whichever schema the query walks; a key outside what the condition
-            // selects is refused rather than paged from, by the half of the condition
-            // it falls outside ([`KeyCondition::starts_within`]).
-            if let Some(message) = condition.starts_within(table, start).map_err(lift)? {
-                return Err(crate::scaffolded::Scaffolded::validation(message));
             }
             // "Use this value to start a new operation, EXCLUDING this value in the
             // new request" (`Query$LastEvaluatedKey`): resume strictly after the key
@@ -1059,10 +1063,13 @@ const START_KEY_OUTSIDE_RANGE_PREDICATE_MESSAGE: &str =
 /// above nor the invalid-token sentence a token that is no key of the schema earns
 /// ([`crate::state::START_KEY_INVALID_MESSAGE`]).
 ///
-/// It is what such a query answers WHEREVER the token falls — inside the one key the condition
-/// selects or outside it — because the query that cannot be restarted is the same query either
-/// way, so it is stated AHEAD of the comparisons that place a token against the condition's
-/// boundaries ([`KeyCondition::starts_within`]).
+/// It answers the token the condition DOES select — the one key it pins — and is stated BEHIND
+/// the comparisons that place a token against the condition's boundaries
+/// ([`KeyCondition::starts_within`]): a token the condition places outside its partition or
+/// outside what its sort-key comparison admits is refused for that boundary, which is the
+/// correction such a caller has to make, and a caller told instead that the query cannot be
+/// restarted would drop a token that is merely in the wrong place. So the two sub-cases are
+/// told apart by where the token falls, and this sentence is the one the query shape earns.
 ///
 /// A SECONDARY INDEX's key identifies no single entry of the table — many items may carry one
 /// `gpk`/`gsk` pair — so a fully pinned condition read through one still walks a page of
@@ -2851,7 +2858,7 @@ impl Parser<'_> {
                 parser.at += 1;
                 Ok(parser.placeholder_value(&placeholder))
             }
-            Some(Token::Name(_)) => Err(multiple_attribute_names_in_one_condition()),
+            Some(Token::Name(name)) => Err(parser.name_in_a_value_position(&name)),
             Some(Token::BeginsWith) => Err(nested_operation_key_condition()),
             _ => Err(parser.syntax()),
         })
@@ -2871,6 +2878,29 @@ impl Parser<'_> {
                 Operand::Undefined(placeholder.to_string())
             }
         }
+    }
+
+    /// How a NAME written where this grammar reads a value is refused.
+    ///
+    /// A bare word the request did not substitute through `ExpressionAttributeNames` is read
+    /// as the RESERVED WORD it is wherever it stands — "to access an attribute whose name
+    /// conflicts with a DynamoDB reserved word" is what that map is for
+    /// (`Query$ExpressionAttributeNames`) — so such a word is no attribute name for this
+    /// member's own rules to judge, and the refusal is the reserved-word one, naming the word
+    /// the caller has to substitute ([`crate::state::check_reserved_attribute_name`], the one
+    /// statement of the rule every expression member of this service keeps). Only once the word
+    /// IS a name this member could read does the member's own rule about the condition's shape
+    /// answer, which for a name in this position is the condition between two attributes it
+    /// states ([`multiple_attribute_names_in_one_condition`]).
+    fn name_in_a_value_position(&mut self, token: &str) -> crate::state::RequestError {
+        if !token.starts_with('#') {
+            if let Err(refusal) =
+                crate::state::check_reserved_attribute_name(KEY_CONDITION_MEMBER, token)
+            {
+                return refusal;
+            }
+        }
+        multiple_attribute_names_in_one_condition()
     }
 
     /// `#alias` resolves through `ExpressionAttributeNames`; any other name is the

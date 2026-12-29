@@ -36,7 +36,8 @@
 
 use super::ec2_query::{
     assert_published_ebs, core_counts_in_domains_of, described_instance_type,
-    instance_type_member_number, reported_instance_type_list, required_instance_type_member,
+    instance_type_member_number, paired_core_counts_in_domains_of, reported_instance_type_list,
+    required_instance_type_member,
 };
 
 /// The Region every call here is signed for; the catalog is the same in each.
@@ -50,6 +51,10 @@ enum PublishedCores {
     /// Every count up to the cores of ONE of the memory domains the size's share of the host is
     /// spread over, and the multiples of them above that.
     InDomainsOf(i64),
+    /// The EVEN counts of one such domain, from four up, and the multiples of a whole domain
+    /// above that: the ladder of a width whose domain is wide enough for its cores to be
+    /// configured a pair at a time.
+    InPairedDomainsOf(i64),
 }
 
 impl PublishedCores {
@@ -59,6 +64,10 @@ impl PublishedCores {
         match self {
             Self::EveryCount => (1..=cores).map(|count| count.to_string()).collect(),
             Self::InDomainsOf(domain) => core_counts_in_domains_of(cores, domain)
+                .iter()
+                .map(|count| count.to_string())
+                .collect(),
+            Self::InPairedDomainsOf(domain) => paired_core_counts_in_domains_of(cores, domain)
                 .iter()
                 .map(|count| count.to_string())
                 .collect(),
@@ -165,7 +174,7 @@ async fn published_general_purpose_rows_are_served_per_instance_type() {
             card_gbps: (50.0, 50.0),
             ena_queues: 16.0,
             vcpus: 128.0,
-            valid_cores: PublishedCores::InDomainsOf(16),
+            valid_cores: PublishedCores::InPairedDomainsOf(16),
             ena_srd_and_efa: ("true", "false"),
         },
         PublishedRow {
@@ -176,7 +185,7 @@ async fn published_general_purpose_rows_are_served_per_instance_type() {
             card_gbps: (50.0, 50.0),
             ena_queues: 16.0,
             vcpus: 192.0,
-            valid_cores: PublishedCores::InDomainsOf(24),
+            valid_cores: PublishedCores::InPairedDomainsOf(24),
             ena_srd_and_efa: ("true", "true"),
         },
         PublishedRow {
@@ -347,7 +356,7 @@ async fn published_core_counts_are_a_list_per_instance_type() {
         ("c8a.12xlarge", 48, PublishedCores::InDomainsOf(6)),
         ("c8a.16xlarge", 64, PublishedCores::InDomainsOf(8)),
         ("c8a.24xlarge", 96, PublishedCores::InDomainsOf(12)),
-        ("c8a.48xlarge", 192, PublishedCores::InDomainsOf(24)),
+        ("c8a.48xlarge", 192, PublishedCores::InPairedDomainsOf(24)),
         ("c8a.metal-48xl", 192, PublishedCores::EveryCount),
     ];
 

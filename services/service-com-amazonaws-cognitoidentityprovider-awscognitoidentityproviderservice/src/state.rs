@@ -4239,9 +4239,11 @@ pub fn user_pool_arn_parts(arn: &str) -> Option<(&str, &str)> {
 /// suffix of the service that serves it, and nothing of the resource it fronts
 /// is readable off it.
 ///
-/// Minted for each distribution this service reports: the one that fronts a
-/// pool's hosted UI assets ([`UserPool::hosted_ui_asset_distribution`]), and the
-/// one a CUSTOM domain provisions of its own.
+/// Minted for a CUSTOM domain, which provisions a distribution of its own and
+/// hands the caller its name to point an alias record at, and for a pool whose
+/// create reached no endpoint of this emulator at all, which has no address of
+/// this emulator to publish its hosted UI on
+/// ([`UserPool::hosted_ui_asset_authority`]).
 fn new_cloud_front_domain() -> String {
     format!(
         "d{}{CLOUD_FRONT_DOMAIN_SUFFIX}",

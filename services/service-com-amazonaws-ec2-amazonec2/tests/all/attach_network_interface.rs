@@ -597,8 +597,11 @@ async fn an_ena_queue_count_above_what_one_interface_may_hold_is_refused() {
         let ceiling = ec2::state::ena_queue_limit_per_interface(instance_type, 0)
             .unwrap_or_else(|| panic!("{instance_type}: this type's card publishes a ceiling"));
 
-        // (the queue count asked for, whether the card can serve it)
-        let rows: [(i32, bool); 3] = [(1, true), (ceiling, true), (ceiling + 1, false)];
+        // (the queue count asked for, whether the card can serve it). The count PAST the ceiling
+        // is the power of two above it, which is the next count the hardware could be configured
+        // with: a count between two powers of two is no queue set at all and is reported for that
+        // instead, which `ena_queue_counts.rs` covers.
+        let rows: [(i32, bool); 3] = [(1, true), (ceiling, true), (ceiling * 2, false)];
         for (queues, served) in rows {
             let case = format!("{instance_type} with EnaQueueCount={queues}");
             let case = case.as_str();

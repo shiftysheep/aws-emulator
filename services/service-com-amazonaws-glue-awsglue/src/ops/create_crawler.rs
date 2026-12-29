@@ -41,6 +41,15 @@
 //! holds — so what that store answers about a target's bucket refuses nothing, and whether a
 //! crawl can read a target is decided by the crawl (see `crate::state::crawl`).
 //!
+//! A `LakeFormationConfiguration` that tells the crawl to use Lake Formation's credentials
+//! "instead of the IAM role credentials" states WHO vends the credentials the crawl reads with:
+//! Lake Formation vends them for a registered location to a principal it grants
+//! `DATA_LOCATION_ACCESS` on that location, so a create carrying that configuration is refused
+//! with `InvalidInputException`, and nothing persisted, while Lake Formation grants the
+//! crawler's `Role` no such access over an Amazon S3 location the request targets (see
+//! [`crate::state::crawl_data_location_refusal`]). The grant is read AT CALL TIME, like the
+//! role's own documents above, so the same request repeated once it has landed is admitted.
+//!
 //! The policies a create states have to be able to hold at once: a recrawl behaviour that
 //! crawls only the folders added since the last run beside a schema-change policy that states
 //! any behaviour other than LOG — applying what the crawl finds to the catalog's tables rather
@@ -428,6 +437,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so the path is stored as written, whatever any object store holds under it, and a
         // crawl that cannot READ a target reports that on the crawl itself (see
         // `crate::state::crawl`).
+        //
+        // What the path IS decided about here is the one thing the crawler's own configuration
+        // asks of it: a crawler told to read with Lake Formation's credentials instead of its
+        // role's reaches its data only where Lake Formation grants that role access to the
+        // location, so a create that would leave it without that grant is refused and nothing
+        // is persisted (see `crate::state::crawl_lake_formation`). Only what Lake Formation
+        // ANSWERED refuses. Awaited before the store is locked, since Lake Formation reads this
+        // same Data Catalog.
+        if crate::state::crawl_uses_lake_formation_credentials(
+            input.lake_formation_configuration.as_ref(),
+        ) {
+            if let Some(message) = crate::state::crawl_data_location_refusal(
+                ctx,
+                &region,
+                &catalog_id,
+                &input.role,
+                &input.targets,
+            )
+            .await
+            {
+                return Err(CreateCrawlerErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
+        }
 
         let mut store = state.lock();
         if store.crawlers.contains_key(&input.name) {

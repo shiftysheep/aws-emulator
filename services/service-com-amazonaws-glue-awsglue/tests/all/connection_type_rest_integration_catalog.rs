@@ -68,9 +68,8 @@ fn list(document: &Value, member: &str) -> Vec<String> {
 /// shared credential key the one it answers; a connector whose own catalog the service records
 /// is read in `connection_type_provider_api_connectors.rs` instead.
 const REST_INTEGRATIONS: &[&str] = &[
-    "AMPLITUDE-EXPERIMENT",
     "LEMON-SQUEEZY",
-    "KLAVIYO",
+    "BAMBOOHR",
     "PAGERDUTY",
     "TRELLO",
     "STATUSPAGE",
@@ -176,6 +175,12 @@ async fn a_read_of_a_rest_integration_answers_its_published_catalog() {
             credential["Required"].as_bool(),
             Some(true),
             "case {case}: a connection of such a type is created with that key, got \
+             {authentication}"
+        );
+        assert_eq!(
+            credential["DisplayName"].as_str(),
+            Some("api_key"),
+            "case {case}: the provider's key is published under the key itself, got \
              {authentication}"
         );
         assert!(

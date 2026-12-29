@@ -163,6 +163,12 @@ struct AddCase {
     checksum: Option<String>,
     /// The linking mode the evidence ends up in, which its purpose can decide for it.
     link_mode: &'static str,
+    /// The lifecycle status the stored version reaches — the analysed one for a version AWS
+    /// Assurance analysed the content of.
+    status: &'static str,
+    /// Whether an automatic linking analysis of the version started, which is what the read
+    /// reports a start instant for.
+    analysed: bool,
     /// What the evidence is for.
     purpose: &'static str,
     /// The controls the version is linked to.
@@ -190,11 +196,14 @@ fn add_cases(environment_arn: &str) -> Vec<AddCase> {
             evidence_id: "assurance://PCI-DSS-user-access-review.pdf".to_string(),
             title: "PCI-DSS user access review.pdf".to_string(),
             // The digest the model's own `GetEvidenceContent` example serves for this
-            // document, pinned here as the literal it is.
-            checksum: Some(
-                "e5c62df5dab5c87b6a015ef3d43597074d1eec433b15f51aec63b8582d0e4ab4".to_string(),
-            ),
-            link_mode: state::evidence::LINK_MODE_MANUAL,
+            // document, in the base64 alphabet a read reports it in: these 44 characters
+            // decode to the 32 bytes that example publishes as hexadecimal.
+            checksum: Some("5cYt9dq1yHtqAV7z1DWXB00e7EM7FfUa7GO4WC0OSrQ=".to_string()),
+            // The add supplied the content itself and named no mode, so AWS Assurance
+            // analyses it and the version carries the status of an analysed one.
+            link_mode: state::evidence::LINK_MODE_AUTO,
+            status: state::evidence::STATUS_VALID_AUTO_ANALYZED,
+            analysed: true,
             purpose: state::evidence::PURPOSE_CONTROL_EVIDENCE,
             linked_controls: Vec::new(),
         },
@@ -215,7 +224,10 @@ fn add_cases(environment_arn: &str) -> Vec<AddCase> {
             evidence_id: "assurance://access-review.csv".to_string(),
             title: "access-review.csv".to_string(),
             checksum: Some(digest.clone()),
+            // The add asked for the manual mode, so nothing analyses the document.
             link_mode: state::evidence::LINK_MODE_MANUAL,
+            status: state::evidence::STATUS_VALID,
+            analysed: false,
             purpose: state::evidence::PURPOSE_CONTROL_EVIDENCE,
             linked_controls: vec![manual_link()],
         },
@@ -228,7 +240,11 @@ fn add_cases(environment_arn: &str) -> Vec<AddCase> {
             evidence_id: "assurance://q3-access-review.pdf".to_string(),
             title: "q3-access-review.pdf".to_string(),
             checksum: None,
+            // The document is a LINK, which this service reads nothing through, so there is
+            // no content here for an analysis to read.
             link_mode: state::evidence::LINK_MODE_MANUAL,
+            status: state::evidence::STATUS_VALID,
+            analysed: false,
             purpose: state::evidence::PURPOSE_CONTROL_EVIDENCE,
             linked_controls: Vec::new(),
         },
@@ -246,6 +262,8 @@ fn add_cases(environment_arn: &str) -> Vec<AddCase> {
             title: "Policy baseline".to_string(),
             checksum: None,
             link_mode: state::evidence::LINK_MODE_MANUAL,
+            status: state::evidence::STATUS_VALID,
+            analysed: false,
             purpose: state::evidence::PURPOSE_CONTROL_EVIDENCE,
             linked_controls: Vec::new(),
         },
@@ -261,8 +279,11 @@ fn add_cases(environment_arn: &str) -> Vec<AddCase> {
             title: "control catalog.xlsx".to_string(),
             checksum: Some(digest.clone()),
             // Evidence whose purpose is not control evidence can carry no links at all, so
-            // the mode is the disabled one whatever the request named.
+            // the mode is the disabled one whatever the request named, and nothing analyses
+            // the document for links it could not carry.
             link_mode: state::evidence::LINK_MODE_DISABLED,
+            status: state::evidence::STATUS_VALID,
+            analysed: false,
             purpose: "FRAMEWORK_SOURCE",
             linked_controls: Vec::new(),
         },
@@ -278,7 +299,9 @@ fn add_cases(environment_arn: &str) -> Vec<AddCase> {
             evidence_id: format!("{}{}", state::evidence::EVIDENCE_ID_PREFIX, "t".repeat(1024)),
             title: "t".repeat(1024),
             checksum: Some(digest),
-            link_mode: state::evidence::LINK_MODE_MANUAL,
+            link_mode: state::evidence::LINK_MODE_AUTO,
+            status: state::evidence::STATUS_VALID_AUTO_ANALYZED,
+            analysed: true,
             purpose: state::evidence::PURPOSE_CONTROL_EVIDENCE,
             linked_controls: Vec::new(),
         },
@@ -319,9 +342,9 @@ fn assert_matches_add(case: &str, read: &GetEvidenceOutput, expected: &AddCase, 
     );
     assert_eq!(
         read.status.as_deref(),
-        Some(state::evidence::STATUS_VALID),
+        Some(expected.status),
         "case {case:?}: stored evidence is {:?}, got {:?}",
-        state::evidence::STATUS_VALID,
+        expected.status,
         read.status
     );
     assert_eq!(
@@ -379,9 +402,11 @@ fn assert_matches_add(case: &str, read: &GetEvidenceOutput, expected: &AddCase, 
         "case {case:?}: expected a creation timestamp, got {:?}",
         read.created_at
     );
-    assert!(
-        read.last_auto_analysis_started_at.is_none(),
-        "case {case:?}: no analysis of this version has started, got {:?}",
+    assert_eq!(
+        read.last_auto_analysis_started_at.is_some(),
+        expected.analysed,
+        "case {case:?}: expected an analysis to have started: {}, got {:?}",
+        expected.analysed,
         read.last_auto_analysis_started_at
     );
 }

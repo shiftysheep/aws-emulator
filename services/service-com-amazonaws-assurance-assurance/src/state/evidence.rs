@@ -43,6 +43,13 @@ pub const EVIDENCE_ID_PUNCTUATION: [char; 3] = ['.', '_', '-'];
 /// afterwards moves it.
 pub const STATUS_VALID: &str = "VALID";
 
+/// The status evidence reaches whose content was analysed as well as verified.
+///
+/// `EvidenceStatus$VALID_AUTO_ANALYZED`: "Evidence passed malware scanning AND was
+/// auto-analyzed by the classifier" — so it is the status of a version whose automatic
+/// linking analysis ran, and the terminal status of such a version.
+pub const STATUS_VALID_AUTO_ANALYZED: &str = "VALID_AUTO_ANALYZED";
+
 /// The purpose evidence a request named none for is added under.
 ///
 /// `PutEvidenceInput$purpose`: "If you omit this parameter, a new version keeps the purpose
@@ -110,6 +117,18 @@ pub const MAX_EVIDENCE_VERSIONS: usize = 100;
 /// for the storage a project's evidence occupies.
 pub const MAX_EVIDENCE_CONTENT_BYTES_PER_PROJECT: usize = 100 * 1024 * 1024;
 
+/// How many controls one version of an evidence item is linked to at once, past which an
+/// update that would add more links is refused.
+///
+/// The MODEL's own bound rather than an emulator-chosen one: the links of one version are
+/// reported in `GetEvidenceOutput$linkedControls`, a `ControlReferenceDetailList` modelled
+/// `length ..100` (`smithy_query(query="shape",shape="ControlReferenceDetailList")`), so a
+/// read cannot carry more than a hundred links of one version — and an add may name at most
+/// that many at once (`ControlReferenceList`, also `length ..100`). An update accumulates
+/// links across calls, so without this a caller linking in a loop would grow this store, and
+/// the version would hold links no read could report.
+pub const MAX_LINKED_CONTROLS_PER_VERSION: usize = 100;
+
 /// One version of one evidence item: the document as it was added, and what was said about
 /// it at the time.
 #[derive(Debug, Clone)]
@@ -147,9 +166,53 @@ pub struct EvidenceVersion {
     pub status: String,
     /// "The principal that supplied this evidence" (`EvidenceSummary$uploadedBy`).
     pub uploaded_by: String,
-    /// When this version was added, which is what a read of it reports as the instant the
-    /// evidence was last updated.
+    /// When this version was added.
     pub created_at: ::aws_smithy_types::DateTime,
+    /// "The timestamp when the evidence was last updated" (`GetEvidenceOutput$updatedAt`):
+    /// when this version was added, and then the instant of the last `UpdateEvidence` that
+    /// rewrote it — an update changes the version in place rather than adding one, so the
+    /// instant it was last written is the one a read reports.
+    pub updated_at: ::aws_smithy_types::DateTime,
+    /// "The time when the most recent automatic linking analysis of this evidence version
+    /// started" (`GetEvidenceOutput$lastAutoAnalysisStartedAt`), which "is absent if no
+    /// analysis of this version has started" — so it is set exactly when an analysis of this
+    /// version starts (see [`EvidenceVersion::analysis_started_at`]).
+    pub last_auto_analysis_started_at: Option<::aws_smithy_types::DateTime>,
+}
+
+impl EvidenceVersion {
+    /// How many bytes of content this version holds, and `None` for a version that holds no
+    /// content of its own — the size an evidence read reports beside the digest of the same
+    /// bytes.
+    ///
+    /// Read back off the stored document rather than held beside it, so the size a read
+    /// reports and the content a read of the content serves can never disagree.
+    pub fn content_size_bytes(&self) -> Option<i64> {
+        self.content
+            .as_ref()
+            .map(|content| i64::try_from(content.len()).unwrap_or(i64::MAX))
+    }
+
+    /// Record that an automatic linking analysis of this version started at `at`.
+    ///
+    /// `LinkMode$AUTO`: "AWS Assurance analyzes the evidence content and links the controls it
+    /// is relevant to", and `EvidenceStatus$VALID_AUTO_ANALYZED` is the status of a version
+    /// the classifier analysed — so the start instant and the status it leaves behind are
+    /// written together, by the one call that starts an analysis.
+    pub fn analysis_started_at(&mut self, at: ::aws_smithy_types::DateTime) {
+        self.last_auto_analysis_started_at = Some(at);
+        self.status = STATUS_VALID_AUTO_ANALYZED.to_string();
+    }
+
+    /// Whether an automatic linking analysis of this version runs: its mode is the analysing
+    /// one and this service holds the content the analysis reads.
+    ///
+    /// Evidence supplied as a LINK carries no content here — this service reads nothing
+    /// through a reference — so no analysis of such a version has started, which is what
+    /// `GetEvidenceOutput$lastAutoAnalysisStartedAt` reports as absent.
+    pub fn is_analysed(&self) -> bool {
+        self.link_mode == LINK_MODE_AUTO && self.content.is_some()
+    }
 }
 
 /// One evidence item: what every version of it shares, and the versions themselves.
@@ -183,6 +246,11 @@ impl StoredEvidence {
     /// The newest version of this document — the one a read that names no version is served.
     pub fn latest(&self) -> Option<&EvidenceVersion> {
         self.versions.values().next_back()
+    }
+
+    /// The same version, for a call that rewrites it in place rather than adding one.
+    pub fn latest_mut(&mut self) -> Option<&mut EvidenceVersion> {
+        self.versions.values_mut().next_back()
     }
 
     /// The version a read addressed: the one it named, or the newest when it named none.
@@ -262,15 +330,19 @@ pub fn document_name_of(reference: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// The digest of the evidence content a direct upload carried.
+/// The digest of the evidence content a direct upload carried, as a read reports it.
 ///
-/// `GetEvidenceContentOutput$checksum` is a 64-character lowercase hexadecimal value in the
-/// model's own example, which is the SHA-256 of the content it serves beside it — so the
-/// checksum is a function of the document, computed here rather than taken from the request,
-/// and the same content always answers with the same value.
+/// `GetEvidenceOutput$checksum`: "The checksum of the evidence content. Uploaded and Amazon
+/// S3 evidence use SHA-256" — so the checksum is a function of the document, computed here
+/// rather than taken from the request, and the same content always answers with the same
+/// value. It is reported in the STANDARD base64 alphabet, padding and all: every recorded
+/// read of uploaded evidence carries the 32 digest bytes as the 44 padded characters of that
+/// alphabet, which is what lets a client decode the value and compare it against a digest it
+/// computed itself.
 pub fn content_checksum(content: &[u8]) -> String {
+    use ::base64::Engine as _;
     use ::sha2::Digest;
-    ::hex::encode(::sha2::Sha256::digest(content))
+    ::base64::engine::general_purpose::STANDARD.encode(::sha2::Sha256::digest(content))
 }
 
 /// The links a request's `controlReferences` make, as a read reports them.
@@ -290,16 +362,77 @@ pub fn manual_links(references: &[ControlReference]) -> Vec<ControlReferenceDeta
         .collect()
 }
 
-/// The linking mode evidence of `purpose` carries when a request named `requested`.
+/// Whether `held` and `named` are a link to the same control: a link is identified by the
+/// framework, the framework version and the control it names, which is every member
+/// `ControlReference` carries (`smithy_query(query="shape",shape="ControlReference")`).
+fn names_the_same_control(held: &ControlReferenceDetail, named: &ControlReference) -> bool {
+    held.framework == named.framework
+        && held.framework_version == named.framework_version
+        && held.control_id == named.control_id
+}
+
+/// Link `held` to each control `added` names that it is not linked to already.
+///
+/// `UpdateEvidenceInput$addControlReferenceLinks`: "The control links to add" — the caller
+/// named them, so each one is added as a link of [`LINK_SOURCE_MANUAL`], and adding a link
+/// the evidence already carries changes nothing, which is what makes the call idempotent
+/// (`UpdateEvidence` is `@idempotent`).
+///
+/// Both sides are bounded ([`MAX_LINKED_CONTROLS_PER_VERSION`], which the caller checks
+/// before it adds, and the modelled `length ..100` of the request's own list), so the scan
+/// that decides each link is already held is bounded work over bounded input.
+pub fn link_controls(held: &mut Vec<ControlReferenceDetail>, added: &[ControlReference]) {
+    for named in added {
+        if held
+            .iter()
+            .any(|link| names_the_same_control(link, named))
+        {
+            continue;
+        }
+        held.push(ControlReferenceDetail {
+            framework: named.framework.clone(),
+            framework_version: named.framework_version.clone(),
+            control_id: named.control_id.clone(),
+            link_source: Some(LINK_SOURCE_MANUAL.to_string()),
+        });
+    }
+}
+
+/// Drop the link to each control `removed` names.
+///
+/// `UpdateEvidenceInput$removeControlReferenceLinks`: "The control links to remove" — a
+/// control the evidence is not linked to leaves the links as they are, so removing twice
+/// removes once.
+pub fn unlink_controls(held: &mut Vec<ControlReferenceDetail>, removed: &[ControlReference]) {
+    held.retain(|link| {
+        !removed
+            .iter()
+            .any(|named| names_the_same_control(link, named))
+    });
+}
+
+/// The linking mode evidence of `purpose` carries when a request named `requested` for a
+/// version whose content this service holds (`content_supplied`).
 ///
 /// `PutEvidenceInput$linkMode`: evidence whose purpose is not `CONTROL_EVIDENCE` "always has
 /// the mode `DISABLED`", so the request cannot choose one for it; for control evidence the
-/// requested mode stands, and an omitted one is [`LINK_MODE_MANUAL`].
-pub fn link_mode_of(purpose: &str, requested: Option<String>) -> String {
+/// requested mode stands. A control-evidence add that names NO mode is answered with
+/// [`LINK_MODE_AUTO`] when it supplied the content itself — "AWS Assurance analyzes the
+/// evidence content and links the controls it is relevant to", which is the mode every
+/// recorded content upload of this API comes back under — and with [`LINK_MODE_MANUAL`] when
+/// the document is a LINK, which this service reads nothing through and so analyses nothing
+/// of.
+pub fn link_mode_of(purpose: &str, requested: Option<String>, content_supplied: bool) -> String {
     if purpose != PURPOSE_CONTROL_EVIDENCE {
         return LINK_MODE_DISABLED.to_string();
     }
-    requested.unwrap_or_else(|| LINK_MODE_MANUAL.to_string())
+    requested.unwrap_or_else(|| {
+        if content_supplied {
+            LINK_MODE_AUTO.to_string()
+        } else {
+            LINK_MODE_MANUAL.to_string()
+        }
+    })
 }
 
 /// How this service states that the evidence a request addressed does not exist.
@@ -390,6 +523,15 @@ pub fn auto_link_mode_message() -> String {
     )
 }
 
+/// How this service states that an update may not turn linking off.
+///
+/// `UpdateEvidenceInput$linkMode` states the rule in exactly these words: the mode an update
+/// names decides whether it starts a new analysis of the latest version, and turning linking
+/// off is not one of the answers to that.
+pub fn disabled_link_mode_message() -> String {
+    format!("You can't specify {LINK_MODE_DISABLED}.")
+}
+
 /// How this service states that a connection is only for a document read through one.
 ///
 /// `PutEvidenceInput$connectionId`: "Use this parameter only with `reference`."
@@ -413,6 +555,15 @@ pub fn evidence_version_quota_message(evidence_id: &str) -> String {
     format!(
         "The request would exceed the quota of {MAX_EVIDENCE_VERSIONS} versions for evidence \
          {evidence_id}. Review your quota and request an increase if needed."
+    )
+}
+
+/// How this service states that a version of an evidence item is linked to as many controls
+/// as it may ([`MAX_LINKED_CONTROLS_PER_VERSION`]).
+pub fn linked_control_quota_message(evidence_id: &str) -> String {
+    format!(
+        "The request would exceed the quota of {MAX_LINKED_CONTROLS_PER_VERSION} control links \
+         for evidence {evidence_id}. Review your quota and request an increase if needed."
     )
 }
 
@@ -535,40 +686,169 @@ mod tests {
         }
     }
 
-    /// The checksum is the digest of the content, so the same document always answers with
-    /// the same value and two documents answer with different ones.
+    /// RULE: the checksum an evidence read reports is the SHA-256 digest of the content,
+    /// rendered in the standard, padded base64 alphabet — so a client decodes it back to the
+    /// 32 digest bytes and compares them against a digest it computed itself.
     ///
-    /// The pinned pair is the model's own `GetEvidenceContent` example: the content
-    /// `JVBERi0xLjQK` (`%PDF-1.4\n`) and the checksum it is served with.
+    /// The rows differ along what the rule generalises over: the kind of document (the
+    /// model's own `GetEvidenceContent` example, text, bytes outside ASCII) and its length,
+    /// including a one-byte document, the shortest `EvidenceContent` admits
+    /// (`smithy_query(query="shape",shape="EvidenceContent")`: `length 1..10485760`).
     #[test]
-    fn the_checksum_is_a_function_of_the_content() {
-        let content = b"%PDF-1.4\n".to_vec();
-        let checksum = content_checksum(&content);
+    fn the_checksum_is_the_base64_of_the_digest_of_the_content() {
+        use ::base64::Engine as _;
+        use ::sha2::Digest;
+
+        for (case, content) in [
+            ("the document of the model's own example", b"%PDF-1.4\n".to_vec()),
+            ("another revision of it", b"%PDF-1.5\n".to_vec()),
+            ("a one-byte document", b"a".to_vec()),
+            ("a line of text", b"Access review signed off by the CISO.\n".to_vec()),
+            ("bytes that are no text at all", (0u8..=255).collect::<Vec<u8>>()),
+        ] {
+            let checksum = content_checksum(&content);
+            let decoded = ::base64::engine::general_purpose::STANDARD
+                .decode(&checksum)
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: expected base64, got {checksum:?} ({error})")
+                });
+            assert_eq!(
+                decoded.as_slice(),
+                ::sha2::Sha256::digest(&content).as_slice(),
+                "case {case:?}: expected the SHA-256 of the content, got {checksum:?}"
+            );
+            assert_eq!(
+                checksum.len(),
+                44,
+                "case {case:?}: expected the 44 padded characters a 32-byte digest is \
+                 written as, got {checksum:?}"
+            );
+            assert!(
+                checksum.ends_with('='),
+                "case {case:?}: expected the padding of the standard alphabet, got \
+                 {checksum:?}"
+            );
+            assert_eq!(
+                checksum,
+                content_checksum(&content),
+                "case {case:?}: expected the same content to answer with one digest, got \
+                 {checksum:?}"
+            );
+        }
+
+        // The digest itself is the one the model's own `GetEvidenceContent` example
+        // publishes for that document, as the hexadecimal it publishes it in: only the
+        // ALPHABET a read reports it in is base64.
+        let decoded = ::base64::engine::general_purpose::STANDARD
+            .decode(content_checksum(b"%PDF-1.4\n"))
+            .expect("the checksum is base64");
         assert_eq!(
-            checksum, "e5c62df5dab5c87b6a015ef3d43597074d1eec433b15f51aec63b8582d0e4ab4",
-            "case the example document: expected the checksum the model's example reports, \
-             got {checksum:?}"
+            ::hex::encode(decoded),
+            "e5c62df5dab5c87b6a015ef3d43597074d1eec433b15f51aec63b8582d0e4ab4",
+            "case the example document: expected the digest the model's example reports"
         );
-        assert_eq!(
-            checksum,
-            content_checksum(&content),
-            "case the same content twice: expected one digest, got {checksum:?}"
-        );
-        assert_eq!(
-            checksum.len(),
-            64,
-            "case the digest's form: expected 64 hexadecimal characters, got {checksum:?}"
-        );
-        assert!(
-            checksum
-                .chars()
-                .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()),
-            "case the digest's alphabet: expected lowercase hexadecimal, got {checksum:?}"
-        );
-        let other = content_checksum(b"%PDF-1.5\n");
         assert_ne!(
-            checksum, other,
-            "case two documents: expected different digests, got {checksum:?} twice"
+            content_checksum(b"%PDF-1.4\n"),
+            content_checksum(b"%PDF-1.5\n"),
+            "case two documents: expected different digests"
         );
+    }
+
+    /// RULE: a version reports the size of the content it holds, and nothing for a document
+    /// supplied as a link. The rows differ along the length of the document.
+    #[test]
+    fn a_version_reports_the_size_of_the_content_it_holds() {
+        for (case, content, expected) in [
+            ("a one-byte document", Some(b"a".to_vec()), Some(1)),
+            ("the model's own example", Some(b"%PDF-1.4\n".to_vec()), Some(9)),
+            ("a larger document", Some(vec![0u8; 4096]), Some(4096)),
+            ("a document supplied as a link", None, None),
+        ] {
+            let version = EvidenceVersion {
+                version: FIRST_EVIDENCE_VERSION,
+                title: "access-review.pdf".to_string(),
+                description: None,
+                content,
+                content_mime_type: None,
+                checksum: None,
+                reference: None,
+                connection_id: None,
+                linked_controls: Vec::new(),
+                link_mode: LINK_MODE_MANUAL.to_string(),
+                status: STATUS_VALID.to_string(),
+                uploaded_by: "principal".to_string(),
+                created_at: ::aws_smithy_types::DateTime::from_millis(0),
+                updated_at: ::aws_smithy_types::DateTime::from_millis(0),
+                last_auto_analysis_started_at: None,
+            };
+            let size = version.content_size_bytes();
+            assert_eq!(
+                size, expected,
+                "case {case:?}: expected {expected:?} bytes, got {size:?}"
+            );
+        }
+    }
+
+    /// RULE: an add that names no linking mode is answered with the mode AWS Assurance
+    /// analyses content under when it supplied the content itself, with the manual mode when
+    /// the document is a link, and with the disabled mode whenever the evidence is not
+    /// control evidence — whatever the request named.
+    #[test]
+    fn the_linking_mode_follows_the_purpose_and_the_document() {
+        // (case, purpose, the mode the request named, whether it carried the content, the mode)
+        for (case, purpose, requested, content_supplied, expected) in [
+            (
+                "a content upload naming no mode",
+                PURPOSE_CONTROL_EVIDENCE,
+                None,
+                true,
+                LINK_MODE_AUTO,
+            ),
+            (
+                "a link naming no mode",
+                PURPOSE_CONTROL_EVIDENCE,
+                None,
+                false,
+                LINK_MODE_MANUAL,
+            ),
+            (
+                "a content upload that asked for the manual mode",
+                PURPOSE_CONTROL_EVIDENCE,
+                Some(LINK_MODE_MANUAL),
+                true,
+                LINK_MODE_MANUAL,
+            ),
+            (
+                "a content upload that asked for the analysing mode",
+                PURPOSE_CONTROL_EVIDENCE,
+                Some(LINK_MODE_AUTO),
+                true,
+                LINK_MODE_AUTO,
+            ),
+            (
+                "the source document of a custom framework",
+                "FRAMEWORK_SOURCE",
+                None,
+                true,
+                LINK_MODE_DISABLED,
+            ),
+            (
+                "a scan result, whatever mode is named for it",
+                PURPOSE_SCAN_EVIDENCE,
+                Some(LINK_MODE_MANUAL),
+                true,
+                LINK_MODE_DISABLED,
+            ),
+        ] {
+            let mode = link_mode_of(
+                purpose,
+                requested.map(::std::string::ToString::to_string),
+                content_supplied,
+            );
+            assert_eq!(
+                mode, expected,
+                "case {case:?}: expected the mode {expected:?}, got {mode:?}"
+            );
+        }
     }
 }

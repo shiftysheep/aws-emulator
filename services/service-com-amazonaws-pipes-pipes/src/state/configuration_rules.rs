@@ -88,7 +88,7 @@ const UNSUPPORTED_S3_OUTPUT_FORMAT_MESSAGE: &str =
 /// one the service takes.
 ///
 /// `source_parameters` and `log_configuration` are the configuration the write would LEAVE
-/// the pipe in: `UpdatePipe` passes the members it merged over the stored ones, so an update
+/// the pipe in: `UpdatePipe` passes what it wrote over the stored configuration, so an update
 /// is judged by the same rules as the create that could have reached the same configuration.
 pub fn configuration_violation(
     source_parameters: Option<&PipeSourceParameters>,

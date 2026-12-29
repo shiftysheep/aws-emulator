@@ -2,8 +2,8 @@
 
 //! The WORDING of the refusals the crawler-RUN surface answers with: the miss `StartCrawler`
 //! states for a crawler this account does not hold, the conflict it states for a crawler whose
-//! crawl is already under way, and the conflict `DeleteCrawler` states for a crawler whose
-//! crawl is in progress.
+//! crawl is already under way, the refusal `StopCrawler` states for a crawler with no crawl to
+//! stop, and the conflict `DeleteCrawler` states for a crawler whose crawl is in progress.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -14,15 +14,18 @@
 //! definition states a different one for the very same name, and the delete of a crawler with
 //! a run in progress states the delete it refuses rather than the sentence a write to the
 //! crawler's definition earns. Which parts of a sentence are variable is the service's too: the
-//! miss of a named crawler carries exactly one variable part, the `Name` the request sent,
-//! echoed as sent, and so does the conflict the START words for a crawl already in progress —
-//! around different fixed text, so the two refusals stay distinguishable.
+//! MISS of a crawler carries exactly one variable part, the `Name` the request sent, echoed as
+//! sent, while the refusals the crawl surface answers about the crawler's RUN STATE — the
+//! conflict `StartCrawler` words for a crawl already under way and the refusal `StopCrawler`
+//! words for a crawler with no crawl to stop — are fixed sentences stating that run state and
+//! carry no part of the request at all.
 //!
 //! The rows below span what the rule generalises over — the requested name's length (one
 //! character, and the longest the model admits), the characters in it (a space, a tab, a
 //! non-ASCII letter, all admitted by `NameString`'s pattern) and how close it is to a name the
-//! store does hold (differing only in case) — because each sentence is built from the
-//! request's name whatever that name is. The recorded workflows' own calls are one row each.
+//! store does hold (differing only in case) — so a sentence built from the request's name
+//! reads differently in every row, and one that is fixed text reads the same in all of them.
+//! The recorded workflows' own calls are one row each.
 //!
 //! The due instant a crawl's finish falls at is moved THROUGH THE STORE
 //! ([`crate::crawler_runs::set_due_instant`]) rather than slept for, so the window in which a
@@ -38,12 +41,18 @@ use crate::crawler_runs::{
 };
 // The ONE helper every suite in this crate asserts a refusal's status and error class with,
 // so the rows below only have to state the sentence each refusal is expected to word.
-use crate::error_classification::refused;
+use crate::error_classification::{carries_nothing_of, refused};
 use crate::wire::{emulator, error_message, ok};
 
 /// The crawler the store holds in the miss tables below, so every refusal there is a miss
 /// inside a populated store rather than the answer of an empty one.
 const PRESENT: &str = "present-crawler";
+
+/// The two sentences the crawl surface words for the crawler's RUN STATE, written out here
+/// rather than read from the crate, so the suite holds the service to the text itself. Each
+/// is the whole message and carries no variable part.
+const ALREADY_RUNNING: &str = "Crawler is already running.";
+const NOT_RUNNING: &str = "Crawler is not running.";
 
 /// Bounds of `NameString`, the shape `StartCrawlerRequest$Name` and
 /// `DeleteCrawlerRequest$Name` both target: `len 1..255` with the pattern
@@ -330,10 +339,11 @@ async fn deleting_a_crawling_crawler_states_the_delete_it_refuses() {
 // ---------------------------------------------------------------------------
 
 /// `StartCrawler` for a crawler whose crawl is already under way states the START's own
-/// conflict: the fixed text around the `Name` the request asked it to start, echoed as sent.
-/// Every row below addresses a different name, so a sentence that dropped it would fail them.
+/// conflict: fixed text stating the run state it found, carrying no part of the request.
+/// Every row below addresses a different name, so a sentence interpolating one would read
+/// differently in each and fail them.
 #[tokio::test]
-async fn starting_a_crawling_crawler_names_the_crawler_it_was_asked_to_start() {
+async fn starting_a_crawling_crawler_states_the_run_state_it_found() {
     for (case, name) in held_names() {
         let (router, engine) = emulator_with_s3();
         stage(&router, BUCKET, &[("data/rows.csv", "id\n1\n")]).await;
@@ -360,10 +370,13 @@ async fn starting_a_crawling_crawler_names_the_crawler_it_was_asked_to_start() {
         )
         .await;
         let actual = error_message(&answer);
-        let expected = format!("Crawler with name {name} has already started");
         assert_eq!(
-            actual, expected,
-            "case {case}: expected {expected:?}, got {actual:?}"
+            actual, ALREADY_RUNNING,
+            "case {case}: expected {ALREADY_RUNNING:?}, got {actual:?}"
+        );
+        assert!(
+            carries_nothing_of(&actual, &name),
+            "case {case}: the sentence carries no part of the request, got {actual:?}"
         );
 
         // The sentence is the START's own: the delete of that very crawler is refused with the
@@ -396,11 +409,11 @@ async fn starting_a_crawling_crawler_names_the_crawler_it_was_asked_to_start() {
     }
 }
 
-/// Several crawlers crawling at once each earn a refusal naming THEIR crawler, so a caller
-/// fanning the start out over many crawlers can tell from the sentence alone which one was
-/// already under way.
+/// Several crawlers crawling at once each earn the very SAME refusal: the sentence states the
+/// run state the start found and nothing of the crawler it found it on, so a caller fanning
+/// the start out over many crawlers reads one constant sentence back from all of them.
 #[tokio::test]
-async fn concurrent_starts_each_name_their_own_crawler() {
+async fn concurrent_starts_each_state_the_one_fixed_sentence() {
     let (router, engine) = emulator_with_s3();
     stage(&router, BUCKET, &[("data/rows.csv", "id\n1\n")]).await;
     given_database(&router, DATABASE).await;
@@ -432,10 +445,9 @@ async fn concurrent_starts_each_name_their_own_crawler() {
         )
         .await;
         let actual = error_message(&answer);
-        let expected = format!("Crawler with name {name} has already started");
         assert_eq!(
-            actual, expected,
-            "case {case}: expected {expected:?}, got {actual:?}"
+            actual, ALREADY_RUNNING,
+            "case {case}: expected {ALREADY_RUNNING:?}, got {actual:?}"
         );
         sentences.push(actual);
     }
@@ -444,10 +456,82 @@ async fn concurrent_starts_each_name_their_own_crawler() {
     distinct.sort();
     distinct.dedup();
     assert_eq!(
-        distinct.len(),
-        sentences.len(),
-        "case \"concurrent starts\": each refusal names its own crawler, got {sentences:?}"
+        distinct,
+        vec![ALREADY_RUNNING.to_string()],
+        "case \"concurrent starts\": every refusal states the one fixed sentence, got \
+         {sentences:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Stopping a crawler with no crawl under way
+// ---------------------------------------------------------------------------
+
+/// `StopCrawler` for a crawler with no crawl to stop states the STOP's own refusal: fixed
+/// text stating the run state it found, carrying no part of the request. The rows address
+/// crawlers whose names differ along every axis the name shape admits, and all of them read
+/// the one sentence back; the crawler-MISS the same call answers for a name nothing holds DOES
+/// carry the requested name, so the two refusals of this one operation stay distinguishable.
+#[tokio::test]
+async fn stopping_a_crawler_with_no_crawl_states_the_run_state_it_found() {
+    let router = emulator();
+    given_database(&router, DATABASE).await;
+    for (_, name) in held_names() {
+        given_crawler_over(
+            &router,
+            &name,
+            json!([{ "Path": format!("s3://{BUCKET}/{PREFIX}") }]),
+            json!({}),
+        )
+        .await;
+    }
+
+    for (case, name) in held_names() {
+        let answer = refused(
+            &router,
+            &case,
+            "StopCrawler",
+            &json!({ "Name": &name }),
+            "CrawlerNotRunningException",
+        )
+        .await;
+        let actual = error_message(&answer);
+        assert_eq!(
+            actual, NOT_RUNNING,
+            "case {case}: expected {NOT_RUNNING:?}, got {actual:?}"
+        );
+        assert!(
+            carries_nothing_of(&actual, &name),
+            "case {case}: the sentence carries no part of the request, got {actual:?}"
+        );
+    }
+
+    // The crawler this call cannot find at all is a DIFFERENT refusal of the same operation,
+    // and that one does name the crawler the request addressed: the run-state refusal above
+    // echoes nothing, the miss echoes the `Name`.
+    for (case, name) in absent_names() {
+        // One row of the miss table spells a name this suite's crawling table holds too, and
+        // this store created it above: it is no miss here, so the row belongs to the table
+        // that owns it.
+        if held_names().iter().any(|(_, held)| held == &name) {
+            continue;
+        }
+        let miss = error_message(
+            &refused(
+                &router,
+                &case,
+                "StopCrawler",
+                &json!({ "Name": &name }),
+                "EntityNotFoundException",
+            )
+            .await,
+        );
+        let expected_miss = format!("Crawler with name {name} does not exist");
+        assert_eq!(
+            miss, expected_miss,
+            "case {case}: expected the crawl surface's own miss {expected_miss:?}, got {miss:?}"
+        );
+    }
 }
 
 /// The conflict a WRITE to the crawler's definition earns for the very same crawler is a

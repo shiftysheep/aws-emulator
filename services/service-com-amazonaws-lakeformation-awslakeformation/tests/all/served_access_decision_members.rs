@@ -221,7 +221,7 @@ fn rows() -> Vec<Row> {
             vec![(
                 "east",
                 json!({ "ColumnNames": ["order_id"] }),
-                json!({ "FilterExpression": "region = 'east'" }),
+                json!({ "FilterExpression": "customer = 'east'" }),
             )],
             vec![(on_filter("east"), vec!["SELECT"])],
             (
@@ -239,12 +239,12 @@ fn rows() -> Vec<Row> {
                 (
                     "east",
                     json!({ "ColumnNames": ["order_id"] }),
-                    json!({ "FilterExpression": "region = 'east'" }),
+                    json!({ "FilterExpression": "customer = 'east'" }),
                 ),
                 (
                     "west",
                     json!({ "ColumnNames": ["customer"] }),
-                    json!({ "FilterExpression": "region = 'west'" }),
+                    json!({ "FilterExpression": "customer = 'west'" }),
                 ),
             ],
             vec![

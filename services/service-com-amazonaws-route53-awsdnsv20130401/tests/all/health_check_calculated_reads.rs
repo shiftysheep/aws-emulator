@@ -62,7 +62,7 @@ async fn child_check(router: &MultiServiceRouter, reference: &str) -> String {
     let created = create_health_check(
         router,
         reference,
-        "<Type>HTTP</Type><IPAddress>192.0.2.64</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.64</IPAddress><Port>80</Port>",
     )
     .await;
     health_check_id(&created, reference)
@@ -189,12 +189,12 @@ async fn a_health_check_with_checkers_or_of_another_checkerless_type_is_served()
     let rows = [
         Row {
             case: "an HTTP check, which checkers probe",
-            config: "<Type>HTTP</Type><IPAddress>192.0.2.65</IPAddress><Port>80</Port>",
+            config: "<Type>HTTP</Type><IPAddress>8.8.8.65</IPAddress><Port>80</Port>",
             observed: true,
         },
         Row {
             case: "a TCP check, which checkers probe",
-            config: "<Type>TCP</Type><IPAddress>192.0.2.66</IPAddress><Port>443</Port>",
+            config: "<Type>TCP</Type><IPAddress>8.8.8.66</IPAddress><Port>443</Port>",
             observed: true,
         },
         Row {

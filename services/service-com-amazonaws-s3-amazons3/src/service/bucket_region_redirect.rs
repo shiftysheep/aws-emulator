@@ -18,7 +18,9 @@
 //! signature was derived under rather than where the call was sent. The two answers say
 //! different things to a client — this one says "retry in the bucket's Region", that one says
 //! "re-sign for this endpoint's Region" — so which one a request earns is decided by WHICH
-//! Region's endpoint it reached ([`endpoint_region`]) rather than by the scope alone.
+//! Region's endpoint it reached ([`endpoint_region`]) rather than by the scope alone. A request
+//! whose host names no Region of this service's endpoints reached no Region's address at all,
+//! so it earns no redirect: its scope is held against the Region the bucket is in instead.
 //!
 //! The Region the bucket is in travels in the sentence, in the document's own `<Region>` element
 //! and in the `x-amz-bucket-region` field, so a client reads it without parsing the sentence and
@@ -78,10 +80,10 @@ pub fn bucket_in_another_region_message(bucket_region: &str) -> String {
 /// Region.
 ///
 /// A host that names no endpoint of this service — the loopback address a local client dials,
-/// a name this emulator is reached under — names no Region, and so says nothing about which
-/// endpoint a request reached; the seam then falls back to the Region the request's own
-/// credential scope names, which is this service's reading of the endpoint a client addressed
-/// (`crate::state::request_region`).
+/// a name this emulator is reached under — names no Region, and so states no endpoint at all;
+/// the seam then holds the request's credential scope against the Region of the BUCKET it
+/// addressed ([`super::credential_scope_region`]) rather than redirecting it, because there is
+/// no address to redirect away from.
 #[must_use]
 pub fn endpoint_region(host: &str) -> Option<&str> {
     // Any userinfo in front of the host and any `:port` behind it are no part of the name, as

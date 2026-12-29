@@ -7,8 +7,9 @@
 //! service that OWNS the resource create a resource of its own, the recovery point IS that
 //! resource — so `RecoveryPointArn` is the artefact's own ARN in the owning service's namespace,
 //! every read of the backup reports that one string, the owning service resolves the artefact by
-//! it, a caller's own removal of the artefact through that service is refused in the managing
-//! service's name, and deleting the recovery point deletes the artefact.** For the two
+//! it, a caller's own removal of the artefact through that service is refused in the class and the
+//! fixed words that service states for a resource another service manages, and deleting the
+//! recovery point deletes the artefact.** For the two
 //! protected-resource types Amazon EC2 owns, the artefact is the one the backup role's creating
 //! action makes: an Amazon EBS volume is backed up by `ec2:CreateSnapshot`, so its recovery point
 //! is that snapshot (`arn:<partition>:ec2:<region>::snapshot/snap-<hex>`), and an Amazon EC2
@@ -36,34 +37,39 @@ use crate::backup_event_rule_target_runs_its_backup_task::role;
 use crate::query_wire::{authorization, block_of, element, elements, form_encode, opt_element};
 
 /// The account this emulator serves, which every protected resource's ARN names.
-const ACCOUNT: &str = "000000000000";
+pub(crate) const ACCOUNT: &str = "000000000000";
 
 /// The EC2 API version an ec2Query body carries.
 const EC2_API_VERSION: &str = "2016-11-15";
 
 /// The AMI a launch below names. `RunInstances` only has to accept it; what the rule is about is
 /// the AMI the BACKUP makes, which is a different image.
-const LAUNCH_AMI: &str = "ami-0123456789abcdef0";
+pub(crate) const LAUNCH_AMI: &str = "ami-0123456789abcdef0";
 
 /// The states a row waits for: the instance it images, and the backup job whose recovery point it
 /// reads.
-const INSTANCE_RUNNING: &str = "running";
-const JOB_COMPLETED: &str = "COMPLETED";
+pub(crate) const INSTANCE_RUNNING: &str = "running";
+pub(crate) const JOB_COMPLETED: &str = "COMPLETED";
 
 /// How long a wait for a condition may run before the suite calls it a failure. What is waited for
 /// is the CONDITION — an instance that is up, a job that has settled — and the deadline is only a
 /// safety net so a wait that will never be satisfied still ends. It is far above every clock-owed
 /// span involved, so a loaded host cannot decide the outcome, and nothing here is asserted about
 /// elapsed time.
-const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+pub(crate) const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long to wait between two looks at a condition that is not satisfied yet.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The whole emulator over one engine, exactly as `core/router/src/lib.rs` assembles it for the
 /// binary: AWS Backup creates the artefact through the in-process callback, so the Amazon EC2 that
 /// holds it has to be the one a client reaches too.
-fn router() -> MultiServiceRouter {
+///
+/// `pub(crate)` — like the rest of this harness — because the suite about RESTORING and COPYING
+/// one of these recovery points drives the same two services over the same wires
+/// ([`crate::backup_ec2_restore_and_copy`]), and `tests/all/main.rs` is one crate root: one
+/// wiring, reached from both.
+pub(crate) fn router() -> MultiServiceRouter {
     let engine = aws_emulator_router::new_engine();
     let mut router = aws_emulator_router::build_router(Arc::clone(&engine));
     router.set_request_authentication(false);
@@ -71,7 +77,7 @@ fn router() -> MultiServiceRouter {
 }
 
 /// One AWS Backup call over its restJson1 wire, signed for `region`; answers its status and body.
-async fn backup(
+pub(crate) async fn backup(
     router: &MultiServiceRouter,
     region: &str,
     method: &str,
@@ -98,7 +104,7 @@ async fn backup(
 }
 
 /// The same call where it must answer 200.
-async fn backup_ok(
+pub(crate) async fn backup_ok(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,
@@ -116,7 +122,7 @@ async fn backup_ok(
 
 /// One `ec2Query` call in `region`: an `application/x-www-form-urlencoded` POST answered with XML.
 /// Answers its status and the answer's text.
-async fn ec2(
+pub(crate) async fn ec2(
     router: &MultiServiceRouter,
     region: &str,
     action: &str,
@@ -145,7 +151,7 @@ async fn ec2(
 }
 
 /// The same call where it must answer 200.
-async fn ec2_ok(
+pub(crate) async fn ec2_ok(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,
@@ -161,7 +167,7 @@ async fn ec2_ok(
 }
 
 /// A string member of a JSON answer, or a panic naming the case and what came back.
-fn member(case: &str, body: &Value, pointer: &str) -> String {
+pub(crate) fn member(case: &str, body: &Value, pointer: &str) -> String {
     body.pointer(pointer)
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("case {case:?}: expected {pointer} in {body}"))
@@ -175,7 +181,12 @@ fn member(case: &str, body: &Value, pointer: &str) -> String {
 /// The hex id widths are Amazon EC2's own: an id is its type's prefix and 8 to 17 LOWER-CASE
 /// hexadecimal digits (the short form EC2 issued historically and the long form it issues now),
 /// which is what makes this a check of the FORM rather than of one recorded value.
-fn artefact_id(arn: &str, region: &str, resource_type: &str, id_prefix: &str) -> Option<String> {
+pub(crate) fn artefact_id(
+    arn: &str,
+    region: &str,
+    resource_type: &str,
+    id_prefix: &str,
+) -> Option<String> {
     let expected_prefix = format!("arn:aws:ec2:{region}::{resource_type}/{id_prefix}-");
     let digits = arn.strip_prefix(&expected_prefix)?;
     let well_formed = (8..=17).contains(&digits.len())
@@ -216,11 +227,26 @@ struct Row {
     /// both empty for the row whose point is no artefact of another service.
     resource_type: &'static str,
     id_prefix: &'static str,
+    /// The error code and the FIXED sentence Amazon EC2 refuses a caller's own removal of that
+    /// artefact with — the class and the wording are the resource type's own, and neither
+    /// carries a value from the request.
+    refusal_code: &'static str,
+    refusal_message: &'static str,
 }
 
 /// The service principal AWS Backup assumes the job's role as, which that role's trust policy
 /// admits.
-const BACKUP_PRINCIPAL: &str = "backup.amazonaws.com";
+pub(crate) const BACKUP_PRINCIPAL: &str = "backup.amazonaws.com";
+
+/// The sentence Amazon EC2 refuses a caller's own removal of a Backup-managed snapshot with, and
+/// the one it refuses a Backup-managed AMI's deregistration with. Both are FIXED text: they carry
+/// no identifier of the resource the request named.
+pub(crate) const MANAGED_SNAPSHOT_REFUSAL: &str =
+    "This snapshot is managed by the AWS Backup service and cannot be deleted via EC2 APIs. If you \
+     wish to delete this snapshot, please do so via the Backup console.";
+pub(crate) const MANAGED_IMAGE_REFUSAL: &str =
+    "This image is managed by AWS Backup and cannot be deleted via EC2 APIs. To delete this image, \
+     please use the AWS Backup APIs, CLI, or console.";
 
 /// The actions the backup role is granted: the one that creates the recovery point of each
 /// protected-resource type this suite backs up, which is what AWS Backup performs the backup under
@@ -248,6 +274,8 @@ async fn an_ec2_recovery_point_is_the_artefact_ec2_created_for_it() {
             protected: Protected::Volume { zone: "us-west-2a" },
             resource_type: "snapshot",
             id_prefix: "snap",
+            refusal_code: "InvalidParameterValue",
+            refusal_message: MANAGED_SNAPSHOT_REFUSAL,
         },
         Row {
             case: "an Amazon EC2 instance backup",
@@ -256,6 +284,8 @@ async fn an_ec2_recovery_point_is_the_artefact_ec2_created_for_it() {
             protected: Protected::Instance,
             resource_type: "image",
             id_prefix: "ami",
+            refusal_code: "AuthFailure",
+            refusal_message: MANAGED_IMAGE_REFUSAL,
         },
         Row {
             case: "a protected resource Amazon EC2 does not own",
@@ -266,6 +296,8 @@ async fn an_ec2_recovery_point_is_the_artefact_ec2_created_for_it() {
             },
             resource_type: "",
             id_prefix: "",
+            refusal_code: "",
+            refusal_message: "",
         },
     ];
 
@@ -443,22 +475,28 @@ async fn an_ec2_recovery_point_is_the_artefact_ec2_created_for_it() {
                 );
             }
 
-            // A caller's own removal of the artefact through Amazon EC2 is refused in the name of
-            // the service that manages it: the protection the vault's recovery points are kept
-            // under would be nothing if the artefact behind one could be removed there instead.
+            // A caller's own removal of the artefact through Amazon EC2 is refused in the class
+            // that resource type's refusal carries, with the FIXED sentence AWS states for it:
+            // the protection the vault's recovery points are kept under would be nothing if the
+            // artefact behind one could be removed there instead.
             let (refused_status, refused_text) =
                 remove_artefact(&router, region, row.id_prefix, &artefact).await;
             let (code, message) = ec2_refusal(&refused_text);
             assert_eq!(
                 (refused_status, code.as_str()),
-                (400, "InvalidParameterValue"),
+                (400, row.refusal_code),
                 "case {case:?}: removing {artefact:?} through Amazon EC2 must be refused, got \
                  {refused_status} with {refused_text}"
             );
+            assert_eq!(
+                message, row.refusal_message,
+                "case {case:?}: the refusal must state the sentence AWS states for a \
+                 Backup-managed artefact, got {message:?}"
+            );
+            // That sentence states nothing of the request: it names no resource id at all.
             assert!(
-                message.contains(&artefact) && message.contains("AWS Backup"),
-                "case {case:?}: the refusal must name the artefact and the service that manages \
-                 it, got {message:?}"
+                !message.contains(&artefact),
+                "case {case:?}: the refusal must name no resource id, got {message:?}"
             );
 
             // And deleting the recovery point deletes the artefact, the two being one resource.
@@ -489,7 +527,7 @@ async fn an_ec2_recovery_point_is_the_artefact_ec2_created_for_it() {
 ///
 /// A read of a resource the account no longer holds is REFUSED rather than answered empty, and an
 /// answer that names it is that resource being there, so both endings are this one reading.
-async fn ec2_holds_artefact(
+pub(crate) async fn ec2_holds_artefact(
     router: &MultiServiceRouter,
     region: &str,
     id_prefix: &str,
@@ -524,7 +562,7 @@ async fn remove_artefact(
 
 /// Look at the instance `instance_id` until Amazon EC2 reports it running, or until the deadline
 /// passes: the CONDITION is what the wait ends on.
-async fn await_instance_running(
+pub(crate) async fn await_instance_running(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,
@@ -556,7 +594,7 @@ async fn await_instance_running(
 }
 
 /// Look at the backup job `job_id` until AWS Backup reports it completed, and answer that read.
-async fn await_job_completed(
+pub(crate) async fn await_job_completed(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,

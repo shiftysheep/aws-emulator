@@ -262,8 +262,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(severity) = input.severity {
             record.severity = Some(severity);
         }
+        // THIS is the only writer of a threat's status: the record carries none until an
+        // update names one, and from then on the one the last update named.
         if let Some(status) = input.status {
-            record.status = status;
+            record.status = Some(status);
         }
         if let Some(comments) = input.comments {
             record.comments = Some(comments);

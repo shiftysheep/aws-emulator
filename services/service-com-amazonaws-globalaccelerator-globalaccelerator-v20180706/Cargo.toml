@@ -32,6 +32,9 @@ service-common = { path = "../common" }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so this crate's one integration-test target
+# picks up a suite by its existing rather than by a declaration list.
+automod = { workspace = true }
 sha2 = { workspace = true }
 # `tokio::time::sleep` for the test that waits out an accelerator's deployment.
 tokio = { workspace = true, features = ["time"] }

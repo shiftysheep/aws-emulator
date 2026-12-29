@@ -554,7 +554,7 @@ async fn a_request_rate_row_names_the_operation_it_throttles() {
             );
             assert_eq!(
                 quota["UsageMetric"]["MetricDimensions"]["Service"],
-                json!(usage_service.expect("a metered service has an AWS/Usage display name")),
+                json!(published_usage_service(service_code, code, *usage_service)),
                 "case {case}: expected the AWS/Usage display name of the service, got {quota}"
             );
             assert_eq!(
@@ -562,9 +562,7 @@ async fn a_request_rate_row_names_the_operation_it_throttles() {
                 json!({"PeriodValue": 1, "PeriodUnit": "SECOND"}),
                 "case {case}: a request rate is published over one second, got {quota}"
             );
-            let (sentence, guidance) = rate_class_wording(service_code, &api);
             let described = quota["Description"].as_str().unwrap_or_default();
-            let with_guidance = format!("{sentence} {guidance}");
             if let Some((_, _, published)) = RATE_ROWS_WORDED_THEIR_OWN_WAY
                 .iter()
                 .find(|(service, quota_code, _)| {
@@ -579,6 +577,8 @@ async fn a_request_rate_row_names_the_operation_it_throttles() {
                 rate_rows += 1;
                 continue;
             }
+            let (sentence, guidance) = rate_class_wording(service_code, &api);
+            let with_guidance = format!("{sentence} {guidance}");
             if described == sentence {
                 rows_without_guidance += 1;
             } else if !guidance.is_empty() && described == with_guidance {
@@ -604,15 +604,53 @@ async fn a_request_rate_row_names_the_operation_it_throttles() {
 /// The per-API rate rows whose owning service publishes a sentence of its OWN rather than
 /// the class's, each with the sentence it carries.
 ///
-/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` response of the owning
-/// `ServiceCode`, which carries this sentence under that code. The class's wording is the
-/// rule for the rest of the class; a row the recording words otherwise is published as the
-/// recording words it rather than normalised to the class.
-const RATE_ROWS_WORDED_THEIR_OWN_WAY: &[(&str, &str, &str)] = &[(
-    "scheduler",
-    "L-1DC60392",
-    "Lists the tags associated with the Scheduler resource.",
-)];
+/// SOURCE: for a row whose sentence the recording states under its code, that recorded sentence;
+/// for a row whose own sentence no source available here states, the form the owning service
+/// publishes the CLASS in, which the row table names where the row is built
+/// (`src/state/quota_rows/*.rs`). Either way the sentence is the row's own rather than the
+/// per-API class's, which is what this list holds: the class's wording is the rule for the rest
+/// of the class, and a row the service words otherwise is published as that row is worded rather
+/// than normalised to it.
+const RATE_ROWS_WORDED_THEIR_OWN_WAY: &[(&str, &str, &str)] = &[
+    (
+        "scheduler",
+        "L-1DC60392",
+        "Lists the tags associated with the Scheduler resource.",
+    ),
+    (
+        "rds",
+        "L-ECDFB241",
+        "The maximum number of Data API requests per second to an Aurora Serverless v1 DB \
+         cluster.",
+    ),
+];
+
+/// The rate rows whose usage is published under a display name of their OWN rather than
+/// under the one their service's other metered rows carry, each with that name.
+///
+/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` response of the owning `ServiceCode`:
+/// the RDS Data API's call counts are published under the API's own display name rather than
+/// under Amazon RDS's, because the series counts the Data API's usage rather than the
+/// service's.
+const RATE_ROWS_METERED_UNDER_THEIR_OWN_DISPLAY_NAME: &[(&str, &str, &str)] =
+    &[("rds", "L-ECDFB241", "RDS Data API")];
+
+/// The `AWS/Usage` display name the row under `quota_code` is metered under: the one its own
+/// published series carries where that differs from the service's
+/// ([`RATE_ROWS_METERED_UNDER_THEIR_OWN_DISPLAY_NAME`]), else the service's own.
+fn published_usage_service(
+    service_code: &str,
+    quota_code: &str,
+    usage_service: Option<&'static str>,
+) -> &'static str {
+    RATE_ROWS_METERED_UNDER_THEIR_OWN_DISPLAY_NAME
+        .iter()
+        .find(|(service, code, _)| *service == service_code && *code == quota_code)
+        .map_or_else(
+            || usage_service.expect("a metered service has an AWS/Usage display name"),
+            |(_, _, usage)| *usage,
+        )
+}
 
 /// The `Description` a service of this table publishes for the rate of one API, and the
 /// guidance sentence it appends to a row it will raise (empty for a service that

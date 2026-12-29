@@ -46,6 +46,12 @@
 //! `cfn_deployed_firehose_source_permission_repair` and
 //! `cfn_deployed_firehose_under_permissioned_source_stack` hold to the rule.
 //!
+//! The same resolution runs on `UpdateDestination`, which writes a configuration onto a stream
+//! that already exists — and there it is reached only for a stream this account HOLDS: the
+//! resources belong to the destination being written, so a request naming no stream of this
+//! account is answered that not-found before any other service is asked about a resource
+//! nothing will be written to. The last test below holds both halves of that to the rule.
+//!
 //! Nothing here is asserted about how fast the host ran: every wait polls for the CONDITION
 //! under a generous deadline.
 
@@ -688,4 +694,114 @@ async fn a_create_is_refused_unless_its_source_role_may_read_the_source() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn an_update_resolves_its_buckets_only_for_a_stream_this_account_holds() {
+    let aws = Aws::new();
+    aws.given_bucket("setup", HELD_BUCKET).await;
+    let role = aws.given_role("setup", "firehose-update-preflight", &[]).await;
+    let held = bucket_arn(HELD_BUCKET);
+
+    // The sentence every control-plane lookup of this service answers a name this account
+    // does not hold with: scoped to the ACCOUNT and naming nothing that was probed.
+    let not_found_message = format!(
+        "Firehose under account {} not found.",
+        engine::emulator_account_id()
+    );
+
+    // One stream really exists, so each row below differs only in WHICH stream the update
+    // names — and the rows span the forms of absent bucket the create rows span.
+    let stream = "update-preflight-held";
+    let mut request = json!({ "DeliveryStreamName": stream });
+    request["S3DestinationConfiguration"] = json!({ "RoleARN": role, "BucketARN": held });
+    let (status, created) = aws.firehose("CreateDeliveryStream", request).await;
+    assert_eq!(
+        status, 200,
+        "the stream every row updates must be created, got {status} with {created}"
+    );
+    let description = aws.await_active("setup", stream).await;
+    let version = description["VersionId"].as_str().unwrap_or_default().to_string();
+    let destination_id = description["Destinations"][0]["DestinationId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    for (form, absent_arn, absent_name) in absent_buckets() {
+        // The update that names a stream this account does not hold: the bucket it carries
+        // is one Amazon S3 does not hold either, and the stream is what is reported.
+        let case = format!("an absent stream / {form}");
+        let (status, refused) = aws
+            .firehose(
+                "UpdateDestination",
+                json!({
+                    "DeliveryStreamName": format!("{stream}-absent"),
+                    "CurrentDeliveryStreamVersionId": version,
+                    "DestinationId": destination_id,
+                    "S3DestinationUpdate": { "RoleARN": role, "BucketARN": absent_arn },
+                }),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, NOT_FOUND),
+            "case {case:?}: expected 400 {NOT_FOUND}, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            not_found_message,
+            "case {case:?}: expected {not_found_message:?}, got {refused}"
+        );
+
+        // And the SAME update against the stream that DOES exist reaches the resolution and
+        // is refused the bucket Amazon S3 does not hold.
+        let case = format!("the held stream / {form}");
+        let (status, refused) = aws
+            .firehose(
+                "UpdateDestination",
+                json!({
+                    "DeliveryStreamName": stream,
+                    "CurrentDeliveryStreamVersionId": version,
+                    "DestinationId": destination_id,
+                    "S3DestinationUpdate": { "RoleARN": role, "BucketARN": absent_arn },
+                }),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, INVALID_ARGUMENT),
+            "case {case:?}: expected 400 {INVALID_ARGUMENT}, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            format!("S3 Bucket {absent_name} does not exist."),
+            "case {case:?}: the refusal must name the bucket the request asked for, got \
+             {refused}"
+        );
+    }
+
+    // Every refused update left the destination as it was, on the version it was on: the
+    // update that resolves is still the one the stream accepts.
+    let (status, refused_nothing) = aws
+        .firehose(
+            "UpdateDestination",
+            json!({
+                "DeliveryStreamName": stream,
+                "CurrentDeliveryStreamVersionId": version,
+                "DestinationId": destination_id,
+                "S3DestinationUpdate": { "RoleARN": role, "BucketARN": held, "Prefix": "kept/" },
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "the update whose bucket resolves is served on the version the refusals left behind, \
+         got {status} with {refused_nothing}"
+    );
+    let description = aws.await_active("after the refusals", stream).await;
+    assert_eq!(
+        description["Destinations"][0]["ExtendedS3DestinationDescription"]["Prefix"],
+        json!("kept/"),
+        "the served update is the one the stream reports, got {description}"
+    );
 }

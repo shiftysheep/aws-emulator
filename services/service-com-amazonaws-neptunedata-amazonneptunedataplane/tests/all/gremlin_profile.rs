@@ -337,6 +337,72 @@ const CASES: &[Case] = &[
     },
 ];
 
+/// The label a plan section's trailer line carries when the plan left a step to the step
+/// iterators. Source: the `Optimized Traversal` section of this plane's Gremlin reports.
+const TRAILER_LABEL: &str = "+ not converted into Neptune steps: ";
+
+/// RULE: a plan section of a Gremlin report is closed the same way whatever the plan left to
+/// the step iterators — the plan body's `]`, the `+ not converted into Neptune steps:`
+/// trailer position (an EMPTY line where every step was converted), then the blank line that
+/// separates the section from the next heading — so the heading after it stands at the same
+/// offset however much of the traversal went down.
+#[tokio::test]
+async fn the_plan_section_is_closed_by_its_trailer_position_and_blank_line() {
+    let mut empty_trailers = 0;
+    let mut named_trailers = 0;
+    for case in CASES {
+        let Emulator { router, .. } = emulator();
+        seeded(&router).await;
+
+        let report = profiled(&router, case.query).await.text();
+        let lines: Vec<&str> = report.lines().collect();
+        let closed = lines
+            .iter()
+            .position(|line| *line == "]")
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the plan body of the report must be closed:\n{report}",
+                    case.case
+                )
+            });
+        let closing: Vec<&str> = lines.iter().skip(closed + 1).take(3).copied().collect();
+        let [trailer, blank, next] = closing.as_slice() else {
+            panic!(
+                "case {:?}: the plan section must be closed by a trailer line, a blank line \
+                 and the next heading, got {closing:?}:\n{report}",
+                case.case
+            );
+        };
+        assert!(
+            trailer.is_empty() || trailer.starts_with(TRAILER_LABEL),
+            "case {:?}: the line after the plan body is the trailer position, so it is the \
+             trailer or empty, got {trailer:?}:\n{report}",
+            case.case
+        );
+        if trailer.is_empty() {
+            empty_trailers += 1;
+        } else {
+            named_trailers += 1;
+        }
+        assert_eq!(
+            *blank, "",
+            "case {:?}: a blank line must terminate the plan section, got {closing:?}:\n{report}",
+            case.case
+        );
+        assert_eq!(
+            *next, "Runtime (ms)",
+            "case {:?}: the section after the plan must follow that blank line, got \
+             {closing:?}:\n{report}",
+            case.case
+        );
+    }
+    assert!(
+        empty_trailers > 0 && named_trailers > 0,
+        "the cases must span both plans: {empty_trailers} left nothing behind and \
+         {named_trailers} named steps left behind"
+    );
+}
+
 /// RULE: the report states the traversal that was submitted and, for each step the
 /// traversal compiles to, the traversers that step produced — read off the run against the
 /// stored graph.

@@ -12,10 +12,11 @@
 //!
 //! WHICH of those blocks a target may carry at all is the rule beside it: a block is
 //! supported where this service performs the API operation it templates for the target
-//! named, and both v2 blocks template a call on an event bus — so each is served on an
-//! event-bus target and refused `Parameters <member> not supported for the target.` on every
-//! other target kind (`tests/all/templated_target_parameters.rs` drives that table). What a
-//! target states in either block is what the invocation carries.
+//! named, and both v2 blocks template a call on a bus of the V2 API — so each is served on an
+//! `event-busv2` target and refused `Parameters <member> not supported for the target.` on
+//! every other target kind, the bus of the API modelled before it included
+//! (`tests/all/templated_target_parameters.rs` drives that table). What a target states in
+//! either block is what the invocation carries.
 //!
 //! The boundary's own constraint walk is answered FIRST, which the second test pins: a
 //! `Source` outside the expression its member declares is reported as that broken
@@ -65,13 +66,22 @@ fn bus_arn(name: &str) -> String {
 }
 
 /// The ARN of an event bus of the event bus V2 API, in the form that API's own `EventBusArn`
-/// pattern pins (`event-busv2/<name>/[a-z0-9]{25}`) — the target the v2 `PutEvents` block
-/// stands on.
+/// pattern pins (`event-busv2/<name>/[a-z0-9]{25}`) — the target both v2 blocks stand on.
 fn bus_v2_arn(name: &str) -> String {
     format!(
         "arn:aws:events:{REGION}:{}:event-busv2/{name}/abcdefghijklmnopqrstuvwxy",
         account_id()
     )
+}
+
+/// The bus named `name` that the block `parameters` stands on: a bus of the V2 API for the
+/// two blocks of that API, and one of the API modelled before it for the block that templates
+/// ITS `PutEvents`.
+fn bus_for(parameters: &str, name: &str) -> String {
+    match parameters {
+        V2_MEMBER | RAW_MEMBER => bus_v2_arn(name),
+        _ => bus_arn(name),
+    }
 }
 
 /// The published bounds of `DetailType` (`smithy_query(query="shape",
@@ -193,7 +203,8 @@ fn source_path(parameters: &str) -> &'static str {
 }
 
 /// Every parameter block a templated EventBridge target may state is persisted as written
-/// and reported back member-for-member by the service's own reader.
+/// and reported back member-for-member by the service's own reader, each on the bus its own
+/// API operation is performed on.
 ///
 /// The rows differ along which block the target states and along the values inside it: the
 /// source/detail-type pair the `PutEvents` blocks carry, a metadata map of one pair and one
@@ -203,7 +214,6 @@ async fn each_eventbridge_parameter_block_round_trips_through_the_reader() {
     let case = "a templated EventBridge target's parameter block";
     let emulator = emulator();
     let role = given_execution_role_for(&emulator, case, "bus-v2-round-trip-role", &[]).await;
-    let arn = bus_arn("round-trip-bus");
     // (case, the member the target states the block at, the block)
     let rows: [(&str, &str, Value); 6] = [
         (
@@ -240,6 +250,7 @@ async fn each_eventbridge_parameter_block_round_trips_through_the_reader() {
 
     for (index, (row, parameters, block)) in rows.iter().enumerate() {
         let name = format!("bus-v2-round-trip-{index}");
+        let arn = bus_for(parameters, "round-trip-bus");
         let input = json!({ "probe": row }).to_string();
         let target = bus_target(&arn, &role, &input, parameters, block);
         let (status, created) = scheduler(
@@ -285,11 +296,12 @@ async fn a_source_outside_the_expression_is_refused_in_either_parameter_block() 
     let case = "a source held to the expression its member declares";
     let emulator = emulator();
     let role = given_execution_role_for(&emulator, case, "bus-v2-source-role", &[]).await;
-    let arn = bus_arn("source-pattern-bus");
     let input = json!({ "probe": "pattern" }).to_string();
+    // Each block is stated on the bus its own API operation is performed on, so what a row
+    // tests is the member's expression and nothing about which target carries the block.
     let sourced = |parameters: &str, source: &str| {
         bus_target(
-            &arn,
+            &bus_for(parameters, "source-pattern-bus"),
             &role,
             &input,
             parameters,
@@ -364,8 +376,8 @@ async fn a_source_outside_the_expression_is_refused_in_either_parameter_block() 
     for (index, (row, parameters, source, admitted)) in rows.iter().enumerate() {
         let name = format!("bus-v2-source-{index}");
         // What the write is answered with: the broken expression where the value is outside
-        // it, and nothing at all for a value the expression admits — both blocks stand on
-        // the event-bus target these rows name.
+        // it, and nothing at all for a value the expression admits — each block is stated on
+        // the bus its own API operation is performed on.
         let expected = if *admitted {
             None
         } else {

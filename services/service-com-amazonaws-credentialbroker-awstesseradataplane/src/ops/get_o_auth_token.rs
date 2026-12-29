@@ -303,11 +303,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
                 Some(SessionState::Completed.as_str().to_string()),
             )
+        } else if is_delegated_grant(&input.grant_type) {
+            // "TOKEN_EXCHANGE returns a token that preserves the identity of the caller the
+            // workload is acting for", and JWT_AUTHORIZATION_GRANT is the same on-behalf-of
+            // delegation in the Entra spelling — so what is exchanged is the user token this
+            // provider's completed consent flow left behind, and the token minted carries the
+            // identity THAT token represents rather than the workload's own.
+            let Some(stored) = store.stored_user_token(&provider.arn, now) else {
+                // "No stored user token is available to exchange for the requested target":
+                // nothing of this provider's has been consented to, so there is no identity to
+                // preserve and nothing to exchange.
+                return Err(subject_token_missing(&provider.arn));
+            };
+            // The identity the subject token itself states (RFC 8693 §2.1: the token
+            // "representing the identity on behalf of whom the request is being made"), and
+            // the session that consent produced where the held token states none.
+            let subject = stored
+                .valid_token_at(now)
+                .and_then(|(token, _)| crate::state::token_subject(token))
+                .unwrap_or_else(|| stored.session_uri.clone());
+            (
+                ObtainedFor {
+                    subject,
+                    scopes: input.scopes.clone().unwrap_or_default(),
+                    audiences: input.audiences.clone().unwrap_or_default(),
+                    resources: input.resources.clone().unwrap_or_default(),
+                    // No consent session is NAMED by this request, so there is no session
+                    // status to report and the token is not held on one: it is the exchanged
+                    // token, not the consent that made the exchange possible.
+                    session_uri: None,
+                },
+                None,
+            )
         } else {
             (
                 ObtainedFor {
-                    // Every other grant's token represents the workload itself, which the
-                    // provider the broker authenticates as is what names.
+                    // CLIENT_CREDENTIALS "returns a token representing the workload itself",
+                    // which the provider the broker authenticates as is what names.
                     subject: provider.arn.clone(),
                     scopes: input.scopes.clone().unwrap_or_default(),
                     audiences: input.audiences.clone().unwrap_or_default(),
@@ -330,7 +362,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &what_it_was_obtained_for.resources,
         );
         if !forced && what_it_was_obtained_for.session_uri.is_none() {
-            if let Some(cached) = store.cached_token(&cache_key, now) {
+            if let Some(cached) = store.cached_token(
+                &cache_key,
+                now,
+                Some(&what_it_was_obtained_for.subject),
+            ) {
                 return Ok(GetOAuthTokenOutput {
                     access_token: Some(cached.access_token.clone()),
                     expires_at: Some(::aws_smithy_types::DateTime::from(cached.expires_at)),
@@ -361,6 +397,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             CachedToken {
                 access_token: access_token.clone(),
                 expires_at,
+                subject: what_it_was_obtained_for.subject.clone(),
             },
         );
 
@@ -391,7 +428,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             // Reported FROM the cache, not from the local value: what the caller is told is
             // what this service holds, so the next call returns the same token.
-            let Some(held) = store.cached_token(&cache_key, now) else {
+            let Some(held) = store.cached_token(
+                &cache_key,
+                now,
+                Some(&what_it_was_obtained_for.subject),
+            ) else {
                 return Err(internal_server_error(
                     "the obtained token was not held in the token cache",
                 ));
@@ -423,6 +464,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// consent session ("requires a consent session that user has already completed, named in
 /// `sessionUri`").
 const CONSENT_GRANT: &str = "AUTHORIZATION_CODE";
+
+/// The grants that obtain a token on behalf of somebody ELSE: `TOKEN_EXCHANGE` "returns a
+/// token that preserves the identity of the caller the workload is acting for" (RFC 8693), and
+/// `JWT_AUTHORIZATION_GRANT` is the same on-behalf-of delegation where the authorization
+/// server is Entra, which "implements on-behalf-of delegation with the RFC 7523 JWT bearer
+/// grant… where other authorization servers use RFC 8693 token exchange".
+///
+/// Every value of `GrantType` outside this list and [`CONSENT_GRANT`] is the workload's own
+/// grant, `CLIENT_CREDENTIALS`, whose token represents the workload itself
+/// (`smithy_query(query="shape",shape="GrantType")`).
+const DELEGATED_GRANTS: [&str; 2] = ["TOKEN_EXCHANGE", "JWT_AUTHORIZATION_GRANT"];
+
+/// Whether `grant_type` obtains a token on behalf of an end user rather than for the workload.
+fn is_delegated_grant(grant_type: &str) -> bool {
+    DELEGATED_GRANTS.contains(&grant_type)
+}
 
 /// What the token this call obtains is obtained FOR: whom it represents, what it is scoped to,
 /// and the consent session it belongs to when a consent session is what granted it.
@@ -456,6 +513,16 @@ fn session_not_found(session_uri: &str) -> GetOAuthTokenError {
         message: crate::state::session_not_found_message(session_uri),
         resource_id: Some(session_uri.to_string()),
         resource_type: None,
+    })
+    .into()
+}
+
+/// A delegated grant on a provider holding no user token to exchange: the modelled 403 with
+/// the `reason` the model declares for exactly that condition.
+fn subject_token_missing(credential_provider_arn: &str) -> GetOAuthTokenError {
+    GetOAuthTokenErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: crate::state::subject_token_missing_message(credential_provider_arn),
+        reason: Some(crate::state::SUBJECT_TOKEN_MISSING.to_string()),
     })
     .into()
 }

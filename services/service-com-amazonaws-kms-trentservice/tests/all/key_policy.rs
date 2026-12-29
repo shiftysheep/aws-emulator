@@ -36,7 +36,7 @@ use super::harness::{
 
 /// KMS's key policy document quota, "Key policy document size: 32 KB" (Quotas in the
 /// Key Management Service Developer Guide) — mirrored from
-/// `crate::state::MAX_KEY_POLICY_BYTES`, which is what the service enforces.
+/// `crate::state::MAX_KEY_POLICY_CHARACTERS`, which is what the service enforces.
 const MAX_KEY_POLICY_BYTES: usize = 32 * 1024;
 
 /// The sentence KMS refuses a `PolicyName` it does not serve with, spelled out here

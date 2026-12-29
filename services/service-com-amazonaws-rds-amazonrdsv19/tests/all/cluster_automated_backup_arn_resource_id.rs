@@ -9,17 +9,24 @@
 //! keys on, and every assertion reads the XML the emulator answered with.
 //!
 //! The rule under test: a DB cluster automated backup is named by an `rds` ARN of the resource
-//! type `cluster-auto-backup` whose resource-id segment is the SOURCE CLUSTER's own resource id
-//! — the very value the same envelope reports as `DbClusterResourceId` — so the ARN and that
-//! member cross-reference, the ARN is a function of the Region and that immutable id alone (one
-//! value on every read, before and after the source cluster is deleted), and the ARN resolves
+//! type `cluster-auto-backup` whose resource-id segment is the BACKUP'S OWN id — the
+//! [`BACKUP_ID_PREFIX`] prefix and a token of [`BACKUP_ID_TOKEN_LEN`] lowercase hexadecimal
+//! characters — and NOT the `DbClusterResourceId` of the source cluster, which the same
+//! envelope reports as a member of its own. One cluster has one automated backup, so that ARN
+//! is one value on every read, the same before and after the source cluster is deleted and on
+//! the envelope the reclamation answers, no two clusters' backups share one, and it resolves
 //! back to the backup it names wherever the API accepts "the Amazon Resource Name (ARN) of the
-//! automated backups" in place of the id. The member carries no length, pattern or format
-//! constraint in the model (`smithy_query` shape=DBClusterAutomatedBackup, member
-//! `DBClusterAutomatedBackupsArn`, target String, documented only as "The Amazon Resource Name
-//! (ARN) for the automated backups"), so the FORM is recorded behavior; the Region and the
-//! account id in it are per-environment values, which is why the rows assert the ARN against the
-//! envelope's own members rather than against a literal.
+//! automated backups" in place of the source cluster's resource id.
+//!
+//! The member carries no length, pattern or format constraint in the model (`smithy_query`
+//! shape=DBClusterAutomatedBackup, member `DBClusterAutomatedBackupsArn`, target String,
+//! documented only as "The Amazon Resource Name (ARN) for the automated backups"), so the FORM
+//! is recorded behaviour; the prefix and the alphabet below are the ones the model's own example
+//! of an ARN of this resource type writes the id in
+//! (`arn:aws:rds:<region>:<account>:cluster-auto-backup:cluster-backup-EXAMPLE…`, in the
+//! examples of `DescribeDataGroupRestoreWindows`). The Region and the account id in the ARN are
+//! per-environment values, which is why the rows assert the ARN against the Region they called
+//! in rather than against a literal.
 //!
 //! The rows span what the rule generalises over: the ENGINE the source cluster runs, the
 //! retention period it keeps backups for (the floor, a middle value and the published ceiling),
@@ -51,9 +58,19 @@ const ACCOUNT: &str = "000000000000";
 /// The DB cluster's automated backup").
 const BACKUP_RESOURCE_TYPE: &str = "cluster-auto-backup";
 
-/// The prefix a DB cluster's resource id carries (`smithy_query` shape=DBClusterAutomatedBackup,
-/// member `DbClusterResourceId`: "The resource ID for the source DB cluster"), which the ARN's
-/// resource-id segment therefore carries as well.
+/// The prefix the id of a DB cluster's automated backup carries, as the model's own example of
+/// an ARN of that resource type writes it (the `DescribeDataGroupRestoreWindows` examples'
+/// `DBClusterAutomatedBackupsArn`).
+const BACKUP_ID_PREFIX: &str = "cluster-backup-";
+
+/// How many characters that id carries behind the prefix, and the alphabet they are drawn from:
+/// the lowercase hexadecimal the same example writes the token in.
+const BACKUP_ID_TOKEN_LEN: usize = 32;
+const BACKUP_ID_ALPHABET: &str = "0123456789abcdef";
+
+/// The prefix a DB cluster's own resource id carries (`smithy_query`
+/// shape=DBClusterAutomatedBackup, member `DbClusterResourceId`: "The resource ID for the source
+/// DB cluster") — the id the ARN's resource-id segment is NOT.
 const CLUSTER_RESOURCE_ID_PREFIX: &str = "cluster-";
 
 /// The master user the clusters below are created with, and its password: test credentials, and
@@ -132,16 +149,16 @@ async fn read_backup(
     .await
 }
 
-/// The ARN the rule says a backup of the cluster whose resource id is `resource_id` publishes in
-/// `region`: the `rds` ARN of the `cluster-auto-backup` resource type whose resource-id segment
-/// is that very id.
-fn expected_arn(region: &str, resource_id: &str) -> String {
-    format!("arn:aws:rds:{region}:{ACCOUNT}:{BACKUP_RESOURCE_TYPE}:{resource_id}")
-}
-
-/// Assert one published ARN against the envelope it came in: it is the ARN the rule composes
-/// from the Region and the `DbClusterResourceId` that envelope reports beside it.
-fn assert_arn_form(case: &str, surface: &str, region: &str, backup: &str) -> String {
+/// Assert one published ARN against the envelope it came in: it is an `rds` ARN of this Region
+/// and account, of the backup's own resource type, carrying an id of the backup's OWN form
+/// rather than the `DbClusterResourceId` the envelope reports beside it.
+///
+/// Answers the ARN, so a caller can compare what two surfaces published.
+///
+/// `pub(crate)` so the suites that read the same envelope from their own surfaces
+/// (`crate::snapshot_and_backup_envelope_members`, `crate::control_plane_operations`) assert
+/// the published form through this one reading of it.
+pub(crate) fn assert_arn_form(case: &str, surface: &str, region: &str, backup: &str) -> String {
     let arn = text(backup, "DBClusterAutomatedBackupsArn");
     let resource_id = text(backup, "DbClusterResourceId");
     assert!(
@@ -149,11 +166,31 @@ fn assert_arn_form(case: &str, surface: &str, region: &str, backup: &str) -> Str
         "case {case:?} on {surface}: the envelope reports a cluster resource id, got \
          {resource_id:?}"
     );
+    let prefix = format!("arn:aws:rds:{region}:{ACCOUNT}:{BACKUP_RESOURCE_TYPE}:{BACKUP_ID_PREFIX}");
+    let token = arn.strip_prefix(&prefix).unwrap_or_else(|| {
+        panic!("case {case:?} on {surface}: expected an ARN under {prefix:?}, got {arn:?}")
+    });
     assert_eq!(
-        arn,
-        expected_arn(region, &resource_id),
-        "case {case:?} on {surface}: the ARN names the backup by the source cluster's resource \
-         id {resource_id:?}, got {arn:?}"
+        token.len(),
+        BACKUP_ID_TOKEN_LEN,
+        "case {case:?} on {surface}: expected an id whose token is {BACKUP_ID_TOKEN_LEN} \
+         characters, got {arn:?}"
+    );
+    let stray: Vec<char> = token
+        .chars()
+        .filter(|character| !BACKUP_ID_ALPHABET.contains(*character))
+        .collect();
+    assert!(
+        stray.is_empty(),
+        "case {case:?} on {surface}: expected a token drawn from {BACKUP_ID_ALPHABET}, got \
+         {arn:?} carrying {stray:?}"
+    );
+    // The backup is named by an id of its OWN: the source cluster's resource id is a member of
+    // the same envelope and is not what the ARN carries.
+    assert!(
+        !arn.ends_with(&resource_id),
+        "case {case:?} on {surface}: expected an ARN naming the backup rather than the source \
+         cluster's resource id {resource_id:?}, got {arn:?}"
     );
     arn
 }
@@ -188,7 +225,7 @@ async fn available_cluster(router: &MultiServiceRouter, row: &Row) -> String {
 }
 
 #[tokio::test]
-async fn a_cluster_automated_backup_arn_carries_the_source_clusters_resource_id() {
+async fn a_cluster_automated_backup_arn_carries_the_backups_own_id() {
     let router = emulator();
     // Every ARN this suite reads: one cluster's backup is named by one ARN, and no two clusters
     // by the same one.
@@ -200,13 +237,6 @@ async fn a_cluster_automated_backup_arn_carries_the_source_clusters_resource_id(
         // Surface 1: the `active` backup of a cluster that is still here.
         let reported = expect_ok(row.case, read_backup(&router, row.region, &resource_id).await);
         let live_arn = assert_arn_form(row.case, "the active backup", row.region, &reported);
-        assert_eq!(
-            live_arn,
-            expected_arn(row.region, &resource_id),
-            "case {:?}: the ARN is scoped to the Region the cluster was created in, got \
-             {live_arn:?}",
-            row.case
-        );
         // Read twice: the ARN is a function of the Region and the immutable resource id, so it
         // does not change between reads.
         let again = expect_ok(row.case, read_backup(&router, row.region, &resource_id).await);
@@ -291,7 +321,8 @@ async fn a_cluster_automated_backup_arn_carries_the_source_clusters_resource_id(
 
         // Surface 4: "the DbClusterResourceId value of the source DB cluster or the Amazon
         // Resource Name (ARN) of the automated backups" — the ARN the mint published is the
-        // value a caller sends back, so the delete resolves it and echoes it unchanged.
+        // value a caller sends back, so the delete resolves it to the backup it names and
+        // echoes it unchanged.
         let removed = expect_ok(
             row.case,
             call_in(

@@ -59,11 +59,15 @@ const MAX_RUNTIME_IN_SECONDS: i64 = 900;
 /// implementation, so the assertion is on what a client reads.
 const EMPTY_DATA_INPUT_CONFIG: &str = "{}";
 
-/// The two fixed labels every host AWS publishes an Amazon ECR registry under carries
+/// The DNS suffixes AWS publishes its own endpoints — an Amazon ECR registry host among them
 /// (`<account>.dkr.ecr.<region>.<dnsSuffix>`, the registry URL format
-/// `AuthorizationData$proxyEndpoint` documents). Nothing on the machine this emulator runs on
-/// resolves such a host to this process, so no address this service composes may carry them.
-const AWS_REGISTRY_HOST_LABELS: &str = ".dkr.ecr.";
+/// `AuthorizationData$proxyEndpoint` documents) — under. Nothing on the machine this emulator runs
+/// on resolves a host in one of those zones to this process, so no address this service composes
+/// may sit in one.
+///
+/// Read from the tree's one list of them, as the sibling
+/// `crate::compilation_inference_image_is_served` reads it, so the two suites cannot drift.
+use ::service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES;
 
 /// The longest `DataInputConfig` the member's own length bound admits
 /// (`smithy_query(query="shape",shape="DataInputConfig")`: length 1..16384).
@@ -241,8 +245,9 @@ fn reported_image(read: &Value) -> Option<(String, String)> {
 }
 
 /// The other half of RULE TWO: the address the reported path is written on is one THIS emulator
-/// answers — the authority its own container registry is reached at — and never a host AWS
-/// publishes a registry under ([`AWS_REGISTRY_HOST_LABELS`]), which a client of this emulator
+/// answers — the authority its own container registry is reached at — and never a host in a zone
+/// AWS publishes its own endpoints under ([`AWS_ENDPOINT_DNS_SUFFIXES`]), which a client of this
+/// emulator
 /// resolves nothing for. A path addressing a registry of this emulator is asserted exactly, at
 /// the address Amazon ECR of this emulator publishes, by
 /// `tests/all/compilation_inference_image_is_served.rs`.
@@ -250,11 +255,14 @@ fn assert_the_image_is_addressed_here(case: &str, read: &Value) {
     let Some((authority, _)) = reported_image(read) else {
         return;
     };
-    assert!(
-        !authority.contains(AWS_REGISTRY_HOST_LABELS) && !authority.ends_with(".amazonaws.com"),
-        "case {case:?}: the inference image must be addressed at this emulator, got the \
-         authority {authority:?} in {read}"
-    );
+    let host = ::service_common::data_plane_addressing::host_only(&authority);
+    for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
+        assert!(
+            !host.ends_with(suffix),
+            "case {case:?}: the inference image must be addressed at this emulator, got the \
+             authority {authority:?} in {read}"
+        );
+    }
 }
 
 /// Read `DescribeCompilationJob` again until the job's status leaves the ones it holds while its

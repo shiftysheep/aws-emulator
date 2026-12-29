@@ -76,7 +76,7 @@ pub(super) static SEVENTH_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACT
         // its own `xlarge` (`seventh_generation_graviton_memory_rows`, `r7g.xlarge`) and the
         // general purpose ladder WITH local NVMe for `m7gd.xlarge`: one host, one figure, so the
         // three are written from the same column rather than derived from the Mbps member.
-        .ebs_baseline_throughput(GRAVITON3_XLARGE_BASELINE_M_BPS)
+        .ebs_baseline_throughput(GRAVITON3_XLARGE_BASELINE_MEGABYTES_PER_SECOND)
         .network("Up to 12.5 Gigabit")
         .network_bandwidth(1.876, GRAVITON3_NARROW_BURST_GBPS)
         .ena_srd(false)
@@ -146,9 +146,3 @@ pub(super) static SEVENTH_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACT
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
 ];
-
-/// The megabytes per second the published EBS-optimized table's MB/s column carries for the
-/// `xlarge` row of this Graviton3 host, whose sustained bandwidth is not a whole number of Mbps:
-/// the integer `baselineBandwidthInMbps` member reports the 1,250 Mbps below that figure while
-/// this is the figure itself, so the two readings of the row do not divide into each other.
-const GRAVITON3_XLARGE_BASELINE_M_BPS: f64 = 156.25039999999998;

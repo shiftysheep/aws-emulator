@@ -3,11 +3,12 @@
 //! @op UpdatePipe
 //! IMPLEMENTED: applies the members the request carries to the pipe record persisted in
 //! [`crate::state`], leaves every member it omits unchanged, and answers from the record
-//! it just wrote. A `SourceParameters` object the request NAMES is applied member by member
-//! onto the stored one ([`updated_source_parameters`]), so a source setting the request says
-//! nothing about keeps the value the pipe carries, while an `EnrichmentParameters` or
-//! `TargetParameters` object replaces the stored one of that member in full, so a field it
-//! omits returns to its system default. A value sent EMPTY — an `InputTemplate` that is
+//! it just wrote. A service-specific parameters object the request NAMES inside
+//! `SourceParameters` REPLACES the stored one of that member in full
+//! ([`updated_source_parameters`]), so an optional source setting the request says nothing
+//! about returns to its system default, and so does a field an `EnrichmentParameters` or
+//! `TargetParameters` object the request names omits; only the members those objects cannot
+//! carry at all (a stream's starting position, a queue or topic name) are carried over. A value sent EMPTY — an `InputTemplate` that is
 //! the empty string, `FilterCriteria` carrying no pattern — clears the member rather than
 //! being stored.
 //! An unknown name is `NotFoundException` (404) — resolved BEFORE any member of the body is
@@ -343,8 +344,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The rules that span the pipe's source, target and filters, checked against the
-        // configuration this update would LEAVE the pipe in — the members it carries over
-        // the ones the pipe already holds — so an update cannot move a pipe into a
+        // configuration this update would LEAVE the pipe in — what it writes over the
+        // configuration the pipe already holds — so an update cannot move a pipe into a
         // configuration `CreatePipe` would have refused.
         let target = input.target.as_deref().unwrap_or(&pipe.target);
         let target_parameters = input
@@ -378,7 +379,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The rules a pipe's own configuration has to satisfy, against the configuration this
-        // update would LEAVE the pipe in: the source parameters it merged over the stored
+        // update would LEAVE the pipe in: the source parameters it writes over the stored
         // ones, and the log configuration it installs — which a request carrying one replaces
         // whole, so the stored configuration this update does not mention was already judged
         // by the write that stored it.
@@ -436,10 +437,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         if let Some(source_parameters) = source_parameters {
-            // The stored source configuration with the members this request STATES replaced
-            // ([`updated_source_parameters`]): an update never has to restate the
-            // configuration it is not changing, whether that is a whole parameters object or
-            // one member of the object it does name.
+            // The stored source configuration with each parameters object this request NAMES
+            // rewritten from the object it carries ([`updated_source_parameters`]): an update
+            // never has to restate a parameters object it is not changing, but the object it
+            // does name is overridden as one.
             pipe.source_parameters = Some(source_parameters);
         }
         if let Some(log_configuration) = input.log_configuration.as_ref() {
@@ -514,28 +515,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// member at all, and `UpdatePipeSourceParameters` has exactly one member per source type
 /// — so parameters belonging to any other type are REFUSED rather than applied.
 ///
-/// A parameters object the request names is applied MEMBER BY MEMBER onto the stored object
-/// of the same member: the members it states take the values it states, and every other
-/// member keeps the value the pipe already carries. A source setting a request says nothing
-/// about is a setting the caller is not changing, so tuning one of them — a batching window,
-/// a parallelization factor — never silently drops the rest of the source configuration.
-/// A member of `SourceParameters` the request does not name at all is left exactly as the
-/// pipe holds it in the same way, which is why removing the event patterns takes a
-/// `FilterCriteria` carrying an empty array of filters
-/// (`UpdatePipeSourceParameters$FilterCriteria`) instead of simply leaving the member out —
-/// and an empty array is the caller CLEARING it, so it is stored as absent
-/// ([`crate::state::stored_filter_criteria`]).
+/// A parameters object the request names is written WHOLE: the stored object of that member
+/// is rebuilt from the object the request carries alone, so every optional member the
+/// request leaves out goes back to its system default — absent — rather than keeping the
+/// value the pipe carried. This is the operation's documented exception to
+/// "unspecified means unchanged": the service-specific objects inside `SourceParameters`,
+/// `EnrichmentParameters` and `TargetParameters` are updated atomically as one and override
+/// existing values, which is also the only way a caller can CLEAR an optional source bound —
+/// a retry limit, a record-age limit, a batching window — since no member says "unset".
+///
+/// The exception is scoped to those objects. A member of `SourceParameters` the request does
+/// not name at all — a sibling parameters object, `FilterCriteria` — is left exactly as the
+/// pipe holds it, which is why removing the event patterns takes a `FilterCriteria` carrying
+/// an empty array of filters (`UpdatePipeSourceParameters$FilterCriteria`) instead of simply
+/// leaving the member out — and an empty array is the caller CLEARING it, so it is stored as
+/// absent ([`crate::state::stored_filter_criteria`]).
 ///
 /// The members `UpdatePipeSourceParameters` cannot express are exactly those fixed when the
 /// pipe was created — a stream's starting position, a queue or topic name, a consumer group
-/// id — and they are carried over for the same reason, because no request can restate them;
-/// an update that has no stored object to carry them from is REFUSED, because the source
-/// cannot hold the parameters as sent.
+/// id — and they alone are carried over, because no request can restate them and the
+/// override cannot ask the caller for what the shape has no member for; an update that has
+/// no stored object to carry them from is REFUSED, because the source cannot hold the
+/// parameters as sent.
 ///
-/// So the value a read reports for a member is the one most recently STATED for it, and a
-/// member no call ever stated is the one the service supplies — which, for the `BatchSize`
-/// a source is POLLED with, this service reports as the value in force
-/// ([`crate::state::SourceTypeMember::report_effective_batch_size`]).
+/// So the value a read reports for a member of a parameters object is the one the LAST write
+/// of that object stated, and a member that write left out is the one the service supplies —
+/// which, for the `BatchSize` a source is POLLED with, this service reports as the value in
+/// force ([`crate::state::SourceTypeMember::report_effective_batch_size`]).
 fn updated_source_parameters(
     update: &UpdatePipeSourceParameters,
     stored: Option<&PipeSourceParameters>,
@@ -547,36 +553,28 @@ fn updated_source_parameters(
         }
     }
 
-    // Everything the pipe already holds, with the members this request STATES replaced: a
-    // member — of a parameters object, and a whole parameters object — the request omits is
-    // left exactly as the pipe holds it.
-    let mut merged = stored.cloned().unwrap_or_default();
+    // Everything the pipe already holds, with each parameters object this request NAMES
+    // rewritten from the object it carries: a member of `SourceParameters` the request does
+    // not name at all is left exactly as the pipe holds it, while the object it does name is
+    // overridden as one.
+    let mut written = stored.cloned().unwrap_or_default();
 
     if update.filter_criteria.is_some() {
-        merged.filter_criteria =
+        written.filter_criteria =
             crate::state::stored_filter_criteria(update.filter_criteria.clone());
     }
     if let Some(new) = update.kinesis_stream_parameters.as_ref() {
         let old = stored_kinesis(stored)
             .ok_or_else(|| invalid_source_parameter("KinesisStreamParameters", source_type))?;
-        merged.kinesis_stream_parameters = Some(PipeSourceKinesisStreamParameters {
-            batch_size: new.batch_size.or(old.batch_size),
-            dead_letter_config: kept(
-                new.dead_letter_config.as_ref(),
-                old.dead_letter_config.as_ref(),
-            ),
-            on_partial_batch_item_failure: kept(
-                new.on_partial_batch_item_failure.as_ref(),
-                old.on_partial_batch_item_failure.as_ref(),
-            ),
-            maximum_batching_window_in_seconds: new
-                .maximum_batching_window_in_seconds
-                .or(old.maximum_batching_window_in_seconds),
-            maximum_record_age_in_seconds: new
-                .maximum_record_age_in_seconds
-                .or(old.maximum_record_age_in_seconds),
-            maximum_retry_attempts: new.maximum_retry_attempts.or(old.maximum_retry_attempts),
-            parallelization_factor: new.parallelization_factor.or(old.parallelization_factor),
+        written.kinesis_stream_parameters = Some(PipeSourceKinesisStreamParameters {
+            batch_size: new.batch_size,
+            dead_letter_config: new.dead_letter_config.clone(),
+            on_partial_batch_item_failure: new.on_partial_batch_item_failure.clone(),
+            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
+            maximum_record_age_in_seconds: new.maximum_record_age_in_seconds,
+            maximum_retry_attempts: new.maximum_retry_attempts,
+            parallelization_factor: new.parallelization_factor,
+            // The two members the update shape has no field for.
             starting_position: old.starting_position.clone(),
             starting_position_timestamp: old.starting_position_timestamp,
         });
@@ -584,113 +582,81 @@ fn updated_source_parameters(
     if let Some(new) = update.dynamo_db_stream_parameters.as_ref() {
         let old = stored_dynamo_db(stored)
             .ok_or_else(|| invalid_source_parameter("DynamoDBStreamParameters", source_type))?;
-        merged.dynamo_db_stream_parameters = Some(PipeSourceDynamoDBStreamParameters {
-            batch_size: new.batch_size.or(old.batch_size),
-            dead_letter_config: kept(
-                new.dead_letter_config.as_ref(),
-                old.dead_letter_config.as_ref(),
-            ),
-            on_partial_batch_item_failure: kept(
-                new.on_partial_batch_item_failure.as_ref(),
-                old.on_partial_batch_item_failure.as_ref(),
-            ),
-            maximum_batching_window_in_seconds: new
-                .maximum_batching_window_in_seconds
-                .or(old.maximum_batching_window_in_seconds),
-            maximum_record_age_in_seconds: new
-                .maximum_record_age_in_seconds
-                .or(old.maximum_record_age_in_seconds),
-            maximum_retry_attempts: new.maximum_retry_attempts.or(old.maximum_retry_attempts),
-            parallelization_factor: new.parallelization_factor.or(old.parallelization_factor),
+        written.dynamo_db_stream_parameters = Some(PipeSourceDynamoDBStreamParameters {
+            batch_size: new.batch_size,
+            dead_letter_config: new.dead_letter_config.clone(),
+            on_partial_batch_item_failure: new.on_partial_batch_item_failure.clone(),
+            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
+            maximum_record_age_in_seconds: new.maximum_record_age_in_seconds,
+            maximum_retry_attempts: new.maximum_retry_attempts,
+            parallelization_factor: new.parallelization_factor,
             starting_position: old.starting_position.clone(),
         });
     }
     if let Some(new) = update.sqs_queue_parameters.as_ref() {
         // `SqsQueueParameters` is the one branch whose read shape has no member the update
         // shape lacks, and a queue source has a legal configuration with none of its members,
-        // so an update is free to install the object where the pipe holds none.
-        let old = stored_sqs(stored);
-        merged.sqs_queue_parameters = Some(PipeSourceSqsQueueParameters {
-            batch_size: new.batch_size.or(old.and_then(|old| old.batch_size)),
-            maximum_batching_window_in_seconds: new
-                .maximum_batching_window_in_seconds
-                .or(old.and_then(|old| old.maximum_batching_window_in_seconds)),
+        // so an update is free to install the object where the pipe holds none — and the
+        // object it installs is exactly the one it carries, with nothing to carry over.
+        written.sqs_queue_parameters = Some(PipeSourceSqsQueueParameters {
+            batch_size: new.batch_size,
+            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
         });
     }
     if let Some(new) = update.active_mq_broker_parameters.as_ref() {
         let old = stored_active_mq(stored)
             .ok_or_else(|| invalid_source_parameter("ActiveMQBrokerParameters", source_type))?;
-        merged.active_mq_broker_parameters = Some(PipeSourceActiveMQBrokerParameters {
+        written.active_mq_broker_parameters = Some(PipeSourceActiveMQBrokerParameters {
             // `Credentials` is `@required` on the update shape, so every request that
             // carries this object states the credentials the broker is read under.
             credentials: new.credentials.clone(),
             queue_name: old.queue_name.clone(),
-            batch_size: new.batch_size.or(old.batch_size),
-            maximum_batching_window_in_seconds: new
-                .maximum_batching_window_in_seconds
-                .or(old.maximum_batching_window_in_seconds),
+            batch_size: new.batch_size,
+            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
         });
     }
     if let Some(new) = update.rabbit_mq_broker_parameters.as_ref() {
         let old = stored_rabbit_mq(stored)
             .ok_or_else(|| invalid_source_parameter("RabbitMQBrokerParameters", source_type))?;
-        merged.rabbit_mq_broker_parameters = Some(PipeSourceRabbitMQBrokerParameters {
+        written.rabbit_mq_broker_parameters = Some(PipeSourceRabbitMQBrokerParameters {
             credentials: new.credentials.clone(),
             queue_name: old.queue_name.clone(),
             virtual_host: old.virtual_host.clone(),
-            batch_size: new.batch_size.or(old.batch_size),
-            maximum_batching_window_in_seconds: new
-                .maximum_batching_window_in_seconds
-                .or(old.maximum_batching_window_in_seconds),
+            batch_size: new.batch_size,
+            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
         });
     }
     if let Some(new) = update.managed_streaming_kafka_parameters.as_ref() {
         let old = stored_msk(stored).ok_or_else(|| {
             invalid_source_parameter("ManagedStreamingKafkaParameters", source_type)
         })?;
-        merged.managed_streaming_kafka_parameters =
+        written.managed_streaming_kafka_parameters =
             Some(PipeSourceManagedStreamingKafkaParameters {
                 topic_name: old.topic_name.clone(),
                 starting_position: old.starting_position.clone(),
-                batch_size: new.batch_size.or(old.batch_size),
-                maximum_batching_window_in_seconds: new
-                    .maximum_batching_window_in_seconds
-                    .or(old.maximum_batching_window_in_seconds),
+                batch_size: new.batch_size,
+                maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
                 consumer_group_id: old.consumer_group_id.clone(),
-                credentials: kept(new.credentials.as_ref(), old.credentials.as_ref()),
+                credentials: new.credentials.clone(),
             });
     }
     if let Some(new) = update.self_managed_kafka_parameters.as_ref() {
         let old = stored_self_managed(stored)
             .ok_or_else(|| invalid_source_parameter("SelfManagedKafkaParameters", source_type))?;
-        merged.self_managed_kafka_parameters = Some(PipeSourceSelfManagedKafkaParameters {
+        written.self_managed_kafka_parameters = Some(PipeSourceSelfManagedKafkaParameters {
             topic_name: old.topic_name.clone(),
             starting_position: old.starting_position.clone(),
             additional_bootstrap_servers: old.additional_bootstrap_servers.clone(),
-            batch_size: new.batch_size.or(old.batch_size),
-            maximum_batching_window_in_seconds: new
-                .maximum_batching_window_in_seconds
-                .or(old.maximum_batching_window_in_seconds),
+            batch_size: new.batch_size,
+            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
             consumer_group_id: old.consumer_group_id.clone(),
-            credentials: kept(new.credentials.as_ref(), old.credentials.as_ref()),
-            server_root_ca_certificate: kept(
-                new.server_root_ca_certificate.as_ref(),
-                old.server_root_ca_certificate.as_ref(),
-            ),
-            vpc: kept(new.vpc.as_ref(), old.vpc.as_ref()),
+            credentials: new.credentials.clone(),
+            server_root_ca_certificate: new.server_root_ca_certificate.clone(),
+            vpc: new.vpc.clone(),
         });
     }
 
-    Ok(merged)
-}
-
-/// The value to store for one member of a parameters object: the one this request STATES,
-/// else the one the pipe already carries. The spelling of "absent member = unchanged" for
-/// every member whose value is not a number — a dead-letter destination, a failure-handling
-/// mode, broker or cluster credentials, a certificate, a VPC configuration — so no branch
-/// words that rule its own way.
-fn kept<T: Clone>(stated: Option<&T>, carried: Option<&T>) -> Option<T> {
-    stated.or(carried).cloned()
+    Ok(written)
 }
 
 /// The source-type members this request carries, in the order the model declares them.
@@ -746,10 +712,6 @@ fn stored_kinesis(
     stored: Option<&PipeSourceParameters>,
 ) -> Option<&PipeSourceKinesisStreamParameters> {
     stored?.kinesis_stream_parameters.as_ref()
-}
-
-fn stored_sqs(stored: Option<&PipeSourceParameters>) -> Option<&PipeSourceSqsQueueParameters> {
-    stored?.sqs_queue_parameters.as_ref()
 }
 
 fn stored_dynamo_db(

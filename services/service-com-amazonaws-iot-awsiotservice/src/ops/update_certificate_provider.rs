@@ -216,6 +216,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refuses. Asked with no lock held, like the create's
         // (`ops::create_certificate_provider`).
         if let Some(lambda_function_arn) = input.lambda_function_arn.as_deref() {
+            // The value's own FORM first, exactly as the create reads it: text that is not the
+            // ARN of a Lambda function names no function to resolve, so it is refused on the
+            // value alone with the modelled `InvalidRequestException` (HTTP 400) and nothing
+            // is written.
+            if let Some(message) =
+                crate::state::certificate_provider_function::invalid_provider_function_message(
+                    lambda_function_arn,
+                )
+            {
+                return Err(
+                    UpdateCertificateProviderErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some(message),
+                        },
+                    )
+                    .into(),
+                );
+            }
             match crate::state::validate_provider_function(
                 ctx,
                 &region,

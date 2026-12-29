@@ -44,7 +44,11 @@ const PUBLISHED_PATHS: &[&str] = &["/", "/service-role/", "/aws-service-role/", 
 const UNCARRIED_NAME: &str = "AmazonSimparityNeverPublishedPolicy";
 
 /// Create a role at the account root.
-async fn create_role(router: &MultiServiceRouter, role_name: &str) {
+///
+/// Shared with `tests/all/every_published_grant_attaches_to_a_role.rs`, which drives the same
+/// resolution over a role carrying several published grants at once, so a fixture of this rule is
+/// spelled in one place.
+pub(crate) async fn create_role(router: &MultiServiceRouter, role_name: &str) {
     let (status, body) = call(
         router,
         "CreateRole",
@@ -79,7 +83,9 @@ async fn create_group(router: &MultiServiceRouter, group_name: &str) {
 }
 
 /// One `AttachRolePolicy`.
-async fn attach_role_policy(
+///
+/// Shared with the sibling suite named on [`create_role`].
+pub(crate) async fn attach_role_policy(
     router: &MultiServiceRouter,
     role_name: &str,
     policy_arn: &str,
@@ -115,7 +121,9 @@ fn arn_not_valid(value: &str) -> String {
 
 /// IAM's `NoSuchEntityException` sentence for an ATTACHMENT addressed by an ARN it resolves
 /// no policy under.
-fn not_attachable(policy_arn: &str) -> String {
+///
+/// Shared with the sibling suite named on [`create_role`].
+pub(crate) fn not_attachable(policy_arn: &str) -> String {
     format!("Policy {policy_arn} does not exist or is not attachable.")
 }
 

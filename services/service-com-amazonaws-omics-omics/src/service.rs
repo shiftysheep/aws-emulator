@@ -50,6 +50,11 @@
 //! this service's constraint-violation messages differ from the framework's by are stated
 //! there, for a constraint CLASS rather than for an operation or a member.
 //!
+//! One class of modelled constraint reaches no seam at all, because the centralized walk reads
+//! a member schema's traits and a UNION member's schema carries none: those constraints live
+//! in [`union_member_constraints`], enforced by the handler of the operation carrying the
+//! union ahead of every lookup it makes, and worded by [`validation`] like every other.
+//!
 //! `override_operation` is taken for the two reasons stated in [`data_plane`]: a boundary
 //! refusal is worded by the PLANE that serves the operation ([`planes`]), which the member
 //! path a refusal carries cannot tell apart, and the reads whose body is a stored file's
@@ -84,6 +89,11 @@ mod payload_media_type;
 
 /// How a request the framework refused before any handler ran is worded.
 mod validation;
+
+/// The modelled constraints of a request's UNION members, which the centralized walk does not
+/// reach. `pub(crate)` because the handler of an operation taking such a union enforces them
+/// ahead of every lookup it makes, which is the earliest seam this crate owns.
+pub(crate) mod union_member_constraints;
 
 /// Serves the README content behind the address a workflow read reports for a README export.
 mod workflow_readmes;

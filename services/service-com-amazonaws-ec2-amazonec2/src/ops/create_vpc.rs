@@ -5,7 +5,10 @@
 //! of the IPv4 IPAM pool it names, which the pool then reports as space the VPC holds —
 //! stores it as the modelled [`Vpc`] shape, and answers it in `pending` with the instant the
 //! clock owes it `available` recorded beside it (see
-//! [`crate::state::ComAmazonawsEc2Amazonec2State::vpc_available_at`]).
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::vpc_available_at`]). A request carrying a
+//! VPC Encryption Control configuration also records that configuration, of this VPC, in the
+//! one store every reader of one answers from
+//! ([`crate::ops::create_vpc_encryption_control::vpc_encryption_controls`]).
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -182,18 +185,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        use crate::ops::create_vpc_encryption_control::vpc_encryption_controls::{
+            VPC_ENCRYPTION_CONTROL_ID_PREFIX, require_vpc_encryption_controls,
+            requested_configuration,
+        };
         use crate::state;
         use std::time::Instant;
 
-        // One request shape this emulator holds no state for at all, so a 501 ("nobody has
-        // written this yet") is the honest answer rather than a refusal that blames the
-        // caller: there is no VPC Encryption Control resource to create
-        // (`CreateVpcEncryptionControl` is still a scaffold).
-        if input.vpc_encryption_control.is_some() {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "CreateVpc with a VPC encryption control configuration",
-            ));
+        // "Specifies the encryption control configuration to apply to the VPC during creation"
+        // (`VpcEncryptionControl`): the whole configuration the VPC is created with — the mode
+        // it is in and the resource types its enforcement leaves out — read HERE, before
+        // anything is written, so a value EC2 refuses leaves no VPC behind. The rule about
+        // what the configuration would DO is asked further down, where it is applied, and the
+        // configuration is stored once the VPC it belongs to exists.
+        let encryption_control = match input.vpc_encryption_control.as_ref() {
+            None => None,
+            Some(requested) => Some(requested_configuration(requested)?),
+        };
+        // That configuration's own store has a record ceiling of its own, asked before the
+        // first write — and with the service's main store NOT yet taken, because each handler
+        // of this crate finishes with one of the two stores before it takes the other.
+        if encryption_control.is_some() {
+            let configurations = require_vpc_encryption_controls(&*self.engine)?;
+            let configurations = configurations.lock();
+            configurations.require_capacity()?;
         }
+
         // "The netmask length of the IPv6 CIDR you want to allocate to this VPC FROM an
         // Amazon VPC IP Address Manager (IPAM) pool" (`Ipv6NetmaskLength`): the length is the
         // size of a block taken out of a pool, so it asks for nothing without one — the same
@@ -493,6 +510,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state::dry_run_operation());
         }
 
+        // The one rule about what the encryption control configuration would DO rather than
+        // about a value the request stated, so it is asked where the configuration is applied
+        // — after the probe above has been told the request would have succeeded, which is
+        // where EC2 answers it.
+        if let Some(requested) = encryption_control.as_ref() {
+            requested.require_exclusions_may_be_enabled()?;
+        }
+
         // The record itself, built the one way this crate builds a VPC — the primary IPv4
         // block is associated as soon as the VPC exists, and it is the VPC that is still
         // `pending`. Only `CreateDefaultVpc` creates the Region's default VPC, so this one
@@ -528,6 +553,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store
             .vpc_available_at
             .insert(vpc_id.clone(), Instant::now() + state::VPC_PROVISIONING_DELAY);
+
+        // The id the configuration this request asks for is minted under, out of the main
+        // store's counter while that store is still open — the one mint of an EC2 resource id
+        // in this crate. A request that asked for no configuration mints none.
+        let vpc_encryption_control_id = encryption_control
+            .is_some()
+            .then(|| store.mint_allotted_long_id(VPC_ENCRYPTION_CONTROL_ID_PREFIX));
 
         // The ALLOCATION that holds the VPC's range inside the pool it came out of: "in IPAM,
         // an allocation is a CIDR assignment from an IPAM pool to another IPAM pool or to a
@@ -617,11 +649,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The answer is the record as it was stored, so `CreateVpc` and `DescribeVpcs`
         // cannot drift apart.
-        let Some(vpc) = store.vpcs.get(&vpc_id).cloned() else {
+        let Some(mut vpc) = store.vpcs.get(&vpc_id).cloned() else {
             return Err(state::internal_error(
                 "the VPC just created could not be read back",
             ));
         };
+        // The main store is finished with before the configuration store is taken: the two are
+        // never held at once, so they have no lock order to invert.
+        drop(store);
+
+        // The VPC Encryption Control configuration the request asked for, stored now that the
+        // VPC it belongs to exists and reported ON that VPC ("information about the VPC",
+        // `Vpc$EncryptionControl`). It is created as part of the VPC itself, so it is in force
+        // from the moment this call answers rather than settling later, and it carries no tags:
+        // "the tags to assign to the VPC" (`TagSpecifications`) is the only tag member this
+        // operation takes, and it tags the VPC. Every later reader answers the same store
+        // ([`DescribeVpcEncryptionControls`], and `DescribeVpcs` through
+        // [`attach_encryption_controls`]).
+        if let (Some(requested), Some(control_id)) =
+            (encryption_control.as_ref(), vpc_encryption_control_id)
+        {
+            let configurations = require_vpc_encryption_controls(&*self.engine)?;
+            let mut configurations = configurations.lock();
+            vpc.encryption_control = Some(configurations.insert_in_force(
+                control_id,
+                vpc_id.clone(),
+                requested,
+                Vec::new(),
+                Instant::now(),
+            ));
+        }
         Ok(CreateVpcOutput { vpc: Some(vpc) })
     }
 }

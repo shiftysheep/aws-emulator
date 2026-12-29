@@ -226,6 +226,12 @@ mod list_projection;
 
 pub use list_projection::*;
 
+/// What a stored pair of instants projects to on a modelled `Interval` member,
+/// which every read of this service that reports a period reports it by.
+mod interval;
+
+pub use interval::*;
+
 /// The admission rule every `clientToken` record store of this service follows,
 /// and the write that keeps a record under one.
 mod token_records;

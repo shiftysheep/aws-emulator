@@ -177,6 +177,11 @@ impl From<PutBucketVersioningErrorModeled> for PutBucketVersioningError {
     }
 }
 
+/// The IAM action this write is authorized under, named where every action name of this
+/// service's authorization gate lives.
+const PUT_BUCKET_VERSIONING_ACTION: &str =
+    crate::service::request_authorization::PUT_BUCKET_VERSIONING_ACTION;
+
 /// The versioning status `bucket` is in now, as a `VersioningConfiguration` states one.
 ///
 /// "If the versioning state has never been set on a bucket, it has no versioning state"
@@ -227,9 +232,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Everything this write needs is in its deserialized input; the MFA token and
-        // the expected owner travel as members, not as raw headers.
-        let _ = ctx;
+        // Everything this write needs beside WHO is asking is in its deserialized input: the
+        // MFA token and the expected owner travel as members, not as raw headers.
 
         // "If the account ID that you provide does not match the actual owner of the
         // bucket, the request fails with the HTTP status code 403 Forbidden (access
@@ -306,7 +310,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The configuration is judged BEFORE the store is touched, so a refused request
         // leaves the bucket's current versioning state exactly as it was.
+        //
+        // WHO is asking is resolved BEFORE the store is locked, so the STS and IAM stores this
+        // service reads the calling principal and its policies from are never reached while
+        // this service's own guard is held.
+        let caller = crate::service::request_authorization::request_caller(&*self.engine, ctx);
         let mut store = state.lock();
+        // The bucket is looked up FIRST, so a request naming a bucket this emulator does not
+        // hold answers that rather than a decision about a bucket that never existed — the
+        // order `PutBucketEncryption` keeps.
+        let Some(addressed) = store.bucket(&input.bucket) else {
+            return Err(PutBucketVersioningErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
+        };
+        // The write is charged for the action AWS publishes for a bucket's versioning state
+        // ([`PUT_BUCKET_VERSIONING_ACTION`]) against the documents in force on the principal
+        // the request signed for and against the bucket's own policy
+        // ([`crate::service::request_authorization`] carries IAM's order). Decided before the
+        // state is set, so a caller the policies refuse cannot change it at all — which is
+        // what makes a run acting as a role that was granted nothing fail here rather than
+        // succeed as though the grant were not needed.
+        if let Some(message) = crate::service::request_authorization::denial(
+            &caller,
+            addressed.policy.as_deref(),
+            &crate::service::request_authorization::AddressedTags::of(addressed),
+            PUT_BUCKET_VERSIONING_ACTION,
+            &addressed.arn(&input.bucket),
+            &crate::service::authorization::read_conditions(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::ACCESS_DENIED_CODE,
+                crate::state::ACCESS_DENIED_STATUS,
+                message,
+            ));
+        }
         let Some(bucket) = store.bucket_mut(&input.bucket) else {
             return Err(PutBucketVersioningErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
         };

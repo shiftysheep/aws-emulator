@@ -184,13 +184,41 @@ impl Emulator {
         content_type: &str,
         body: Vec<u8>,
     ) -> Answer {
+        self.send_with(
+            signing_name,
+            method,
+            uri,
+            &[("content-type", content_type)],
+            body,
+        )
+        .await
+    }
+
+    /// The same dispatch, carrying the request headers `headers` names.
+    ///
+    /// `pub(crate)`: the operation a write is MADE with is named by a header on the same method
+    /// and path (`x-amz-copy-source` is what separates `CopyObject` from `PutObject`), so the
+    /// suite that varies the creating call
+    /// ([`super::notification_covers_every_creating_call`]) reaches this emulator through the
+    /// one dispatch rather than assembling a second router of its own.
+    pub(crate) async fn send_with(
+        &self,
+        signing_name: &str,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> Answer {
         let host = format!("{signing_name}.{REGION}.amazonaws.com");
-        let request = http::Request::builder()
+        let mut builder = http::Request::builder()
             .method(method)
             .uri(format!("https://{host}{uri}"))
             .header("host", host)
-            .header("authorization", Self::authorization(signing_name))
-            .header("content-type", content_type)
+            .header("authorization", Self::authorization(signing_name));
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let request = builder
             .body(bytes::Bytes::from(body))
             .expect("the test request must build");
         // Boxed: this router carries four services, and the dispatch of a handler's own call

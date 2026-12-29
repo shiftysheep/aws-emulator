@@ -117,6 +117,7 @@ mod tests {
             user_code: String::new(),
             client_id: String::new(),
             start_url: String::new(),
+            region: String::new(),
             verification_uri: String::new(),
             verification_uri_complete: String::new(),
             created_at: start(),

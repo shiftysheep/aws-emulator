@@ -523,17 +523,18 @@ pub struct AutomatedReasoningPolicyBuildWorkflowRecord {
     /// bounded by [`MAX_BUILD_WORKFLOWS_PER_POLICY`] and
     /// [`MAX_AUTOMATED_REASONING_POLICIES_PER_ACCOUNT`].
     pub documents: Vec<AutomatedReasoningPolicyBuildDocumentRecord>,
-    /// The policy DEFINITION this build ran on, which a completed build publishes as its
+    /// The policy DEFINITION this build PRODUCES, which a completed build publishes as its
     /// `POLICY_DEFINITION` result asset ([`Self::built_definition`]).
     ///
-    /// Fixed by the START, like every other thing a build is run on: the definition the
-    /// start's own `sourceContent` carried where it carried one — "an existing policy
-    /// definition that serves as the starting point for the build workflow"
+    /// Fixed by the START, like every other thing a build is run on: the definition the build
+    /// runs on is the one the start's own `sourceContent` carried where it carried one — "an
+    /// existing policy definition that serves as the starting point for the build workflow"
     /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildWorkflowSource")`) —
-    /// and the policy's draft definition at that instant otherwise, so a later write to that
-    /// draft leaves what a build has already run on as it was. It is the definition
-    /// [`Self::scenarios`] is derived from, so the scenarios a build published and the
-    /// definition it published are two readings of one thing.
+    /// and the policy's draft definition at that instant otherwise, with the corrections that
+    /// start's repair annotations state applied to it ([`built_policy_definition`]). A later
+    /// write to the policy's draft therefore leaves what a build has already produced as it was.
+    /// It is the definition [`Self::scenarios`] is derived from, so the scenarios a build
+    /// published and the definition it published are two readings of one thing.
     pub definition: Option<AutomatedReasoningPolicyDefinition>,
     /// The workflow's ANNOTATION SET: the corrections to the policy's rules, variables and
     /// types this build carries, which `GetAutomatedReasoningPolicyAnnotations` reports

@@ -200,6 +200,25 @@ impl DataShareConsumer {
             Self::Namespace { namespace } => namespace,
         }
     }
+
+    /// `VIA DATA CATALOG`: whether the grant named the consumer's Glue Data
+    /// Catalog rather than the consumer itself.
+    #[must_use]
+    pub fn via_data_catalog(&self) -> bool {
+        matches!(
+            self,
+            Self::Account {
+                via_data_catalog: true,
+                ..
+            }
+        )
+    }
+
+    /// Whether the grant named a NAMESPACE rather than a whole account.
+    #[must_use]
+    pub fn is_namespace(&self) -> bool {
+        matches!(self, Self::Namespace { .. })
+    }
 }
 
 /// `PUBLICACCESSIBLE` of a datashare whose `CREATE DATASHARE` names none:
@@ -610,6 +629,28 @@ mod tests {
                 },
             ),
             (
+                "the same catalog clause written in lower case throughout",
+                "grant usage on datashare salesshare to account '444455556666' via data catalog",
+                DataShareStatement::Grant {
+                    name: "salesshare".to_string(),
+                    consumer: DataShareConsumer::Account {
+                        account: "444455556666".to_string(),
+                        via_data_catalog: true,
+                    },
+                },
+            ),
+            (
+                "an account written without quotes",
+                "GRANT USAGE ON DATASHARE salesshare TO ACCOUNT 123456789012",
+                DataShareStatement::Grant {
+                    name: "salesshare".to_string(),
+                    consumer: DataShareConsumer::Account {
+                        account: "123456789012".to_string(),
+                        via_data_catalog: false,
+                    },
+                },
+            ),
+            (
                 "usage granted to one namespace",
                 "GRANT USAGE ON DATASHARE salesshare TO NAMESPACE \
                  '13b8833d-17c6-4f16-8fe4-1a018f5ed00d'",
@@ -673,6 +714,72 @@ mod tests {
             assert!(
                 read.is_none(),
                 "case {case:?}: expected no datashare statement, got {read:?}"
+            );
+        }
+    }
+
+    /// RULE, the accessors the control plane reads a consumer through: a grant
+    /// names WHICH consumer by both the identifier it writes and the way that
+    /// consumer reaches the share, so the two forms of one account — reaching the
+    /// share directly, and reaching it through that account's Glue Data Catalog —
+    /// are read apart, and a namespace is read apart from an account.
+    ///
+    /// The forms themselves are the table above's, which pins each statement's
+    /// whole `DataShareConsumer`; what this adds is the three accessors the
+    /// control plane names a consumer by, over the rows that differ along what
+    /// those accessors distinguish.
+    #[test]
+    fn a_granted_consumer_carries_the_form_it_reaches_the_share_by() {
+        // (case, the statement, the identifier it writes, `VIA DATA CATALOG`,
+        // whether it names a namespace)
+        let cases = [
+            (
+                "an account",
+                "GRANT USAGE ON DATASHARE salesshare TO ACCOUNT '123456789012'",
+                "123456789012",
+                false,
+                false,
+            ),
+            (
+                "the same account through its Glue Data Catalog",
+                "GRANT USAGE ON DATASHARE salesshare TO ACCOUNT '123456789012' VIA DATA CATALOG",
+                "123456789012",
+                true,
+                false,
+            ),
+            (
+                "a namespace, which no catalog reaches",
+                "GRANT USAGE ON DATASHARE salesshare TO NAMESPACE \
+                 '13b8833d-17c6-4f16-8fe4-1a018f5ed00d'",
+                "13b8833d-17c6-4f16-8fe4-1a018f5ed00d",
+                false,
+                true,
+            ),
+            (
+                "the same clause revoking it again",
+                "REVOKE USAGE ON DATASHARE salesshare FROM ACCOUNT '123456789012' VIA DATA CATALOG",
+                "123456789012",
+                true,
+                false,
+            ),
+        ];
+        for (case, sql, identifier, via_data_catalog, is_namespace) in cases {
+            let statement = read(sql).unwrap_or_else(|| panic!("case {case:?}: {sql} must be read"));
+            let consumer = match &statement {
+                DataShareStatement::Grant { consumer, .. }
+                | DataShareStatement::Revoke { consumer, .. } => consumer,
+                other => panic!("case {case:?}: expected a grant or a revoke, got {other:?}"),
+            };
+            let read = (
+                consumer.identifier(),
+                consumer.via_data_catalog(),
+                consumer.is_namespace(),
+            );
+            assert_eq!(
+                read,
+                (identifier, via_data_catalog, is_namespace),
+                "case {case:?}: expected the consumer {identifier:?} \
+                 (catalog {via_data_catalog}, namespace {is_namespace}), got {read:?}"
             );
         }
     }

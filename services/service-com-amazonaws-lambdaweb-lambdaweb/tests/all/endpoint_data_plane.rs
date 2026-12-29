@@ -1033,7 +1033,7 @@ async fn dial(address: &str, host: &str, headers: &str) -> String {
 
 /// [`dial`] for a request of any method and request target, which is what a client that
 /// followed `domainName` issues: the handler's answer is computed from both.
-async fn dial_request(
+pub(crate) async fn dial_request(
     address: &str,
     host: &str,
     method: &str,
@@ -1119,7 +1119,7 @@ async fn dialled(
 }
 
 /// The status code of a raw answer read off the socket.
-fn status_on_the_wire(answered: &str) -> u16 {
+pub(crate) fn status_on_the_wire(answered: &str) -> u16 {
     answered
         .lines()
         .next()
@@ -1131,7 +1131,7 @@ fn status_on_the_wire(answered: &str) -> u16 {
 }
 
 /// The body of a raw answer read off the socket, empty when the answer carries none.
-fn body_on_the_wire(answered: &str) -> String {
+pub(crate) fn body_on_the_wire(answered: &str) -> String {
     answered
         .split_once("\r\n\r\n")
         .map(|(_, body)| body.to_string())
@@ -1140,7 +1140,7 @@ fn body_on_the_wire(answered: &str) -> String {
 
 /// The value of the response header `name` on a raw answer read off the socket, empty when
 /// the answer carries none.
-fn header_on_the_wire(answered: &str, name: &str) -> String {
+pub(crate) fn header_on_the_wire(answered: &str, name: &str) -> String {
     answered
         .split("\r\n\r\n")
         .next()

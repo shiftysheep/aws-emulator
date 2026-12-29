@@ -82,6 +82,25 @@ pub const NOTIFICATION_ARN_MEMBER: &str = "NotificationArn";
 /// (`MaintenanceWindowRunCommandParameters$ServiceRoleArn`).
 pub const SERVICE_ROLE_ARN_MEMBER: &str = "ServiceRoleArn";
 
+/// The service principal the role a command's notifications are published BY has to admit the
+/// assume of: the role is one SYSTEMS MANAGER takes on to publish them
+/// ([`SERVICE_ROLE_ARN_MEMBER`]), which is the same principal every other role this service
+/// acts under has to admit ([`super::activation_role::HYBRID_REGISTRATION_PRINCIPAL`], the one
+/// spelling a trust policy names this service by), so the two cannot disagree about which
+/// principal that is.
+pub const NOTIFICATION_PUBLISHING_PRINCIPAL: &str =
+    super::activation_role::HYBRID_REGISTRATION_PRINCIPAL;
+
+/// How a write states that the role it was handed to publish notifications with is not a role
+/// this service could publish them as: fixed text naming the member alone, with nothing of the
+/// request or of the role in it.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.send-command-service-role-not-trusting-ssm-rejected-invalid-role`): a send naming a role
+/// whose trust policy admits another principal is answered 400 `InvalidRole` with exactly this
+/// sentence, and the identical send is served once that policy trusts this service.
+pub const SERVICE_ROLE_IS_NOT_VALID: &str = "ServiceRoleArn is not valid";
+
 /// Whether `config` CONFIGURES notifications at all: whether it names the topic to publish to,
 /// asks for events to be notified of, or names the type of notification wanted.
 ///
@@ -103,8 +122,12 @@ pub fn configures_notifications(config: &NotificationConfig) -> bool {
 /// carrying a member the publishing needs: fixed text naming the member the configuration needs
 /// to enable what it asked for, with nothing else of the request in it.
 ///
-/// The one sentence a SEND answers for this error class, whichever member is missing — the topic
-/// it has to name ([`NOTIFICATION_ARN_MEMBER`]) — so the member is its only variable part.
+/// The one sentence a SEND answers for this condition, whichever member is missing — the topic
+/// it has to name ([`NOTIFICATION_ARN_MEMBER`]) or the role it has to publish by
+/// ([`SERVICE_ROLE_ARN_MEMBER`]) — so the member is its only variable part. WHICH error class
+/// carries it is the missing member's own: a missing topic is a refusal about the block
+/// (`InvalidNotificationConfig`) and a missing role one about the role (`InvalidRole`), as
+/// `crate::ops::send_command` states.
 #[must_use]
 pub fn required_to_enable_notification_message(member: &str) -> String {
     format!("{member} is a required parameter to enable notification.")

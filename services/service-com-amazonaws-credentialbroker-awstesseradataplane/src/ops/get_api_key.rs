@@ -79,6 +79,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::provider_registry::ApiKeyUnreadable;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -182,9 +183,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let api_key =
             match crate::state::provider_registry::api_key_held_in(ctx, &region, &secret).await {
                 Ok(api_key) => api_key,
-                Err(problem) => {
+                // The reference the provider was configured with leads to no key — the secret
+                // is not there, will not be read out, holds no string, is no JSON document, or
+                // states nothing under the JSON key the reference names. The model classifies
+                // that condition itself, as the `INVALID_SECRET_REFERENCE` of the 400 this
+                // operation declares, so the caller is told which reference to correct instead
+                // of being told to retry something retrying cannot resolve.
+                Err(ApiKeyUnreadable::InvalidReference { stated, trace }) => {
+                    return Err(invalid_secret_reference(
+                        &input.credential_provider_arn,
+                        &secret.secret_arn,
+                        &stated,
+                        &trace,
+                    ));
+                }
+                // The service holding the secret did not answer at all, so nothing is known
+                // about the secret: that is this emulator's own failure, and the one case the
+                // retryable 500 is for.
+                Err(ApiKeyUnreadable::Unavailable { trace }) => {
                     return Err(internal_server_error(&format!(
-                        "the API key of a credential provider could not be read: {problem:?}"
+                        "the API key of a credential provider could not be read: {trace}"
                     )));
                 }
             };
@@ -222,6 +240,36 @@ fn api_key_not_found(credential_provider_arn: &str) -> GetApiKeyError {
         message: crate::state::api_key_not_found_message(credential_provider_arn),
         resource_id: Some(credential_provider_arn.to_string()),
         resource_type: Some(crate::state::PROVIDER_RESOURCE_TYPE.to_string()),
+    })
+    .into()
+}
+
+/// The secret reference a provider was configured with leading to no readable key: the
+/// modelled 400 with the `reason` the model declares for exactly that condition, so a client
+/// branches on a reference it has to correct rather than on a failure it could retry.
+///
+/// `stated` is the condition, which goes into the sentence the caller reads; `trace` is what
+/// the service holding the secret answered, which goes to the log alone. Neither carries the
+/// key: none was read.
+fn invalid_secret_reference(
+    credential_provider_arn: &str,
+    secret_arn: &str,
+    stated: &str,
+    trace: &str,
+) -> GetApiKeyError {
+    ::tracing::warn!(
+        operation = "GetApiKey",
+        credential_provider_arn = ?credential_provider_arn,
+        detail = %trace,
+        "the secret a credential provider references holds no readable API key"
+    );
+    GetApiKeyErrorModeled::ValidationException(ValidationException {
+        message: crate::state::invalid_secret_reference_message(
+            credential_provider_arn,
+            secret_arn,
+            stated,
+        ),
+        reason: crate::state::INVALID_SECRET_REFERENCE.to_string(),
     })
     .into()
 }

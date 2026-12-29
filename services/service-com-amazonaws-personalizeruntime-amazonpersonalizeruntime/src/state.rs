@@ -1778,4 +1778,80 @@ mod tests {
             refusal.message()
         );
     }
+
+    /// Where a reference can point, as the fields of an ARN say it: the partition and the
+    /// Region, the two fields [`resource_reference`] does not read. The empty Region is the
+    /// form `service_common::arn::Arn::region` documents ("empty for a partition-global
+    /// resource"), and the last two rows are the partitions written beside `aws`.
+    const LOCALITIES: [(&str, &str, &str); 6] = [
+        ("the commercial partition", "aws", "us-east-1"),
+        ("another commercial Region", "aws", "eu-west-1"),
+        ("a Region differing in one character", "aws", "us-east-2"),
+        ("no Region at all", "aws", ""),
+        ("the China partition", "aws-cn", "cn-north-1"),
+        ("the GovCloud partition", "aws-us-gov", "us-gov-west-1"),
+    ];
+
+    /// RULE: a value is read as a reference to a resource of the member's kind from three of
+    /// its fields only — the resource TYPE, the owning ACCOUNT and a non-empty resource id —
+    /// so WHERE it points, the partition and the Region, changes nothing about whether it
+    /// references a resource, and a complete reference of another Region is left to the
+    /// registry's existence lookup like any other.
+    #[test]
+    fn where_a_reference_points_decides_nothing_but_through_the_account() {
+        let account = ::engine::emulator_account_id().to_string();
+        for kind in [
+            ResourceKind::Campaign,
+            ResourceKind::Recommender,
+            ResourceKind::Filter,
+        ] {
+            let kind_segment = kind.as_str();
+            for (locality, partition, region) in LOCALITIES {
+                // The rows span the forms the three fields this check DOES read take: both
+                // resource-part separators AWS writes, a resource part stopping at the type,
+                // another resource type, and no owning account — each judged identically
+                // whatever locality the surrounding fields name.
+                let rows: [(&str, String, Result<(), NotAReference>); 6] = [
+                    (
+                        "a complete reference written <type>/<id>",
+                        format!("arn:{partition}:personalize:{region}:{account}:{kind_segment}/r"),
+                        Ok(()),
+                    ),
+                    (
+                        "a complete reference written <type>:<id>",
+                        format!("arn:{partition}:personalize:{region}:{account}:{kind_segment}:r"),
+                        Ok(()),
+                    ),
+                    (
+                        "a resource part stopping at the type",
+                        format!("arn:{partition}:personalize:{region}:{account}:{kind_segment}/"),
+                        Err(NotAReference::NoResourceId),
+                    ),
+                    (
+                        "a resource part carrying no separator at all",
+                        format!("arn:{partition}:personalize:{region}:{account}:{kind_segment}"),
+                        Err(NotAReference::NoResourceId),
+                    ),
+                    (
+                        "another resource type",
+                        format!("arn:{partition}:personalize:{region}:{account}:dataset/d"),
+                        Err(NotAReference::NoResourceOfThisKind),
+                    ),
+                    (
+                        "no owning account",
+                        format!("arn:{partition}:personalize:{region}::{kind_segment}/r"),
+                        Err(NotAReference::NoResourceOfThisKind),
+                    ),
+                ];
+                for (case, value, expected) in rows {
+                    let actual = resource_reference(&value, kind);
+                    assert_eq!(
+                        actual, expected,
+                        "case {case} of {kind_segment} in {locality}: expected \
+                         {expected:?} for {value:?}, got {actual:?}"
+                    );
+                }
+            }
+        }
+    }
 }

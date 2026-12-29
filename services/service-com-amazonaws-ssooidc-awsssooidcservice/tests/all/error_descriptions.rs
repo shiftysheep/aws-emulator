@@ -24,8 +24,9 @@ use ssooidc::state::{
     DESCRIPTION_INVALID_REQUEST, DESCRIPTION_INVALID_START_URL, DESCRIPTION_INVALID_SUBJECT_TOKEN,
     DESCRIPTION_REFRESH_TOKEN_REQUIRED, DESCRIPTION_SCOPES_REQUIRED,
     DESCRIPTION_START_URL_REQUIRED, DESCRIPTION_SUBJECT_TOKEN_REQUIRED,
-    DESCRIPTION_UNRESOLVED_INSTANCE, GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE,
-    GRANT_TYPE_JWT_BEARER, GRANT_TYPE_REFRESH_TOKEN, GRANT_TYPE_TOKEN_EXCHANGE,
+    DESCRIPTION_UNRESOLVED_INSTANCE, DESCRIPTION_UNSUPPORTED_GRANT_TYPE,
+    GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE, GRANT_TYPE_JWT_BEARER,
+    GRANT_TYPE_REFRESH_TOKEN, GRANT_TYPE_TOKEN_EXCHANGE,
 };
 use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
 
@@ -509,9 +510,8 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
             "invalid_grant",
             DESCRIPTION_INVALID_AUTHORIZATION_CODE,
         ),
-        // A grant flow this endpoint does not serve is one no application of it can
-        // have been configured for, so the request names no client it could issue a
-        // token to: the credential-level refusal of this API, HTTP 401.
+        // A grant flow this endpoint does not serve is the one condition the model
+        // declares `UnsupportedGrantTypeException` for, HTTP 400.
         row(
             "a grantType the IAM operation does not serve",
             IAM_TOKEN_PATH,
@@ -519,10 +519,10 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
                 "clientId": UNKNOWN_APPLICATION_ARN,
                 "grantType": GRANT_TYPE_DEVICE_CODE,
             }),
-            401,
-            "InvalidClientException",
-            "invalid_client",
-            DESCRIPTION_INVALID_CLIENT,
+            400,
+            "UnsupportedGrantTypeException",
+            "unsupported_grant_type",
+            DESCRIPTION_UNSUPPORTED_GRANT_TYPE,
         ),
         // StartDeviceAuthorization: the request itself, then the pair it presents.
         row(

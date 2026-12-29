@@ -10,9 +10,9 @@
 //!    domains the service assigns it, and PERSISTS the portal: a later `GetPortal`
 //!    answers the same record member for member, and `ListPortals` reports a
 //!    `PortalSummary` for it.
-//! 2. A portal is created unpublished and unpreviewed, so `publishStatus`, `publishedAt`,
-//!    `publishDescription`, `statusException` and `preview` are all absent until the
-//!    operations that publish or preview it make one; `theme.logoUploadedAt` is "when the
+//! 2. A portal is created with publishing OFF, so `publishStatus` is `DISABLED` while
+//!    `publishedAt`, `publishDescription` and `statusException` stay absent until a publish
+//!    request makes one; `theme.logoUploadedAt` is "when the
 //!    portal logo was last uploaded. Absent if the portal has no logo", so it is present
 //!    exactly for a create that brought a `logoUri`.
 //! 3. `includedProductArns` are REFERENCES to product resources: an entry naming a
@@ -34,8 +34,8 @@
 use serde_json::{json, Value};
 
 use crate::product_harness::{
-    is_well_formed_product_id, string_of_length, Answer, Emulator, ACCOUNT_ID, MAX_RESULTS_MAX,
-    MAX_RESULTS_MIN, REGION,
+    is_well_formed_product_id, no_custom_domain, portal_content, portal_public_authorization,
+    string_of_length, Answer, Emulator, ACCOUNT_ID, MAX_RESULTS_MAX, MAX_RESULTS_MIN, REGION,
 };
 
 /// `PortalName`'s modelled `@length`, from
@@ -56,51 +56,18 @@ const PORTAL_NOT_FOUND: &str = "Portal not found";
 /// is refused with — the same sentence every other reader of a missing product reports.
 const PRODUCT_NOT_FOUND: &str = "Product not found";
 
-/// The DNS zone a resolver answers with the interface this process is reached on, which
-/// is where the domain the service assigns a portal is written
-/// (`service_common::data_plane_addressing::LOOPBACK_ZONE`).
-const LOOPBACK_ZONE: &str = "localhost";
+/// The publish state a portal that nothing has published reports (`PublishStatus`'
+/// `DISABLED`, `smithy_query(query="shape", shape="PublishStatus")`).
+const PUBLISH_STATUS_DISABLED: &str = "DISABLED";
 
-/// A colour set every portal in these tables carries, since `CustomColors` makes all six
-/// members `@required` (`smithy_query(query="shape", shape="CustomColors")`).
-fn custom_colors() -> Value {
-    json!({
-        "backgroundColor": "#ffffff",
-        "navigationColor": "#f2f3f3",
-        "headerColor": "#232f3e",
-        "textColor": "#16191f",
-        "accentColor": "#0073bb",
-        "errorValidationColor": "#d13212",
-    })
-}
-
-/// `portalContent` with `display_name` and `description`, the two members a caller
-/// chooses, over that colour set.
-fn portal_content(display_name: &str, description: Option<&str>) -> Value {
-    let mut content = json!({
-        "displayName": display_name,
-        "theme": {"customColors": custom_colors()},
-    });
-    if let Some(description) = description {
-        content["description"] = json!(description);
-    }
-    content
-}
-
-/// `authorization` for a portal readers do not sign in to.
-fn public_authorization() -> Value {
-    json!({
-        "authorizationConfig": {"none": {}},
-        "fineGrainedAccessControl": "DISABLED",
-    })
-}
-
-/// The smallest `CreatePortal` request the model admits, as the base every row varies.
+/// The smallest `CreatePortal` request the model admits, as the base every row varies,
+/// over the portal fixtures every suite of this crate shares
+/// ([`crate::product_harness::portal_content`]).
 fn minimal_request() -> Value {
     json!({
         "portalContent": portal_content(&string_of_length(DISPLAY_NAME_MIN), None),
-        "endpointConfiguration": {"none": {}},
-        "authorization": public_authorization(),
+        "endpointConfiguration": no_custom_domain(),
+        "authorization": portal_public_authorization(),
     })
 }
 
@@ -152,7 +119,7 @@ fn create_cases() -> Vec<CreateCase> {
             request: json!({
                 "portalContent": portal_content(&longest_name, Some(&longest_description)),
                 "endpointConfiguration": {"none": {}},
-                "authorization": public_authorization(),
+                "authorization": portal_public_authorization(),
             }),
             display_name: longest_name.clone(),
             description: Some(longest_description.clone()),
@@ -166,7 +133,7 @@ fn create_cases() -> Vec<CreateCase> {
             request: json!({
                 "portalContent": portal_content("Empty copy", Some("")),
                 "endpointConfiguration": {"none": {}},
-                "authorization": public_authorization(),
+                "authorization": portal_public_authorization(),
             }),
             display_name: "Empty copy".to_string(),
             description: Some(String::new()),
@@ -341,6 +308,15 @@ async fn a_created_portal_is_reported_by_every_reader() {
             );
         }
 
+        // Every member the three shapes share must agree, the preview included: a read and
+        // a listing of one portal report one record.
+        assert_eq!(
+            read.body["preview"], summary["preview"],
+            "case {:?}: the ListPortals summary must report the preview GetPortal reports, \
+             got {:?} against {:?}",
+            case.case, summary["preview"], read.body["preview"]
+        );
+
         // The display settings are the request's, and so is the order of the products.
         assert_eq!(
             read.body["portalContent"]["displayName"],
@@ -378,14 +354,18 @@ async fn a_created_portal_is_reported_by_every_reader() {
             case.case
         );
 
-        // Nothing has published or previewed this portal.
-        for absent in [
-            "publishStatus",
-            "publishedAt",
-            "publishDescription",
-            "statusException",
-            "preview",
-        ] {
+        // Nothing has published this portal, so it reports the publish state a portal
+        // that was never published is in and none of the members a publish request fills.
+        assert_eq!(
+            read.body["publishStatus"],
+            json!(PUBLISH_STATUS_DISABLED),
+            "case {:?}: a portal nothing has published must report publishStatus {:?}, got \
+             {:?}",
+            case.case,
+            PUBLISH_STATUS_DISABLED,
+            read.body["publishStatus"]
+        );
+        for absent in ["publishedAt", "publishDescription", "statusException"] {
             assert!(
                 read.body[absent].is_null(),
                 "case {:?}: a portal nothing has published or previewed must report no \
@@ -395,17 +375,24 @@ async fn a_created_portal_is_reported_by_every_reader() {
             );
         }
 
-        // The domains: the default domain and its hosted zone are the service's, and the
-        // custom domain is reported only for the alternative that brought one.
+        // The domains: the default domain is a host this emulator answers on, its hosted
+        // zone is the service's, and the custom domain is reported only for the alternative
+        // that brought one.
         let endpoint = &read.body["endpointConfiguration"];
         let default_domain = endpoint["portalDefaultDomainName"]
             .as_str()
             .unwrap_or_default();
         assert!(
-            default_domain.starts_with(&format!("{portal_id}."))
-                && default_domain.ends_with(&format!(".{LOOPBACK_ZONE}")),
-            "case {:?}: the assigned portalDefaultDomainName must name this portal in the \
-             zone that resolves to this emulator, got {default_domain:?}",
+            service_common::data_plane_addressing::is_announceable_host(default_domain)
+                && !service_common::data_plane_addressing::addresses_an_aws_endpoint(
+                    default_domain
+                )
+                && service_common::data_plane_addressing::names_the_loopback_interface(
+                    default_domain
+                ),
+            "case {:?}: the assigned portalDefaultDomainName must be a host this emulator \
+             answers on — here the interface its listeners are bound on — got \
+             {default_domain:?}",
             case.case
         );
         let hosted_zone = endpoint["portalDomainHostedZoneId"]
@@ -612,7 +599,7 @@ async fn listing_pages_hold_each_created_portal_once() {
         let request = json!({
             "portalContent": portal_content(&format!("portal {index}"), None),
             "endpointConfiguration": {"none": {}},
-            "authorization": public_authorization(),
+            "authorization": portal_public_authorization(),
         });
         let answer = emulator.create_portal(&request).await;
         created.push(minted_portal_id("a portal of the listed account", &answer));
@@ -694,7 +681,7 @@ async fn the_portal_store_is_bounded_and_a_create_past_the_bound_is_refused() {
         let request = json!({
             "portalContent": portal_content(&format!("portal {index}"), None),
             "endpointConfiguration": {"none": {}},
-            "authorization": public_authorization(),
+            "authorization": portal_public_authorization(),
         });
         let answer = emulator.create_portal(&request).await;
         assert_eq!(
@@ -796,7 +783,7 @@ async fn a_deleted_portal_is_gone_from_every_reader() {
             let request = json!({
                 "portalContent": portal_content(&format!("portal {index}"), None),
                 "endpointConfiguration": {"none": {}},
-                "authorization": public_authorization(),
+                "authorization": portal_public_authorization(),
             });
             let answer = emulator.create_portal(&request).await;
             created.push(minted_portal_id(&case, &answer));

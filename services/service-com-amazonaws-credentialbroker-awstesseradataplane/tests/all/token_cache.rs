@@ -21,8 +21,8 @@
 use serde_json::{json, Value};
 
 use super::consent_flow::{
-    consent_provider, oauth_client_id, provider_ids, restricted_provider, short_key_provider,
-    workload_provider, AUTHORIZATION_CODE, CLIENT_CREDENTIALS, TOKEN_EXCHANGE,
+    consent_provider, delegating_provider, oauth_client_id, provider_ids, restricted_provider,
+    short_key_provider, workload_provider, AUTHORIZATION_CODE, CLIENT_CREDENTIALS, TOKEN_EXCHANGE,
 };
 use super::consent_flow::{epoch_seconds, Broker};
 use std::time::SystemTime;
@@ -138,6 +138,22 @@ async fn a_vended_token_carries_claims_computed_from_the_request_and_state() {
         "the set-up binding must answer 200"
     );
 
+    // A consent flow completed on the provider that allows delegation, which is what leaves a
+    // stored user token for a delegated grant to exchange.
+    let delegated_start = broker
+        .start_session(&json!({
+            "credentialProviderArn": delegating_provider(),
+            "sessionBindingUrl": "https://example.com/cb",
+            "scopes": ["openid", "profile"],
+        }))
+        .await;
+    let delegated_session = delegated_start.text("sessionUri");
+    assert_eq!(
+        broker.complete_binding(&delegated_session).await.status,
+        200,
+        "the set-up binding of the delegating provider must answer 200"
+    );
+
     struct Case {
         name: &'static str,
         provider: String,
@@ -172,13 +188,15 @@ async fn a_vended_token_carries_claims_computed_from_the_request_and_state() {
             }),
         },
         Case {
-            name: "a token exchanged for another audience",
-            provider: workload_provider(),
+            name: "a token exchanged on behalf of the user who consented",
+            provider: delegating_provider(),
             grant: TOKEN_EXCHANGE,
             scopes: Vec::new(),
-            subject: workload_provider(),
+            // The identity the stored user token represents, preserved by the exchange —
+            // never the workload the broker authenticates as.
+            subject: delegated_session.clone(),
             request: json!({
-                "credentialProviderArn": workload_provider(),
+                "credentialProviderArn": delegating_provider(),
                 "grantType": TOKEN_EXCHANGE,
             }),
         },
@@ -265,6 +283,23 @@ async fn a_vended_token_carries_claims_computed_from_the_request_and_state() {
 #[tokio::test]
 async fn tokens_are_held_per_provider_grant_and_scope_set() {
     let broker = Broker::new().await;
+    // A completed consent flow on the provider that allows delegation, so the delegated grant
+    // below has a stored user token to exchange and the GRANT is what its row varies.
+    let started = broker
+        .start_session(&json!({
+            "credentialProviderArn": delegating_provider(),
+            "sessionBindingUrl": "https://example.com/cb",
+            "scopes": ["openid"],
+        }))
+        .await;
+    assert_eq!(
+        broker
+            .complete_binding(&started.text("sessionUri"))
+            .await
+            .status,
+        200,
+        "the set-up binding of the delegating provider must answer 200"
+    );
     let base = json!({
         "credentialProviderArn": workload_provider(),
         "grantType": CLIENT_CREDENTIALS,
@@ -327,9 +362,18 @@ async fn tokens_are_held_per_provider_grant_and_scope_set() {
             }),
         ),
         (
+            "the workload grant on the provider that allows delegation",
+            json!({
+                "credentialProviderArn": delegating_provider(),
+                "grantType": CLIENT_CREDENTIALS,
+                "scopes": ["read", "write"],
+            }),
+        ),
+        (
+            // The row above with ONE part of the key changed: the grant.
             "a different grant",
             json!({
-                "credentialProviderArn": workload_provider(),
+                "credentialProviderArn": delegating_provider(),
                 "grantType": TOKEN_EXCHANGE,
                 "scopes": ["read", "write"],
             }),

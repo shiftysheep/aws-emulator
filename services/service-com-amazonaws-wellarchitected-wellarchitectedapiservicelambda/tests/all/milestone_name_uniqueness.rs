@@ -10,12 +10,12 @@
 //! `ConflictException` scoped to that workload, it consumes no milestone number, and the
 //! SAME name is still free in a different workload.
 //!
-//! Uniqueness is a property of the milestones a workload HOLDS, so a name is taken only by a
-//! milestone recorded under it: the rule is metered wherever one is RECORDED, whichever
-//! operation records it — `CreateMilestone`, which exists to record one, and the upgrades
-//! that keep the review as it stood before they move it (`UpgradeProfileVersion`,
-//! `UpgradeLensReview`) — and an upgrade with nothing to move records none, so it takes no
-//! name and is served under a name the workload already holds.
+//! Uniqueness is decided on the name a REQUEST carries, against the milestones its workload
+//! already holds. WHICH requests it is decided for is each operation's own recorded
+//! behaviour: `CreateMilestone`, which exists to record one, and `UpgradeProfileVersion`,
+//! which meters the name its request carries whether or not it has a version to move the
+//! association to, both refuse a taken name; `UpgradeLensReview` with nothing to move records
+//! no milestone and is served under a name the workload already holds.
 //!
 //! Requests go through the real `MultiServiceRouter`, so routing, restJson1
 //! (de)serialization, boundary constraint validation and the handler all run as they do
@@ -371,22 +371,20 @@ async fn workload_holding_a_milestone(
     (workload_id, profile_arn, pinned)
 }
 
-/// An upgrade meters the `MilestoneName` it names exactly where it RECORDS a milestone under
-/// it: an upgrade with a version to move keeps the association as it stood, so a name the
-/// workload already holds is refused the same way `CreateMilestone` is and the refusal is
+/// An upgrade meters the `MilestoneName` it names whenever the request carries one: a name the
+/// workload already holds is refused the same way `CreateMilestone` is, and the refusal is
 /// decided BEFORE the upgrade — the association stays where it was and the workload keeps the
-/// one milestone it had — while an upgrade with nothing to move records nothing under the
-/// name, so the same name is served.
+/// one milestone it had — whether or not the upgrade has a version to move the association to.
 ///
 /// The rows differ along whether the upgrade has a version to move at all, and along how the
 /// taken name is respelled.
 #[tokio::test]
-async fn an_upgrade_meters_a_milestone_name_only_where_it_records_one() {
+async fn an_upgrade_meters_a_milestone_name_whenever_it_carries_one() {
     let client = Client::new();
 
-    for (index, (moving, latest, records_a_milestone)) in [
-        ("with a version to move", Some("2"), true),
-        ("with nothing to move", None, false),
+    for (index, (moving, latest)) in [
+        ("with a version to move", Some("2")),
+        ("with nothing to move", None),
     ]
     .into_iter()
     .enumerate()
@@ -404,16 +402,7 @@ async fn an_upgrade_meters_a_milestone_name_only_where_it_records_one() {
 
             let answer =
                 upgrade_profile_version(&client, &workload_id, &profile_arn, &submitted).await;
-            if records_a_milestone {
-                assert_name_conflict(&case, &answer, &submitted, &workload_id, 1);
-            } else {
-                assert_eq!(
-                    (answer.status, answer.error_code.as_str()),
-                    (200, ""),
-                    "case {case:?}: an upgrade with nothing to move records no milestone, so \
-                     the name is not taken by it and the request is served, got {answer:?}"
-                );
-            }
+            assert_name_conflict(&case, &answer, &submitted, &workload_id, 1);
 
             let listed = list_milestones(&client, &workload_id).await;
             assert_eq!(
@@ -421,9 +410,8 @@ async fn an_upgrade_meters_a_milestone_name_only_where_it_records_one() {
                 1,
                 "case {case:?}: no second milestone is recorded, got {listed:?}"
             );
-            // Either way the association is still pinned where it was: a refused upgrade is
-            // refused before the move, and an upgrade with nothing to move has nothing to
-            // re-pin.
+            // The association is still pinned where it was: the refusal is decided before the
+            // move, so a refused upgrade re-pins nothing.
             assert_eq!(
                 profiles_of(&client, &workload_id, &case).await,
                 vec![pinned_profile(&profile_arn, &pinned, &slug)],
@@ -472,12 +460,13 @@ async fn an_upgrade_under_a_free_milestone_name_is_served() {
     }
 }
 
-/// The same rule, through the other operation that keeps a milestone before it moves a
-/// review: `UpgradeLensReview` of a review that is already at its lens's only version has
-/// nothing to move, so it records no milestone and takes no name — a `MilestoneName` the
-/// workload already holds is served rather than refused, however it is respelled, and so is a
-/// free one. (`super::workload_lens_review_upgrade` pins the refusal where such an upgrade
-/// DOES move a review and so does record a milestone under the name.)
+/// The same question, through the other operation that keeps a milestone before it moves a
+/// review — whose recorded behaviour is the OPPOSITE: `UpgradeLensReview` of a review that is
+/// already at its lens's only version has nothing to move, so it records no milestone and
+/// takes no name, and a `MilestoneName` the workload already holds is served rather than
+/// refused, however it is respelled, as is a free one. (`super::workload_lens_review_upgrade`
+/// pins the refusal where such an upgrade DOES move a review and so does record a milestone
+/// under the name.)
 #[tokio::test]
 async fn a_lens_review_upgrade_with_nothing_to_move_takes_no_milestone_name() {
     let client = Client::new();

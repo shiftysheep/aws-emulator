@@ -24,10 +24,10 @@
 //! terminal state before the timer expires, it will automatically update to TIMED_OUT"),
 //! the same record in the listing, the modelled 404 for an `executionId` that device holds
 //! nothing under — and starting, reading or deleting an execution registers no thing, so
-//! `ListThings` never reports the absent device. What the account HOLDS of the device is what
-//! a REMOVAL is authorized against: a device the thing registry does not hold is one the
-//! account holds something of while an execution is addressed to it, and an ARN of another
-//! account names no device of the caller on either operation.
+//! `ListThings` never reports the absent device. A device the thing registry does not hold is
+//! one the account holds something of while an execution is addressed to it, and an ARN of
+//! another account names no device of the caller on either operation: the REPORT answers its
+//! modelled not-found and the REMOVAL, which models no not-found error, has nothing to delete.
 //!
 //! The rows differ along what the rule generalises over: HOW the device comes to be absent
 //! (registered and then deleted, or never created at all), whether the start arms a timer and
@@ -84,13 +84,6 @@ const TIMER_NO_WALK_OUTLASTS: i64 = 1_800;
 /// spelled out here rather than read from the crate under test.
 const NOT_TERMINAL_MESSAGE: &str =
     "Failed to delete command execution as it hasn't become terminal.";
-
-/// The sentence a command-execution request addressing a device the account holds nothing of
-/// is refused with, and the error code it carries — both spelled out here rather than read
-/// from the crate under test.
-const TARGET_NOT_IN_ACCOUNT_MESSAGE: &str = "targetArn not found in account";
-const ACCESS_DENIED_ERROR_TYPE: &str =
-    "AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/";
 
 /// A SigV4 credential scope naming `signing_name` in [`REGION`] — the signal the router
 /// picks the owning service by.
@@ -564,20 +557,16 @@ fn a_command_execution_of_a_device_the_registry_does_not_hold_is_read_listed_and
                 }
 
                 // What decides the device is still the ARN: the same device name under
-                // ANOTHER account names no device of the caller, so the REMOVAL — authorized
-                // against the device it deletes from — answers the authorization refusal, and
-                // the REPORT, which models no access-denied error, its own not-found.
+                // ANOTHER account names no device of the caller, so the REMOVAL — which models
+                // no not-found error — has nothing to delete there, and the REPORT, which
+                // models no access-denied error, answers its own not-found.
                 let outside = format!("arn:aws:iot:{REGION}:111122223333:thing/{thing}");
-                let (status, error_code, rendered, refused) = delete(&execution_id, &outside);
+                let (status, error_code, rendered, _) = delete(&execution_id, &outside);
                 assert_eq!(
-                    (status, error_code.as_str(), refused["Message"].as_str()),
-                    (
-                        403,
-                        ACCESS_DENIED_ERROR_TYPE,
-                        Some(TARGET_NOT_IN_ACCOUNT_MESSAGE)
-                    ),
-                    "case {label:?}: deleting through another account's ARN must stay the \
-                     authorization refusal, got {status} with {rendered}"
+                    (status, error_code.as_str()),
+                    (200, ""),
+                    "case {label:?}: deleting through another account's ARN removes nothing \
+                     and answers the modelled success, got {status} with {rendered}"
                 );
                 let (status, error_code, rendered, _) = read(&execution_id, &outside);
                 assert_eq!(

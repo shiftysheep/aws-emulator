@@ -27,6 +27,7 @@ mod group_members;
 /// The impl block in this module adds the account's identity-store reading to the state
 /// struct, so it exports no name of its own and needs no re-export.
 mod identity_store;
+mod policy_assignments;
 mod refusals;
 mod role_memberships;
 mod snapshot_documents;
@@ -48,6 +49,7 @@ pub use data_source_kind::*;
 pub use external_login::*;
 pub use folder_members::*;
 pub use group_members::*;
+pub use policy_assignments::*;
 pub use refusals::*;
 pub use role_memberships::*;
 pub use snapshot_documents::*;
@@ -195,6 +197,13 @@ pub struct ComAmazonawsQuicksightQuicksight20180401State {
     /// [`DashboardSnapshotJobRecord`].
     pub dashboard_snapshot_jobs:
         HashMap<(String, String, String), DashboardSnapshotJobRecord>,
+    /// Governance policy assignments by `(AwsAccountId, PrincipalArn, PolicyType)`.
+    ///
+    /// A principal holds one policy of each policy type, so the type is part of the key
+    /// and the policy itself is on the record: assigning a policy of a type the principal
+    /// already holds one of REPLACES that assignment rather than adding a second one. See
+    /// [`PolicyAssignmentRecord`].
+    pub policy_assignments: HashMap<(String, String, String), PolicyAssignmentRecord>,
 }
 
 impl ComAmazonawsQuicksightQuicksight20180401State {

@@ -98,8 +98,8 @@ const PUBLISHED_MODEL_NAMESPACES: &[&str] = &[
 /// [`PUBLISHED_MODEL_NAMESPACES`].
 const PUBLISHED_MODEL_SEGMENTS: usize = 3;
 
-/// The TASKS the public catalogue publishes models for: the second dash-separated segment
-/// of a published model id.
+/// The TASKS the public catalogue publishes models for — the second dash-separated segment
+/// of a published model id — each with the prose the catalogue names that task by.
 ///
 /// A published model id is `<namespace>-<task>-<model name>`, and the middle segment names
 /// the problem the model solves, spelled the way the catalogue spells it — image
@@ -113,40 +113,87 @@ const PUBLISHED_MODEL_SEGMENTS: usize = 3;
 /// source names a task segment this set does not carry, in the same breath as it resolves
 /// ids under the segments below.
 ///
+/// The second column is the task as the catalogue words it in an entry's own metadata —
+/// what its `@task:` keyword and its description state ([`published_metadata`]) — which is
+/// why the pairing is stated here rather than derived from the abbreviation.
+///
 /// The set is the catalogue's, not the pattern's, so it is as wide as the task segments
 /// published ids are known to carry and no wider: a segment missing from it refuses a
 /// source the catalogue may well publish, which is the direction that reports an absent
 /// source rather than inventing one, and a segment is added here by being observed on a
 /// published id.
-const PUBLISHED_MODEL_TASKS: &[&str] = &[
-    "asr",
-    "audioembedding",
-    "classification",
-    "depth2img",
-    "eqa",
-    "fillmask",
-    "ic",
-    "icembedding",
-    "inpainting",
-    "is",
-    "llm",
-    "ner",
-    "od",
-    "regression",
-    "semseg",
-    "sentencesimilarity",
-    "spc",
-    "summarization",
-    "tc",
-    "tcembedding",
-    "text2text",
-    "textembedding",
-    "textgeneration",
-    "translation",
-    "txt2img",
-    "upscaling",
-    "zstc",
+const PUBLISHED_MODEL_TASKS: &[(&str, &str)] = &[
+    ("asr", "automatic speech recognition"),
+    ("audioembedding", "audio embedding"),
+    ("classification", "tabular classification"),
+    ("depth2img", "depth to image"),
+    ("eqa", "extractive question answering"),
+    ("fillmask", "fill mask"),
+    ("ic", "image classification"),
+    ("icembedding", "image embedding"),
+    ("inpainting", "inpainting"),
+    ("is", "instance segmentation"),
+    ("llm", "large language model"),
+    ("ner", "named entity recognition"),
+    ("od", "object detection"),
+    ("regression", "tabular regression"),
+    ("semseg", "semantic segmentation"),
+    ("sentencesimilarity", "sentence similarity"),
+    ("spc", "sentence pair classification"),
+    ("summarization", "summarization"),
+    ("tc", "text classification"),
+    ("tcembedding", "text embedding"),
+    ("text2text", "text to text generation"),
+    ("textembedding", "text embedding"),
+    ("textgeneration", "text generation"),
+    ("translation", "translation"),
+    ("txt2img", "text to image"),
+    ("upscaling", "upscaling"),
+    ("zstc", "zero-shot text classification"),
 ];
+
+/// What a published model id STATES about the entry it names: the namespace that publishes
+/// it, the task it performs as the catalogue words it, and the words of the model's own
+/// name.
+///
+/// The emulator holds no copy of Amazon's catalogue, so the id is the whole of what is known
+/// about an entry — and it is a structured id rather than an opaque one
+/// ([`PUBLISHED_MODEL_NAMESPACES`]), which is why the metadata the catalogue carries for the
+/// entry ([`published_metadata`]) is read off exactly these parts and nothing is invented
+/// beside them.
+struct PublishedId<'id> {
+    /// The leading segment: the framework that serves the model or the provider that
+    /// publishes it, as the id spells it.
+    namespace: &'id str,
+    /// The task the middle segment names, in the catalogue's own prose
+    /// ([`PUBLISHED_MODEL_TASKS`]).
+    task: &'static str,
+    /// The segments after the task: the model's own name, word by word.
+    name_words: Vec<&'id str>,
+}
+
+/// What the published id `model` states, or `None` when the catalogue publishes no model
+/// under it ([`publishes_model`]).
+fn published_id(model: &str) -> Option<PublishedId<'_>> {
+    let mut segments = model.split('-').filter(|segment| !segment.is_empty());
+    let namespace = segments.next()?;
+    let task = segments.next()?;
+    let name_words: Vec<&str> = segments.collect();
+    let published_namespace = PUBLISHED_MODEL_NAMESPACES
+        .iter()
+        .any(|published| published.eq_ignore_ascii_case(namespace));
+    let task = PUBLISHED_MODEL_TASKS
+        .iter()
+        .find(|(segment, _)| segment.eq_ignore_ascii_case(task))
+        .map(|(_, task)| *task)?;
+    (published_namespace && name_words.len() + 2 >= PUBLISHED_MODEL_SEGMENTS).then_some(
+        PublishedId {
+            namespace,
+            task,
+            name_words,
+        },
+    )
+}
 
 /// Whether the public catalogue publishes a model called `model`.
 ///
@@ -162,20 +209,56 @@ const PUBLISHED_MODEL_TASKS: &[&str] = &[
 /// that addresses it is refused rather than served against a source that does not exist.
 #[must_use]
 pub fn publishes_model(model: &str) -> bool {
-    let mut segments = model.split('-').filter(|segment| !segment.is_empty());
-    let Some(namespace) = segments.next() else {
-        return false;
-    };
-    let Some(task) = segments.next() else {
-        return false;
-    };
-    PUBLISHED_MODEL_NAMESPACES
-        .iter()
-        .any(|published| published.eq_ignore_ascii_case(namespace))
-        && PUBLISHED_MODEL_TASKS
-            .iter()
-            .any(|published| published.eq_ignore_ascii_case(task))
-        && segments.count() + 2 >= PUBLISHED_MODEL_SEGMENTS
+    published_id(model).is_some()
+}
+
+/// The `@framework:` keyword prefix a catalogue entry tags the framework or provider that
+/// publishes it with, and the `@task:` prefix it tags the task it performs with.
+///
+/// The catalogue's keyword list carries these tagged terms beside the entry's free-text
+/// ones, which is what a keyword filter over hub content selects on.
+const FRAMEWORK_KEYWORD_PREFIX: &str = "@framework:";
+
+/// See [`FRAMEWORK_KEYWORD_PREFIX`].
+const TASK_KEYWORD_PREFIX: &str = "@task:";
+
+/// The catalogue metadata a published entry carries: its display name, its description and
+/// its search keywords, as the published model id states them ([`PublishedId`]).
+///
+/// A hub content of the public catalogue carries this metadata, and a reference to one
+/// reports the referenced entry's — so a console listing a hub has a name to render, prose
+/// to show and keywords to filter on. The emulator holds no copy of Amazon's own prose, so
+/// each value is read off the id and off nothing else: the display name is the provider and
+/// the model's own name as words, the description states the task the entry performs and the
+/// id it is published under, and the keyword list carries the framework and the task as the
+/// catalogue's tagged terms followed by the model name's words as its free-text ones.
+/// Nothing is claimed that the id does not state — no capability, no licence, no provenance.
+fn published_metadata(model: &str, id: &PublishedId<'_>) -> (String, String, Vec<String>) {
+    let display_name = ::std::iter::once(id.namespace)
+        .chain(id.name_words.iter().copied())
+        .map(capitalised)
+        .collect::<Vec<String>>()
+        .join(" ");
+    let description = format!(
+        "A {} model published in the {PUBLIC_HUB_NAME} as {model}.",
+        id.task
+    );
+    let mut keywords = vec![
+        format!("{FRAMEWORK_KEYWORD_PREFIX}{}", id.namespace.to_lowercase()),
+        format!("{TASK_KEYWORD_PREFIX}{}", id.task),
+    ];
+    keywords.extend(id.name_words.iter().map(|word| word.to_lowercase()));
+    (display_name, description, keywords)
+}
+
+/// `word` with its first character upper-cased and the rest as the id spells it, so a word
+/// carrying digits or an acronym is not rewritten (`resnet18`, `8b`, `t5`).
+fn capitalised(word: &str) -> String {
+    let mut characters = word.chars();
+    match characters.next() {
+        None => String::new(),
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+    }
 }
 
 /// The ARN of ONE version of one public hub content:
@@ -264,9 +347,11 @@ pub fn public_hub_publication(
     min_version: Option<(u32, u32, u32)>,
     now: SystemTime,
 ) -> Option<(HubContentKey, HubContent)> {
-    if !is_public_hub(hub_name) || !publishes_model(model) {
+    if !is_public_hub(hub_name) {
         return None;
     }
+    let id = published_id(model)?;
+    let (display_name, description, search_keywords) = published_metadata(model, &id);
     let version = match min_version.filter(|floor| *floor > version_key(HUB_CONTENT_FIRST_VERSION))
     {
         Some((major, minor, patch)) => format!("{major}.{minor}.{patch}"),
@@ -291,11 +376,12 @@ pub fn public_hub_publication(
             // ([`hub_content_document_validator`]): a catalogue entry carries a document a
             // reader of this service can parse.
             document_schema_version: HUB_CONTENT_FIRST_VERSION.to_string(),
-            // A display name and a description are Amazon's prose about the model, which
-            // this emulator does not hold: absent rather than a sentence built out of the
-            // model id.
-            display_name: None,
-            description: None,
+            // The catalogue's descriptive metadata for the entry, read off the published
+            // model id ([`published_metadata`]): a reader of the entry — and of any
+            // reference to it — has a name to render, prose to show and keywords to filter
+            // on, as a hub content of the catalogue carries.
+            display_name: Some(display_name),
+            description: Some(description),
             dependencies: hub_content_dependencies(&document),
             document,
             markdown: None,
@@ -303,9 +389,9 @@ pub fn public_hub_publication(
             // (`smithy_query(query="shape",shape="HubContentSupportStatus")`): a published
             // catalogue entry is one a caller may use.
             support_status: Some(HUB_CONTENT_SUPPORT_STATUS_SUPPORTED.to_string()),
-            // The keyword list is Amazon's catalogue metadata as well, held by no copy of
-            // the catalogue here: absent rather than terms derived from the model id.
-            search_keywords: None,
+            // See the metadata above: the keyword list is the catalogue's tagged terms for
+            // the framework and the task, then the model name's own words.
+            search_keywords: Some(search_keywords),
             status: HUB_CONTENT_STATUS_AVAILABLE.to_string(),
             creation_time: now,
             // Nothing has revised the entry, so it was originally created when it was
@@ -438,12 +524,18 @@ mod tests {
     /// under none.
     #[test]
     fn every_published_task_publishes_an_id_under_it() {
-        for task in PUBLISHED_MODEL_TASKS {
+        for (task, label) in PUBLISHED_MODEL_TASKS {
             let published = format!("huggingface-{task}-probe-model");
             assert!(
                 publishes_model(&published),
                 "case {task}: the catalogue publishes ids for the tasks it serves, \
                  got {published} unpublished"
+            );
+            // The task is also what the entry's own metadata states it performs, so every
+            // row of the table carries the prose the catalogue words it in.
+            assert!(
+                !label.is_empty(),
+                "case {task}: the catalogue words every task it publishes for"
             );
             // The namespace and the task alone name no model: the model's own name is part
             // of every published id.
@@ -523,6 +615,110 @@ mod tests {
             assert!(
                 content.arn.ends_with(&format!("/{expected}")),
                 "case {case}: the entry's ARN names the published revision, got {content:?}"
+            );
+        }
+    }
+
+    /// RULE: a published catalogue entry carries the catalogue's descriptive metadata — a
+    /// display name, a description and a keyword list carrying the framework and the task as
+    /// tagged terms beside the model name's own words — all of it read off the published
+    /// model id and all of it inside the members' modelled lengths.
+    #[test]
+    fn a_published_entry_carries_the_catalogues_descriptive_metadata() {
+        // Rows differ along the shape of the published id: a tabular ensemble, a
+        // sequence-to-sequence model whose name carries several words, a provider's own
+        // model with digits in its name, an image classifier, and an id whose namespace
+        // arrived in another case.
+        let cases: [(&str, &str, &str, &[&str]); 5] = [
+            (
+                "autogluon-classification-ensemble",
+                "Autogluon Ensemble",
+                "tabular classification",
+                &["@framework:autogluon", "@task:tabular classification", "ensemble"],
+            ),
+            (
+                "huggingface-text2text-flan-t5-base",
+                "Huggingface Flan T5 Base",
+                "text to text generation",
+                &[
+                    "@framework:huggingface",
+                    "@task:text to text generation",
+                    "flan",
+                    "t5",
+                    "base",
+                ],
+            ),
+            (
+                "meta-textgeneration-llama-3-8b-instruct",
+                "Meta Llama 3 8b Instruct",
+                "text generation",
+                &[
+                    "@framework:meta",
+                    "@task:text generation",
+                    "llama",
+                    "3",
+                    "8b",
+                    "instruct",
+                ],
+            ),
+            (
+                "pytorch-ic-resnet18",
+                "Pytorch Resnet18",
+                "image classification",
+                &["@framework:pytorch", "@task:image classification", "resnet18"],
+            ),
+            (
+                "Xgboost-regression-model",
+                "Xgboost Model",
+                "tabular regression",
+                &["@framework:xgboost", "@task:tabular regression", "model"],
+            ),
+        ];
+        for (model, display_name, task, keywords) in cases {
+            let (_, content) = public_hub_publication(
+                "us-west-2",
+                PUBLIC_HUB_NAME,
+                model,
+                None,
+                SystemTime::UNIX_EPOCH,
+            )
+            .unwrap_or_else(|| panic!("case {model}: the catalogue publishes this id"));
+            assert_eq!(
+                content.display_name.as_deref(),
+                Some(display_name),
+                "case {model}: the display name the id states, got {content:?}"
+            );
+            assert_eq!(
+                content.description.as_deref(),
+                Some(
+                    format!("A {task} model published in the {PUBLIC_HUB_NAME} as {model}.")
+                        .as_str()
+                ),
+                "case {model}: the description the id states, got {content:?}"
+            );
+            assert_eq!(
+                content.search_keywords.as_deref(),
+                Some(
+                    keywords
+                        .iter()
+                        .map(|keyword| (*keyword).to_string())
+                        .collect::<Vec<String>>()
+                        .as_slice()
+                ),
+                "case {model}: the catalogue's keyword list, got {content:?}"
+            );
+            // `HubContentDisplayName` is len 0..255, `HubContentDescription` 0..1023 and
+            // each `HubContentSearchKeyword` 0..255, with at most 50 of them
+            // (`smithy_query(query="shape", shape="HubContentInfo")`).
+            assert!(
+                content.display_name.as_deref().unwrap_or_default().len() <= 255
+                    && content.description.as_deref().unwrap_or_default().len() <= 1023,
+                "case {model}: the metadata must fit the modelled lengths, got {content:?}"
+            );
+            let listed = content.search_keywords.clone().unwrap_or_default();
+            assert!(
+                listed.len() <= 50 && listed.iter().all(|keyword| keyword.len() <= 255),
+                "case {model}: the keyword list must fit the modelled bounds, got {listed:?}"
             );
         }
     }

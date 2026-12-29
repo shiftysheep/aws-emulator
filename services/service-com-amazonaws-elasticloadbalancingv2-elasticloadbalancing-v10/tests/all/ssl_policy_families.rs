@@ -9,8 +9,9 @@
 //! 2021-06 generation with none, the 2023-04 generation offering only what a
 //! FIPS-validated module provides, the 2023-07 generation narrowed to the RFC 9151
 //! profile's suites, the 2025-09 generation negotiating a post-quantum hybrid key
-//! agreement, the 2026-07 generation narrowed to the CNSA 2.0 suite's AES-256-GCM ciphers
-//! under that hybrid key agreement.
+//! agreement. Every generation named here is one Elastic Load Balancing publishes: a name
+//! the service does not publish belongs in no family of this catalogue
+//! (`all/ssl_policy_published_set.rs`).
 //!
 //! The rule under test is how a family's entry relates to the shape it mirrors:
 //!
@@ -46,10 +47,15 @@ use smithy_server_runtime::MultiServiceRouter;
 /// policy of a FIPS family offers it.
 const NON_VALIDATED_SUITE: &str = "TLS_CHACHA20_POLY1305_SHA256";
 
-/// Every predefined policy the service publishes, by family. Source: "Security policies"
-/// in the Application Load Balancers Guide and in the Network Load Balancers Guide, the
-/// two documents this operation's own model documentation points at.
-const CATALOGUE: &[&str] = &[
+/// Every predefined policy the service publishes, by family, in the order the catalogue
+/// publishes them. Source: "Security policies" in the Application Load Balancers Guide and
+/// in the Network Load Balancers Guide, the two documents this operation's own model
+/// documentation points at.
+///
+/// `pub(crate)` because the suite that asserts the published SET and its ORDER
+/// (`all/ssl_policy_published_set.rs`) relates the reported catalogue to this one list,
+/// rather than keeping a second copy of it.
+pub(crate) const CATALOGUE: &[&str] = &[
     // The generation that predates TLS 1.3.
     "ELBSecurityPolicy-2016-08",
     "ELBSecurityPolicy-2015-05",
@@ -101,9 +107,6 @@ const CATALOGUE: &[&str] = &[
     "ELBSecurityPolicy-TLS13-1-2-Res-FIPS-PQ-2025-09",
     "ELBSecurityPolicy-TLS13-1-3-PQ-2025-09",
     "ELBSecurityPolicy-TLS13-1-3-FIPS-PQ-2025-09",
-    // The CNSA 2.0 generation.
-    "ELBSecurityPolicy-TLS13-1-2-CNSA2-INTEROP2-FIPS-PQ-2026-07",
-    "ELBSecurityPolicy-TLS13-1-3-CNSA2-INTEROP1-FIPS-PQ-2026-07",
 ];
 
 /// One policy as this operation reports it.
@@ -232,8 +235,7 @@ async fn every_family_of_the_catalogue_is_published_with_its_shapes_protocols() 
         );
 
         // The listener types a policy may be set on are the entry's own: a Gateway Load
-        // Balancer has no TLS listener to set one on at all, and the newest generation is
-        // published for an Application Load Balancer's HTTPS listener only
+        // Balancer has no TLS listener to set one on at all
         // (`all/ssl_policy_load_balancer_types.rs`).
         assert_eq!(
             reported.load_balancer_types,

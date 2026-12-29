@@ -1338,12 +1338,17 @@ pub fn unsupported_checksum_algorithm_message() -> String {
 /// (`CompleteMultipartUploadRequest$ChecksumType`), and that is settled by the INITIATION
 /// ([`settle_multipart_checksum_type`]), so a completion asking for the other mode asks for a
 /// composition the upload was not built for. The text is fixed; the one variable part is the
-/// mode the upload carries, read from the upload's own record (`COMPOSITE` /
-/// `FULL_OBJECT`) — the value that says which mode the completion has to repeat.
-pub fn mismatched_checksum_mode_message(upload_mode: &str) -> String {
+/// mode RECORDED on the upload — `COMPOSITE`, `FULL_OBJECT`, or the absent value spelled
+/// [`UNDECLARED_CHECKSUM_SETTING`] for an upload the initiation settled no mode for — which is
+/// the value that says what the upload was created with. It is the upload's own record rather
+/// than any mode a reader of it defaults to ([`upload_checksum_mode`]): the sentence is the
+/// only place the caller learns which mode the upload carries, so naming a mode the upload does
+/// not have would send it back with the same refusal.
+pub fn mismatched_checksum_mode_message(created_with: Option<&str>) -> String {
     format!(
-        "The upload was created using the {upload_mode} checksum mode. The complete request \
-         must use the same checksum mode."
+        "The upload was created using the {} checksum mode. The complete request must use the \
+         same checksum mode.",
+        created_with.unwrap_or(UNDECLARED_CHECKSUM_SETTING)
     )
 }
 
@@ -1366,14 +1371,16 @@ pub fn mismatched_checksum_algorithm_message(created_with: Option<&str>, named: 
         "Checksum Type mismatch occurred, expected checksum Type: {}, actual checksum Type: {}",
         created_with
             .map(str::to_ascii_lowercase)
-            .unwrap_or_else(|| UNDECLARED_CHECKSUM_ALGORITHM.to_string()),
+            .unwrap_or_else(|| UNDECLARED_CHECKSUM_SETTING.to_string()),
         named.to_ascii_lowercase()
     )
 }
 
-/// How [`mismatched_checksum_algorithm_message`] names the algorithm of an upload created
-/// WITHOUT one: the absent value, spelled the way that refusal spells it.
-const UNDECLARED_CHECKSUM_ALGORITHM: &str = "null";
+/// How a refusal names a checksum setting an upload was created WITHOUT — the algorithm in
+/// [`mismatched_checksum_algorithm_message`] and the mode in
+/// [`mismatched_checksum_mode_message`]: the absent value, spelled the way those refusals spell
+/// it.
+const UNDECLARED_CHECKSUM_SETTING: &str = "null";
 
 /// The message S3 refuses a completion whose `x-amz-mp-object-size` is not the size the parts
 /// it names come to.
@@ -1946,7 +1953,8 @@ const CHECKSUM_CONTROL_HEADER_SUFFIXES: [&str; 3] = ["algorithm", "type", "mode"
 ///
 /// Such a header states a digest under an algorithm S3 computes nothing in, so there is no
 /// value for it to be the checksum OF: S3 refuses the call rather than ignoring the header
-/// ([`UNPUBLISHED_CHECKSUM_HEADER_MESSAGE`] is the sentence it states). The CASE is folded —
+/// ([`INVALID_CHECKSUM_ALGORITHM_HEADER_MESSAGE`] is the sentence it states). The CASE is
+/// folded —
 /// a field name is case-insensitive (RFC 9110 §5.1) — and the suffix is taken with `get`
 /// rather than by index, the name being caller text.
 pub fn names_no_checksum_algorithm(header: &str) -> bool {
@@ -1965,16 +1973,16 @@ pub fn names_no_checksum_algorithm(header: &str) -> bool {
 }
 
 /// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a header of the checksum family
-/// that names no algorithm at all ([`names_no_checksum_algorithm`]).
+/// whose algorithm TYPE the request cannot use.
 ///
 /// FIXED text naming the header PREFIX rather than the suffix the request spelled, so nothing
 /// of the request is interpolated into it — the same shape as the sentence a request declaring
-/// several digests earns ([`MULTIPLE_CHECKSUM_TYPES_MESSAGE`]). The SENTENCE is recorded (S3
+/// several digests earns ([`MULTIPLE_CHECKSUM_TYPES_MESSAGE`]). The SENTENCE is recorded: S3
 /// answers it for a completion whose `x-amz-checksum-*` header states an algorithm type it
-/// cannot use); that an unpublished SUFFIX is a member of that class is this emulator's reading
-/// of it rather than a recorded case, there being no digest to verify under an algorithm nothing
-/// computes.
-pub const UNPUBLISHED_CHECKSUM_HEADER_MESSAGE: &str =
+/// cannot use — a suffix naming no algorithm at all ([`names_no_checksum_algorithm`]), and an
+/// algorithm other than the one the multipart upload's own checksum is computed under, which is
+/// the only kind of object-level digest a completion of that upload can state.
+pub const INVALID_CHECKSUM_ALGORITHM_HEADER_MESSAGE: &str =
     "The algorithm type you specified in x-amz-checksum- header is invalid.";
 
 /// The values of the ten `Checksum*` members one write declared — what

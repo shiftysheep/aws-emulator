@@ -163,7 +163,7 @@ use super::schedule_metrics::{
 use super::universal_target::{self, UniversalCall};
 use super::{
     occurrence::Occurrences, service_state, ComAmazonawsSchedulerAwschronosserviceState,
-    ScheduleRecord, FALLBACK_REGION,
+    RoleSession, ScheduleRecord, FALLBACK_REGION,
 };
 
 /// Seconds in the minute `MaximumWindowInMinutes` states its window in.
@@ -895,6 +895,9 @@ pub fn drive_invocation_clock<Eng: Send + Sync + 'static>(
     // The publisher of what this clock's invocations come to, resolved once from the
     // same shared engine the schedules live in.
     let metrics = ScheduleMetrics::of(&**engine);
+    // WHO this clock's invocations are made as: the sessions of the schedules' execution
+    // roles the same shared engine holds ([`super::target_role_session`]).
+    let acting = super::HeldTargetRoleSessions::of(engine);
     let engine = ::std::sync::Arc::clone(engine);
     let running = runtime.spawn(async move {
         for _ in 0..MAX_CLOCK_TICKS {
@@ -906,7 +909,7 @@ pub fn drive_invocation_clock<Eng: Send + Sync + 'static>(
             if !state.lock().invocations.ticked(generation, now) {
                 return;
             }
-            perform_due(&state, &callback, &metrics, now).await;
+            perform_due(&state, &callback, &metrics, &acting, now).await;
         }
         state.lock().invocations.release(generation);
     });
@@ -927,6 +930,7 @@ pub(super) async fn perform_due(
     state: &::engine::ServiceState<ComAmazonawsSchedulerAwschronosserviceState>,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     metrics: &ScheduleMetrics,
+    acting: &dyn super::TargetRoleSessions,
     now: SystemTime,
 ) {
     let (firing, retrying) = {
@@ -939,13 +943,13 @@ pub(super) async fn perform_due(
         (firing, store.invocations.take_due_attempts(now))
     };
     for occurrence in firing {
-        invoke(state, callback, metrics, &occurrence).await;
+        invoke(state, callback, metrics, acting, &occurrence).await;
     }
     // A further attempt of an invocation is made after this pass's own occurrences, so a
     // target that keeps refusing never holds up the schedules whose occurrences are due
     // beside it.
     for pending in retrying {
-        attempt(state, callback, metrics, pending).await;
+        attempt(state, callback, metrics, acting, pending).await;
     }
     // A schedule's action is applied only AFTER the occurrences of this pass have been
     // handed to their targets: a schedule completes "after the schedule completes invoking
@@ -970,6 +974,7 @@ async fn invoke(
     state: &::engine::ServiceState<ComAmazonawsSchedulerAwschronosserviceState>,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     metrics: &ScheduleMetrics,
+    acting: &dyn super::TargetRoleSessions,
     occurrence: &Firing,
 ) {
     let schedule = &occurrence.schedule;
@@ -993,6 +998,7 @@ async fn invoke(
         state,
         callback,
         metrics,
+        acting,
         Pending {
             schedule_arn: schedule.arn.clone(),
             group: schedule.group.clone(),
@@ -1029,11 +1035,12 @@ async fn attempt(
     state: &::engine::ServiceState<ComAmazonawsSchedulerAwschronosserviceState>,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     metrics: &ScheduleMetrics,
+    acting: &dyn super::TargetRoleSessions,
     mut pending: Pending,
 ) {
     pending.attempts = pending.attempts.saturating_add(1);
     let body = occurrence_payload(&pending);
-    let failure = match perform(callback, &pending, &body).await {
+    let failure = match perform(callback, acting, &pending, &body).await {
         Attempt::Delivered => {
             metrics.count(&pending.group, INVOCATION_ATTEMPT_COUNT);
             return;
@@ -1109,8 +1116,13 @@ enum Called {
 
 /// Make one attempt's calls: the permissions the invocation is made under, and then
 /// the API the target names.
+///
+/// `acting` is WHO the call is made as: a session of the execution role the schedule names
+/// ([`super::target_role_session`]), so the invoked service resolves that session as its
+/// caller rather than this emulator's own identity.
 async fn perform(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
+    acting: &dyn super::TargetRoleSessions,
     pending: &Pending,
     body: &str,
 ) -> Attempt {
@@ -1190,6 +1202,9 @@ async fn perform(
             return Attempt::Failed(withheld(code, refusal));
         }
     }
+    // The role is assumed, and the call below is made AS the session of it this emulator
+    // holds: that session is the identity the invoked service resolves as its caller.
+    let signing = acting.session_of(&pending.target.role_arn);
     match called {
         Called::Templated(_) => {
             deliver(
@@ -1199,10 +1214,11 @@ async fn perform(
                 &pending.target,
                 &pending.execution_id,
                 body,
+                signing.as_ref(),
             )
             .await
         }
-        Called::Universal(call) => call.invoke(callback, region).await,
+        Called::Universal(call) => call.invoke(callback, region, signing.as_ref()).await,
     }
 }
 
@@ -1881,6 +1897,10 @@ fn payload_within(payload: &str, room: usize) -> (&str, bool) {
 /// call carries an idempotency token: every attempt of one invocation carries the same
 /// one, so a second attempt does not start a second run
 /// ([`super::sagemaker_pipeline`]).
+/// `signing` is WHO the call is made as — the session of the schedule's execution role this
+/// emulator holds ([`super::target_role_session`]) — for the kinds this service invokes
+/// through its own in-process request seam; `None` leaves the call signed with this
+/// emulator's own credential.
 async fn deliver(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -1888,6 +1908,7 @@ async fn deliver(
     target: &Target,
     execution_id: &str,
     body: &str,
+    signing: Option<&RoleSession>,
 ) -> Attempt {
     let arn = target.arn.as_str();
     match parsed.vendor {
@@ -1967,10 +1988,10 @@ async fn deliver(
             )
         }
         ECS_ARN_NAMESPACE if names_cluster(parsed) => {
-            run_task(callback, region, target, body).await
+            run_task(callback, region, target, body, signing).await
         }
         CODEBUILD_ARN_NAMESPACE if names_project(parsed) => {
-            start_build(callback, region, target, body).await
+            start_build(callback, region, target, body, signing).await
         }
         SAGEMAKER_ARN_NAMESPACE if names_pipeline(parsed) => {
             start_pipeline_execution(callback, region, target, execution_id).await

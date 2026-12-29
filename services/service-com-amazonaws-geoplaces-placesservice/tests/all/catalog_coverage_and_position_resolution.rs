@@ -2001,13 +2001,11 @@ async fn a_query_named_both_ways_is_refused_on_that_pair() {
     // as the service words a group of two
     // ([`crate::search_text_query_id_conflicting_members::only_one_of`]).
     let named_twice = vec![("QueryText".to_string(), pair.clone())];
-    // The entries the page size and the bias position add: they are members an id
-    // does not admit either, so each one the request set is reported too, in the
-    // order `SearchTextRequest` declares them.
-    let page_size = (
-        "MaxResults".to_string(),
-        "Only one of the following fields may be set: 'QueryId', 'MaxResults'.".to_string(),
-    );
+    // The entry the bias position adds: it is a member an id does not admit either,
+    // so it is reported too when the request set it, in the order
+    // `SearchTextRequest` declares the members. A page size adds none: "an optional
+    // limit for the number of results returned in a single call"
+    // (`SearchTextRequest$MaxResults`) is a member an id ADMITS beside it.
     let bias = (
         "BiasPosition".to_string(),
         "Only one of the following fields may be set: 'QueryId', 'BiasPosition'.".to_string(),
@@ -2046,13 +2044,15 @@ async fn a_query_named_both_ways_is_refused_on_that_pair() {
             fields: named_twice.clone(),
         },
         QueryIdRow {
+            // A member an id admits beside it adds no entry of its own: the request
+            // is refused on the one pair it broke.
             case: "query-id-and-query-text-with-a-page-size",
             body: json!({"QueryId": minted, "QueryText": "coffee", "MaxResults": 5}),
-            fields: vec![named_twice[0].clone(), page_size.clone()],
+            fields: named_twice.clone(),
         },
         QueryIdRow {
-            // Two more members an id does not admit, at once: the refusal carries an
-            // entry for each of the three fields the caller has to change.
+            // A page size an id admits beside a bias position it does not: only the
+            // fields the caller has to change are reported.
             case: "query-id-and-query-text-with-a-page-size-and-a-bias",
             body: json!({
                 "QueryId": minted,
@@ -2060,7 +2060,7 @@ async fn a_query_named_both_ways_is_refused_on_that_pair() {
                 "MaxResults": 5,
                 "BiasPosition": [-122.3493, 47.6205],
             }),
-            fields: vec![named_twice[0].clone(), page_size.clone(), bias.clone()],
+            fields: vec![named_twice[0].clone(), bias.clone()],
         },
         QueryIdRow {
             // An id this service never issued, reported BESIDE the conflict: the

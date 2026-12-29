@@ -634,7 +634,8 @@ async fn published_network_and_host_features_are_served_per_instance_type() {
     // no address at all on one), Traffic Mirroring as the type publishes it — the two Xen
     // storage families of one era disagreeing about it, so it is neither the hypervisor's
     // answer nor the generation's — Dedicated Hosts on the older SSD
-    // storage family and not on the accelerated one, an enclave from two vCPUs up on the AWS
+    // storage family and on the sizes of the accelerated one that hold a quarter of its host or
+    // more but not on the narrower ones, an enclave from two vCPUs up on the AWS
     // Graviton architecture, and neither reboot migration nor a local PTP hardware clock on the
     // two newest families.
     let feature_rows = [
@@ -658,7 +659,9 @@ async fn published_network_and_host_features_are_served_per_instance_type() {
         ("h1.4xlarge", "trafficMirroringSupport", "supported"),
         ("i2.2xlarge", "trafficMirroringSupport", "unsupported"),
         ("g7.2xlarge", "dedicatedHostsSupported", "false"),
-        ("g7.48xlarge", "dedicatedHostsSupported", "false"),
+        ("g7.8xlarge", "dedicatedHostsSupported", "false"),
+        ("g7.12xlarge", "dedicatedHostsSupported", "true"),
+        ("g7.48xlarge", "dedicatedHostsSupported", "true"),
         ("i2.xlarge", "dedicatedHostsSupported", "true"),
         ("i2.8xlarge", "dedicatedHostsSupported", "true"),
         ("r8gb.medium", "nitroEnclavesSupport", "unsupported"),
@@ -731,13 +734,13 @@ async fn published_accelerators_and_processors_are_served_per_instance_type() {
     let (router, _engine) = emulator();
 
     // Rows: the accelerators of every size of the graphics family — one device up to the size
-    // that holds a sixth of the host, four on the two middle shares and the host's whole eight
-    // on the widest size, each a 32 GiB device whose memory the total is a multiple of.
+    // that holds a sixth of the host, then the share of the host's eight each wider size holds,
+    // each a 32 GiB device whose memory the total is a multiple of.
     for (instance_type, count) in [
         ("g7.2xlarge", 1_i64),
         ("g7.4xlarge", 1),
         ("g7.8xlarge", 1),
-        ("g7.12xlarge", 4),
+        ("g7.12xlarge", 2),
         ("g7.24xlarge", 4),
         ("g7.48xlarge", 8),
     ] {

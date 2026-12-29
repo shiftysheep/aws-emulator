@@ -204,7 +204,7 @@ use super::types::*;
 
 use crate::state::MethodEntry;
 
-use super::put_method::{method_key, wire_verb, HTTP_METHODS};
+use super::put_method::{wire_verb, HTTP_METHODS};
 
 /// The integration type that invokes no backend at all: `MOCK` is "for testing without
 /// actually invoking the backend" (`IntegrationType`). It is the one type that needs
@@ -1280,11 +1280,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource_path = resource.path.clone();
         // An integration belongs to a METHOD: the verb in the URI must already name one
         // on the resource, or there is nothing to attach it to, and the refusal names that
-        // METHOD — the record this write has to find before it can write anything.
+        // METHOD — the record this write has to find before it can write anything
+        // (`crate::state::integration_address`).
         let method = resource
-            .methods
-            .get_mut(&method_key(&input.http_method))
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_METHOD))?;
+            .method_mut(&input.http_method)
+            .map_err(|message| not_found(&message))?;
 
         let integration =
             integration_of(&input, method, &resource_id, &resource_path).map_err(bad_request)?;

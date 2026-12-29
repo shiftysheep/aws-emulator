@@ -250,6 +250,7 @@ service-com-amazonaws-kinesisvideoarchivedmedia-awsacuityreader = { workspace = 
 service-com-amazonaws-kinesisvideomedia-awsacuityinletservice = { workspace = true }
 service-com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice = { workspace = true }
 service-com-amazonaws-kinesisvideowebrtcstorage-awsacuityroutingservicelambda = { workspace = true }
+service-com-amazonaws-kiroadmin-kirocontrolplaneqdeveloperservice = { workspace = true }
 service-com-amazonaws-kms-trentservice = { workspace = true }
 service-com-amazonaws-lakeformation-awslakeformation = { workspace = true }
 service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }

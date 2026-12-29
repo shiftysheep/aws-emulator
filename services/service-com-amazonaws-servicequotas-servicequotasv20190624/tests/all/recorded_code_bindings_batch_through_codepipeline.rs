@@ -46,8 +46,11 @@ const DISPLACED: &[(&str, &str)] = &[
     ("cloudhsm", "Backups per CloudHSM cluster"),
     ("codeartifact", "DeletePackageVersions requests per second"),
     ("codeartifact", "Versions per package"),
-    ("codedeploy", "Auto Scaling groups in a deployment group"),
+    ("codedeploy", "Amazon ECS services in a deployment group"),
+    ("codedeploy", "On-premises instances registered in an AWS account"),
     ("codepipeline", "Maximum timeout for a manual approval action"),
+    ("codepipeline", "Total triggers per pipeline"),
+    ("codepipeline", "Total variables per pipeline"),
 ];
 
 /// The quotas a sourced binding displaced INTO a code that binding vacated, with that code:
@@ -58,7 +61,11 @@ const DISPLACED: &[(&str, &str)] = &[
 /// that the code keeps resolving and that the plane it carries is published once.
 const VACATED: &[(&str, &str, &str)] = &[
     ("cloudtrail", "L-BEC68768", "Concurrent queries"),
-    ("codepipeline", "L-31A751EC", "Total triggers per pipeline"),
+    (
+        "cloudtrail",
+        "L-1568E18E",
+        "Transactions per second (TPS) for the StartDashboardRefresh API",
+    ),
 ];
 
 /// Every service this suite reads a catalog of.

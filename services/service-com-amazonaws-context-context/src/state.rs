@@ -54,6 +54,18 @@ mod sql_queries;
 
 pub use sql_queries::*;
 
+/// The ingestion scope a connection carries: which resources of its data source a
+/// selector names, and whether that data source really holds them.
+mod connection_scope;
+
+pub use connection_scope::*;
+
+/// The data-source ingestion of a connected AWS Glue Data Catalog: what a catalog sync
+/// projects into an agent context's graph, and when that projection falls due.
+mod catalog_ingestion;
+
+pub use catalog_ingestion::*;
+
 /// The resource-based policy an agent context carries, and the conditional-write rule
 /// every operation on one shares.
 mod resource_policies;
@@ -106,6 +118,11 @@ pub const STATUS_DELETING: &str = "DELETING";
 /// created with `publish` set to `false` waits here."
 pub const SUB_STATUS_GLUE_CONNECTION_VALIDATED: &str = "GLUE_CONNECTION_VALIDATED";
 
+/// `ResourceSubStatus`: the sync job of a third-party connection has been created —
+/// the milestone an `UpdateConnection` that publishes the connection reaches, while
+/// AWS Glue finishes provisioning the managed crawler behind it.
+pub const SUB_STATUS_SYNC_JOB_CREATED: &str = "SYNC_JOB_CREATED";
+
 /// `EncryptionMode`: "Encrypted with an AWS owned key" — the mode of an agent
 /// context created through an API that takes no encryption settings.
 pub const ENCRYPTION_MODE_AWS_OWNED: &str = "AWS_OWNED";
@@ -136,6 +153,12 @@ pub const CONNECTION_TYPE_GLUE_DATA_CATALOG: &str = "GLUE_DATA_CATALOG";
 
 /// `ConnectionType`'s value for an Amazon Bedrock knowledge base.
 pub const CONNECTION_TYPE_BEDROCK_KNOWLEDGE_BASE: &str = "BEDROCK_KNOWLEDGE_BASE";
+
+/// `ConnectionType`'s value for a Databricks third-party catalog.
+pub const CONNECTION_TYPE_DATABRICKS: &str = "DATABRICKS";
+
+/// `ConnectionType`'s value for a Snowflake third-party catalog.
+pub const CONNECTION_TYPE_SNOWFLAKE: &str = "SNOWFLAKE";
 
 /// The `SyncFrequency` a third-party connection re-syncs at when the request names
 /// no schedule: `syncSchedule`'s doc on CreateConnection — "If you omit it, the
@@ -235,6 +258,11 @@ pub struct StoredConnection {
     pub glue_connection_mappings: Vec<GlueConnectionMapping>,
     pub status: String,
     pub sub_status: Option<String>,
+    /// When a pending status (CREATING while synchronization is being provisioned,
+    /// UPDATING while a change is being applied) becomes ACTIVE, or `None` while the
+    /// connection owes no transition. Recorded rather than slept on; a read
+    /// materialises the transition the clock has already made due.
+    pub settles_at: Option<SystemTime>,
     pub failure: Option<ConnectionFailure>,
     pub acknowledgements: Vec<String>,
     pub tags: BTreeMap<String, String>,
@@ -249,6 +277,26 @@ pub struct StoredConnection {
 }
 
 impl StoredConnection {
+    /// Materialise the status transition the clock has made due, if any.
+    ///
+    /// The connection was owed ACTIVE at [`settles_at`](Self::settles_at) whether or
+    /// not anybody called, so reporting it is not a change the caller caused. The
+    /// milestone goes with it: `subStatus` is "Absent in every other status" than
+    /// CREATING and DELETING.
+    pub fn settle(&mut self, now: SystemTime) {
+        if self.settles_at.is_some_and(|due| now >= due) {
+            self.status = STATUS_ACTIVE.to_string();
+            self.sub_status = None;
+            self.settles_at = None;
+        }
+    }
+
+    /// Start a pending status that settles to ACTIVE one span from `now`.
+    pub fn begin(&mut self, status: &str, now: SystemTime) {
+        self.status = status.to_string();
+        self.settles_at = Some(now + STATUS_SETTLE_AFTER);
+    }
+
     /// The connection's `glueConnectionMappings` as the wire reports them: "Absent
     /// when none is configured."
     pub fn reported_glue_connection_mappings(&self) -> Option<Vec<GlueConnectionMapping>> {
@@ -271,6 +319,9 @@ impl StoredConnection {
         self.status = STATUS_DELETING.to_string();
         self.deletion_due = Some(now + STATUS_SETTLE_AFTER);
         self.updated_at = now;
+        // Nothing else is owed on a record that is being removed: the transition a
+        // pending status was waiting for will never be reported.
+        self.settles_at = None;
     }
 
     /// The condensed projection `ListConnections` reports.
@@ -307,7 +358,16 @@ pub struct StoredAgentContext {
     /// has. Recorded rather than slept on; a read materialises the transition the
     /// clock has already made due.
     pub settles_at: Option<SystemTime>,
+    /// When the agent context last REACHED [`STATUS_ACTIVE`], or `None` while it has
+    /// never been active. The instant the clock owed the transition, not the instant a
+    /// read materialised it, so what is derived from it is the same for every reader.
+    pub active_since: Option<SystemTime>,
     pub connection_mappings: Vec<ConnectionMapping>,
+    /// The watermark of the source each connected data source's last published ingestion
+    /// projected, keyed by the ARN of the connection that produced it: a value the next
+    /// pass compares the source against WITHOUT building its projection, so a sync is
+    /// published again exactly when the source's scoped metadata has moved.
+    pub ingested_watermarks: BTreeMap<String, String>,
     pub encryption_config: EncryptionConfig,
     pub trace_analysis_config: TraceAnalysisConfig,
     pub workforce_sign_in_config: WorkforceSignInConfig,
@@ -337,10 +397,15 @@ impl StoredAgentContext {
     /// was owed ACTIVE at [`settles_at`](Self::settles_at) whether or not anybody
     /// called, so reporting it is not a change the caller caused.
     pub fn settle(&mut self, now: SystemTime) {
-        if self.settles_at.is_some_and(|due| now >= due) {
-            self.status = STATUS_ACTIVE.to_string();
-            self.settles_at = None;
-        }
+        let Some(due) = self.settles_at.filter(|due| now >= *due) else {
+            return;
+        };
+        self.status = STATUS_ACTIVE.to_string();
+        self.settles_at = None;
+        // The instant the status was OWED, so everything a later transition is timed
+        // from — a connected source's first sync, for one — is timed from the clock
+        // rather than from whenever a reader came along.
+        self.active_since = Some(due);
     }
 
     /// Start a pending status that settles to ACTIVE one span from `now`.
@@ -556,6 +621,27 @@ impl ComAmazonawsContextContextState {
         self.connections.get(connection_id_of(identifier))
     }
 
+    /// The same connection, mutably, for the write an update applies to it.
+    pub fn connection_mut(&mut self, identifier: &str) -> Option<&mut StoredConnection> {
+        self.connections.get_mut(connection_id_of(identifier))
+    }
+
+    /// Materialise every change to this store's connections the clock has already made
+    /// due: the status each pending connection was owed, and the removal of each record
+    /// whose cleanup has finished.
+    ///
+    /// Both were owed at the same instant whether or not anybody called, so making them
+    /// on the way into a request reports the store's own state rather than a change the
+    /// caller caused. Every path that reads a connection goes through this, so no two
+    /// operations can disagree about which connections the store still holds or what
+    /// status they read.
+    pub fn advance_connections(&mut self, now: SystemTime) {
+        for connection in self.connections.values_mut() {
+            connection.settle(now);
+        }
+        self.purge_deleted_connections(now);
+    }
+
     /// Drop every connection whose cleanup the clock has already made due.
     ///
     /// `DeleteConnection` leaves the connection DELETING and records when its record
@@ -564,7 +650,7 @@ impl ComAmazonawsContextContextState {
     /// store's own state rather than a change the caller caused. The idempotency
     /// records naming a removed connection go with it: they can never replay
     /// anything again, and nothing else would reclaim them.
-    pub fn purge_deleted_connections(&mut self, now: SystemTime) {
+    fn purge_deleted_connections(&mut self, now: SystemTime) {
         let due: Vec<String> = self
             .connections
             .values()
@@ -719,7 +805,7 @@ impl ComAmazonawsContextContextState {
             )?),
         };
         let key = self.page_token_key;
-        self.purge_deleted_connections(now);
+        self.advance_connections(now);
         let (page, resume_at) = page_of(
             self.connections
                 .values()
@@ -1115,9 +1201,23 @@ pub fn fronts_connectivity_resources(connection_type: &str) -> bool {
 
 /// The two event-driven connection types, which bind to an AWS resource directly:
 /// `GLUE_DATA_CATALOG` and `BEDROCK_KNOWLEDGE_BASE`.
-fn is_event_driven(connection_type: &str) -> bool {
+pub fn is_event_driven(connection_type: &str) -> bool {
     connection_type == CONNECTION_TYPE_GLUE_DATA_CATALOG
         || connection_type == CONNECTION_TYPE_BEDROCK_KNOWLEDGE_BASE
+}
+
+/// The modelled 400 for a `syncSchedule` sent for a connection that has no sync job.
+///
+/// `syncSchedule`'s doc: it is "Not accepted for GLUE_DATA_CATALOG and
+/// BEDROCK_KNOWLEDGE_BASE connections, which are event-driven" — the same refusal
+/// whether the schedule arrives on the create or on an update, so it is worded once.
+pub fn sync_schedule_on_an_event_driven_source(connection_type: &str) -> ValidationException {
+    field_validation(
+        "syncSchedule",
+        format!(
+            "A {connection_type} connection is event-driven and does not take a sync schedule."
+        ),
+    )
 }
 
 /// Why catalog synchronization cannot publish `schedule`, or `None` when it can.
@@ -1472,10 +1572,10 @@ pub fn store_full(resource_type: &str, ceiling: usize) -> ServiceQuotaExceededEx
 /// Project a stored connection into one of the output shapes that report the whole
 /// resource.
 ///
-/// `CreateConnection` and `GetConnection` each generate their OWN output struct from
-/// the model, and the model gives both the same fourteen members — so the projection
-/// is written once here and instantiated with the shape the calling operation
-/// answers in, rather than copied where the copies could drift.
+/// `CreateConnection`, `GetConnection` and `UpdateConnection` each generate their OWN
+/// output struct from the model, and the model gives all three the same fourteen members
+/// — so the projection is written once here and instantiated with the shape the calling
+/// operation answers in, rather than copied where the copies could drift.
 #[macro_export]
 macro_rules! connection_output {
     ($shape:ident, $record:expr) => {{

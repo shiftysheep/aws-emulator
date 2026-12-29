@@ -56,9 +56,11 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 pub(crate) const AUTHORIZATION_CODE: &str = "AUTHORIZATION_CODE";
 /// The grant that represents the workload itself.
 pub(crate) const CLIENT_CREDENTIALS: &str = "CLIENT_CREDENTIALS";
-/// The grant that re-scopes an existing token, kept in the fixture so a provider's grant list
-/// is more than one value.
+/// The grant that re-scopes an existing token, preserving the identity it represents.
 pub(crate) const TOKEN_EXCHANGE: &str = "TOKEN_EXCHANGE";
+/// The grant that presents a signed JWT instead of a client secret, which is how the one
+/// vendor that accepts it spells the same on-behalf-of delegation.
+pub(crate) const JWT_AUTHORIZATION_GRANT: &str = "JWT_AUTHORIZATION_GRANT";
 
 /// The ARN of the credential provider `(pool, provider)` names, in the one spelling
 /// `CredentialProviderArn` admits.
@@ -75,6 +77,12 @@ pub(crate) fn consent_provider() -> String {
 /// The OAuth provider allowing only grants that need no consent.
 pub(crate) fn workload_provider() -> String {
     provider_arn("pool1", "workload")
+}
+
+/// The OAuth provider allowing EVERY modelled grant: the consent flow that leaves a stored
+/// user token behind, the workload's own grant, and both spellings of on-behalf-of delegation.
+pub(crate) fn delegating_provider() -> String {
+    provider_arn("pool1", "delegating")
 }
 
 /// The OAuth provider that allows the consent grant but only ONE session-binding URL.
@@ -216,6 +224,16 @@ impl Broker {
         broker.hold_oauth_provider(consent_provider(), &[AUTHORIZATION_CODE, CLIENT_CREDENTIALS], None);
         broker.hold_oauth_provider(workload_provider(), &[CLIENT_CREDENTIALS, TOKEN_EXCHANGE], None);
         broker.hold_oauth_provider(
+            delegating_provider(),
+            &[
+                AUTHORIZATION_CODE,
+                CLIENT_CREDENTIALS,
+                TOKEN_EXCHANGE,
+                JWT_AUTHORIZATION_GRANT,
+            ],
+            None,
+        );
+        broker.hold_oauth_provider(
             restricted_provider(),
             &[AUTHORIZATION_CODE],
             Some(vec![ALLOWED_BINDING_URL.to_string()]),
@@ -300,18 +318,36 @@ impl Broker {
     /// A secret of this account holding `material` under `json_key`, created through Secrets
     /// Manager's own front door. Answers the ARN that service minted for it.
     pub(crate) async fn owned_secret(&self, name: &str, json_key: &str, material: &str) -> String {
-        let created = self
-            .secrets(
-                "CreateSecret",
-                &json!({
-                    "Name": name,
-                    // A create stakes the secret's initial version, which a raw HTTP request
-                    // has to name: `ClientRequestToken` is 32..64 characters.
-                    "ClientRequestToken": format!("{name:x>32}"),
-                    "SecretString": json!({ json_key: material }).to_string(),
-                }),
-            )
-            .await;
+        self.raw_secret(name, Some(json!({ json_key: material }).to_string()), None)
+            .await
+    }
+
+    /// A secret of this account holding `secret_string`, or `secret_binary` (base64, as the
+    /// wire carries a blob), VERBATIM — the value goes in as given rather than wrapped in a
+    /// document, so a secret whose value is no JSON document, or that holds no string at all,
+    /// is held exactly as its owner left it. Answers the ARN that service minted for it.
+    pub(crate) async fn raw_secret(
+        &self,
+        name: &str,
+        secret_string: Option<String>,
+        secret_binary: Option<&str>,
+    ) -> String {
+        let mut request = json!({
+            "Name": name,
+            // A create stakes the secret's initial version, which a raw HTTP request has to
+            // name: `ClientRequestToken` is 32..64 characters.
+            "ClientRequestToken": format!("{name:x>32}"),
+        });
+        let object = request
+            .as_object_mut()
+            .expect("the request body is a JSON object");
+        if let Some(value) = secret_string {
+            object.insert("SecretString".to_string(), Value::from(value));
+        }
+        if let Some(value) = secret_binary {
+            object.insert("SecretBinary".to_string(), Value::from(value));
+        }
+        let created = self.secrets("CreateSecret", &request).await;
         assert_eq!(
             created.status, 200,
             "the fixture secret {name:?} must be created, got {created:?}"

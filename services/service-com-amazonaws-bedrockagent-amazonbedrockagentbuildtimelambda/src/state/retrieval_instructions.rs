@@ -444,15 +444,31 @@ pub const RETRIEVAL_INSTRUCTION_CONTENT_MEMBERS: [&str; 4] =
 /// The `ValidationException` message an operation answers when the `instruction` it was
 /// given carries none of the fields that make up an instruction.
 ///
-/// The per-member constraint envelope this service states a failed constraint in, with the
-/// VALUE half dropped: `RetrievalInstructionContent` and every member of it is `@sensitive`,
-/// and this service does not echo back what the model says not to disclose.
+/// This surface states the requirement in its OWN sentence rather than through the per-member
+/// constraint envelope the rest of the service answers through: it names the member, what it
+/// must supply and the fields it may be supplied from, and it echoes nothing of the value —
+/// `RetrievalInstructionContent` and every member of it is `@sensitive`, and this service does
+/// not disclose what the model says not to. The one variable part is that field list, which is
+/// the modelled member set ([`RETRIEVAL_INSTRUCTION_CONTENT_MEMBERS`]) written as the
+/// alternatives they are: comma-separated with `or` before the last. The sentence is
+/// terminated, as this surface's own sentences are.
 pub fn retrieval_instruction_content_empty_message() -> String {
     format!(
-        "Value at 'instruction' failed to satisfy constraint: Member must carry at \
-         least one of {}",
-        RETRIEVAL_INSTRUCTION_CONTENT_MEMBERS.join(", ")
+        "instruction must supply at least one non-empty field: {}.",
+        alternatives(&RETRIEVAL_INSTRUCTION_CONTENT_MEMBERS)
     )
+}
+
+/// One list of ALTERNATIVES as a sentence names them: comma-separated, with `or` before the
+/// last — `a`, `a or b`, `a, b, or c`. A single member is the member alone, and an empty list
+/// is the empty string.
+fn alternatives(members: &[&str]) -> String {
+    match members {
+        [] => String::new(),
+        [only] => (*only).to_string(),
+        [first, second] => format!("{first} or {second}"),
+        [leading @ .., last] => format!("{}, or {last}", leading.join(", ")),
+    }
 }
 
 /// The ARN of a retrieval instruction of this Region, as the modelled

@@ -25,29 +25,35 @@
 //! * the one that MINTS an instance's configuration reports the instance ID itself as
 //!   unresolved, naming it: nothing of this service's own is missing there, the id
 //!   names no Amazon Connect instance to onboard at all;
+//! * the removal of one INTEGRATION of an instance this service CAN serve reports that
+//!   the instance holds none under the identity the request named, naming the instance
+//!   and the integration kind — the one class about a record of the integration plane
+//!   rather than about the instance itself;
 //!
 //! so two operations that state one sentence cannot disagree about a request they both
 //! refuse.
 //!
 //! The rows differ along what the rule generalises over: the operation (every
-//! instance-scoped one, across all five classes the `Refusal` enum below declares),
+//! instance-scoped one, across all six classes the `Refusal` enum below declares),
 //! the form of the instance id (its length bounds, the punctuation its pattern admits,
-//! the uuid form a Connect instance id takes) and WHY the instance cannot be served —
-//! unknown to Amazon Connect, registered but never onboarded, onboarding still in
-//! progress, onboarded only in another region, or its configuration deleted since.
+//! the uuid form a Connect instance id takes) and WHY the request cannot be served —
+//! the instance unknown to Amazon Connect, registered but never onboarded, onboarding
+//! still in progress, onboarded only in another region, its configuration deleted since,
+//! or the instance served and the integration the request names not held.
 //!
 //! Not every class reports on every one of those states, which is what
 //! `Refusal::refuses` states: a class answers its 404 only where the state the request
 //! meets is the one that class reports on, and an operation the state gives something
-//! to SERVE is served instead — pinned, for the class that is served in four of the
-//! five states, by `the_onboarding_start_refuses_only_an_unregistered_instance`.
+//! to SERVE is served instead — pinned, for the class that is served in five of the
+//! six states, by `the_onboarding_start_refuses_only_an_unregistered_instance`.
 
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
     instance_config_not_found_message, instance_id_not_found_message,
-    onboarding_job_not_found_message, INSTANCE_NOT_FOUND_MESSAGE, INSTANCE_NOT_ONBOARDED_MESSAGE,
+    instance_integration_not_found_message, onboarding_job_not_found_message, IntegrationKind,
+    INSTANCE_NOT_FOUND_MESSAGE, INSTANCE_NOT_ONBOARDED_MESSAGE,
 };
 
 use super::common::{call, error_code, onboard_instance, router, Harness};
@@ -59,6 +65,18 @@ const REGION: &str = "us-east-1";
 /// region's endpoint: its configuration is that region's resource, so this one holds
 /// none.
 const OTHER_REGION: &str = "eu-west-1";
+
+/// The ARN every row that names an integration identity asks under: a Lambda function
+/// no case here puts an integration of, so the identity names nothing the instance
+/// holds.
+const PROBE_FUNCTION_ARN: &str = "arn:aws:lambda:us-east-1:000000000000:function:refusal-probe";
+
+/// The integration kind that identity is of — the union member it is carried in, which
+/// is part of the sentence the integration class states. One kind is enough HERE, where
+/// the rule under test is which class each operation states; the wording across all
+/// three kinds the `IntegrationIdentifier` union declares is pinned by
+/// `instance_integration_refusal_message.rs`.
+const PROBE_INTEGRATION_KIND: IntegrationKind = IntegrationKind::Lambda;
 
 /// Which sentence an operation's own wire states, and so which text its 404 carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,6 +91,8 @@ enum Refusal {
     Job,
     /// The instance id itself reported as unresolved, naming it.
     InstanceId,
+    /// The instance reported as holding no integration under the identity named.
+    Integration,
 }
 
 /// Every sentence class this service's instance-scoped 404s are drawn from, so the
@@ -80,12 +100,13 @@ enum Refusal {
 /// holds and no operation here answers, or two classes that say the same thing, is the
 /// drift `every_sentence_class_the_crate_holds_is_stated_by_operations_of_its_own`
 /// fails on.
-const ALL_REFUSALS: [Refusal; 5] = [
+const ALL_REFUSALS: [Refusal; 6] = [
     Refusal::Config,
     Refusal::Instance,
     Refusal::NotOnboarded,
     Refusal::Job,
     Refusal::InstanceId,
+    Refusal::Integration,
 ];
 
 impl Refusal {
@@ -105,6 +126,10 @@ impl Refusal {
                 ::engine::emulator_account_id()
             ),
             Refusal::InstanceId => format!("ConnectInstanceId not found {instance}."),
+            Refusal::Integration => format!(
+                "Connect instance {instance} has no lambda integration under the \
+                 integrationIdentifier provided"
+            ),
         }
     }
 
@@ -117,13 +142,24 @@ impl Refusal {
             // A job that has STARTED is a job: while it is in progress the two
             // onboarding-job operations are answering about a record they hold, not
             // refusing a resource they do not.
-            Refusal::Job => !matches!(setup, Setup::Onboarding),
+            // An instance this service can serve gives the two onboarding-job
+            // operations a finished record to report on, so neither refuses there
+            // either.
+            Refusal::Job => !matches!(setup, Setup::Onboarding | Setup::Onboarded),
             // The onboarding START is gated on Amazon Connect's registry alone — every
             // other state here has that registry holding the instance, so the call has
             // an instance to onboard and is served. It is also the one row that WRITES,
             // so it is driven only where it is refused before writing anything.
             Refusal::InstanceId => matches!(setup, Setup::Unknown),
-            Refusal::Config | Refusal::Instance | Refusal::NotOnboarded => true,
+            // The integration plane reports a record of ITS OWN as missing only once
+            // the instance is served: in every other state the delete refuses on the
+            // instance's configuration before it reaches the integration store at all.
+            Refusal::Integration => matches!(setup, Setup::Onboarded),
+            // Every class about the INSTANCE is served rather than refused once the
+            // instance is onboarded here.
+            Refusal::Config | Refusal::Instance | Refusal::NotOnboarded => {
+                !matches!(setup, Setup::Onboarded)
+            }
         }
     }
 }
@@ -213,7 +249,7 @@ fn instance_scoped_operations(instance: &str) -> Vec<Op> {
             method: "PUT",
             path: format!("{instance_path}/integrations"),
             body: json!({"integrationConfig": {"lambda": {
-                "functionArn": "arn:aws:lambda:us-east-1:000000000000:function:refusal-probe",
+                "functionArn": PROBE_FUNCTION_ARN,
             }}}),
             refusal: Refusal::Config,
         },
@@ -222,9 +258,22 @@ fn instance_scoped_operations(instance: &str) -> Vec<Op> {
             method: "POST",
             path: format!("{instance_path}/integrations/delete"),
             body: json!({"integrationIdentifier": {"lambda": {
-                "functionArn": "arn:aws:lambda:us-east-1:000000000000:function:refusal-probe",
+                "functionArn": PROBE_FUNCTION_ARN,
             }}}),
             refusal: Refusal::Config,
+        },
+        // The same request, censused a SECOND time for the other class its wire states:
+        // which of the two it answers is a fact of the state the instance is in, not of
+        // the operation, so each row is driven in the states its own class reports on
+        // (`Refusal::refuses`).
+        Op {
+            name: "DeleteConnectInstanceIntegration (integration not held)",
+            method: "POST",
+            path: format!("{instance_path}/integrations/delete"),
+            body: json!({"integrationIdentifier": {"lambda": {
+                "functionArn": PROBE_FUNCTION_ARN,
+            }}}),
+            refusal: Refusal::Integration,
         },
         Op {
             name: "CreateCampaign",
@@ -283,7 +332,21 @@ enum Setup {
     OnboardedElsewhere,
     /// The instance was onboarded here and its configuration deleted since.
     ConfigDeleted,
+    /// The instance is onboarded HERE, so every class about the instance itself is
+    /// served and only a record the instance does not hold can be reported missing.
+    Onboarded,
 }
+
+/// Every state this suite puts an instance into, and the order a class's representative
+/// state is chosen from.
+const ALL_SETUPS: [Setup; 6] = [
+    Setup::Unknown,
+    Setup::Registered,
+    Setup::Onboarding,
+    Setup::OnboardedElsewhere,
+    Setup::ConfigDeleted,
+    Setup::Onboarded,
+];
 
 /// Put `instance` into the state `setup` describes, in a freshly built router.
 async fn set_up(setup: Setup, instance: &str) -> Harness {
@@ -310,6 +373,7 @@ async fn set_up(setup: Setup, instance: &str) -> Harness {
             );
         }
         Setup::OnboardedElsewhere => onboard_instance(&router, OTHER_REGION, instance).await,
+        Setup::Onboarded => onboard_instance(&router, REGION, instance).await,
         Setup::ConfigDeleted => {
             onboard_instance(&router, REGION, instance).await;
             let (status, body) = call(
@@ -331,13 +395,7 @@ async fn set_up(setup: Setup, instance: &str) -> Harness {
 
 #[tokio::test]
 async fn every_instance_scoped_refusal_carries_its_resources_one_text() {
-    for setup in [
-        Setup::Unknown,
-        Setup::Registered,
-        Setup::Onboarding,
-        Setup::OnboardedElsewhere,
-        Setup::ConfigDeleted,
-    ] {
+    for setup in ALL_SETUPS {
         for (id_case, instance) in instance_ids() {
             let router = set_up(setup, &instance).await;
             // What each class of refusal was observed to say, so the rows can be
@@ -401,10 +459,6 @@ async fn every_sentence_class_the_crate_holds_is_stated_by_operations_of_its_own
     // classes state the same text — so the set of them has as many members as there are
     // classes, and a reader cannot take one class's sentence for another's.
     let instance = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
-    // An id Amazon Connect holds no instance under: the one state every class reports
-    // on, so one setup drives all of them, and the two rows that would WRITE refuse
-    // before writing anything.
-    let router = set_up(Setup::Unknown, instance).await;
     let mut observed: BTreeMap<Refusal, (&'static str, String)> = BTreeMap::new();
 
     for refusal in ALL_REFUSALS {
@@ -414,16 +468,23 @@ async fn every_sentence_class_the_crate_holds_is_stated_by_operations_of_its_own
             .unwrap_or_else(|| {
                 panic!("case {refusal:?}: no operation of this class is censused at all")
             });
-        assert!(
-            refusal.refuses(Setup::Unknown),
-            "case {refusal:?}: expected every class to report on an unregistered instance"
-        );
+        // The first state this suite sets up that this class reports on: an id Amazon
+        // Connect holds no instance under for every class about the instance itself, and
+        // the served instance for the class about a record of the integration plane. The
+        // rows that would WRITE are refused before writing anything either way.
+        let setup = ALL_SETUPS
+            .into_iter()
+            .find(|setup| refusal.refuses(*setup))
+            .unwrap_or_else(|| {
+                panic!("case {refusal:?}: no state this suite sets up has this class refuse at all")
+            });
+        let router = set_up(setup, instance).await;
         let (status, body) = call(&router, REGION, op.method, &op.path, &op.body).await;
-        let case = format!("{refusal:?} / {}", op.name);
+        let case = format!("{refusal:?} / {} / {setup:?}", op.name);
         assert_eq!(
             status, 404,
-            "case {case:?}: expected HTTP 404 for an instance Amazon Connect does not \
-             hold, got {status} {body}"
+            "case {case:?}: expected HTTP 404 for a resource this region cannot serve, \
+             got {status} {body}"
         );
         let message = body
             .get("message")
@@ -554,6 +615,11 @@ async fn the_shared_texts_are_the_ones_the_handlers_compose() {
             instance_id_not_found_message(&instance),
             Refusal::InstanceId.message(&instance),
             "case {id_case:?}: the instance-id text drifted from what the wire carries"
+        );
+        assert_eq!(
+            instance_integration_not_found_message(&instance, PROBE_INTEGRATION_KIND),
+            Refusal::Integration.message(&instance),
+            "case {id_case:?}: the integration text drifted from what the wire carries"
         );
     }
     assert_eq!(

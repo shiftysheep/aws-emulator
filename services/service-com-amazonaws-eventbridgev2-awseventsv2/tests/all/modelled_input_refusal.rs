@@ -454,9 +454,9 @@ pub(crate) fn unminted_arn(region: &str, name: &str, bus_id: &str) -> String {
 }
 
 /// A `CreateEventBusInput` naming `name`, with `client_token` as the caller supplied it:
-/// `None` is the request that STATES the member not at all, which this create SERVES — the
-/// member being one the model requires on no call and whose absence costs the create its replay
-/// alone (`crate::a_bus_create_states_no_idempotency_token`) — and `Some("")` the one that
+/// `None` is the request that STATES the member not at all, which every create of this service
+/// REFUSES for the member (`crate::an_idempotency_token_is_required`,
+/// `crate::a_bus_create_states_no_idempotency_token`), and `Some("")` the one that
 /// states it with a value its `@length` 1..64 cannot carry, refused in the constraint
 /// envelope (`crate::idempotency_token_value_boundary`). A case that means a create REPLAYABLE
 /// under a token of its own states one, or passes the request through [`with_client_token`].

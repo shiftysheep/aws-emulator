@@ -23,6 +23,12 @@
 //! only for the spelling that has to be rewritten. A value that is no ARN at all names
 //! whatever it says and is compared as the text it is; such an entry never reaches a stored
 //! set anyway, since the syntax gate refuses it first.
+//!
+//! The reading is not only about the resources a plan covers: a caller that has to MEET a
+//! spelling it already holds — the ARN this service mints its own subscriptions with, which
+//! is the key its store is ordered by — asks for that spelling through [`respelt_with`], so
+//! the question "which resource does this value name?" is still answered here and in one
+//! place ([`super::subscription_key`]).
 
 use std::borrow::Cow;
 
@@ -35,27 +41,43 @@ const CANONICAL_SEPARATOR: char = '/';
 /// The resource the ARN `value` names, written in one spelling: `value` itself unless its
 /// resource field separates the resource type from the id with a colon, in which case the
 /// separator is written as [`CANONICAL_SEPARATOR`] instead.
+pub fn identity(value: &str) -> Cow<'_, str> {
+    respelt_with(value, CANONICAL_SEPARATOR)
+}
+
+/// The resource the ARN `value` names, written with `separator` between its resource type
+/// and its resource id — [`identity`] for a caller that only has to compare two values, and
+/// this for one that has to meet a spelling it already holds (the keys of a store whose
+/// entries were minted with the other separator).
 ///
 /// Only the FIRST separator is rewritten, because only it stands between the type and the
 /// id: everything after it belongs to the id and is left exactly as the caller wrote it (a
 /// web ACL's `<scope>/webacl/<name>/<id>` keeps all three of its slashes, and a resource
 /// field that carries a colon inside its id keeps it). A resource field with no separator
-/// at all names a resource whose id IS the field, so there is nothing to rewrite.
-pub fn identity(value: &str) -> Cow<'_, str> {
+/// at all names a resource whose id IS the field, so there is nothing to rewrite, and one
+/// already written with `separator` is borrowed rather than rebuilt.
+pub fn respelt_with(value: &str, separator: char) -> Cow<'_, str> {
     let Some(arn) = ::service_common::arn::parse(value) else {
         return Cow::Borrowed(value);
     };
-    let Some((resource_type, id)) = arn.resource.split_once(':') else {
+    // The first separator of EITHER form ends the resource type; everything past it is the
+    // id, whatever it carries.
+    let Some(boundary) = arn.resource.find([':', CANONICAL_SEPARATOR]) else {
         return Cow::Borrowed(value);
     };
-    // A slash ahead of that colon means the type is already written with this separator and
-    // the colon is part of the id.
-    if resource_type.contains(CANONICAL_SEPARATOR) {
+    let (resource_type, rest) = arn.resource.split_at(boundary);
+    let mut id = rest.chars();
+    if id.next() == Some(separator) {
+        // Already written with this separator: the value is its own spelling.
         return Cow::Borrowed(value);
     }
     Cow::Owned(format!(
-        "arn:{}:{}:{}:{}:{resource_type}{CANONICAL_SEPARATOR}{id}",
-        arn.partition, arn.vendor, arn.region, arn.account
+        "arn:{}:{}:{}:{}:{resource_type}{separator}{}",
+        arn.partition,
+        arn.vendor,
+        arn.region,
+        arn.account,
+        id.as_str()
     ))
 }
 
@@ -251,6 +273,98 @@ mod tests {
                 actual,
                 "case {case:?}: an identity is its own identity, got {:?}",
                 identity(&actual)
+            );
+        }
+    }
+
+    /// RULE: an ARN respelt with a separator carries the same six fields, the same resource
+    /// type and the same id — so respelling it either way reads as one resource, and a value
+    /// already written with the asked-for separator is borrowed rather than rebuilt.
+    ///
+    /// The rows differ along the resource type and the separator the value is written with,
+    /// the vendor (this service's own subscription among them), whether the region and
+    /// account fields are populated, whether the id carries a separator of its own, and
+    /// whether the value is an ARN at all.
+    #[test]
+    fn respelling_an_arn_keeps_the_resource_it_names() {
+        // (case, the value, its spelling with the colon, its spelling with the slash)
+        let rows: &[(&str, &str, &str, &str)] = &[
+            (
+                "a subscription of this service, as it is minted",
+                "arn:aws:pricingplanmanager::000000000000:subscription:sub_abc123",
+                "arn:aws:pricingplanmanager::000000000000:subscription:sub_abc123",
+                "arn:aws:pricingplanmanager::000000000000:subscription/sub_abc123",
+            ),
+            (
+                "a subscription written with the other separator",
+                "arn:aws:pricingplanmanager::000000000000:subscription/sub_abc123",
+                "arn:aws:pricingplanmanager::000000000000:subscription:sub_abc123",
+                "arn:aws:pricingplanmanager::000000000000:subscription/sub_abc123",
+            ),
+            (
+                "a distribution, account populated and region not",
+                "arn:aws:cloudfront::000000000000:distribution/E1EXAMPLE",
+                "arn:aws:cloudfront::000000000000:distribution:E1EXAMPLE",
+                "arn:aws:cloudfront::000000000000:distribution/E1EXAMPLE",
+            ),
+            (
+                "a hosted zone, neither field populated",
+                "arn:aws:route53:::hostedzone:Z1D633PJN98FT9",
+                "arn:aws:route53:::hostedzone:Z1D633PJN98FT9",
+                "arn:aws:route53:::hostedzone/Z1D633PJN98FT9",
+            ),
+            (
+                "a web ACL, whose id carries the separator itself",
+                "arn:aws:wafv2:us-east-1:000000000000:global/webacl/acl/1111",
+                "arn:aws:wafv2:us-east-1:000000000000:global:webacl/acl/1111",
+                "arn:aws:wafv2:us-east-1:000000000000:global/webacl/acl/1111",
+            ),
+            (
+                "an id that itself carries a colon",
+                "arn:aws:route53:::hostedzone:Z1D633PJN98FT9:extra",
+                "arn:aws:route53:::hostedzone:Z1D633PJN98FT9:extra",
+                "arn:aws:route53:::hostedzone/Z1D633PJN98FT9:extra",
+            ),
+            (
+                "a resource field carrying no separator at all",
+                "arn:aws:s3:::example-bucket",
+                "arn:aws:s3:::example-bucket",
+                "arn:aws:s3:::example-bucket",
+            ),
+            (
+                "a value that is no ARN at all",
+                "subscription:sub_abc123",
+                "subscription:sub_abc123",
+                "subscription:sub_abc123",
+            ),
+        ];
+
+        for (case, value, colon, slash) in rows {
+            for (separator, expected) in [(':', *colon), (CANONICAL_SEPARATOR, *slash)] {
+                let actual = respelt_with(value, separator);
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: expected {expected:?} under {separator:?}, got {actual:?}"
+                );
+                assert_eq!(
+                    matches!(actual, Cow::Borrowed(_)),
+                    actual == *value,
+                    "case {case:?}: only a value that has to be rewritten is rebuilt, got \
+                     {actual:?} under {separator:?}"
+                );
+                assert_eq!(
+                    respelt_with(&actual, separator),
+                    actual,
+                    "case {case:?}: a respelling is its own respelling under {separator:?}, \
+                     got {:?}",
+                    respelt_with(&actual, separator)
+                );
+            }
+            assert!(
+                names_the_same_resource(colon, slash),
+                "case {case:?}: both spellings must name one resource, got {:?} against {:?}",
+                identity(colon),
+                identity(slash)
             );
         }
     }

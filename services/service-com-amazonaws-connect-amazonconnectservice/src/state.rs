@@ -241,7 +241,7 @@ pub use phone_number_syntax::{
 mod refusals;
 pub use refusals::{
     addressed_instance_not_found, analytics_name_already_exists, analytics_name_already_taken,
-    at_least_rule, at_most_rule, attached_file_not_found, constraint_violation,
+    at_least_rule, at_most_rule, attached_file_not_resolved, constraint_violation,
     constraint_violation_clause,
     contact_flow_not_found, duplicate_contact_flow_name, duplicate_prompt_name,
     duplicate_routing_profile_name, duplicate_username,
@@ -334,6 +334,27 @@ pub use historical_metrics::{
     METRIC_WINDOW_MAXIMUM, NEXT_TOKEN_PARAMETER, SERVICE_LEVEL_METRIC,
     SERVICE_LEVEL_THRESHOLD_MESSAGE, START_TIME_WITHIN_24_HOURS_MESSAGE, SUPPORTED_METRIC_CHANNELS,
     TIME_RANGE_EXCEEDS_MESSAGE,
+};
+
+/// What the v2 metric endpoint reports — the vocabulary one request may narrow, aggregate and
+/// measure by, the window and the intervals its results are cut into, and the value each metric
+/// carries as far as the records an instance holds account for it: one concern of its own, so its
+/// own file, re-exported so a handler reaches it through `crate::state` like everything else here.
+mod metric_data_v2;
+pub use metric_data_v2::{
+    addressed_instance_refusal, filter_scope_refusal, grouping_keys_refusal, invalid_metric_name,
+    metric_window as metric_window_v2,
+    metrics_refusal as metrics_v2_refusal, request_digest as metric_v2_request_digest,
+    AUTHORIZING_FILTER_KEYS, CHANNEL_KEY, DEFAULT_INTERVAL_PERIOD,
+    FILTER_KEYS, FILTER_VALUES_MAXIMUM, FILTER_VALUES_PARAMETER, GROUPINGS_PARAMETER,
+    GROUPING_KEYS, HISTORICAL_REACH, INSTANCE_RESOURCE_TYPE, INTERVAL_PARAMETER,
+    INTERVAL_WINDOW_MAXIMUM, METRICS_PARAMETER,
+    METRIC_IDS_MAXIMUM, METRIC_NAMES, METRICS_PER_REQUEST_MAXIMUM, NOT_EXISTS_COMPARISON, QUEUE_KEY,
+    SHORT_INTERVAL_WINDOW_MAXIMUM, SUBTYPE_KEY,
+};
+pub use metric_data_v2::{
+    MetricReportPage as MetricReportV2Page, MetricReportRequest as MetricReportV2Request,
+    ReportInterval,
 };
 
 /// What the real-time metric endpoint reports — the metrics a request may ask for, the value each

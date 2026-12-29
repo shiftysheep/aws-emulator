@@ -194,7 +194,8 @@ fn condition(read: &ApiAnswer, condition: &str) -> Option<Value> {
 }
 
 /// A cluster with a node group whose nodes have joined, which is where the pods of this
-/// suite run.
+/// suite run — running the add-on that serves the metrics API the autoscaler's controller
+/// reads its target's usage from ([`crate::kubernetes_metrics_api::serving_metrics_api`]).
 async fn cluster_with_nodes(name: &str) -> (smithy_server_runtime::MultiServiceRouter, Kubeconfig) {
     let (router, engine, config) = published_cluster(name).await;
     active_nodegroup(&router, name, "workers").await;
@@ -207,6 +208,7 @@ async fn cluster_with_nodes(name: &str) -> (smithy_server_runtime::MultiServiceR
             instance("i-0bbb2222bbb2222bb", "us-west-2b", "m5.large", "10.0.2.22"),
         ],
     );
+    crate::kubernetes_metrics_api::serving_metrics_api(&router, name).await;
     (router, config)
 }
 

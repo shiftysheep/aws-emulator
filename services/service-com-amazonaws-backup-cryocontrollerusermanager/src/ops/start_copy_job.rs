@@ -388,7 +388,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(StartCopyJobErrorModeled::InvalidParameterValueException(refusal).into());
         }
-        let output = self.started_copy_job(input, &region, ctx)?;
+        // WHETHER THIS START IS STORED AT ALL, settled BEFORE the artefact the copy IS
+        // is created in the service that owns the protected resource: a start this
+        // service refuses — an absent or unavailable vault at either end, a recovery
+        // point the source vault does not hold, a ceiling of this store — and a start
+        // that only REPLAYS a job an idempotency token already created must leave
+        // nothing behind anywhere ([`StartCopyJob::admitted_copy`]).
+        let admitted = match self.admitted_copy(&input, &region, ctx)? {
+            Admission::Replayed(answer) => return Ok(answer),
+            Admission::Admitted(admitted) => admitted,
+        };
+        // WHAT THE COPY IS: for a recovery point that IS a resource of the service
+        // owning the protected resource, the copy is a SECOND such resource — an
+        // independent EBS snapshot or AMI, with the recovery point's tags on it — so it
+        // is created NOW, in that service, and the copy's recovery point is addressed by
+        // its ARN (`crate::state::copied_ec2_recovery_point`). Asked with no store guard
+        // held; a resource no other service copies an artefact for leaves the copy this
+        // service's own to name.
+        let copied = crate::state::copied_ec2_recovery_point(
+            &*self.engine,
+            ctx.callback(),
+            &admitted.source_point.arn,
+            &admitted.destination_region,
+            &admitted.source_point.tags,
+            &admitted.copy_job_id,
+        )
+        .await;
+        let output = self.stored_copy_job(input, admitted, copied)?;
         crate::state::publish_job_state_changes(ctx, &*self.engine).await;
         // The transition this copy job is owed falls due on the clock, not on the
         // next call: the pump publishes it when it does, so a client watching the
@@ -399,21 +425,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng> {
-    /// Store the copy job `input` asks for, the recovery point the copy writes into
-    /// the destination vault and the state the job's later moves are published
-    /// against (`crate::state::events`).
+    /// Resolve both ends of the copy `input` asks for and admit it, or refuse it.
     ///
-    /// Separate from `handle` so this store's lock lives for exactly this call: the
-    /// publication `handle` makes afterwards awaits, and a guard must not be held
-    /// across an await. `region` is the Region of the call, which is the region the
-    /// SOURCE vault — named by name alone — is resolved in; `ctx` is this request's,
-    /// for the principal an authorization refusal below names.
-    fn started_copy_job(
+    /// Nothing is written here: what the admission answers is the job a replayed token
+    /// already created, or everything the store below needs ([`Admitted`]). The split is what
+    /// lets the ARTEFACT the copy IS be created between the two
+    /// (`crate::state::copied_ec2_recovery_point`) with no guard held, while still creating it
+    /// only for a start this service goes on to store — the same order a backup's own artefact
+    /// is created in (`crate::ops::start_backup_job`).
+    ///
+    /// `region` is the Region of the call, which is the region the SOURCE vault — named by name
+    /// alone — is resolved in; `ctx` is this request's, for the principal an authorization
+    /// refusal below names.
+    fn admitted_copy(
         &self,
-        input: StartCopyJobInput,
+        input: &StartCopyJobInput,
         region: &str,
         ctx: &smithy_server_runtime::OperationContext<'_>,
-    ) -> Result<StartCopyJobOutput, StartCopyJobError> {
+    ) -> Result<Admission, StartCopyJobError> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartCopyJobErrorModeled::ServiceUnavailableException(ServiceUnavailableException {
                 message: Some("the backup vault store is unavailable".to_string()),
@@ -550,11 +579,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
                         && job.iam_role_arn == input.iam_role_arn
                 });
             if let Some(job) = replay {
-                return Ok(StartCopyJobOutput {
+                return Ok(Admission::Replayed(StartCopyJobOutput {
                     copy_job_id: Some(job.copy_job_id.clone()),
                     creation_date: Some(crate::state::modelled_timestamp(job.creation_date)),
                     is_parent: job.is_parent,
-                });
+                }));
             }
         }
 
@@ -600,10 +629,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
 
         let copy_job_id = store.next_id(now);
         let point_id = store.next_id(now);
-        // The copy is stored in the DESTINATION vault, so its ARN carries that
-        // vault's region — which is not this request's region for a copy across
-        // regions.
-        let point_arn = crate::state::recovery_point_arn(&destination.region, &point_id);
         // Checked arithmetic: a clock that cannot express the due instant
         // settles the job at once rather than panicking.
         let settles_at = now
@@ -618,12 +643,97 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
         let destination_encryption_key_arn = destination_vault
             .named_encryption_key_arn()
             .map(ToString::to_string);
+        Ok(Admission::Admitted(Box::new(Admitted {
+            now,
+            source_point,
+            destination_region: destination.region,
+            destination_vault,
+            destination_encryption_key_arn,
+            copy_job_id,
+            point_id,
+            settles_at,
+        })))
+    }
+
+    /// Store the copy job this start was admitted for, the recovery point the copy
+    /// writes into the destination vault and the state the job's later moves are
+    /// published against (`crate::state::events`).
+    ///
+    /// `copied` is what asking the service that owns the protected resource to copy the
+    /// artefact the source recovery point IS came to
+    /// (`crate::state::copied_ec2_recovery_point`): a copy that minted one is addressed
+    /// by that artefact's own ARN, exactly as the backup's own point is; a resource no
+    /// other service copies an artefact for leaves the copy this service's own to name;
+    /// and a copy that service REFUSED produced nothing, so the job carries its reason in
+    /// the terminal failure state and no destination recovery point is written.
+    ///
+    /// Separate from `handle` so this store's lock lives for exactly this call: the
+    /// publication `handle` makes afterwards awaits, and a guard must not be held
+    /// across an await.
+    fn stored_copy_job(
+        &self,
+        input: StartCopyJobInput,
+        admitted: Box<Admitted>,
+        copied: crate::state::Ec2RecoveryPoint,
+    ) -> Result<StartCopyJobOutput, StartCopyJobError> {
+        let Admitted {
+            now,
+            source_point,
+            destination_region,
+            destination_vault,
+            destination_encryption_key_arn,
+            copy_job_id,
+            point_id,
+            settles_at,
+        } = *admitted;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartCopyJobErrorModeled::ServiceUnavailableException(ServiceUnavailableException {
+                message: Some("the backup vault store is unavailable".to_string()),
+                ..Default::default()
+            })
+        })?;
+        let mut store = state.lock();
+
+        // WHAT THE COPY IS: for a recovery point that IS a resource of the service owning
+        // the protected resource, the copy is the SECOND such resource that service made,
+        // so the copy's recovery point is addressed by that resource's own ARN; for every
+        // other resource the copy is stored in the DESTINATION vault under an identifier of
+        // this service's, whose ARN carries that vault's region — which is not this
+        // request's region for a copy across regions.
+        let (point_arn, copy_state, status_message) = match copied {
+            crate::state::Ec2RecoveryPoint::Created(artefact_arn) => (
+                Some(artefact_arn),
+                crate::state::COPY_JOB_STATE_CREATED,
+                None,
+            ),
+            crate::state::Ec2RecoveryPoint::NotMinted => (
+                Some(crate::state::recovery_point_arn(
+                    &destination_region,
+                    &point_id,
+                )),
+                crate::state::COPY_JOB_STATE_CREATED,
+                None,
+            ),
+            // The copy produced nothing, so nothing is reported as copied: the job is in
+            // its terminal failure state carrying what that service answered, and the
+            // destination vault gains no recovery point.
+            crate::state::Ec2RecoveryPoint::Failed(failure) => (
+                None,
+                crate::state::COPY_JOB_STATE_FAILED,
+                Some(failure.status_message),
+            ),
+        };
+        // A copy that produced nothing is already in its terminal state, so the clock owes
+        // it no further move and it reports its completion at this instant.
+        let failed = point_arn.is_none();
+        let job_settles_at = if failed { now } else { settles_at };
+        let completion_date = failed.then_some(now);
 
         // The copy itself: the same protected resource, in the destination
         // vault, kept under the lifecycle THIS request asked for (the source
         // recovery point keeps its own), and still being written until the copy
         // job settles.
-        let point = crate::state::RecoveryPoint {
+        let point = point_arn.as_ref().map(|point_arn| crate::state::RecoveryPoint {
             arn: point_arn.clone(),
             backup_vault_name: destination_vault.name.clone(),
             backup_vault_arn: destination_vault.arn.clone(),
@@ -646,6 +756,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
             parent_recovery_point_arn: None,
             composite_member_identifier: None,
             tags: source_point.tags.clone(),
+            // The vault the resource was ORIGINALLY backed up in: the source point's own,
+            // and for a copy of a copy the vault that point already names — the member
+            // states where the resource was first backed up, not the vault this hop read.
+            source_backup_vault_arn: source_point
+                .source_backup_vault_arn
+                .clone()
+                .or_else(|| Some(source_point.backup_vault_arn.clone())),
             // An index belongs to the recovery point it was built for, so the
             // copy carries none until something asks for one.
             index_status: None,
@@ -657,7 +774,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
             // And it holds the same DATA: a restore of the copy puts back what a
             // restore of the source point would (`crate::state::captured_contents`).
             captured_contents: source_point.captured_contents.clone(),
-        };
+        });
         let job = crate::state::CopyJobRecord {
             copy_job_id: copy_job_id.clone(),
             source_backup_vault_name: source_point.backup_vault_name.clone(),
@@ -665,18 +782,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
             source_recovery_point_arn: source_point.arn.clone(),
             destination_backup_vault_name: destination_vault.name.clone(),
             destination_backup_vault_arn: input.destination_backup_vault_arn.clone(),
-            destination_recovery_point_arn: point_arn.clone(),
+            destination_recovery_point_arn: point_arn.clone().unwrap_or_default(),
             destination_encryption_key_arn,
             destination_recovery_point_lifecycle: input.lifecycle,
             resource_arn: source_point.resource_arn.clone(),
             resource_type: source_point.resource_type.clone(),
             iam_role_arn: input.iam_role_arn,
-            state: crate::state::COPY_JOB_STATE_CREATED.to_string(),
-            status_message: None,
+            state: copy_state.to_string(),
+            status_message,
             backup_size_in_bytes: source_point.backup_size_in_bytes,
             creation_date: now,
-            settles_at,
-            completion_date: None,
+            settles_at: job_settles_at,
+            completion_date,
             is_parent: false,
             idempotency_token: input.idempotency_token.clone(),
         };
@@ -687,15 +804,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
             is_parent: job.is_parent,
         };
 
-        store
-            .recovery_points_by_vault
-            .entry(crate::state::vault_key(
-                &destination_vault.region,
-                &destination_vault.name,
-            ))
-            .or_default()
-            .push(point.arn.clone());
-        store.recovery_points.insert(point.arn.clone(), point);
+        if let Some(point) = point {
+            store
+                .recovery_points_by_vault
+                .entry(crate::state::vault_key(
+                    &destination_vault.region,
+                    &destination_vault.name,
+                ))
+                .or_default()
+                .push(point.arn.clone());
+            store.recovery_points.insert(point.arn.clone(), point);
+        }
         if let Some(token) = input.idempotency_token {
             store.copy_job_idempotency_tokens.insert(
                 token,
@@ -712,4 +831,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
         store.record_job_state_changes();
         Ok(output)
     }
+}
+
+/// What this store answered about a start it was asked to admit
+/// ([`StartCopyJob::admitted_copy`]).
+enum Admission {
+    /// The start REPLAYS an idempotency token this store already created a copy job for, so
+    /// this is that job's own answer: no second job, no second recovery point, and no second
+    /// artefact in the service that owns the protected resource.
+    Replayed(StartCopyJobOutput),
+    /// Nothing refuses the start: this is what it was admitted with ([`Admitted`]).
+    Admitted(Box<Admitted>),
+}
+
+/// What an admitted start was given, carried from the admission to the store as one value: both
+/// ends of the copy as they were resolved, the identifiers the copy and its recovery point are
+/// minted under, and the instant the whole call reads.
+///
+/// It exists because the ARTEFACT the copy is has to be created between the two
+/// (`crate::state::copied_ec2_recovery_point`), and that is an await: nothing may hold this
+/// store's guard across it, so the resolution and the write are two separate guards with the
+/// resolved ends carried between them.
+struct Admitted {
+    now: ::std::time::SystemTime,
+    /// The recovery point the copy reads, resolved in the source vault.
+    source_point: crate::state::RecoveryPoint,
+    /// The Region of the vault the copy is written into, which is where its artefact is
+    /// created and whose region every ARN of the copy carries.
+    destination_region: String,
+    destination_vault: crate::state::BackupVault,
+    destination_encryption_key_arn: Option<String>,
+    copy_job_id: String,
+    point_id: String,
+    /// When the clock owes the copy job and its recovery point their terminal state.
+    settles_at: ::std::time::SystemTime,
 }

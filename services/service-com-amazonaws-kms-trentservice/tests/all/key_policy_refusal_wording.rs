@@ -286,16 +286,18 @@ async fn a_spec_that_needs_a_key_usage_is_refused_with_one_fixed_sentence() {
 }
 
 /// A key policy past KMS's key policy quota is refused with KMS's own sentence, which
-/// names the bound and the size of the document the REQUEST carried; a document whose
-/// content sits at the bound is attached.
+/// names the bound and the COUNTED size of the policy the request carried; a document
+/// whose counted size sits at the bound is attached.
 #[tokio::test]
 async fn a_policy_past_the_quota_is_refused_with_the_quotas_own_sentence() {
     let router = router();
-    let quota = service_com_amazonaws_kms_trentservice::state::MAX_KEY_POLICY_BYTES;
+    let quota = service_com_amazonaws_kms_trentservice::state::MAX_KEY_POLICY_CHARACTERS;
 
-    // One document per row, padded in the statement id so the content measured is the
-    // row's own size: at the bound, and one and 4096 characters past it.
-    let padded = |content: usize| {
+    // One document per row, padded in the statement id so the size COUNTED is the row's
+    // own: at the bound, and one and 4096 characters past it. The padding is measured the
+    // way the quota counts a document (`measured_key_policy_characters`, whose own rule is
+    // unit-tested beside it), so what this suite asserts is the refusal, not the counting.
+    let padded = |counted: usize| {
         let empty = json!({
             "Version": "2012-10-17",
             "Statement": [root_administers(), {
@@ -307,7 +309,9 @@ async fn a_policy_past_the_quota_is_refused_with_the_quotas_own_sentence() {
             }],
         })
         .to_string();
-        let padding = content.saturating_sub(empty.len());
+        let padding = counted.saturating_sub(
+            service_com_amazonaws_kms_trentservice::state::measured_key_policy_characters(&empty),
+        );
         empty.replace("\"Sid\":\"\"", &format!("\"Sid\":\"{}\"", "p".repeat(padding)))
     };
 
@@ -317,9 +321,10 @@ async fn a_policy_past_the_quota_is_refused_with_the_quotas_own_sentence() {
         ("content well past it", quota + 4_096),
     ] {
         let document = padded(content);
-        let measured = service_com_amazonaws_kms_trentservice::state::measured_key_policy_bytes(
-            &document,
-        );
+        let measured =
+            service_com_amazonaws_kms_trentservice::state::measured_key_policy_characters(
+                &document,
+            );
         assert_eq!(
             measured, content,
             "case {case:?}: expected a document measuring {content}, got {measured}"

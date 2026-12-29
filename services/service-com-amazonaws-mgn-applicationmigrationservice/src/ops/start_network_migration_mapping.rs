@@ -538,7 +538,8 @@ async fn source_export_constructs(
 /// The hop is the ONE construction of the in-process Amazon S3 client this tree keeps
 /// (`service_common::s3_client`): the transport is the emulator's own callback, so no socket
 /// is opened and no name is resolved — the bucket and its owner are the definition's own
-/// stored plan, the key is composed out of this service's minted ids, and the Region is
+/// stored plan, the key is composed out of this service's minted ids and the segment's own
+/// logical name (`crate::state::mapper_segment_artifact_key`), and the Region is
 /// narrowed to a Region LABEL (`service_common::arn::region_label`) before it can reach the
 /// endpoint's authority.
 ///
@@ -564,7 +565,7 @@ async fn store_segment_artifact(
         definition_id,
         execution_id,
         job_id,
-        &segment.segment_id,
+        &segment.logical_id,
     );
     let document =
         crate::state::mapper_segment_artifact_document(definition_id, execution_id, job_id, segment);

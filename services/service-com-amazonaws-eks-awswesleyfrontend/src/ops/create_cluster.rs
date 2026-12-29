@@ -908,8 +908,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // EKS Auth plane below.
         let oidc_issuer = state::derive_oidc_issuer(
             &resource_id,
-            &region,
-            state::oidc_issuer_authority(ctx.parts(), ctx.endpoint().as_str()).as_deref(),
+            &state::oidc_issuer_authority(ctx.parts(), ctx.endpoint().as_str()),
         );
 
         let record = ClusterRecord {

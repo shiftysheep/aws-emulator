@@ -488,8 +488,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => crate::state::default_key_policy(),
             Some(policy) => {
                 // The stored document is bounded by KMS's key policy quota, which
-                // holds wherever a key policy is accepted, and measures the document's
-                // content rather than the layout the `Policy` member's pattern admits
+                // holds wherever a key policy is accepted, and counts the policy the
+                // document states rather than the text it was written in
                 // (`crate::state::key_policy_quota_refusal`).
                 if let Some(message) = crate::state::key_policy_quota_refusal(policy) {
                     return Err(quota_exceeded(message));

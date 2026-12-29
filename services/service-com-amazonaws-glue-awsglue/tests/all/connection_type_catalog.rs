@@ -258,15 +258,26 @@ async fn types_reached_the_same_way_differ_where_their_catalog_entries_differ() 
         );
     }
 
-    // Two engines reached the same way: the keys a create sets are the way's, the described
-    // source is the type's own.
+    // Two engines reached the same way whose rows record the same create properties: the keys
+    // a create sets are those, the described source is the type's own. A third engine reached
+    // that way publishes the key its OWN row records beside them — the catalog states the
+    // create's properties per connector, so reaching a source the same way does not make two
+    // engines carry the same ones.
     let mysql = describe(&router, "MYSQL").await;
+    let oracle = describe(&router, "ORACLE").await;
     let postgres = describe(&router, "POSTGRESQL").await;
     assert_eq!(
         map_keys(&mysql, "ConnectionProperties"),
-        map_keys(&postgres, "ConnectionProperties"),
-        "case MYSQL / POSTGRESQL: two engines reached over JDBC are configured with the same \
-         keys, got {mysql} and {postgres}"
+        map_keys(&oracle, "ConnectionProperties"),
+        "case MYSQL / ORACLE: two engines whose rows record the same create properties are \
+         configured with the same keys, got {mysql} and {oracle}"
+    );
+    assert!(
+        map_keys(&postgres, "ConnectionProperties").contains("DB_USER")
+            && !map_keys(&mysql, "ConnectionProperties").contains("DB_USER"),
+        "case MYSQL / POSTGRESQL: the engine whose row records the database user a job's SQL \
+         runs as publishes it and the one whose row records none does not, got {mysql} and \
+         {postgres}"
     );
     assert_ne!(
         mysql["Description"], postgres["Description"],

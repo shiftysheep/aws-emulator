@@ -17,7 +17,9 @@
 //! 2. A page is reachable only through the product that owns it, so an update naming a
 //!    page that product does not carry — a page id nothing minted, a page of another
 //!    product, a page that was deleted, or a product the service does not hold — is the
-//!    modelled 404 `ResourceNotFoundException` and writes nothing.
+//!    modelled 404 `ResourceNotFoundException` and writes nothing. The refusal names the
+//!    FIRST resource of the path that does not resolve, so an update under a product the
+//!    service does not hold names the product.
 //!
 //! The table spans the class rather than one request: the rows differ in whether the
 //! request carries `displayContent` at all, in the length of the title and body it
@@ -33,6 +35,10 @@ use crate::product_harness::{
 /// The fixed sentence `ResourceNotFoundException` carries for a product page the
 /// service holds no record of.
 const PRODUCT_PAGE_NOT_FOUND: &str = "ProductPage not found";
+
+/// The same sentence for the PARENT product of the path, which a refusal names when it
+/// is the product that does not resolve.
+const PRODUCT_NOT_FOUND: &str = "Product not found";
 
 /// The error code this service's model declares for a resource it does not hold.
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
@@ -219,24 +225,28 @@ async fn updating_a_page_the_product_does_not_carry_is_refused() {
             "a page id nothing minted",
             product_id.clone(),
             "pg99999999".to_string(),
+            PRODUCT_PAGE_NOT_FOUND,
         ),
         (
             "another product's page",
             other_product_id.clone(),
             page_id.clone(),
+            PRODUCT_PAGE_NOT_FOUND,
         ),
         (
             "a page that was deleted",
             product_id.clone(),
             deleted_page_id.clone(),
+            PRODUCT_PAGE_NOT_FOUND,
         ),
         (
             "a product the service does not hold",
             "p999999999x".to_string(),
             page_id.clone(),
+            PRODUCT_NOT_FOUND,
         ),
     ];
-    for (case, requested_product_id, requested_page_id) in cases {
+    for (case, requested_product_id, requested_page_id, expected_message) in cases {
         let refused = emulator
             .update_product_page(
                 &requested_product_id,
@@ -257,8 +267,9 @@ async fn updating_a_page_the_product_does_not_carry_is_refused() {
         );
         assert_eq!(
             refused.message(),
-            PRODUCT_PAGE_NOT_FOUND,
-            "case {case:?}: expected the modelled not-found sentence, got {:?}",
+            expected_message,
+            "case {case:?}: expected the refusal to name the first unresolved resource \
+             ({expected_message:?}), got {:?}",
             refused.body
         );
     }

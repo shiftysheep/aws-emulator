@@ -2,17 +2,16 @@
 
 //! WHERE a holder of a token this service minted finds the key that signed it.
 //!
-//! RULE: a minted token's `iss` claim is the issuer AWS DOCUMENTS for this service
-//! (`crate::state::OIDC_TOKEN_ISSUER`, fixed text that names this federated provider and is the
-//! name every consumer matches such a token by), and both of that issuer's documents are
-//! published by this emulator directly under it: a GET of `/.well-known/openid-configuration`
+//! RULE: a minted token's `iss` claim is an authority THIS emulator answers on — the endpoint
+//! the issuing request reached — and both of that issuer's documents are published by this
+//! emulator directly under it: a GET of `/.well-known/openid-configuration`
 //! answers an OpenID Connect discovery document naming the issuer it was fetched under and
 //! locating its key set at `/.well-known/jwks.json`, and a GET of that locator answers the JSON
 //! Web Key Set holding the public half of the key the token's own `kid` names — so the RFC 7515
 //! §5.2 signature check every consumer makes (read `iss`, fetch the discovery document, fetch
 //! `jwks_uri`, verify under the key named by `kid`) completes against this emulator. The same
-//! two documents are served under any ADDRESS of this emulator a holder dialled as well, so a
-//! client configured with this endpoint reaches them too. Both documents are fetched
+//! two documents are served under the issuer AWS DOCUMENTS for this service as well, so a
+//! client configured from AWS's own documentation reaches them too. Both documents are fetched
 //! ANONYMOUSLY, as a relying party holding no credential of this service fetches them.
 //!
 //! Why it matters: verifying the token offline is the whole point of the basic flow. A token
@@ -38,7 +37,8 @@ const AUTHORITY: &str = "127.0.0.1:9297";
 /// The issuer AWS documents for this service, which is the name every consumer matches a token
 /// of it by and the host a client that resolves AWS's own hostnames reaches it at
 /// (`crate::state::OIDC_TOKEN_ISSUER` — spelled here as a literal so the published value is
-/// pinned by the test).
+/// pinned by the test). This emulator serves the issuer's documents there too, for the holder
+/// that resolves that host.
 const DOCUMENTED_ISSUER: &str = "https://cognito-identity.amazonaws.com";
 
 /// A public login provider the fixture pool accepts.
@@ -175,10 +175,10 @@ async fn a_minted_tokens_issuer_serves_its_discovery_document_and_key_set() {
     // (case, the mint, its request, the address the document requests are sent to, whether
     // they use an absolute target)
     //
-    // Every row's token announces the DOCUMENTED issuer, whatever address its mint was reached
-    // at; the ADDRESS each row dereferences the documents at differs, because this emulator
-    // answers for them at the documented host a holder that resolves AWS's own hostnames
-    // addresses and at the endpoint a holder dialled.
+    // Every row's token announces the address its mint was reached at, which is [`AUTHORITY`];
+    // the ADDRESS each row dereferences the documents at differs, because this emulator answers
+    // for them at the endpoint a holder dialled and at the documented host a holder that
+    // resolves AWS's own hostnames addresses.
     let rows: Vec<(&str, &str, Value, String, bool)> = vec![
         (
             "a guest identity's token",
@@ -221,8 +221,10 @@ async fn a_minted_tokens_issuer_serves_its_discovery_document_and_key_set() {
             .unwrap_or_else(|| panic!("case {case:?}: a token names its issuer: {:?}", read.claims))
             .to_string();
         assert_eq!(
-            issuer, DOCUMENTED_ISSUER,
-            "case {case:?}: expected the documented issuer as the token's own, got {issuer:?}"
+            issuer,
+            format!("https://{AUTHORITY}"),
+            "case {case:?}: expected the endpoint the mint was reached at as the token's own \
+             issuer, got {issuer:?}"
         );
 
         // The discovery document, at the well-known path under the address this row's holder

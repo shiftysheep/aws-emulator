@@ -2,26 +2,23 @@
 
 //! WHICH sentence a refusal about an alternate domain name carries, end to end over HTTP.
 //!
-//! RULE under test: the alternate-domain-name requirements ("you must attach a trusted
-//! certificate …") state a property of the distribution CONFIGURATION a call would leave behind,
-//! so every call that would leave a distribution carrying an alternate domain name no
-//! certificate attached to it validates authorization over is refused with that one fixed
-//! sentence, whole — whether the configuration arrives as a document on a create or an update,
-//! or as the one name an association adds. A call that stores NOTHING and merely will not act on
+//! RULE under test: a CloudFront call that submits no configuration DOCUMENT and will not act on
 //! the domain-name value a named parameter carried answers the modelled argument error
-//! (`InvalidArgument`, HTTP 400) under the other fixed sentence, the one that names THAT member
-//! and interpolates nothing else. Both refusals arrive under one code on the association path and
-//! on the conflict listing, so the sentence is the only thing a client can branch on: "this
-//! target has no trusted certificate for the name" has to read differently from "this name is not
-//! yours to search on".
+//! (`InvalidArgument`, HTTP 400) under the fixed sentence that names THAT member and interpolates
+//! nothing else — the alias an association's target cannot serve, and the alias a conflict listing
+//! will not search on. The alternate-domain-name requirements ("you must attach a trusted
+//! certificate …") state a property of a submitted CONFIGURATION instead, so they are what a
+//! create or an update carrying such a document is refused with. Both refusals arrive under one
+//! code on the association path and on the conflict listing, so the MEMBER the sentence names is
+//! what a client can branch on.
 //!
 //! What the rows span: the FORM of the name (a single-label-deep name, a deeper name, a wildcard,
 //! a name written in mixed case, and a zone apex); every certificate statement a target may carry
 //! that serves no alternate domain name (CloudFront's own stated explicitly, and the element left
-//! out altogether); and the member a parameter refusal names on the listing that stores nothing
-//! (`ListConflictingAliases$Alias`, reported as the `CNAME` an alternate domain name travels in a
-//! configuration as). Each refusal is followed by a read-back, so the refusal is shown to write
-//! nothing.
+//! out altogether); and the member each parameter refusal names — `AssociateAlias$Alias` on the
+//! association, and `ListConflictingAliases$Alias`, reported as the `CNAME` an alternate domain
+//! name travels in a configuration as, on the listing. Each refusal is followed by a read-back, so
+//! the refusal is shown to write nothing.
 //!
 //! The controls hold the boundary in place: a target that names a custom certificate takes the
 //! same names (so no row above was refused for the name's form), and a configuration submitted to
@@ -96,37 +93,11 @@ fn assert_parameter_refusal(answer: &Answer, case: &str, alias: &str, member: &s
     );
 }
 
-/// Assert `answer` is the requirements refusal, carrying nothing of `alias`.
-fn assert_requirements_refusal(answer: &Answer, case: &str, alias: &str) {
-    assert_eq!(
-        answer.status, 400,
-        "case {case} ({alias:?}): expected HTTP 400, got {} with {}",
-        answer.status, answer.raw
-    );
-    assert_eq!(
-        answer.error_code(),
-        INVALID_ARGUMENT,
-        "case {case} ({alias:?}): expected {INVALID_ARGUMENT}, got {:?} with {}",
-        answer.error_code(),
-        answer.raw
-    );
-    let message = answer.root().find_text("Message").unwrap_or_default();
-    assert_eq!(
-        message, CERTIFICATE_REQUIREMENTS,
-        "case {case} ({alias:?}): expected {CERTIFICATE_REQUIREMENTS:?}, got {message:?}"
-    );
-    assert!(
-        !message.to_lowercase().contains(&alias.to_lowercase()),
-        "case {case}: the sentence is fixed text, so the refusal must not echo {alias:?}, got \
-         {message:?}"
-    );
-}
-
 /// RULE on the association path: an alias the target cannot serve — its configuration names no
-/// certificate that validates authorization over the name — is refused with the
-/// alternate-domain-name requirements the association would have broken, and nothing is written.
+/// certificate that validates authorization over the name — is refused as the PARAMETER the call
+/// carried it in, naming `Alias` and nothing else, and nothing is written.
 #[tokio::test]
-async fn an_alias_the_target_cannot_serve_is_refused_with_the_certificate_requirements() {
+async fn an_alias_the_target_cannot_serve_is_refused_as_the_parameter_it_arrived_in() {
     let router = emulator();
 
     // Every certificate statement that serves no alternate domain name: CloudFront's own
@@ -154,7 +125,7 @@ async fn an_alias_the_target_cannot_serve_is_refused_with_the_certificate_requir
             .await;
 
             let answer = associate_alias(&router, &target, alias).await;
-            assert_requirements_refusal(&answer, &case, alias);
+            assert_parameter_refusal(&answer, &case, alias, "Alias");
 
             let declared = read_back_aliases(&router, &case, &target).await;
             assert!(
@@ -196,13 +167,13 @@ async fn a_target_that_names_a_custom_certificate_takes_the_same_names() {
     }
 }
 
-/// RULE across the two refusals this one code carries: the conflict listing stores nothing and
-/// refuses the alias as the PARAMETER it was given, naming the member an alternate domain name
-/// travels in a configuration as, while the association — which would store the name — answers
-/// the requirements in full for the very same alias. One code, two sentences, each about what the
-/// call it answers does.
+/// RULE across the two parameter refusals this one code carries: neither call submits a
+/// configuration document, so each refuses the alias as the PARAMETER it was given — the listing
+/// naming the member an alternate domain name travels in a configuration as, the association
+/// naming its own `Alias` member — for the very same alias. One code, one wording, the member it
+/// names being what the caller has to change.
 #[tokio::test]
-async fn the_sentence_follows_what_the_refused_call_would_store() {
+async fn each_refusal_names_the_member_the_alias_arrived_in() {
     let router = emulator();
 
     let holder = distribution_holding(&router, "member-naming", &["held.example.com"]).await;
@@ -221,23 +192,78 @@ async fn the_sentence_follows_what_the_refused_call_would_store() {
     assert_parameter_refusal(&listed, "conflict-listing", alias, "CNAME");
 
     let associated = associate_alias(&router, &target, alias).await;
-    assert_requirements_refusal(&associated, "association", alias);
+    assert_parameter_refusal(&associated, "association", alias, "Alias");
 
-    // The two sentences really are different text, so a client reading the message can tell the
-    // two refusals apart under the one code.
+    // The two sentences name the member each call carried the alias in, so a client reading the
+    // message under the one code is told which parameter to change.
     let listed_message = listed.root().find_text("Message").unwrap_or_default();
     let associated_message = associated.root().find_text("Message").unwrap_or_default();
     assert_ne!(
         listed_message, associated_message,
-        "case member-naming: the one code has to carry two sentences, got {listed_message:?} for \
+        "case member-naming: each refusal names its own member, got {listed_message:?} for \
          both"
     );
 }
 
+/// RULE on a name the account ALREADY serves: the member a refusal names is a property of the
+/// REQUEST, not of the name's history — a name one target of this account serves under a custom
+/// certificate is refused the same way when it is moved onto a target whose certificate cannot
+/// serve it, and the move the account's own certificate does serve is performed.
+///
+/// The rows span every form of name the suite reads, so the sentence is held to the rule for a
+/// subdomain, a deeper name, a wildcard, a mixed-case name and a zone apex alike.
+#[tokio::test]
+async fn a_name_the_account_already_serves_is_refused_by_the_same_member() {
+    let router = emulator();
+
+    for (form_case, alias) in ALIAS_FORMS {
+        // The target that CAN serve the name takes it, so the account really serves the alias.
+        let served = created_distribution(
+            &router,
+            form_case,
+            &format!("ref-held-{form_case}"),
+            &[],
+            CUSTOM_VIEWER_CERTIFICATE,
+        )
+        .await;
+        let taken = associate_alias(&router, &served, alias).await;
+        assert_eq!(
+            taken.status, 200,
+            "case {form_case} ({alias:?}): expected the custom-certificate target to take the \
+             name, got {} with {}",
+            taken.status, taken.raw
+        );
+
+        // The move onto a target whose certificate serves no alternate domain name is refused as
+        // the parameter it arrived in, and the name stays where it is.
+        let other = created_distribution(
+            &router,
+            form_case,
+            &format!("ref-move-{form_case}"),
+            &[],
+            "<ViewerCertificate><CloudFrontDefaultCertificate>true\
+             </CloudFrontDefaultCertificate></ViewerCertificate>",
+        )
+        .await;
+        let moved = associate_alias(&router, &other, alias).await;
+        assert_parameter_refusal(&moved, &format!("{form_case}/move"), alias, "Alias");
+        assert_eq!(
+            read_back_aliases(&router, form_case, &served).await,
+            vec![alias.to_string()],
+            "case {form_case}: a refused move leaves the name on the target that serves it"
+        );
+        assert!(
+            read_back_aliases(&router, form_case, &other).await.is_empty(),
+            "case {form_case}: a refused move declares nothing on the target it addressed"
+        );
+    }
+}
+
 /// The BOUNDARY the requirements are stated on either side of: a create declaring an alternate
-/// domain name under CloudFront's own certificate states the same requirements under the
-/// certificate error code its own model declares, which is the code the association path does not
-/// have.
+/// domain name under CloudFront's own certificate submits a configuration DOCUMENT, so it states
+/// the alternate-domain-name requirements under the certificate error code its own model declares,
+/// which is the code the association path does not have — and the sentence the association does not
+/// state.
 #[tokio::test]
 async fn a_stored_configuration_states_the_same_certificate_requirements() {
     let router = emulator();

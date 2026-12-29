@@ -64,7 +64,7 @@ const SIGN_IN_PROFILE: &str = "lander";
 ///
 /// A landing address serves Studio only to a signed-in session, so every case that expects a
 /// landing goes through here rather than fetching anonymously.
-async fn sign_in(emulator: &Emulator, region: &str, domain_id: &str) -> String {
+pub(crate) async fn sign_in(emulator: &Emulator, region: &str, domain_id: &str) -> String {
     let (status, profile) = emulator
         .call_in(
             region,
@@ -95,9 +95,11 @@ async fn sign_in(emulator: &Emulator, region: &str, domain_id: &str) -> String {
 }
 
 /// Fetch the published address `url` the way a holder that FOLLOWED a presigned domain URL
-/// reaches it: with the grant `query` that hand-off carries.
-async fn signed_in_fetch(emulator: &Emulator, url: &str, query: &str) -> (u16, String) {
-    emulator.fetch(&format!("{url}?{query}")).await
+/// reaches it: with the grant `query` that hand-off carries, APPENDED to whatever the address
+/// already carries — which is how a client adds a parameter to a published Studio address.
+pub(crate) async fn signed_in_fetch(emulator: &Emulator, url: &str, query: &str) -> (u16, String) {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    emulator.fetch(&format!("{url}{separator}{query}")).await
 }
 
 /// The status a domain reports once its provisioning is finished, and the one it reports
@@ -711,7 +713,7 @@ async fn a_spaces_url_addresses_a_landing_this_emulator_serves() {
         );
         let described = emulator.ok("DescribeSpace", &request).await;
         let url = str_field(&described, "Url");
-        let expected = format!("{domain_url}/space/{name}");
+        let expected = format!("{domain_url}?spaceName={name}");
         assert_eq!(
             url, expected,
             "case {name:?}: expected the Url {expected:?}, got {url:?}"
@@ -779,8 +781,12 @@ async fn a_spaces_url_addresses_a_landing_this_emulator_serves() {
 
     // An address naming a space the domain does not hold lands nowhere, for a fetch that did
     // sign in to the domain it names.
-    let (status, body) =
-        signed_in_fetch(&emulator, &format!("{domain_url}/space/no-such-space"), &grant).await;
+    let (status, body) = signed_in_fetch(
+        &emulator,
+        &format!("{domain_url}?spaceName=no-such-space"),
+        &grant,
+    )
+    .await;
     assert_eq!(
         status, 404,
         "case \"an address of no space\": expected 404, got {status} {body:?}"

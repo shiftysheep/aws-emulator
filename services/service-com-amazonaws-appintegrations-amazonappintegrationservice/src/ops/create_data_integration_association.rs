@@ -241,35 +241,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // integration it is replayed against, and the replay is scoped to it: a token
         // that minted another integration's association is not a retry of this request,
         // so it is refused rather than answered with a resource the caller did not ask
-        // about.
-        if let Some(minted) = input
-            .client_token
-            .as_deref()
-            .and_then(|token| state.data_integration_association_idempotency.get(token))
-            .and_then(|id| state.data_integration_associations.get(id))
-        {
-            if minted.data_integration_id != integration_id {
+        // about. The lookup, the resolution and the scope check are the ONE body every
+        // create of this service shares ([`crate::state::minted_resource_replay`]), so
+        // they cannot drift apart.
+        match crate::state::minted_resource_replay(
+            &state.data_integration_association_idempotency,
+            &state.data_integration_associations,
+            input.client_token.as_deref(),
+            &|minted: &crate::state::DataIntegrationAssociationRecord| {
+                minted.data_integration_id == integration_id
+            },
+            crate::state::DATA_INTEGRATION_ASSOCIATION_RESOURCE,
+            // The refusal is about the REQUEST, so it reports the member this request
+            // identifies the association's integration by and the value the caller sent
+            // on it — not the id this service minted for that integration, which the
+            // caller never sent and cannot match its own request against.
+            &[(
+                crate::state::DATA_INTEGRATION_IDENTIFIER_MEMBER,
+                &input.data_integration_identifier,
+            )],
+        ) {
+            Err(message) => {
                 return Err(
                     CreateDataIntegrationAssociationErrorModeled::InvalidRequestException(
                         InvalidRequestException {
-                            // The refusal is about the REQUEST, so it reports the member
-                            // this request identifies the association's integration by
-                            // and the value the caller sent on it — not the id this
-                            // service minted for that integration, which the caller never
-                            // sent and cannot match its own request against.
-                            message: Some(crate::state::client_token_minted_other_resource(
-                                crate::state::DATA_INTEGRATION_ASSOCIATION_RESOURCE,
-                                &[(
-                                    crate::state::DATA_INTEGRATION_IDENTIFIER_MEMBER,
-                                    &input.data_integration_identifier,
-                                )],
-                            )),
+                            message: Some(message),
                         },
                     )
                     .into(),
                 );
             }
-            return Ok(created_response(minted));
+            Ok(Some(minted)) => return Ok(created_response(minted)),
+            Ok(None) => {}
         }
 
         // "You cannot create a DataIntegration association for a DataIntegration that has

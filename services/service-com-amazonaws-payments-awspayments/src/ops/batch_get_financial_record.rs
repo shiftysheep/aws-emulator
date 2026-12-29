@@ -172,6 +172,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `ctx` carries request metadata only; this read uses nothing from it.
         let _ = ctx;
+        // Every record of the batch is rendered for ONE instant, so two records of
+        // the same answer cannot disagree about whether a due date has passed.
+        let now = crate::state::clock_now(&*self.engine);
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unreachable)?;
         let held = state.lock();
         let mut financial_records = Vec::new();
@@ -182,7 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // framework has already refused anything outside of.
         for key in &input.keys {
             match held.financial_records.lookup(record_key(key)) {
-                Some(record) => financial_records.push(projections::financial_record(record)),
+                Some(record) => financial_records.push(projections::financial_record(record, now)),
                 None => errors.push(not_found(key)),
             }
         }

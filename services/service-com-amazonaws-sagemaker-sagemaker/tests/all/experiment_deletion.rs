@@ -16,7 +16,8 @@
 //! documents; only the named experiment goes; an experiment trials are still associated
 //! with is refused, because "all trials associated with the experiment must be deleted
 //! first" (smithy_query operation=DeleteExperiment); and an experiment that is still the
-//! source of a lineage association is refused the way every lineage-entity delete refuses
+//! source of a lineage association is deleted all the same, because the
+//! referential-integrity refusal belongs to the ML Lineage entity deletes and not to this
 //! one.
 //!
 //! The not-found refusal is pinned to the sentence this family of resources records — the
@@ -33,11 +34,6 @@ use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emul
 /// operation=DeleteExperiment), spelled out here so the test pins the wire form rather than
 /// echoing the constant under test.
 const EXPERIMENT_KIND: &str = "experiment";
-
-/// The sentence SageMaker refuses the delete of a lineage entity with a live outgoing
-/// association with — fixed text, as the `lineage_entity_association_guard` suite pins it
-/// for the other entity kinds an `AssociationEntityArn` names.
-const GUARD_MESSAGE: &str = "Cannot delete entity with associations.";
 
 /// A name of exactly `length` characters that satisfies `ExperimentEntityName`'s pattern
 /// `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,119}$` (`len 1..120`, smithy_query
@@ -527,15 +523,15 @@ async fn deleting_an_experiment_its_trials_belong_to_is_refused_until_they_are_g
     }
 }
 
-/// RULE: an experiment is one of the lineage entities an `AssociationEntityArn` names, so
-/// while any association the account holds starts at it the delete is refused with the fixed
-/// HTTP 400 `ValidationException` every lineage-entity delete words that refusal with, and
-/// once the edge is released the same delete is served.
+/// RULE: an experiment is an EXPERIMENTS entity, so the referential-integrity refusal the ML
+/// Lineage entity deletes answer with is no part of its delete: while any association the
+/// account holds starts at the experiment the delete is served all the same, and the only
+/// precondition it carries is the documented one — its trials deleted first.
 #[tokio::test]
-async fn an_experiment_sourcing_an_association_is_refused_until_the_edge_is_released() {
+async fn an_experiment_sourcing_an_association_is_deleted_all_the_same() {
     // Rows differ along the Region the entities live in and along the COUNT of edges that
-    // start at the experiment: the rule is about any edge, so one left behind still refuses
-    // the delete.
+    // start at the experiment: the rule is about any edge, so several left behind are no bar
+    // either.
     for (row, (region, edge_count)) in [("us-east-1", 1usize), ("eu-west-2", 3usize)]
         .into_iter()
         .enumerate()
@@ -570,44 +566,6 @@ async fn an_experiment_sourcing_an_association_is_refused_until_the_edge_is_rele
             destinations.push(destination);
         }
 
-        // Released one at a time: the delete stays refused while any edge remains.
-        for destination in &destinations {
-            let (status, refused) = emulator
-                .call_in(
-                    region,
-                    "DeleteExperiment",
-                    &json!({ "ExperimentName": experiment }),
-                )
-                .await;
-            assert_eq!(
-                status, 400,
-                "case {case}: expected HTTP 400 while an edge starts at the experiment, got \
-                 {status} with {refused:?}"
-            );
-            assert_eq!(
-                error_code(&refused),
-                "ValidationException",
-                "case {case}: error code, got {refused:?}"
-            );
-            assert_eq!(
-                message(&refused),
-                GUARD_MESSAGE,
-                "case {case}: expected the fixed refusal sentence, got {refused:?}"
-            );
-            assert_eq!(
-                experiment_count(&emulator),
-                1,
-                "case {case}: a refused delete must release no experiment"
-            );
-            ok_in(
-                &emulator,
-                region,
-                "DeleteAssociation",
-                &json!({ "SourceArn": source, "DestinationArn": destination }),
-            )
-            .await;
-        }
-
         let (status, deleted) = emulator
             .call_in(
                 region,
@@ -617,13 +575,39 @@ async fn an_experiment_sourcing_an_association_is_refused_until_the_edge_is_rele
             .await;
         assert_eq!(
             status, 200,
-            "case {case}: with every edge released the delete must succeed, got {status} \
-             with {deleted:?}"
+            "case {case}: an experiment sourcing {edge_count} edge(s) is deleted all the \
+             same, got {status} with {deleted:?}"
         );
         assert_eq!(
             str_field(&deleted, "ExperimentArn"),
             source,
             "case {case}: ExperimentArn, got {deleted:?}"
         );
+        assert_eq!(
+            experiment_count(&emulator),
+            0,
+            "case {case}: the delete must release the experiment"
+        );
+
+        // Nothing was cascaded: every edge is still the one the graph holds, read from the
+        // destination that still exists.
+        for destination in &destinations {
+            let listed = ok_in(
+                &emulator,
+                region,
+                "ListAssociations",
+                &json!({ "DestinationArn": destination, "MaxResults": 100 }),
+            )
+            .await;
+            let edges = listed
+                .get("AssociationSummaries")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or_default();
+            assert_eq!(
+                edges, 1,
+                "case {case}: the edge into {destination} must survive the delete, got {edges}"
+            );
+        }
     }
 }

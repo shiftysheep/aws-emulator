@@ -246,7 +246,7 @@ struct Row {
 const ROWS: &[Row] = &[
     Row {
         case: "an HTTP check of an address on the port its scheme is served on",
-        members: "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>",
+        members: "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>",
     },
     Row {
         case: "an HTTP check of a name, a port of its own and a path",
@@ -256,7 +256,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         case: "an HTTPS check of an address with a name to pass in the Host header",
-        members: "<Type>HTTPS</Type><IPAddress>192.0.2.45</IPAddress>\
+        members: "<Type>HTTPS</Type><IPAddress>8.8.8.45</IPAddress>\
                   <FullyQualifiedDomainName>secure.example.com</FullyQualifiedDomainName>\
                   <Port>443</Port><EnableSNI>true</EnableSNI>",
     },
@@ -275,7 +275,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         case: "a TCP check of an IPv6 address",
-        members: "<Type>TCP</Type><IPAddress>2001:db8:85a3::abcd:1:2345</IPAddress>\
+        members: "<Type>TCP</Type><IPAddress>2600:1f14:85a3::abcd:1:2345</IPAddress>\
                   <Port>22</Port>",
     },
     Row {

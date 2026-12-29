@@ -3487,6 +3487,29 @@ pub fn content_sha256(content: &str) -> String {
     ::hex::encode(Sha256::digest(content.as_bytes()))
 }
 
+/// `InvalidRuleContentSha256Exception`'s message for a conditional update whose
+/// `existingRuleContentSha256` is not the signature of the content currently stored.
+///
+/// RECORDED: the sentence states the precondition that failed and quotes the hash the
+/// CALLER supplied — the one value of it that varies — then names the read that reports
+/// the signature of the resource being updated (`read_operation`), so a caller holding a
+/// stale digest knows which call refreshes it. The signature the STORE holds is not
+/// disclosed. Neither the rule, the template nor the account reaches the sentence: a
+/// caller reads which resource it addressed off the request it made.
+///
+/// ONE sentence for every operation of this service that takes a content signature as a
+/// precondition — the template update and the pull-request rule update — so the two
+/// cannot word this refusal differently; the read each names is its own, because the
+/// signature of a template is reported by the template's read and that of a pull
+/// request's own rule by the pull request's.
+pub fn rule_content_sha256_mismatch_message(supplied: &str, read_operation: &str) -> String {
+    format!(
+        "The SHA-256 hash for the current rule content does not match the hash you \
+         provided: {supplied}. Use {read_operation} to get the SHA-256 of the current \
+         approval rule."
+    )
+}
+
 /// A JSON document CodeCommit stores and hands back, in its canonical form:
 /// minified — every byte of RFC 8259 insignificant whitespace (space, tab, CR, LF
 /// between tokens) removed — with the member order, the string literals and the

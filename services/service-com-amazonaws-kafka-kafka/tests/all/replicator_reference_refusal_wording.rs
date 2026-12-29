@@ -4,12 +4,11 @@
 //! to end over the same router the emulator serves from (the shared `kafka_harness`).
 //!
 //! RULE: a replicator reference that resolves to nothing is HTTP 404 `NotFoundException`
-//! whose message is the service's fixed not-found sentence stated behind the
-//! `Invalid parameter <member>: ` framing the replicator surface puts in front of every
-//! refusal it makes about one of its own parameters — with the input member that carried
-//! the reference in
+//! whose WHOLE message is the service's fixed not-found sentence — with the input member
+//! that carried the reference in
 //! `invalidParameter`, which is where the model puts the attribution, and nothing of the
-//! request's own value in the text. How a well-formed replicator ARN
+//! request's own value, the member name included, in the text. How a well-formed replicator
+//! ARN
 //! SPELLS the replicator it names — the name segment, the identifier segment, the Region and
 //! the account it names — is not read, and neither is whether this endpoint ever HELD a
 //! replicator under it: a reference this endpoint resolves no replicator for is answered the
@@ -28,9 +27,8 @@
 //! The second test is the other end of that generalisation: one replicator this endpoint
 //! really held, released by its own delete, whose ARN is of exactly the form the first test's
 //! rows take — answered in the same words, so the release changes nothing about the wording.
-//! The third is the rule's EDGE: the cluster-keyed surfaces the same absence reaches answer
-//! the fixed sentence ALONE, so what the two surfaces differ in is the framing and the member
-//! each names at fault.
+//! The third spans the surfaces: the cluster-keyed ones the same absence reaches answer that
+//! very sentence, so what the surfaces differ in is only the member each names at fault.
 
 use serde_json::json;
 
@@ -63,10 +61,9 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
 }
 
 /// The whole message every one of these refusals carries: the service's fixed not-found
-/// sentence behind this surface's framing of the member at fault, which travels in
-/// `invalidParameter` as well.
+/// sentence, whole, with the member at fault travelling in `invalidParameter` alone.
 fn expected_message() -> String {
-    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}")
+    RESOURCE_NOT_FOUND.to_string()
 }
 
 /// Assert `reply` is the 404 the rule calls for: that one message, the member at fault
@@ -93,10 +90,11 @@ fn assert_not_found(reply: &Reply, case: &str, reference: &str) {
         "case {case}: expected the refusal to name {REPLICATOR_ARN_MEMBER} at fault, got {}",
         reply.body
     );
-    for leaked in [reference, REGION, ACCOUNT] {
+    for leaked in [reference, REGION, ACCOUNT, REPLICATOR_ARN_MEMBER] {
         assert!(
             !reply.error_message().contains(leaked),
-            "case {case}: the message must carry no part of the request ({leaked:?}), got {:?}",
+            "case {case}: the message must carry neither a part of the request nor the member \
+             name ({leaked:?}), got {:?}",
             reply.error_message()
         );
     }
@@ -211,8 +209,8 @@ fn rows() -> Vec<Row> {
 }
 
 /// The rule: whatever a well-formed replicator ARN spells, a reference this endpoint resolves
-/// no replicator for is the service's one fixed not-found sentence behind this surface's
-/// framing of the parameter at fault, with that member named in `invalidParameter` too.
+/// no replicator for is the service's one fixed not-found sentence, whole, with the member at
+/// fault named in `invalidParameter`.
 #[tokio::test]
 async fn a_replicator_reference_that_resolves_to_nothing_is_one_fixed_sentence() {
     let emulator = Emulator::new();
@@ -292,10 +290,10 @@ async fn a_replicator_this_endpoint_released_is_worded_the_same_way() {
     .await;
 }
 
-/// The EDGE of the rule: the framing is the replicator surface's, so the same condition
+/// The BREADTH of the rule: the sentence belongs to the CONDITION, so the same absence
 /// reached through a member of a cluster-keyed surface — a cluster ARN, the cluster a topic
-/// or a channel hangs off — is answered in the fixed sentence alone, and the member at fault
-/// differs too. Read side by side in one test, so the two cannot be pinned apart.
+/// or a channel hangs off — is answered in that very sentence, and only the member at fault
+/// differs. Read side by side in one test, so the two cannot be pinned apart.
 #[tokio::test]
 async fn the_sentence_is_the_services_whichever_surface_answers_it() {
     let emulator = Emulator::new();

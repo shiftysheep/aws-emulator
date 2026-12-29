@@ -30,18 +30,26 @@
 //! media and its raw path-style object-store request) rather than building a second
 //! one. One Region serves every call, the one that harness signs for; which Region a
 //! record belongs to is another suite's subject (`crate::regional_resource_scoping`).
+//!
+//! NOTHING here turns on how fast this host is. Where a row's premise is that the job is
+//! STILL being worked on, that premise is held ON THE RECORD
+//! (`crate::transcription_jobs::hold_jobs_in_flight`), since a job's completion is due at
+//! an instant stored there (`crate::state::JOB_TRANSITION_DELAY`), rather than raced by
+//! getting the asserted calls in before that span runs out; and where a row needs the job
+//! FINISHED, the held completion is made due
+//! (`crate::transcription_jobs::release_held_job_completions`) and the family's own reader
+//! is then POLLED for the condition through the harness's one wait
+//! (`crate::transcription_jobs::Waiting`), never for a span of wall clock.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::media_object_resolution::{call, emulator, given_staged_media, s3, BUCKET, STAGED_KEYS};
-use crate::transcription_jobs::callers_address;
-
-/// How long a poll of the family's reader waits between two calls, and how many calls
-/// it makes before giving up: together comfortably past the two spans of
-/// `crate::state::JOB_TRANSITION_DELAY` a queued job needs, even on a slow machine.
-const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
-const POLLS_FOR_FINISHED: usize = 60;
+use crate::media_object_resolution::{
+    call, emulator, emulator_keeping_its_engine, given_staged_media, s3, BUCKET, STAGED_KEYS,
+};
+use crate::transcription_jobs::{
+    callers_address, hold_jobs_in_flight, release_held_job_completions, Waiting,
+};
 
 /// The statuses of `TranscriptionJobStatus` a job is still being worked on in
 /// (`smithy_query(query="shape", shape="TranscriptionJobStatus")`); the other two are
@@ -412,9 +420,15 @@ pub(crate) async fn given_output_buckets(router: &MultiServiceRouter, row: &Row)
 }
 
 /// Poll the family's reader until the job has FINISHED, and answer the job it reported.
+///
+/// The wait is the harness's one wait for a condition
+/// (`crate::transcription_jobs::Waiting`): it looks again until the reader reports a
+/// terminal status and gives up only once that wait's own generous deadline has passed, so
+/// what this returns never turns on how many looks a host needs to get there.
 pub(crate) async fn finished_job(router: &MultiServiceRouter, row: &Row) -> Value {
     let request = json!({row.family.name_member(): row.name});
-    for _ in 0..POLLS_FOR_FINISHED {
+    let waiting = Waiting::start();
+    loop {
         let reply = call(router, row.family.get(), request.clone()).await;
         let job = reply.ok(row.case)[row.family.job_member()].clone();
         let status = job[row.family.status_member()]
@@ -432,9 +446,12 @@ pub(crate) async fn finished_job(router: &MultiServiceRouter, row: &Row) -> Valu
             );
             return job;
         }
-        std::thread::sleep(POLL_INTERVAL);
+        assert!(
+            waiting.look_again(),
+            "case {:?}: the job never finished",
+            row.case
+        );
     }
-    panic!("case {:?}: the job never finished", row.case);
 }
 
 /// Assert the document at `body` is the one `family` and the extension of `path` name,
@@ -563,77 +580,185 @@ async fn every_reported_output_location_serves_its_document() {
     }
 }
 
+/// Where a row of [`unfinished_rows`] will have written: the keys under
+/// [`OUTPUT_BUCKET`] the finished job owes its documents at, built from the job's own
+/// name — the address the caller already knows, since its start request is what directed
+/// the output there.
+type OutputKeys = fn(&str) -> Vec<String>;
+
+/// The rows [`an_unfinished_job_has_written_nothing`] spans: one start per family, each
+/// directing its output into a bucket of the CALLER's, so the location the finished job
+/// will report follows from the request alone and can be asked for while the job is still
+/// being worked on.
+///
+/// They differ along what the rule generalises over: which family started the job (all
+/// four of them), which documented form the request directed the output in (an `OutputKey`
+/// naming the output file, one naming a folder, a Call Analytics `OutputLocation` naming
+/// the file as a whole URI, and the per-job prefix a Medical Scribe job's required bucket
+/// gets), and how many documents the job therefore owes (one transcript, or a transcript
+/// and a clinical note). The keys each row expects follow the same documented rules the
+/// sibling suite's rows read them off
+/// (`crate::job_outputs_without_the_job_reader`: `crate::state::output_object_key` for a
+/// key naming a file or a folder, `CALL_ANALYTICS_OUTPUT_FOLDER` for the folder form of an
+/// `OutputLocation`, `medical_scribe_output_uri` for the Scribe layout).
+fn unfinished_rows() -> Vec<(Row, OutputKeys)> {
+    vec![
+        (
+            Row {
+                case: "a transcription job read straight after it was started, its \
+                       OutputKey naming the output file",
+                family: Family::Transcription,
+                name: "still-running",
+                output: || {
+                    json!({"OutputBucketName": OUTPUT_BUCKET, "OutputKey": "pending/out.json"})
+                },
+                buckets: &[OUTPUT_BUCKET],
+                locations: 1,
+            },
+            |_| vec!["pending/out.json".to_string()],
+        ),
+        (
+            Row {
+                case: "a medical transcription job read straight after it was started, \
+                       its OutputKey naming a folder",
+                family: Family::Medical,
+                name: "still-running-medical",
+                output: || {
+                    json!({"OutputBucketName": OUTPUT_BUCKET, "OutputKey": "pending-medical/"})
+                },
+                buckets: &[OUTPUT_BUCKET],
+                locations: 1,
+            },
+            |name| vec![format!("pending-medical/{name}.json")],
+        ),
+        (
+            Row {
+                case: "a Call Analytics job read straight after it was started, its \
+                       OutputLocation naming the output file",
+                family: Family::CallAnalytics,
+                name: "still-running-analytics",
+                output: || {
+                    json!({
+                        "OutputLocation":
+                            format!("s3://{OUTPUT_BUCKET}/pending-calls/chosen-call.json"),
+                    })
+                },
+                buckets: &[OUTPUT_BUCKET],
+                locations: 1,
+            },
+            |_| vec!["pending-calls/chosen-call.json".to_string()],
+        ),
+        (
+            Row {
+                case: "a Medical Scribe job read straight after it was started, which \
+                       owes a transcript and a clinical note",
+                family: Family::Scribe,
+                name: "still-running-scribe",
+                output: || json!({"OutputBucketName": OUTPUT_BUCKET}),
+                buckets: &[OUTPUT_BUCKET],
+                locations: 2,
+            },
+            |name| {
+                vec![
+                    format!("{name}/transcript.json"),
+                    format!("{name}/summary.json"),
+                ]
+            },
+        ),
+    ]
+}
+
 /// The location is owed its document when the job FINISHES: while the service is still
 /// working on the job it reports no location and nothing is stored where the finished
 /// job will report one.
+///
+/// The premise of the first half — the job is STILL being worked on — is held ON THE
+/// RECORD (`crate::transcription_jobs::hold_jobs_in_flight`), since a job's completion is
+/// due at an instant stored there (`crate::state::JOB_TRANSITION_DELAY`), rather than
+/// raced by getting the asserted read and fetch in before that span runs out: the state
+/// those calls meet is then the one a fast host meets, and what this test asserts no
+/// longer turns on how fast this host is. Nothing waits the span out — the second half
+/// makes the held completion fall due
+/// (`crate::transcription_jobs::release_held_job_completions`) and then POLLS the family's
+/// own reader for the finished job, which is the very transition the service owes a record
+/// whose span has passed, materialised exactly as it would be on a host fast enough to
+/// need no hold at all.
 #[tokio::test]
 async fn an_unfinished_job_has_written_nothing() {
-    let router = emulator();
+    let (router, engine) = emulator_keeping_its_engine();
     given_staged_media(&router).await;
-    let row = Row {
-        case: "a job read straight after it was started",
-        family: Family::Transcription,
-        name: "still-running",
-        output: || json!({"OutputBucketName": OUTPUT_BUCKET, "OutputKey": "pending/out.json"}),
-        buckets: &[OUTPUT_BUCKET],
-        locations: 1,
-    };
-    given_output_buckets(&router, &row).await;
-    call(&router, row.family.start(), start_request(&row))
-        .await
-        .ok(row.case);
 
-    // The caller acts straight after the start, so the job is still being worked on.
-    let reply = call(
-        &router,
-        row.family.get(),
-        json!({row.family.name_member(): row.name}),
-    )
-    .await;
-    let job = reply.ok(row.case)[row.family.job_member()].clone();
-    let status = job[row.family.status_member()].as_str().unwrap_or_default();
-    assert!(
-        UNFINISHED.contains(&status),
-        "case {:?}: a job read straight after the start is still being worked on, got \
-         {status:?}",
-        row.case
-    );
-    assert!(
-        row.family.reported_locations(&job).is_empty(),
-        "case {:?}: an unfinished job reports no output location, got {job:?}",
-        row.case
-    );
+    for (row, keys) in unfinished_rows() {
+        let keys = keys(row.name);
+        let paths: Vec<String> = keys
+            .iter()
+            .map(|key| format!("/{OUTPUT_BUCKET}/{key}"))
+            .collect();
+        given_output_buckets(&router, &row).await;
+        call(&router, row.family.start(), start_request(&row))
+            .await
+            .ok(row.case);
+        hold_jobs_in_flight(&engine);
 
-    // The location the finished job will report holds nothing yet.
-    let path = format!("/{OUTPUT_BUCKET}/pending/out.json");
-    let (status, body) = s3(&router, "GET", &path, &[]).await;
-    assert_eq!(
-        status, 404,
-        "case {:?}: nothing is stored at {path} while the job runs, got HTTP {status} \
-         with body {:?}",
-        row.case,
-        String::from_utf8_lossy(&body)
-    );
+        // The caller acts while the job is still being worked on.
+        let reply = call(
+            &router,
+            row.family.get(),
+            json!({row.family.name_member(): row.name}),
+        )
+        .await;
+        let job = reply.ok(row.case)[row.family.job_member()].clone();
+        let status = job[row.family.status_member()].as_str().unwrap_or_default();
+        assert!(
+            UNFINISHED.contains(&status),
+            "case {:?}: a job whose completion has not fallen due is still being worked \
+             on, got {status:?}",
+            row.case
+        );
+        assert!(
+            row.family.reported_locations(&job).is_empty(),
+            "case {:?}: an unfinished job reports no output location, got {job:?}",
+            row.case
+        );
 
-    // Once the job has finished, the same location serves its transcript.
-    let job = finished_job(&router, &row).await;
-    let locations = row.family.reported_locations(&job);
-    assert_eq!(
-        locations,
-        vec![callers_address(OUTPUT_BUCKET, "pending/out.json")],
-        "case {:?}: the finished job reports the location its request directed the \
-         output to, got {locations:?}",
-        row.case
-    );
-    let (status, body) = s3(&router, "GET", &path, &[]).await;
-    assert_eq!(
-        status, 200,
-        "case {:?}: the finished job's location serves its transcript, got HTTP \
-         {status} with body {:?}",
-        row.case,
-        String::from_utf8_lossy(&body)
-    );
-    assert_document(row.family, row.case, row.name, &path, &body);
+        // Every location the finished job will report holds nothing yet.
+        for path in &paths {
+            let (status, body) = s3(&router, "GET", path, &[]).await;
+            assert_eq!(
+                status, 404,
+                "case {:?}: nothing is stored at {path} while the job is still being \
+                 worked on, got HTTP {status} with body {:?}",
+                row.case,
+                String::from_utf8_lossy(&body)
+            );
+        }
+
+        // Once the job has finished, those same locations serve its documents.
+        release_held_job_completions(&engine);
+        let job = finished_job(&router, &row).await;
+        let locations = row.family.reported_locations(&job);
+        let expected: Vec<String> = keys
+            .iter()
+            .map(|key| callers_address(OUTPUT_BUCKET, key))
+            .collect();
+        assert_eq!(
+            locations, expected,
+            "case {:?}: the finished job reports the location(s) its request directed \
+             the output to, got {locations:?}",
+            row.case
+        );
+        for path in &paths {
+            let (status, body) = s3(&router, "GET", path, &[]).await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: the finished job's location serves its document, got HTTP \
+                 {status} from {path} with body {:?}",
+                row.case,
+                String::from_utf8_lossy(&body)
+            );
+            assert_document(row.family, row.case, row.name, path, &body);
+        }
+    }
 }
 
 /// An output location of the `http(s)` form that names a HOST rather than this

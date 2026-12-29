@@ -4,17 +4,6 @@
 
 use super::*;
 
-/// One CodePipeline quota description for an UPPER bound: the service states them as `The
-/// maximum number of <what the quota counts>`.
-///
-/// SOURCE: the recorded default-quota listing of `codepipeline`, which carries this form on
-/// the rows this catalog can cite it for (the webhook plane and the parallel-execution
-/// ceiling), so the service's rows are described through this one function rather than in a
-/// voice written per row.
-fn the_maximum_number_of(counted: &str) -> String {
-    format!("The maximum number of {counted}")
-}
-
 /// One CodePipeline quota description for what a STAGE, a PIPELINE or a CONDITION may
 /// hold: the service states what is "allowed in" that plane, as a sentence.
 ///
@@ -23,7 +12,7 @@ fn the_maximum_number_of(counted: &str) -> String {
 /// while its ACCOUNT-wide planes are counted "per region in an AWS account". One
 /// constructor fills the class so two rows of it cannot drift apart.
 fn allowed_in(counted: &str, plane: &str) -> String {
-    the_maximum_number_of(&format!("{counted} allowed in a {plane}."))
+    maximum_number_phrase(&format!("{counted} allowed in a {plane}."))
 }
 
 /// [`allowed_in`] for a row AWS publishes with NO closing full stop.
@@ -32,7 +21,7 @@ fn allowed_in(counted: &str, plane: &str) -> String {
 /// some rows of this class and not on others, so whether a row's sentence ends in one is a
 /// published fact of that row rather than of the class.
 fn allowed_in_unstopped(counted: &str, plane: &str) -> String {
-    the_maximum_number_of(&format!("{counted} allowed in a {plane}"))
+    maximum_number_phrase(&format!("{counted} allowed in a {plane}"))
 }
 
 /// What a plane HOLDS, for a row AWS words without the "allowed" of [`allowed_in`]: the
@@ -41,7 +30,7 @@ fn allowed_in_unstopped(counted: &str, plane: &str) -> String {
 /// SOURCE: the recorded default-quota listing of `codepipeline`, which words those two rows
 /// this way and carries no closing stop on either.
 fn held_in_unstopped(counted: &str, plane: &str) -> String {
-    the_maximum_number_of(&format!("{counted} in a {plane}"))
+    maximum_number_phrase(&format!("{counted} in a {plane}"))
 }
 
 /// The LOWER bound of what a stage or a pipeline may hold, in the same voice as
@@ -108,11 +97,24 @@ fn action_timeout(code: &str, quota_name: &str, hours: f64, description: &str) -
 /// VALUE (`L-6F95DA01`, at 1000). Each is published under its own code with the members
 /// that listing states for it, and each published member it does not state is the code's own
 /// — a code's sourced adjustability holds whichever plane the row carries. The deploy-action
-/// and source-action timeouts, the per-pipeline tag plane, the execution-history span, the
+/// and source-action timeouts, the per-pipeline tag plane, the
 /// pipeline-structure size, the action types of a Region, the V2-type pipelines of an account
 /// and the conditions of one stage those bindings displaced name no
 /// code any source available here states, so they are published under no row rather than
-/// under another quota's code.
+/// under another quota's code. (The EXECUTION-HISTORY span those bindings also displaced is
+/// the quota the listing publishes under `L-31A751EC`, below.)
+///
+/// That listing states four further bindings and two further sentences: the AWS LAMBDA action
+/// timeout is the quota published under `L-912817AD` (worded with no commas round its unit,
+/// unlike the rest of the class), the AWS CLOUDFORMATION action timeout the quota published
+/// under `L-447DD651` (3 DAYS), the span of pipeline EXECUTION HISTORY a caller may look back
+/// over the quota published under `L-31A751EC` (12 months, a span published as a plain count)
+/// and the INPUT ARTIFACTS of an AWS CloudFormation action the quota published under
+/// `L-3ECA8567` (256 MEGABYTES); and the sentences published under `L-182AE5D8` and
+/// `L-6F95DA01` count the characters ALLOWED IN an action configuration key and value. The
+/// custom-action timeout, the variables of one pipeline, the triggers of one pipeline and the
+/// per-stage action ceiling those bindings displaced name no code any source available here
+/// states, so they too are published under no row.
 pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
     vec![
         // The ceiling on executions in flight at once, which applies to a pipeline whose
@@ -136,8 +138,8 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
         quota("Action configuration key length", 50.0)
             .code("L-182AE5D8")
             .fixed()
-            .describe(&the_maximum_number_of(
-                "characters in an action configuration key",
+            .describe(&maximum_number_phrase(
+                "characters allowed in an action configuration key",
             )),
         // The AWS CodeCommit or GitHub SOURCE ARTIFACT a pipeline may take in, which the
         // recorded listing publishes under THIS code, measures in GIGABYTES, publishes at
@@ -156,24 +158,48 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             .code("L-2B3011E2")
             .fixed()
             .describe(&held_in_unstopped("parallel actions", "stage")),
-        // UNSOURCED BINDING: no source names the quota CodePipeline publishes under
-        // `L-31A751EC` — the sequential-actions ceiling it had carried is published under
-        // `L-8DF1BAAD` — so the code carries the plane the sourced `L-570F1605` binding
-        // displaced rather than resolving to nothing.
-        quota("Total triggers per pipeline", 50.0)
+        // The span of pipeline EXECUTION HISTORY a caller may look back over, which the
+        // recorded listing publishes under THIS code at 12 — a span published as a plain
+        // count, the months being named in the row's own sentence — with the sentence it
+        // states for the plane. The triggers of one pipeline this code had carried name no
+        // code any source available here states, so they are published under no row (see the
+        // catalog header).
+        quota("Total period for execution history", 12.0)
             .code("L-31A751EC")
             .fixed()
-            .describe(&allowed_in("triggers", "pipeline")),
-        quota("Maximum actions per stage", 50.0)
+            .describe(&maximum_number_phrase(
+                "previous months for which pipeline execution history information can be \
+                 viewed",
+            )),
+        // The INPUT ARTIFACTS an AWS CloudFormation action may read, which the recorded listing
+        // publishes under THIS code at 256 and measures in MEGABYTES, worded as this service
+        // words a measured artifact size. Its published name and sentence are not among the
+        // data available here beyond the plane itself, so the row carries them in this
+        // service's own `Total … size` voice, marked here rather than cited. The per-stage
+        // action ceiling this code had carried names no code any source available here states,
+        // so it is published under no row (see the catalog header).
+        quota("Total input artifacts size for AWS CloudFormation actions", 256.0)
             .code("L-3ECA8567")
+            .unit("Megabytes")
             .fixed()
-            .describe(&allowed_in("actions", "stage")),
-        quota("Total variables per pipeline", 50.0)
-            .code("L-447DD651")
-            .describe(&allowed_in("variables", "pipeline")),
+            .describe(
+                "The maximum size (in MB) of input artifacts for AWS CloudFormation actions",
+            ),
+        // The AWS CLOUDFORMATION action timeout, which the recorded listing publishes under
+        // THIS code at the DAYS it states for the action, in the same voice as the Amazon S3,
+        // AWS CodeDeploy and CodeBuild action timeouts. The variables of one pipeline this
+        // code had carried name no code any source available here states, so they are
+        // published under no row (see the catalog header).
+        action_timeout(
+            "L-447DD651",
+            "AWS CloudFormation action timeout",
+            3.0,
+            "The length of time, in days, before an AWS CloudFormation deployment action \
+             times out",
+        ),
         quota("Total custom actions", 50.0)
             .code("L-519D5A90")
-            .describe(&the_maximum_number_of(
+            .describe(&maximum_number_phrase(
                 "custom actions per region in an AWS account",
             )),
         quota("Total actions per stage", 100.0)
@@ -191,8 +217,8 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
         quota("Action configuration value length", 1000.0)
             .code("L-6F95DA01")
             .fixed()
-            .describe(&the_maximum_number_of(
-                "characters in an action configuration value",
+            .describe(&maximum_number_phrase(
+                "characters allowed in an action configuration value",
             )),
         quota("Total pipelines", 1000.0)
             .code("L-78D200AD")
@@ -207,11 +233,16 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             .code("L-8DF1BAAD")
             .fixed()
             .describe(&held_in_unstopped("sequential actions", "stage")),
+        // The AWS LAMBDA action timeout, which the recorded listing publishes under THIS code
+        // under the name that states the action it belongs to, with the sentence it states
+        // for it — the one row of this class AWS words with no commas round the unit. The
+        // custom-action timeout this code had carried names no code any source available here
+        // states, so it is published under no row (see the catalog header).
         action_timeout(
             "L-912817AD",
-            "Maximum timeout for custom actions",
+            "AWS Lambda action timeout",
             24.0,
-            "The maximum timeout, in hours, for a custom action.",
+            "The length of time in hours before an AWS Lambda invoke action times out",
         ),
         action_timeout(
             "L-9D72EF0D",
@@ -255,7 +286,7 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
         )
         .code("L-C5885C1C")
         .fixed()
-        .describe(&the_maximum_number_of(
+        .describe(&maximum_number_phrase(
             "pipelines per region with change detection set to periodically checking for \
              source changes",
         )),
@@ -331,7 +362,7 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             ),
         quota("Total webhooks", 300.0)
             .code("L-FE939BB2")
-            .describe(&the_maximum_number_of(
+            .describe(&maximum_number_phrase(
                 "webhooks per region in an AWS account",
             )),
     ]

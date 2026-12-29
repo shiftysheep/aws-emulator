@@ -3,12 +3,19 @@
 //! TCP between two machines in PEERED VPCs, observed from inside the machines themselves, on
 //! the whole assembled emulator a client talks to.
 //!
-//! RULE under test: a packet between two VPCs joined by an ACTIVE peering connection is carried
-//! only while EACH side's route table holds a route to the other's address range through that
-//! connection — "to send private IPv4 traffic from your instance to an instance in a peer VPC,
-//! you must add a route to the route table" (`CreateRoute`) — so a peer route present on one
-//! side only carries nothing in EITHER direction, while the peering connection itself stays
-//! `active`, and restoring the route brings traffic back both ways.
+//! TWO rules about one pair of networks, each driven end to end:
+//!
+//! * a packet between two VPCs joined by an ACTIVE peering connection is carried only while
+//!   EACH side's route table holds a route to the other's address range through that connection
+//!   — "to send private IPv4 traffic from your instance to an instance in a peer VPC, you must
+//!   add a route to the route table" (`CreateRoute`) — so a peer route present on one side only
+//!   carries nothing in EITHER direction, while the peering connection itself stays `active`,
+//!   and restoring the route brings traffic back both ways;
+//! * a route whose target is a peering connection reports `Route$State` `active` exactly while
+//!   that connection is `active` and `blackhole` while it is not — "the `blackhole` state
+//!   indicates that the route's target isn't available" (`Route$State`) — and carries the
+//!   packets it matches on exactly the same terms, so the acceptance alone and the deletion
+//!   alone move the SAME, never-rewritten route and what it does with traffic.
 //!
 //! This suite drives the ASSEMBLED router — every service mounted on one engine, as
 //! `core/router/src/lib.rs` assembles it — because the behaviour is derived across three of
@@ -20,17 +27,19 @@
 //! reported.
 //!
 //! Nothing here waits a fixed time: every span this suite crosses — the move to `running`, the
-//! peering's move to `pending-acceptance` and then `active`, the node's registration and the
-//! invocation's move off `Pending` — is a stored due instant, so a case LOOKS AGAIN until the
-//! condition holds or [`DEADLINE`] passes, and no assertion is made about elapsed time.
+//! peering's move to `pending-acceptance`, then `active`, then `deleted`, the node's
+//! registration and the invocation's move off `Pending` — is a stored due instant, so a case
+//! LOOKS AGAIN until the condition holds or [`DEADLINE`] passes, and no assertion is made about
+//! elapsed time.
 //!
-//! The rows of the table span what the rule generalises over: WHICH side's route is missing
-//! (neither, the requester's, the accepter's) and, for each, the traffic in BOTH directions —
-//! so a rule about the pair of route tables is shown not to be a rule about one of them. Each
-//! table also holds the DEFAULT route through its own internet gateway, which matches the peer's
-//! private address as well: an internet-facing target delivers nothing to an address of a VPC's
-//! own private space, so the rows observe what a route DELIVERS rather than which prefix
-//! matched.
+//! The first rule's rows span WHICH side's route is missing (neither, the requester's, the
+//! accepter's) and, for each, the traffic in BOTH directions — so a rule about the pair of route
+//! tables is shown not to be a rule about one of them. The second rule's rows span the three
+//! states one connection goes through under a route nothing rewrites (waiting for its accepter,
+//! accepted, deleted), each read on BOTH tables and probed in BOTH directions. Each table also
+//! holds the DEFAULT route through its own internet gateway, which matches the peer's private
+//! address as well: an internet-facing target delivers nothing to an address of a VPC's own
+//! private space, so the rows observe what a route DELIVERS rather than which prefix matched.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,7 +48,7 @@ use aws_emulator_router::{build_router, InMemoryEngine};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::query_wire::{block_of, element, elements, form_encode};
+use crate::query_wire::{block_of, blocks_of, element, elements, form_encode, opt_element};
 
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
 const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
@@ -87,6 +96,26 @@ const TERMINAL_STATUSES: &[&str] = &["Success", "Cancelled", "TimedOut", "Failed
 /// (`smithy_query(query="shape",shape="VpcPeeringConnectionStateReasonCode")`).
 const PEERING_PENDING_ACCEPTANCE: &str = "pending-acceptance";
 const PEERING_ACTIVE: &str = "active";
+/// ... and the one a deleted connection reports.
+const PEERING_DELETED: &str = "deleted";
+
+/// The `RouteState` members a route whose target is a peering connection is read back in
+/// (`smithy_query(query="shape",shape="RouteState")`): `active` while that target is
+/// available and `blackhole` while it is not.
+const ROUTE_ACTIVE: &str = "active";
+const ROUTE_BLACKHOLE: &str = "blackhole";
+
+/// "The route was manually added to the route table" (`RouteOrigin`'s `CreateRoute` member),
+/// which is what a route a client wrote reports for as long as nothing rewrites it.
+const ROUTE_ORIGIN_CREATE: &str = "CreateRoute";
+
+/// Where each machine's own server sends the line it logs for every request it ANSWERS, which
+/// is the file a probe counts a machine's answered requests in.
+const ACCESS_LOG: &str = "/var/log/served.log";
+
+/// What such a line carries for every request the server answered, whatever else it reports:
+/// the request line the server received.
+const LOGGED_REQUEST: &str = "\"GET ";
 
 /// The port each machine's own program serves on, and the document it serves.
 const SERVED_PORT: &str = "8080";
@@ -927,6 +956,463 @@ fn a_peer_route_is_needed_on_both_sides_for_traffic_either_way() {
                     fetch.document, to.nonce,
                     "case {leg:?}: expected the peer's own document, got {fetch:?}"
                 );
+            }
+        })
+        .expect("a sized thread")
+        .join()
+        .expect("the suite thread");
+}
+
+/// Look again until Systems Manager reports `instance_id` as a managed node whose agent is
+/// responding — the ONE barrier a client that drives a machine through Run Command has, asked
+/// of Systems Manager alone.
+///
+/// [`when_managed`] waits for Amazon EC2's own `running` first, which a client building on
+/// Systems Manager never asks for: it is the node's registration that tells it the machine is
+/// there. Both readings are kept, because a suite that only ever waited for `running` would
+/// never send an invocation to a machine still coming up.
+fn when_online(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    case: &str,
+    instance_id: &str,
+) {
+    let until = Instant::now() + DEADLINE;
+    loop {
+        let reported = ssm_ok(
+            router,
+            runtime,
+            case,
+            "DescribeInstanceInformation",
+            &json!({ "Filters": [{ "Key": "InstanceIds", "Values": [instance_id] }] }),
+        );
+        let online = reported["InstanceInformationList"]
+            .as_array()
+            .is_some_and(|listed| {
+                listed
+                    .iter()
+                    .any(|node| node["PingStatus"].as_str() == Some(ONLINE))
+            });
+        if online {
+            return;
+        }
+        assert!(
+            Instant::now() < until,
+            "case {case:?}: expected {instance_id} to become a managed node reporting {ONLINE}"
+        );
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// The peer route of one side's own table, as that table REPORTS it.
+#[derive(Debug)]
+struct PeerRoute {
+    /// `Route$State` — what the rule below is about.
+    state: String,
+    /// The target it names, which nothing in the legs below rewrites.
+    connection: String,
+    /// `Route$Origin`, which says whether the route is still the one the client WROTE.
+    origin: String,
+}
+
+/// Read the peer route of `side` out of its own table's `<routeSet>`.
+///
+/// Scoped to the route whose destination is the peer's range, so neither the table's local
+/// route nor its default route through its own internet gateway can be read as this one.
+fn peer_route(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    case: &str,
+    side: &Side,
+) -> PeerRoute {
+    let described = ec2_ok(
+        router,
+        runtime,
+        case,
+        "DescribeRouteTables",
+        &[("RouteTableId.1", &side.route_table)],
+    );
+    let set = block_of(&described, "routeSet")
+        .unwrap_or_else(|| panic!("case {case:?}: no route set in {described}"));
+    let route = blocks_of(set, "item")
+        .into_iter()
+        .find(|item| opt_element(item, "destinationCidrBlock").as_deref() == Some(side.peer_cidr))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: {} holds no route for {}, got {described}",
+                side.route_table, side.peer_cidr
+            )
+        });
+    PeerRoute {
+        state: opt_element(route, "state").unwrap_or_default(),
+        connection: opt_element(route, "vpcPeeringConnectionId").unwrap_or_default(),
+        origin: opt_element(route, "origin").unwrap_or_default(),
+    }
+}
+
+/// Start the machine's own server from a RUN COMMAND invocation — the way a client stands a
+/// listener up on a node it reaches through Systems Manager — with the line the server logs for
+/// every request it answers sent to a file of that machine ([`ACCESS_LOG`]).
+fn start_listener_in_guest(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    side: &Side,
+) {
+    let report = ran_in_guest(
+        router,
+        runtime,
+        side.name,
+        &side.instance,
+        &[
+            "set -e".to_string(),
+            format!("mkdir -p {DOCUMENT_ROOT}"),
+            format!("echo {} > {DOCUMENT_ROOT}/{SERVED_PATH}", side.nonce),
+            // ... and under the name a static server answers the ROOT of what it serves with,
+            // which is the address a probe harness dials: "the index.html" a directory holds.
+            format!("echo {} > {DOCUMENT_ROOT}/index.html", side.nonce),
+            format!("touch {ACCESS_LOG}"),
+            format!(
+                "nohup python3 -m http.server {SERVED_PORT} --directory {DOCUMENT_ROOT} 2>> \
+                 {ACCESS_LOG} &"
+            ),
+        ],
+    );
+    assert_eq!(
+        report["Status"].as_str(),
+        Some(SUCCESS_STATUS),
+        "case {:?}: the invocation that starts the machine's server must run to success, got \
+         {report}",
+        side.name
+    );
+}
+
+/// What `http://<host>:<served port>/` answered a program of the guest of `instance_id`, read
+/// the way a probe harness reads it: the status code its client reported
+/// (`-w '%{http_code}'`, `000` for a transfer that never got one) and the document it got back.
+fn fetched_root_in_guest(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    case: &str,
+    instance_id: &str,
+    host: &str,
+) -> (String, String) {
+    let report = ran_in_guest(
+        router,
+        runtime,
+        case,
+        instance_id,
+        &[
+            "set +e".to_string(),
+            format!(
+                "CODE=$(curl -s -o /dev/null -w '%{{http_code}}' http://{host}:{SERVED_PORT}/)"
+            ),
+            format!("BODY=$(curl -s http://{host}:{SERVED_PORT}/)"),
+            "echo CODE:$CODE".to_string(),
+            "echo BODY:$BODY".to_string(),
+        ],
+    );
+    let written = report["StandardOutputContent"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let read = |prefix: &str| {
+        written
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    (read("CODE:"), read("BODY:"))
+}
+
+/// How many requests the server of `side` has ANSWERED, counted in the machine's own access log.
+fn answered_requests(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    case: &str,
+    side: &Side,
+) -> usize {
+    let report = ran_in_guest(
+        router,
+        runtime,
+        case,
+        &side.instance,
+        &["set +e".to_string(), format!("cat {ACCESS_LOG}")],
+    );
+    report["StandardOutputContent"]
+        .as_str()
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains(LOGGED_REQUEST))
+        .count()
+}
+
+/// RULE: a route whose target is a VPC peering connection reports `Route$State` `active` exactly
+/// while that connection is `active` and `blackhole` otherwise — "the `blackhole` state
+/// indicates that the route's target isn't available" (`Route$State`) — and the packets it
+/// matches are carried exactly while it is `active`. So the SAME, never-rewritten route is a
+/// blackhole that drops traffic while the connection waits for its accepter, carries traffic
+/// once the acceptance alone has made the connection `active`, and is a blackhole that drops
+/// traffic again once the deletion alone has taken that connection away.
+#[test]
+fn a_peer_routes_state_and_traffic_track_its_peering_connections_status() {
+    std::thread::Builder::new()
+        .name("dpeer-route-state".to_string())
+        .stack_size(BOOT_STACK_SIZE)
+        .spawn(|| {
+            let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+            let mut router = build_router(engine);
+            router.set_request_authentication(false);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("a current-thread runtime");
+
+            create_profile(&router, &runtime, "dpeer-state", "dpeer-state-role");
+            let image = image_id(&router, &runtime);
+
+            let (left_vpc, left_subnet, left_table, left_group) = network(
+                &router,
+                &runtime,
+                "state-left",
+                "10.63.0.0/16",
+                "10.63.1.0/24",
+                "10.64.0.0/16",
+            );
+            let (right_vpc, right_subnet, right_table, right_group) = network(
+                &router,
+                &runtime,
+                "state-right",
+                "10.64.0.0/16",
+                "10.64.1.0/24",
+                "10.63.0.0/16",
+            );
+
+            // Both machines are launched with NO program of their own: what each one serves is
+            // started from a Run Command invocation below, which is how a client stands a
+            // listener up on a node it reaches through Systems Manager.
+            let left_nonce = "left-nonce-6301".to_string();
+            let right_nonce = "right-nonce-6401".to_string();
+            let left_instance = launch(
+                &router,
+                &runtime,
+                Placement {
+                    case: "state-left",
+                    image: &image,
+                    subnet: &left_subnet,
+                    group: &left_group,
+                    address: "10.63.1.10",
+                    profile: "dpeer-state",
+                    program: "#!/bin/bash\nmkdir -p /srv\n",
+                },
+            );
+            let right_instance = launch(
+                &router,
+                &runtime,
+                Placement {
+                    case: "state-right",
+                    image: &image,
+                    subnet: &right_subnet,
+                    group: &right_group,
+                    address: "10.64.1.10",
+                    profile: "dpeer-state",
+                    program: "#!/bin/bash\nmkdir -p /srv\n",
+                },
+            );
+            let left = Side {
+                name: "state-left",
+                route_table: left_table,
+                peer_cidr: "10.64.0.0/16",
+                instance: left_instance,
+                address: "10.63.1.10",
+                nonce: left_nonce,
+            };
+            let right = Side {
+                name: "state-right",
+                route_table: right_table,
+                peer_cidr: "10.63.0.0/16",
+                instance: right_instance,
+                address: "10.64.1.10",
+                nonce: right_nonce,
+            };
+            // The ONLY barrier a client that drives a machine through Systems Manager has: the
+            // node reporting its agent is responding. Nothing here asks Amazon EC2 about the
+            // launch — a client that waits for the node waits for nothing else — so the first
+            // invocation below is sent to a machine whose own clock may still be bringing it up.
+            when_online(&router, &runtime, left.name, &left.instance);
+            when_online(&router, &runtime, right.name, &right.instance);
+
+            // The barrier every leg depends on: each machine's own server is up, which a fetch
+            // over its own loopback interface is what shows.
+            for side in [&left, &right] {
+                start_listener_in_guest(&router, &runtime, side);
+                let own = fetched_in_guest(&router, &runtime, side.name, &side.instance, "127.0.0.1");
+                assert_eq!(
+                    own.status, FETCHED,
+                    "case {:?}: the machine must answer its own listener, got {own:?}",
+                    side.name
+                );
+                assert_eq!(
+                    own.document, side.nonce,
+                    "case {:?}: the machine must serve the document its own program wrote, got \
+                     {own:?}",
+                    side.name
+                );
+                // ... and at the ROOT of what it serves, which is the address a probe harness
+                // dials and the one the legs below count answered requests at.
+                let (code, document) =
+                    fetched_root_in_guest(&router, &runtime, side.name, &side.instance, "127.0.0.1");
+                assert_eq!(
+                    (code.as_str(), document.as_str()),
+                    ("200", side.nonce.as_str()),
+                    "case {:?}: the machine must answer its own listener's root with the document \
+                     its own program wrote, got {code:?} and {document:?}",
+                    side.name
+                );
+            }
+
+            // The connection the two routes point at, created and NOT answered: a request
+            // waiting for its accepter.
+            let created = ec2_ok(
+                &router,
+                &runtime,
+                "the peering request",
+                "CreateVpcPeeringConnection",
+                &[("VpcId", &left_vpc), ("PeerVpcId", &right_vpc)],
+            );
+            let connection = element(&created, "vpcPeeringConnectionId");
+            peering_reaches(
+                &router,
+                &runtime,
+                "the peering request",
+                &connection,
+                PEERING_PENDING_ACCEPTANCE,
+            );
+
+            // Both routes are written while the connection is STILL waiting: the model declares
+            // no error for that, so each write is accepted.
+            for side in [&left, &right] {
+                add_peer_route(&router, &runtime, side.name, side, &connection);
+            }
+
+            // The legs, in the order one connection goes through them: what the connection is
+            // in, what the two routes must then report, and whether the traffic they match is
+            // carried. NOTHING between the legs touches a route — each leg changes the
+            // CONNECTION alone, which is the whole point of the rule.
+            let legs: [(&str, &str, &str, bool); 3] = [
+                (
+                    "a peering waiting for its accepter",
+                    PEERING_PENDING_ACCEPTANCE,
+                    ROUTE_BLACKHOLE,
+                    false,
+                ),
+                (
+                    "the acceptance alone",
+                    PEERING_ACTIVE,
+                    ROUTE_ACTIVE,
+                    true,
+                ),
+                (
+                    "the deletion alone",
+                    PEERING_DELETED,
+                    ROUTE_BLACKHOLE,
+                    false,
+                ),
+            ];
+            for (leg, code, state, carries) in legs {
+                match code {
+                    PEERING_ACTIVE => {
+                        ec2_ok(
+                            &router,
+                            &runtime,
+                            leg,
+                            "AcceptVpcPeeringConnection",
+                            &[("VpcPeeringConnectionId", &connection)],
+                        );
+                    }
+                    PEERING_DELETED => {
+                        ec2_ok(
+                            &router,
+                            &runtime,
+                            leg,
+                            "DeleteVpcPeeringConnection",
+                            &[("VpcPeeringConnectionId", &connection)],
+                        );
+                    }
+                    _ => {}
+                }
+                peering_reaches(&router, &runtime, leg, &connection, code);
+
+                // What the two tables report for the SAME route they have held since before the
+                // first leg: the state its target's availability puts it in, the target it has
+                // always named, and the origin of a route nothing rewrote.
+                for side in [&left, &right] {
+                    let case = format!("{leg}: {}'s own table", side.name);
+                    let route = peer_route(&router, &runtime, &case, side);
+                    assert_eq!(
+                        route.state, state,
+                        "case {case:?}: expected the peer route to read {state}, got {route:?}"
+                    );
+                    assert_eq!(
+                        route.connection, connection,
+                        "case {case:?}: expected the peer route to still name {connection}, got \
+                         {route:?}"
+                    );
+                    assert_eq!(
+                        route.origin, ROUTE_ORIGIN_CREATE,
+                        "case {case:?}: expected the route the client wrote, got {route:?}"
+                    );
+                }
+
+                // ... and what the machines themselves observe, in BOTH directions, counted
+                // against what each peer's own server had answered before the probe.
+                for (from, to) in [(&left, &right), (&right, &left)] {
+                    let case = format!("{leg}: {} -> {}", from.name, to.name);
+                    let answered_before = answered_requests(&router, &runtime, &case, to);
+                    let fetch =
+                        fetched_in_guest(&router, &runtime, &case, &from.instance, to.address);
+                    let answered_after = answered_requests(&router, &runtime, &case, to);
+                    if carries {
+                        assert_eq!(
+                            fetch.status, FETCHED,
+                            "case {case:?}: expected the peer's document to be fetched, got \
+                             {fetch:?}"
+                        );
+                        assert_eq!(
+                            fetch.document, to.nonce,
+                            "case {case:?}: expected the peer's own document, got {fetch:?}"
+                        );
+                        assert_eq!(
+                            answered_after,
+                            answered_before + 1,
+                            "case {case:?}: expected the peer to have answered one more request \
+                             than the {answered_before} it had, got {answered_after}"
+                        );
+                    } else {
+                        assert_eq!(
+                            fetch.status, TIMED_OUT,
+                            "case {case:?}: expected nothing to come back, got {fetch:?}"
+                        );
+                        assert_eq!(
+                            fetch.document, "",
+                            "case {case:?}: expected no document at all, got {fetch:?}"
+                        );
+                        assert_eq!(
+                            answered_after, answered_before,
+                            "case {case:?}: expected the peer to have answered no further \
+                             request, got {answered_after} against {answered_before}"
+                        );
+                    }
+                    // Each machine still answers its OWN listener, so a dropped probe is the
+                    // network's doing rather than a server that stopped.
+                    let own =
+                        fetched_in_guest(&router, &runtime, &case, &to.instance, "127.0.0.1");
+                    assert_eq!(
+                        own.status, FETCHED,
+                        "case {case:?}: the peer must still answer its own listener, got {own:?}"
+                    );
+                }
             }
         })
         .expect("a sized thread")

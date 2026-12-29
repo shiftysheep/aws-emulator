@@ -142,8 +142,14 @@ const TAG_KEY: &str = "Owner";
 /// That tag's value.
 const TAG_VALUE: &str = "TeamA";
 
-/// One purchase to store, as the spec the one store seam takes.
-fn spec(row: PurchaseRow) -> ReservedInstancesSpec {
+/// One purchase to store, as the spec the one store seam takes, started `started_ago` before
+/// now.
+///
+/// The instant is a parameter because a timestamp filter compares against the instant AS
+/// REPORTED, and EC2 reports one at millisecond resolution — so two purchases seeded inside one
+/// millisecond would be a single value to the `start` filter, and a row asserting which purchase
+/// an instant belongs to needs each purchase to have an instant of its own.
+fn spec(row: PurchaseRow, started_ago: Duration) -> ReservedInstancesSpec {
     ReservedInstancesSpec {
         instance_type: row.instance_type.to_string(),
         availability_zone: row.availability_zone.map(str::to_string),
@@ -154,18 +160,19 @@ fn spec(row: PurchaseRow) -> ReservedInstancesSpec {
         offering_type: row.offering_type.to_string(),
         product_description: row.product_description.to_string(),
         state: row.state.to_string(),
-        start: SystemTime::now() - Duration::from_secs(60),
+        start: SystemTime::now() - started_ago,
         fixed_price: row.fixed_price,
         usage_price: row.usage_price,
     }
 }
 
-/// Seed one purchase and answer the id the store minted for it.
-fn seed(engine: &engine::InMemoryEngine, row: PurchaseRow) -> String {
+/// Seed one purchase started `started_ago` before now and answer the id the store minted for
+/// it.
+fn seed(engine: &engine::InMemoryEngine, row: PurchaseRow, started_ago: Duration) -> String {
     engine
         .state::<Ec2State>()
         .lock()
-        .insert_reserved_instances(spec(row))
+        .insert_reserved_instances(spec(row, started_ago))
         .expect("the store has room for the few purchases this suite seeds")
 }
 
@@ -173,7 +180,18 @@ fn seed(engine: &engine::InMemoryEngine, row: PurchaseRow) -> String {
 /// minted for them in that order.
 fn seeded_emulator() -> (MultiServiceRouter, std::sync::Arc<engine::InMemoryEngine>, Vec<String>) {
     let (router, engine) = super::ec2_query::emulator();
-    let ids: Vec<String> = SEEDED.iter().map(|row| seed(&engine, *row)).collect();
+    // Each purchase an hour apart, so each carries an instant of its own (see [`spec`]).
+    let ids: Vec<String> = SEEDED
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            seed(
+                &engine,
+                *row,
+                Duration::from_secs(60 + 3_600 * index as u64),
+            )
+        })
+        .collect();
     // The tags a purchase carries have no member on [`ReservedInstancesSpec`] — nothing in
     // this emulator tags a Reserved Instance yet — so the one the tag filters select on is
     // written onto the stored shape itself, through the same store the handler reads.
@@ -874,6 +892,7 @@ async fn the_report_answers_with_what_a_writer_stored() {
             fixed_price: 500.0,
             usage_price: 0.0,
         },
+        Duration::from_secs(60),
     );
     // The offering it is exchanged into, named by the id its own terms derive.
     let target = ReservedInstancesOfferingTerms {

@@ -731,9 +731,10 @@ async fn a_public_identifier_is_minted_in_the_layout_the_model_states() {
     let domain = "acme.example";
     let publisher = active_publisher(&router, case, domain).await;
 
-    // The layout, and the kind each `RecordType` contributes, are the ones
-    // `PublicIdentifier` states (`smithy_query(query="doc", shape="PublicIdentifier")`):
-    // `urn:air:[<subdomain>.]<domain>:<namespace>:<identity>[;<kind>]`, with `MCP` -> `mcp`,
+    // The layout, and the kind each `RecordType` contributes, are the ones the model states
+    // (`smithy_query(query="doc", shape="AssociatePublisherResponse",
+    // member="publicIdentifier")`): `urn:air:<authority>:[<category>/...]<name>[:<kind>]`,
+    // with the categories opening the name segment, each followed by `/`, and `MCP` -> `mcp`,
     // `AGENT` and `CUSTOM` -> `agent`, `SKILL` -> `skill`, `WEB_BOT` -> `webbot`, and no
     // kind for `GATEWAY`. The rows differ along the subdomain, the number of categories and
     // the record type, which is everything the layout varies over.
@@ -744,7 +745,7 @@ async fn a_public_identifier_is_minted_in_the_layout_the_model_states() {
             record_type: "MCP",
             subdomain: None,
             categories: &[],
-            expected: format!("urn:air:{domain}:weather;mcp"),
+            expected: format!("urn:air:{domain}:weather:mcp"),
         },
         IdentifierCase {
             case: "a subdomain and two categories",
@@ -752,7 +753,7 @@ async fn a_public_identifier_is_minted_in_the_layout_the_model_states() {
             record_type: "AGENT",
             subdomain: Some("agents"),
             categories: &["financial", "money"],
-            expected: format!("urn:air:agents.{domain}:financial:money:finance-agent;agent"),
+            expected: format!("urn:air:agents.{domain}:financial/money/finance-agent:agent"),
         },
         IdentifierCase {
             case: "a record type with no kind",
@@ -760,7 +761,7 @@ async fn a_public_identifier_is_minted_in_the_layout_the_model_states() {
             record_type: "GATEWAY",
             subdomain: None,
             categories: &["tools"],
-            expected: format!("urn:air:{domain}:tools:edge-gateway"),
+            expected: format!("urn:air:{domain}:tools/edge-gateway"),
         },
         IdentifierCase {
             case: "a custom record carries the agent kind",
@@ -768,7 +769,7 @@ async fn a_public_identifier_is_minted_in_the_layout_the_model_states() {
             record_type: "CUSTOM",
             subdomain: None,
             categories: &[],
-            expected: format!("urn:air:{domain}:bespoke.thing;agent"),
+            expected: format!("urn:air:{domain}:bespoke.thing:agent"),
         },
         IdentifierCase {
             case: "a skill under a subdomain",
@@ -776,7 +777,7 @@ async fn a_public_identifier_is_minted_in_the_layout_the_model_states() {
             record_type: "SKILL",
             subdomain: Some("skills"),
             categories: &[],
-            expected: format!("urn:air:skills.{domain}:pdf-skill;skill"),
+            expected: format!("urn:air:skills.{domain}:pdf-skill:skill"),
         },
         IdentifierCase {
             case: "a web bot under a deep namespace",
@@ -784,7 +785,7 @@ async fn a_public_identifier_is_minted_in_the_layout_the_model_states() {
             record_type: "WEB_BOT",
             subdomain: None,
             categories: &["search", "crawlers", "public"],
-            expected: format!("urn:air:{domain}:search:crawlers:public:crawler;webbot"),
+            expected: format!("urn:air:{domain}:search/crawlers/public/crawler:webbot"),
         },
     ];
 
@@ -884,6 +885,119 @@ async fn a_public_identifier_is_minted_in_the_layout_the_model_states() {
         "case {case:?}: the summary counts the associations the publisher holds and the ones \
          waiting for a decision, got {summary:?}"
     );
+}
+
+/// One row of the authority table: the publisher domain and subdomain an association is made
+/// under, and the authority the identifier the model states carries for them.
+struct AuthorityCase {
+    case: &'static str,
+    /// The domain `CreatePublisher` is called with, as the caller spells it.
+    domain: &'static str,
+    subdomain: Option<&'static str>,
+    categories: &'static [&'static str],
+    name: &'static str,
+    record_type: &'static str,
+    expected: String,
+}
+
+#[tokio::test]
+async fn a_public_identifiers_authority_is_the_placement_folded_to_lower_case() {
+    let case = "public identifier authority";
+    let router = router();
+    let registry_id = ready_registry(&router, case, "publisher-identifier-authority").await;
+
+    // The authority is "the publisher's domain, prefixed by the subdomain if you specified
+    // one, in lowercase" (`smithy_query(query="doc",
+    // shape="AssociatePublisherResponse", member="publicIdentifier")`), so two spellings of
+    // one DNS name mint one authority. The rows differ along WHERE the upper case sits — the
+    // domain, the subdomain, both, neither — since each is folded into the same segment.
+    let rows: Vec<AuthorityCase> = vec![
+        AuthorityCase {
+            case: "an upper-case domain",
+            domain: "ACME-UP.Example",
+            subdomain: None,
+            categories: &[],
+            name: "weather",
+            record_type: "MCP",
+            expected: "urn:air:acme-up.example:weather:mcp".to_string(),
+        },
+        AuthorityCase {
+            case: "a mixed-case subdomain over a mixed-case domain",
+            domain: "Mixed.Example",
+            subdomain: Some("Agents"),
+            categories: &["ops"],
+            name: "pdf-skill",
+            record_type: "SKILL",
+            expected: "urn:air:agents.mixed.example:ops/pdf-skill:skill".to_string(),
+        },
+        AuthorityCase {
+            case: "an upper-case subdomain over a lower-case domain",
+            domain: "lower.example",
+            subdomain: Some("TOOLS"),
+            categories: &[],
+            name: "edge-gateway",
+            record_type: "GATEWAY",
+            expected: "urn:air:tools.lower.example:edge-gateway".to_string(),
+        },
+        AuthorityCase {
+            case: "a domain already in lower case is folded to itself",
+            domain: "plain.example",
+            subdomain: None,
+            categories: &[],
+            name: "bespoke.thing",
+            record_type: "CUSTOM",
+            expected: "urn:air:plain.example:bespoke.thing:agent".to_string(),
+        },
+    ];
+
+    for AuthorityCase {
+        case: row,
+        domain,
+        subdomain,
+        categories,
+        name,
+        record_type,
+        expected,
+    } in rows
+    {
+        let publisher = active_publisher(&router, row, domain).await;
+        let record_arn = approved_record(&router, row, &registry_id, name, record_type).await;
+        let mut body = json!({ "recordArn": record_arn, "publisherArn": publisher });
+        if let Some(subdomain) = subdomain {
+            body["subdomain"] = json!(subdomain);
+        }
+        if !categories.is_empty() {
+            body["categories"] = json!(categories);
+        }
+        let associated = call(&router, "POST", "/associations", Some(body)).await;
+        assert_eq!(
+            (associated.status, associated.str_field("publicIdentifier")),
+            (201, expected.as_str()),
+            "case {row:?}: the identifier's authority is the placement folded to lower case, got \
+             {} {:?} with {:?}",
+            associated.status,
+            associated.code,
+            associated.body
+        );
+
+        // The fold is the IDENTIFIER's: the publisher still reports the domain exactly as the
+        // create supplied it.
+        let publisher_read = call(
+            &router,
+            "GET",
+            &format!("/publishers/{}", encode_label(&publisher)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            publisher_read.field("value")["domain"]
+                .as_str()
+                .unwrap_or_default(),
+            domain,
+            "case {row:?}: the publisher reports the domain the create named, got {:?}",
+            publisher_read.body
+        );
+    }
 }
 
 /// A record ARN of `RegistryRecordArn`'s shape that names no record: the ids are of the
@@ -2146,8 +2260,8 @@ async fn an_associated_records_public_identifier_follows_the_name_and_type_the_r
             categories: &[],
             patch: json!({ "name": "forecast" }),
             settles_named: "forecast",
-            before: format!("urn:air:{domain}:weather;mcp"),
-            after: format!("urn:air:{domain}:forecast;mcp"),
+            before: format!("urn:air:{domain}:weather:mcp"),
+            after: format!("urn:air:{domain}:forecast:mcp"),
         },
         RenameCase {
             case: "a rename under a subdomain and two categories",
@@ -2157,8 +2271,8 @@ async fn an_associated_records_public_identifier_follows_the_name_and_type_the_r
             categories: &["financial", "money"],
             patch: json!({ "name": "treasury-agent" }),
             settles_named: "treasury-agent",
-            before: format!("urn:air:agents.{domain}:financial:money:finance-agent;agent"),
-            after: format!("urn:air:agents.{domain}:financial:money:treasury-agent;agent"),
+            before: format!("urn:air:agents.{domain}:financial/money/finance-agent:agent"),
+            after: format!("urn:air:agents.{domain}:financial/money/treasury-agent:agent"),
         },
         RenameCase {
             case: "a retype to a record type that carries no kind",
@@ -2168,8 +2282,8 @@ async fn an_associated_records_public_identifier_follows_the_name_and_type_the_r
             categories: &["tools"],
             patch: json!({ "recordType": "GATEWAY" }),
             settles_named: "atlas",
-            before: format!("urn:air:{domain}:tools:atlas;mcp"),
-            after: format!("urn:air:{domain}:tools:atlas"),
+            before: format!("urn:air:{domain}:tools/atlas:mcp"),
+            after: format!("urn:air:{domain}:tools/atlas"),
         },
         RenameCase {
             case: "a rename and a retype in one edit",
@@ -2179,8 +2293,8 @@ async fn an_associated_records_public_identifier_follows_the_name_and_type_the_r
             categories: &[],
             patch: json!({ "name": "pdf.tools", "recordType": "CUSTOM" }),
             settles_named: "pdf.tools",
-            before: format!("urn:air:skills.{domain}:pdf-skill;skill"),
-            after: format!("urn:air:skills.{domain}:pdf.tools;agent"),
+            before: format!("urn:air:skills.{domain}:pdf-skill:skill"),
+            after: format!("urn:air:skills.{domain}:pdf.tools:agent"),
         },
         RenameCase {
             case: "an edit that changes neither leaves the identifier alone",
@@ -2190,8 +2304,8 @@ async fn an_associated_records_public_identifier_follows_the_name_and_type_the_r
             categories: &["search"],
             patch: json!({ "description": { "optionalValue": "re-described" } }),
             settles_named: "crawler",
-            before: format!("urn:air:{domain}:search:crawler;webbot"),
-            after: format!("urn:air:{domain}:search:crawler;webbot"),
+            before: format!("urn:air:{domain}:search/crawler:webbot"),
+            after: format!("urn:air:{domain}:search/crawler:webbot"),
         },
     ];
 
@@ -2277,7 +2391,7 @@ async fn renaming_an_associated_record_frees_its_identifier_and_is_held_to_their
     .await;
     assert_eq!(
         (associated.status, associated.str_field("publicIdentifier")),
-        (201, format!("urn:air:{domain}:weather;mcp").as_str()),
+        (201, format!("urn:air:{domain}:weather:mcp").as_str()),
         "case {case:?}: the association mints the identifier of the record as it stands, got {} \
          {:?} with {:?}",
         associated.status,
@@ -2312,7 +2426,7 @@ async fn renaming_an_associated_record_frees_its_identifier_and_is_held_to_their
     .await;
     assert_eq!(
         (takes_it.status, takes_it.str_field("publicIdentifier")),
-        (201, format!("urn:air:{domain}:weather;mcp").as_str()),
+        (201, format!("urn:air:{domain}:weather:mcp").as_str()),
         "case {case:?}: the identifier the renamed record no longer mints is free for the record \
          that does, got {} {:?} with {:?}",
         takes_it.status,
@@ -2344,7 +2458,7 @@ async fn renaming_an_associated_record_frees_its_identifier_and_is_held_to_their
                 409,
                 "ConflictException",
                 format!(
-                    "Public identifier urn:air:{domain}:weather;mcp is already held by registry \
+                    "Public identifier urn:air:{domain}:weather:mcp is already held by registry \
                      record {namesake}"
                 )
                 .as_str()
@@ -2373,7 +2487,7 @@ async fn renaming_an_associated_record_frees_its_identifier_and_is_held_to_their
                     .as_str()
                     .unwrap_or_default(),
             ),
-            ("forecast", format!("urn:air:{domain}:forecast;mcp").as_str()),
+            ("forecast", format!("urn:air:{domain}:forecast:mcp").as_str()),
             "case {row:?}: the refused edit wrote nothing, got {:?}",
             read.body
         );
@@ -2395,8 +2509,8 @@ async fn renaming_an_associated_record_frees_its_identifier_and_is_held_to_their
         .collect();
     held.sort();
     let mut wanted = vec![
-        (record_arn.clone(), format!("urn:air:{domain}:forecast;mcp")),
-        (namesake.clone(), format!("urn:air:{domain}:weather;mcp")),
+        (record_arn.clone(), format!("urn:air:{domain}:forecast:mcp")),
+        (namesake.clone(), format!("urn:air:{domain}:weather:mcp")),
     ];
     wanted.sort();
     assert_eq!(

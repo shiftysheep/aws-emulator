@@ -28,8 +28,11 @@
 //!   is not alphanumeric, a `Type` the service does not publish, and a constraint or a `Default`
 //!   stated as something that member is not, are all refused from the document alone;
 //! * so is every other member whose own form the format fixes: a `DependsOn` stated as neither
-//!   a name nor a list of names, and a `Condition` naming the condition a declaration is
-//!   governed by with anything but that condition's name;
+//!   a name nor a list of names, a `Condition` naming the condition a declaration is
+//!   governed by with anything but that condition's name, and a `Conditions` entry stated as
+//!   anything but a boolean operation ([`condition_expression_refusal`]) — while a condition
+//!   built from `Fn::If`, which is a selection rather than a verdict, is refused as one the
+//!   block cannot preprocess ([`fn_if_in_conditions_refusal`]);
 //! * the `AWS::LanguageExtensions` directives are functions only that transform defines, so
 //!   a template using one without declaring it is refused — and `Fn::ForEach` is refused in
 //!   a section the transform does not define it for;
@@ -37,7 +40,9 @@
 //!   arity, as is a condition's boolean operator;
 //! * a `Ref` naming something the template does not declare, and a `Condition` naming a
 //!   condition it does not declare, are unresolved DEPENDENCIES: the section they appear in
-//!   is named, because that is where the author has to look — while an `Fn::GetAtt` reading
+//!   is named, because that is where the author has to look — while an `Fn::If` SELECTING on
+//!   a condition the template does not declare is reported for the function instance that
+//!   made the selection ([`unresolved_condition_in_fn_if`]), and an `Fn::GetAtt` reading
 //!   an attribute off a resource the template does not declare is reported for the FUNCTION
 //!   instance that read it, as is an `Fn::Sub` whose dotted `${Name.Attribute}` reference
 //!   names no resource attribute at all ([`substitution_attribute_refusal`], which the
@@ -50,8 +55,10 @@
 //!   is decided from the document before anything is provisioned;
 //! * a condition is decided BEFORE any resource of the template exists, so the `Conditions`
 //!   block may read nothing of the deployment: a condition reading a declared resource is
-//!   refused for the logical ids it read ([`conditions_resource_refusal`]), and one naming a
-//!   condition the template does not declare is that block's own unresolved dependency;
+//!   refused for the logical ids it read ([`conditions_resource_refusal`]), one naming a
+//!   condition the template does not declare is that block's own unresolved dependency, and a
+//!   chain of conditions that comes back to a condition still being resolved is refused for
+//!   the edge that closed it ([`condition_cycle_refusal`]);
 //! * an `Fn::FindInMap` whose keys the `Mappings` section does not carry resolves to
 //!   nothing — unless the lookup names a `DefaultValue` to fall back to — and one naming a
 //!   map that section does not declare at all is reported for the missing map; this is the
@@ -63,14 +70,21 @@
 //! * an output IS the value it publishes, so one declaring no `Value`, and one whose `Value`
 //!   is stated as something no string can be read from (a list, or a function whose value is
 //!   a list), is refused; an `Export` stating no `Name` is refused for the output that
-//!   declared it;
+//!   declared it, as is one whose name is spelled with anything but the alphabet an export
+//!   name is spelled from ([`export_name_characters_refusal`]) or is longer than an export
+//!   name may be ([`export_name_length_refusal`]);
 //! * an output's `Export.Name` is fixed from the template and the values in force, so one
 //!   computed from a resource, from a value another stack exports or from the Region's
 //!   Availability Zones is refused, naming the output that declared it — and the NAME an
 //!   `Fn::ImportValue` imports by may read none of those three either
-//!   ([`import_value_refusal`]);
+//!   ([`import_value_refusal`]); a section publishing one export name twice is refused for
+//!   that name, which only a body submitted for DEPLOYMENT is held to
+//!   ([`duplicate_export_name_refusal`]);
 //! * and a dependency CYCLE among the declared resources is refused, since no creation
-//!   order satisfies it.
+//!   order satisfies it;
+//! * a declaration the deployment KEEPS that depends on a resource the template's own
+//!   conditions leave out depends on nothing, which only a body submitted for DEPLOYMENT is
+//!   held to ([`excluded_dependency_refusal`]).
 //!
 //! The semantic rules are applied to the template's PROCESSED stage — the document
 //! CloudFormation really deploys — so a resource a transform's expansion contributes is
@@ -251,6 +265,17 @@ fn pass(
     if let Some(message) = condition_member_refusal(&deployed_document, &template) {
         return Some(message);
     }
+    // ...and the `Conditions` entry itself is a BOOLEAN operation: a condition is what a
+    // declaration is gated on, so an entry stated as a value rather than as a verdict declares
+    // no condition at all ([`condition_expression_refusal`]). An `Fn::If` is weighed first: it
+    // is a condition FUNCTION, so the entry is well formed, and what the block cannot do with
+    // it is preprocess it ([`fn_if_in_conditions_refusal`]).
+    if let Some(message) = fn_if_in_conditions_refusal(&template) {
+        return Some(message);
+    }
+    if let Some(message) = condition_expression_refusal(&template) {
+        return Some(message);
+    }
     // An output IS the value it publishes, so a declaration stating none declares no output
     // ([`output_value_required_refusal`])...
     if let Some(message) = output_value_required_refusal(&deployed_document) {
@@ -267,11 +292,31 @@ fn pass(
     if let Some(message) = export_name_required_refusal(deployed, &deployed_document) {
         return Some(message);
     }
+    // ...and that name is spelled from the alphabet an export name is spelled from
+    // ([`export_name_characters_refusal`]).
+    if let Some(message) = export_name_characters_refusal(deployed, &template) {
+        return Some(message);
+    }
+    // ...and it is no longer than an export name may be
+    // ([`export_name_length_refusal`]).
+    if let Some(message) = export_name_length_refusal(deployed, &template) {
+        return Some(message);
+    }
     // An export name is the handle OTHER stacks import by, so what it may be computed from is
     // fixed: an output whose `Export.Name` reads a resource, a value another stack exports or
     // the Region's Availability Zones is refused for that name ([`export_name_refusal`]).
     if let Some(message) = export_name_refusal(deployed, &template) {
         return Some(message);
+    }
+    // ...and that handle is ONE handle: a section publishing the same export name twice
+    // publishes no determinate value under it ([`duplicate_export_name_refusal`]). A rule
+    // about what the DEPLOYMENT would publish, so only the pass over a body submitted for
+    // deployment makes it — "validates a specified template" is a verdict on the document's
+    // own declarations, and what each of them would export is not one of them.
+    if reading == Pass::Submitted {
+        if let Some(message) = duplicate_export_name_refusal(deployed, &template) {
+            return Some(message);
+        }
     }
     // ...and the NAME an `Fn::ImportValue` imports by is resolved before anything of this stack
     // exists, so it may read none of the same things ([`import_value_refusal`]).
@@ -295,6 +340,12 @@ fn pass(
     if let Some(message) = conditions_resource_refusal(&template) {
         return Some(message);
     }
+    // ...and a condition is evaluated by evaluating the conditions it names, so a chain that
+    // comes back to one still being evaluated has no value at all
+    // ([`condition_cycle_refusal`]).
+    if let Some(message) = condition_cycle_refusal(deployed, &template) {
+        return Some(message);
+    }
     // What a `Mappings` lookup resolves to is EVALUATED work: the values the deployment would
     // run with decide it, so only the pass over a body submitted FOR DEPLOYMENT makes it.
     if reading == Pass::Submitted {
@@ -316,6 +367,12 @@ fn pass(
         // names is decided by the list that selection really has, over the values this request
         // puts in force ([`selection_refusal`]).
         if let Some(message) = selection_refusal(&template, &resolved) {
+            return Some(message);
+        }
+        // ...and so is which declarations the template's own conditions leave OUT: a
+        // declaration the deployment keeps that depends on an excluded resource depends on
+        // nothing at all ([`excluded_dependency_refusal`]).
+        if let Some(message) = excluded_dependency_refusal(&template, &resolved) {
             return Some(message);
         }
     }
@@ -1134,6 +1191,76 @@ fn names_a_condition_badly(node: &Value, depth: usize) -> bool {
 /// names another condition with.
 const CONDITION: &str = "Condition";
 
+/// `Some(message)` for a `Conditions` block using `Fn::If`.
+///
+/// The `Conditions` block is PREPROCESSED: every condition is evaluated before the template's
+/// declarations are read, so that each one's verdict is in hand when a declaration gated on it
+/// is weighed. `Fn::If` is not an evaluation but a SELECTION between two values with a
+/// condition — the documentation places it "in the metadata attribute, update policy attribute,
+/// and property values in the Resources section and Outputs sections" — so a condition built
+/// from one cannot be preprocessed at all, and the service says exactly that, naming the
+/// function.
+fn fn_if_in_conditions_refusal(template: &Template) -> Option<String> {
+    uses_fn_if(&template.conditions, 0).then(|| FN_IF_NOT_PREPROCESSED.to_string())
+}
+
+/// Whether a node of the `Conditions` block spells `Fn::If`, however deeply it nests it.
+fn uses_fn_if(node: &Value, depth: usize) -> bool {
+    if depth > template::MAX_TEMPLATE_DEPTH {
+        return false;
+    }
+    match node {
+        Value::Array(items) => items.iter().any(|item| uses_fn_if(item, depth + 1)),
+        Value::Object(members) => members
+            .iter()
+            .any(|(key, member)| key == template::FN_IF || uses_fn_if(member, depth + 1)),
+        _ => false,
+    }
+}
+
+/// How a condition built from `Fn::If` is refused. FIXED text, as the service words it: nothing
+/// of the template reaches it, and it ends no sentence.
+const FN_IF_NOT_PREPROCESSED: &str = "Template error: Fn::If cannot be preprocessed";
+
+/// The intrinsic functions a CONDITION may be stated as: "you can use the following intrinsic
+/// functions to define conditions — Fn::And, Fn::Equals, Fn::Not, Fn::Or". `Fn::If` is not one
+/// of them: it SELECTS between two values with a condition, which the transform's own
+/// documentation places "in the metadata attribute, update policy attribute, and property
+/// values in the Resources section and Outputs sections" rather than in the `Conditions` block.
+const CONDITION_FUNCTIONS: [&str; 4] = ["Fn::And", "Fn::Equals", "Fn::Not", "Fn::Or"];
+
+/// `Some(message)` for a `Conditions` entry stated as something that is no boolean operation:
+/// "the condition functions" are what a condition is built from, over the parameters and the
+/// other conditions they name, so an entry stated as text, as a list, or as any other intrinsic
+/// — one returning a VALUE rather than a verdict — declares no condition at all and nothing can
+/// be gated on it.
+///
+/// An entry stated EMPTY states no condition rather than a malformed one, as an empty section
+/// does ([`template::section_map`]).
+fn condition_expression_refusal(template: &Template) -> Option<String> {
+    let conditions = template.conditions.as_object()?;
+    conditions
+        .values()
+        .any(|expression| !expression.is_null() && !a_boolean_operation(expression))
+        .then(|| CONDITIONS_BOOLEAN_ONLY.to_string())
+}
+
+/// Whether one condition's expression is a boolean operation: one of the condition functions,
+/// or the name of another condition, which is the verdict that condition reached.
+fn a_boolean_operation(expression: &Value) -> bool {
+    expression.as_object().is_some_and(|members| {
+        members.len() == 1
+            && members.keys().next().is_some_and(|name| {
+                CONDITION_FUNCTIONS.contains(&name.as_str()) || name == CONDITION
+            })
+    })
+}
+
+/// How an entry that is no boolean operation is refused. FIXED text, as the service words it:
+/// nothing of the template reaches it, and it ends no sentence.
+const CONDITIONS_BOOLEAN_ONLY: &str = "Template format error: Conditions can only be boolean \
+                                       operations on parameters and other conditions";
+
 /// How a `Condition` member stated as anything but a name is refused. FIXED text, as the
 /// service words it: nothing of the template reaches it.
 const CONDITION_NOT_A_STRING: &str =
@@ -1210,11 +1337,14 @@ fn unresolved_in(
                         }
                     }
                     // "Fn::If: [condition_name, ...]" and `{"Condition": "<name>"}` both
-                    // name a condition the `Conditions` section has to declare.
+                    // name a condition the `Conditions` section has to declare. The
+                    // SELECTION is reported for the function that made it, since that is
+                    // the one declaration its author has to change
+                    // ([`unresolved_condition_in_fn_if`]).
                     (template::FN_IF, Value::Array(branches)) => {
                         if let Some(name) = branches.first().and_then(Value::as_str) {
                             if !declared.conditions.contains(name) {
-                                return Some(undeclared_condition_in(name, section));
+                                return Some(unresolved_condition_in_fn_if(name));
                             }
                         }
                     }
@@ -1464,12 +1594,19 @@ fn get_att_resource(argument: &Value) -> Option<&str> {
 }
 
 /// How a reference to a name the template does not declare is refused, naming the section
-/// the reference is in.
+/// the reference is in: a template-FORMAT error, since the document itself states a dependency
+/// on a name it never declares.
 fn unresolved_dependency_in(name: &str, section: &str) -> String {
     format!(
-        "Template format error: Unresolved resource dependencies [{name}] in the {section} \
-         block of the template"
+        "Template format error: {}",
+        unresolved_resource_dependency(name, section)
     )
+}
+
+/// The sentence both unresolved-dependency refusals state: the name nothing resolves, and the
+/// section the reference stands in, which is where its author has to look.
+fn unresolved_resource_dependency(name: &str, section: &str) -> String {
+    format!("Unresolved resource dependencies [{name}] in the {section} block of the template")
 }
 
 /// How an `Fn::GetAtt` reading an attribute off a resource the template does not declare is
@@ -1507,6 +1644,168 @@ fn undeclared_condition_in(name: &str, section: &str) -> String {
 /// How a reference to a condition the template does not declare is refused.
 fn condition_not_defined(name: &str) -> String {
     format!("Template format error: Condition {name} is not defined.")
+}
+
+/// How an `Fn::If` SELECTING on a condition the template does not declare is refused.
+///
+/// A selection is not a declaration: the function itself is what could not be resolved, so the
+/// refusal is reported for `Fn::If` and names the condition its first argument asked for —
+/// unlike the `Condition` member of a resource or an output, which is a DECLARATION the
+/// service cannot read and says so ([`condition_not_defined`]). Fixed text around the one
+/// variable part, the condition name the template's own expression names.
+fn unresolved_condition_in_fn_if(name: &str) -> String {
+    format!("Template error: unresolved condition dependency {name} in {}", template::FN_IF)
+}
+
+// ---------------------------------------------------------------------------
+// What the template's own conditions leave out
+// ---------------------------------------------------------------------------
+
+/// `Some(message)` for a declaration the deployment KEEPS that depends on a resource the
+/// template's own conditions leave OUT.
+///
+/// The `Conditions` block is evaluated before the declarations are read, and a resource whose
+/// condition does not hold is no part of the template that is deployed ("you can … create
+/// resources conditionally"). A declaration that IS kept and refers to one of them therefore
+/// depends on nothing: the dependency is unresolved, and the create is refused for it rather
+/// than deployed with a value nothing could fill. This is not a template-FORMAT error — the
+/// document is well formed and the name IS declared — so the refusal states the unresolved
+/// dependency on its own ([`unresolved_resource_dependency`]).
+///
+/// A condition this pass cannot decide leaves its resource in place, exactly as the deployment
+/// leaves it ([`super::template::is_created`]): a reference is refused only where the
+/// exclusion is certain.
+fn excluded_dependency_refusal(template: &Template, resolved: &Resolution<'_>) -> Option<String> {
+    // The block is resolved ONCE here, and every reader below reads the verdict off it.
+    let verdicts = condition_verdicts(&template.conditions, resolved);
+    let excluded: BTreeSet<&str> = template
+        .resources
+        .iter()
+        .filter(|resource| is_excluded(resource.condition.as_deref(), &verdicts))
+        .map(|resource| resource.logical_id.as_str())
+        .collect();
+    if excluded.is_empty() {
+        return None;
+    }
+    let deployed = Deployed {
+        excluded: &excluded,
+        verdicts: &verdicts,
+    };
+    kept_declarations(template, &verdicts)
+        .iter()
+        .find_map(|(section, node)| reads_excluded(node, section, &deployed, 0))
+}
+
+/// What the document the deployment really reads is decided from: which resources its
+/// conditions leave out, and the verdict each of those conditions reached.
+struct Deployed<'a> {
+    excluded: &'a BTreeSet<&'a str>,
+    verdicts: &'a ConditionVerdicts,
+}
+
+/// Whether a declaration's own `Condition` is one this pass has decided does NOT hold. A
+/// declaration naming no condition, and one whose condition this pass cannot decide, are both
+/// kept.
+fn is_excluded(condition: Option<&str>, verdicts: &ConditionVerdicts) -> bool {
+    condition.is_some_and(|condition| verdicts.get(condition) == Some(&Some(false)))
+}
+
+/// The declarations the deployment keeps, each with the section the refusals report it by: the
+/// resources and outputs whose own conditions hold. The `Conditions` block itself is not among
+/// them — a condition may read no resource at all, which
+/// [`conditions_resource_refusal`] is what reports.
+fn kept_declarations(
+    template: &Template,
+    verdicts: &ConditionVerdicts,
+) -> Vec<(&'static str, Value)> {
+    let mut kept: Vec<(&'static str, Value)> = Vec::new();
+    for resource in &template.resources {
+        if !is_excluded(resource.condition.as_deref(), verdicts) {
+            kept.push((RESOURCES, evaluated_declaration(&resource.declaration)));
+        }
+    }
+    for output in &template.outputs {
+        if is_excluded(output.condition.as_deref(), verdicts) {
+            continue;
+        }
+        kept.push((OUTPUTS, output.value.clone()));
+        if let Some(name) = &output.export_name {
+            kept.push((OUTPUTS, name.clone()));
+        }
+    }
+    kept
+}
+
+/// [`excluded_dependency_refusal`] over one node: the first reference the deployment really
+/// MAKES to an excluded resource, however it is spelled — a `Ref`, the resource an
+/// `Fn::GetAtt` reads an attribute off, or an `Fn::Sub` variable standing for either.
+///
+/// An `Fn::If` is read down the branch its condition CHOOSES, as every other pass over the
+/// document the deployment reads is: the branch a condition
+/// does not choose is no part of that document, so a reference standing there is one the
+/// deployment never makes — which is how a template may name a resource one phase creates and
+/// another leaves out. A selection this pass cannot decide reads NEITHER branch, so nothing is
+/// refused for a reference that may never be made.
+fn reads_excluded(
+    node: &Value,
+    section: &str,
+    deployed: &Deployed<'_>,
+    depth: usize,
+) -> Option<String> {
+    if depth > template::MAX_TEMPLATE_DEPTH {
+        return None;
+    }
+    match node {
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| reads_excluded(item, section, deployed, depth + 1)),
+        Value::Object(members) => {
+            for (key, member) in members {
+                if key == template::FN_IF {
+                    if let Some(branch) = chosen_branch(member, deployed) {
+                        if let Some(message) =
+                            reads_excluded(branch, section, deployed, depth + 1)
+                        {
+                            return Some(message);
+                        }
+                    }
+                    continue;
+                }
+                let named: Option<String> = match (key.as_str(), member) {
+                    ("Ref", Value::String(name)) => Some(name.clone()),
+                    (template::FN_GET_ATT, argument) => {
+                        get_att_resource(argument).map(str::to_owned)
+                    }
+                    // An `Fn::Sub` variable stands for what a `Ref` or an `Fn::GetAtt` stands
+                    // for, which is the same dependency under another spelling.
+                    ("Fn::Sub", argument) => substituted_names(argument)
+                        .into_iter()
+                        .find(|name| deployed.excluded.contains(name.as_str())),
+                    _ => None,
+                };
+                if let Some(name) = named {
+                    if deployed.excluded.contains(name.as_str()) {
+                        return Some(unresolved_resource_dependency(&name, section));
+                    }
+                }
+                if let Some(message) = reads_excluded(member, section, deployed, depth + 1) {
+                    return Some(message);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// The branch one `Fn::If` chooses — "Fn::If: [condition_name, value_if_true,
+/// value_if_false]" — or `None` for an argument that is no such selection and for a condition
+/// this pass cannot decide.
+fn chosen_branch<'a>(argument: &'a Value, deployed: &Deployed<'_>) -> Option<&'a Value> {
+    let branches = argument.as_array()?;
+    let name = branches.first()?.as_str()?;
+    let holds = (*deployed.verdicts.get(name)?)?;
+    branches.get(if holds { 1 } else { 2 })
 }
 
 // ---------------------------------------------------------------------------
@@ -1583,6 +1882,16 @@ fn resources_read_in(
 /// The declared resources one `Fn::Sub` reads, honouring the substitution's own variable map
 /// exactly as [`substitution_refusal`] does.
 fn substituted_resources(argument: &Value, resources: &BTreeSet<&str>) -> Vec<String> {
+    substituted_names(argument)
+        .into_iter()
+        .filter(|name| resources.contains(name.as_str()))
+        .collect()
+}
+
+/// The names one `Fn::Sub` reads that its own variable map does not supply, each as the name a
+/// `Ref` would carry: the bare variable, or the first segment of a dotted reference, which is
+/// the resource an `Fn::GetAtt` would read the attribute off.
+fn substituted_names(argument: &Value) -> Vec<String> {
     let Some((source, variables)) = (match argument {
         Value::String(source) => Some((source.as_str(), None)),
         Value::Array(parts) => parts
@@ -1595,11 +1904,182 @@ fn substituted_resources(argument: &Value, resources: &BTreeSet<&str>) -> Vec<St
     };
     template::substitution_names(source)
         .into_iter()
-        .filter(|(name, path)| {
-            !supplied(variables, name, path.as_deref()) && resources.contains(name.as_str())
-        })
+        .filter(|(name, path)| !supplied(variables, name, path.as_deref()))
         .map(|(name, _)| name)
         .collect()
+}
+
+/// Every condition the `Conditions` block declares, with the verdict the values THIS request
+/// fixes give it: `Some(true)`/`Some(false)` for one this pass decides, and `None` for one it
+/// cannot — an operand it does not resolve, a name no condition is declared under, a chain that
+/// comes back to itself ([`condition_cycle_refusal`] is what refuses that), or a block past the
+/// work one pass spends on it.
+///
+/// Resolved ONCE per pass, which is what makes the block's cost linear in its own size: every
+/// condition is evaluated a single time however many others name it, and every later reader —
+/// which declarations the deployment keeps, which branch an `Fn::If` chooses — reads the answer
+/// off this map rather than evaluating the block again.
+type ConditionVerdicts = BTreeMap<String, Option<bool>>;
+
+/// The most condition nodes one pass evaluates. The `Conditions` block is caller-sized, so the
+/// work of resolving it is bounded outright as well as by the memo above: a block past the
+/// budget leaves its remaining conditions undecided, which the pass already treats as "cannot
+/// decide" and refuses nothing for.
+const MAX_CONDITION_EVALUATION_STEPS: usize = 20_000;
+
+/// [`ConditionVerdicts`] for one template's block, over the values this request puts in force.
+///
+/// The hops BETWEEN conditions are walked iteratively, over an explicit worklist in dependency
+/// order, so a block declaring a chain of conditions that each name the next costs no native
+/// stack at all: a condition's own expression is evaluated only once every condition it names
+/// already carries a verdict, and that evaluation then reads each of them off the memo. What
+/// recurses is one expression's own tree, bounded by [`template::MAX_TEMPLATE_DEPTH`] as every
+/// other walk over a template node is. A chain that comes back to a condition still being
+/// resolved leaves that condition undecided — no evaluation order satisfies it, and refusing it
+/// is [`condition_cycle_refusal`]'s own job.
+fn condition_verdicts(conditions: &Value, resolved: &Resolution<'_>) -> ConditionVerdicts {
+    let mut resolver = Resolver {
+        resolved,
+        verdicts: ConditionVerdicts::new(),
+        budget: MAX_CONDITION_EVALUATION_STEPS,
+    };
+    let Some(declared) = conditions.as_object() else {
+        return resolver.verdicts;
+    };
+    // What each condition NAMES, read once per condition: the graph the resolution order
+    // follows.
+    let mut names: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (name, expression) in declared {
+        let mut named: Vec<&str> = Vec::new();
+        conditions_named_in(expression, 0, &mut named);
+        names.insert(name.as_str(), named);
+    }
+    let mut resolving: BTreeSet<&str> = BTreeSet::new();
+    for start in declared.keys() {
+        // Each entry is a condition and whether what it names has been queued ahead of it.
+        let mut pending: Vec<(&str, bool)> = vec![(start.as_str(), false)];
+        while let Some((name, queued)) = pending.pop() {
+            if resolver.verdicts.contains_key(name) {
+                continue;
+            }
+            if resolver.spend().is_none() {
+                break;
+            }
+            if queued {
+                resolving.remove(name);
+                let verdict = declared
+                    .get(name)
+                    .and_then(|expression| resolver.boolean_verdict(expression, 0));
+                resolver.verdicts.insert(name.to_owned(), verdict);
+                continue;
+            }
+            if resolving.contains(name) {
+                // Reached again while it is still being resolved: the chain closes on itself,
+                // so this condition has no verdict at all.
+                resolver.verdicts.insert(name.to_owned(), None);
+                continue;
+            }
+            resolving.insert(name);
+            pending.push((name, true));
+            for next in names.get(name).into_iter().flatten() {
+                if !resolver.verdicts.contains_key(*next) {
+                    pending.push((next, false));
+                }
+            }
+        }
+    }
+    resolver.verdicts
+}
+
+/// The evaluation of one `Conditions` block: what its operands resolve against, the verdicts
+/// reached so far and the work left to spend on the rest.
+struct Resolver<'a> {
+    resolved: &'a Resolution<'a>,
+    verdicts: ConditionVerdicts,
+    budget: usize,
+}
+
+impl Resolver<'_> {
+    /// The verdict already reached for the condition `name`, and `None` for one this pass has
+    /// not decided. A pure read of the memo: the order [`condition_verdicts`] resolves the
+    /// block in is what puts the answer there first.
+    fn verdict_of(&self, name: &str) -> Option<bool> {
+        self.verdicts.get(name).copied().flatten()
+    }
+
+    /// The verdict one boolean expression carries: the condition functions are what a condition
+    /// is built from ([`CONDITION_FUNCTIONS`]), over operands the request's own parameter values
+    /// and the pseudo parameters it fixes resolve ([`Resolution`]).
+    fn boolean_verdict(&mut self, node: &Value, depth: usize) -> Option<bool> {
+        if depth > template::MAX_TEMPLATE_DEPTH {
+            return None;
+        }
+        self.spend()?;
+        let members = node.as_object()?;
+        if members.len() != 1 {
+            return None;
+        }
+        let (function, argument) = members.iter().next()?;
+        match function.as_str() {
+            // "Fn::Equals compares if two values are equal."
+            "Fn::Equals" => {
+                let operands = argument.as_array()?;
+                let left = self.operand_text(operands.first()?)?;
+                let right = self.operand_text(operands.get(1)?)?;
+                Some(left == right)
+            }
+            // "Fn::Not returns true for a condition that evaluates to false."
+            "Fn::Not" => {
+                Some(!self.boolean_verdict(argument.as_array()?.first()?, depth + 1)?)
+            }
+            // "Fn::And returns true if all the specified conditions evaluate to true."
+            "Fn::And" => {
+                let mut holds = true;
+                for operand in argument.as_array()? {
+                    holds &= self.boolean_verdict(operand, depth + 1)?;
+                }
+                Some(holds)
+            }
+            // "Fn::Or returns true if any one of the specified conditions evaluate to true."
+            "Fn::Or" => {
+                let mut holds = false;
+                for operand in argument.as_array()? {
+                    holds |= self.boolean_verdict(operand, depth + 1)?;
+                }
+                Some(holds)
+            }
+            // "Condition: … the name of a condition that evaluates to true or false." Read off
+            // the memo, which the resolution order has already filled for it.
+            CONDITION => self.verdict_of(argument.as_str()?),
+            _ => None,
+        }
+    }
+
+    /// The text one operand of a condition carries: a scalar states the text it spells, and a
+    /// `Ref` the value this request fixes for the name it carries. Anything else is an operand
+    /// this pass does not resolve.
+    fn operand_text(&mut self, node: &Value) -> Option<String> {
+        self.spend()?;
+        match node {
+            Value::String(text) => Some(text.clone()),
+            Value::Bool(flag) => Some(flag.to_string()),
+            Value::Number(number) => Some(number.to_string()),
+            Value::Object(members) if members.len() == 1 => {
+                let (function, argument) = members.iter().next()?;
+                if function != "Ref" {
+                    return None;
+                }
+                self.resolved.value_of(argument.as_str()?)
+            }
+            _ => None,
+        }
+    }
+
+    /// One node's worth of the work this pass spends on the block, or `None` once it is spent.
+    fn spend(&mut self) -> Option<()> {
+        self.budget = self.budget.checked_sub(1)?;
+        Some(())
+    }
 }
 
 /// Record one name as a resource the block read, where it names a declared resource and is not
@@ -1619,6 +2099,121 @@ fn conditions_read_resources(read: &[String]) -> String {
          the Conditions block of the template",
         read.join(", ")
     )
+}
+
+/// `Some(message)` for a `Conditions` block in which a condition depends — directly, or through
+/// the other conditions it names — on ITSELF.
+///
+/// A condition is evaluated by evaluating the conditions it names, so a chain that comes back to
+/// a condition still being evaluated has no value at any of its members: no evaluation order
+/// satisfies it, exactly as no creation order satisfies a cycle among resources
+/// ([`cycle_refusal`]). The block is resolved in the order the body declares it
+/// ([`super::declaration_order`]), and the refusal names the EDGE that closed the cycle — the
+/// condition being resolved, and the one it named that was already being resolved — which is the
+/// pair whose author has to break the chain.
+fn condition_cycle_refusal(deployed: &str, template: &Template) -> Option<String> {
+    let conditions = template.conditions.as_object()?;
+    let declared = super::declaration_order::section_keys(deployed, CONDITIONS);
+    let mut order: Vec<&str> = declared
+        .iter()
+        .map(String::as_str)
+        .filter(|name| conditions.contains_key(*name))
+        .collect();
+    // ...and then any the body does not declare, which is where an expansion's own conditions
+    // stand ([`super::declaration_order`]).
+    for name in conditions.keys() {
+        if !order.contains(&name.as_str()) {
+            order.push(name.as_str());
+        }
+    }
+    let mut settled: BTreeSet<&str> = BTreeSet::new();
+    for name in order {
+        let mut resolving: Vec<&str> = Vec::new();
+        if let Some(message) = closing_condition_edge(name, conditions, &mut resolving, &mut settled)
+        {
+            return Some(message);
+        }
+    }
+    None
+}
+
+/// How long a chain of conditions this pass follows: a condition is resolved by resolving the
+/// conditions it names, so the walk's own depth is caller-controlled. The bound keeps a
+/// caller-sized `Conditions` block from driving the walk arbitrarily deep; a chain longer than
+/// this is left unjudged rather than refused, exactly as a condition this pass cannot decide
+/// is.
+const MAX_RESOLVED_CONDITION_CHAIN: usize = 256;
+
+/// [`condition_cycle_refusal`] over one condition: the first edge, reached from `name`, that
+/// names a condition `resolving` is already resolving.
+///
+/// `settled` carries the conditions already resolved without a cycle, so each is walked once
+/// however many others name it.
+fn closing_condition_edge<'a>(
+    name: &'a str,
+    conditions: &'a ::serde_json::Map<String, Value>,
+    resolving: &mut Vec<&'a str>,
+    settled: &mut BTreeSet<&'a str>,
+) -> Option<String> {
+    if settled.contains(name) || resolving.len() >= MAX_RESOLVED_CONDITION_CHAIN {
+        return None;
+    }
+    let Some(expression) = conditions.get(name) else {
+        // A name no condition is declared under names nothing to resolve; the unresolved
+        // dependency it is stays [`unresolved_refusal`]'s to report.
+        return None;
+    };
+    resolving.push(name);
+    let mut named: Vec<&str> = Vec::new();
+    conditions_named_in(expression, 0, &mut named);
+    for next in named {
+        if resolving.contains(&next) {
+            return Some(circular_condition_dependency(name, next));
+        }
+        if let Some(message) = closing_condition_edge(next, conditions, resolving, settled) {
+            return Some(message);
+        }
+    }
+    resolving.pop();
+    settled.insert(name);
+    None
+}
+
+/// The conditions one condition's expression names, in the order it names them: a condition
+/// names another by its logical name, as `{"Condition": "<name>"}`, however deeply the
+/// expression nests the reference.
+fn conditions_named_in<'a>(node: &'a Value, depth: usize, named: &mut Vec<&'a str>) {
+    if depth > template::MAX_TEMPLATE_DEPTH {
+        return;
+    }
+    match node {
+        Value::Array(items) => {
+            for item in items {
+                conditions_named_in(item, depth + 1, named);
+            }
+        }
+        Value::Object(members) => {
+            for (key, member) in members {
+                if key == CONDITION {
+                    if let Some(name) = member.as_str() {
+                        if !named.contains(&name) {
+                            named.push(name);
+                        }
+                    }
+                }
+                conditions_named_in(member, depth + 1, named);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// How a chain of conditions that comes back to one still being resolved is refused: the two
+/// conditions the closing edge runs between, worded as the service words it — fixed text around
+/// the pair, which is the offending pair of the template the request carried, and no closing
+/// period.
+fn circular_condition_dependency(from: &str, to: &str) -> String {
+    format!("Template format error: Found circular condition dependency between {from} and {to}")
 }
 
 // ---------------------------------------------------------------------------
@@ -1725,6 +2320,89 @@ fn states_a_nameless_export(declaration: &Value) -> bool {
 /// The output member that publishes its value for other stacks to import.
 const EXPORT: &str = "Export";
 
+/// `Some(message)` for an output whose `Export.Name` carries a character an export name may
+/// not, naming that output.
+///
+/// An export name is the handle other stacks import a value by, and the handle is spelled from
+/// a fixed alphabet: "the Name field of every Export member must be specified and consist only
+/// of alphanumeric characters, colons, or hyphens", which is the rule the refusal itself
+/// states. A name stated EMPTY states no handle either, so it is refused the same way.
+///
+/// Only a name the DOCUMENT fixes is read — a `Name` stated as text; one an expression computes
+/// is held to what it may read by [`export_name_refusal`]. The output reported is the FIRST one
+/// the body declares ([`super::declaration_order`]), which is where its author reads it.
+fn export_name_characters_refusal(deployed: &str, template: &Template) -> Option<String> {
+    super::declaration_order::as_declared(
+        deployed,
+        super::declaration_order::OUTPUTS,
+        &template.outputs,
+        |output| output.key.as_str(),
+    )
+    .into_iter()
+    .find(|output| {
+        output
+            .export_name
+            .as_ref()
+            .and_then(Value::as_str)
+            .is_some_and(|name| !spelled_as_an_export_name(name))
+    })
+    .map(|output| export_name_characters(&output.key))
+}
+
+/// Whether one export name is spelled from the alphabet an export name is spelled from.
+fn spelled_as_an_export_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == ':' || character == '-')
+}
+
+/// How an output whose export name is spelled with anything else is refused: the OUTPUT is
+/// named — that is the declaration whose author has to change it — followed by the clause
+/// stating what every export name has to be, as the service words it.
+fn export_name_characters(key: &str) -> String {
+    format!(
+        "Template format error: Output {key} is malformed. The Name field of every Export \
+         member must be specified and consist only of alphanumeric characters, colons, or \
+         hyphens."
+    )
+}
+
+/// The most characters an export name may carry, which its own refusal states.
+const EXPORT_NAME_MAX_CHARS: usize = 256;
+
+/// `Some(message)` for an output whose `Export.Name` is longer than an export name may be,
+/// naming that output.
+///
+/// Read the same way the alphabet rule reads it ([`export_name_characters_refusal`]): only a
+/// name the document fixes is measured, and the output reported is the first the body declares.
+fn export_name_length_refusal(deployed: &str, template: &Template) -> Option<String> {
+    super::declaration_order::as_declared(
+        deployed,
+        super::declaration_order::OUTPUTS,
+        &template.outputs,
+        |output| output.key.as_str(),
+    )
+    .into_iter()
+    .find(|output| {
+        output
+            .export_name
+            .as_ref()
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.chars().count() > EXPORT_NAME_MAX_CHARS)
+    })
+    .map(|output| export_name_too_long(&output.key))
+}
+
+/// How an output whose export name is longer than that is refused: the OUTPUT is named, then
+/// the clause stating the bound, as the service words it.
+fn export_name_too_long(key: &str) -> String {
+    format!(
+        "Template format error: Output {key} is malformed. The Name field of every Export \
+         member must not be longer than {EXPORT_NAME_MAX_CHARS} characters."
+    )
+}
+
 /// The member of it that states the name they import it by.
 const NAME: &str = "Name";
 
@@ -1745,6 +2423,53 @@ fn malformed_export_name(key: &str) -> String {
     format!(
         "Template format error: Output {key} is malformed.  The Name field of Export must not \
          depend on any resources, imported values, or Fn::GetAZs."
+    )
+}
+
+/// `Some(message)` for an `Outputs` section publishing the same export NAME twice or more,
+/// naming each name it declares more than once.
+///
+/// An export name is the single handle other stacks import a value by — "the Name value can't
+/// use Ref or GetAtt functions" and it must be unique — so two outputs publishing under one
+/// name publish no determinate value under it: the template is refused rather than deployed
+/// with one of the two silently winning the export.
+///
+/// Only the names the DOCUMENT fixes are compared, a `Name` stated as text: a name an
+/// expression computes is held to what it may read by [`export_name_refusal`], and two such
+/// expressions are not shown to collide by the document alone. The names are reported in the
+/// order the body declares the outputs that publish them
+/// ([`super::declaration_order`]), which is where their author reads them.
+///
+/// A rule about what the DEPLOYMENT would publish rather than about the document's own
+/// declarations, so only a body submitted for deployment is held to it.
+fn duplicate_export_name_refusal(deployed: &str, template: &Template) -> Option<String> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut duplicated: Vec<&str> = Vec::new();
+    for output in super::declaration_order::as_declared(
+        deployed,
+        super::declaration_order::OUTPUTS,
+        &template.outputs,
+        |output| output.key.as_str(),
+    ) {
+        let Some(name) = output.export_name.as_ref().and_then(Value::as_str) else {
+            continue;
+        };
+        if !seen.insert(name) && !duplicated.contains(&name) {
+            duplicated.push(name);
+        }
+    }
+    (!duplicated.is_empty()).then(|| duplicate_export_names(&duplicated))
+}
+
+/// How a template publishing one export name twice is refused: the SECTION is named — the
+/// collision is between its declarations rather than inside one of them — then the names it
+/// declares more than once, and the sentence stating what each export needs, as the service
+/// words it.
+fn duplicate_export_names(names: &[&str]) -> String {
+    format!(
+        "Template format error: The Outputs section contains duplicate Export names: [{}]. \
+         Specify a unique name for each export.",
+        names.join(", ")
     )
 }
 

@@ -506,6 +506,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // value for every optional member the request omitted, so a later read answers
         // what the schedule will be invoked under rather than only what was stated.
         crate::state::fill_server_defaults(&mut record);
+        // WHO the invocations of this schedule are made as: a session of the execution role
+        // it names. It is held while THIS request is being served, because minting one
+        // records a credential in the store that verifies requests and only a request
+        // reaches that store, while the invocations are made later by this store's own clock
+        // (`crate::state::target_role_session`).
+        let execution_role = record.target.role_arn.clone();
         store.schedules.insert(key, record);
         // A schedule is INVOKED, not just stored: the clock that performs the
         // occurrences its expression names is armed here, so a client that writes
@@ -513,6 +519,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // schedule asked for. The store's guard is released first — arming takes
         // the same lock.
         drop(store);
+        crate::state::hold_target_role_session(
+            &*self.engine,
+            ctx.credential_store(),
+            &execution_role,
+        );
         crate::state::drive_invocation_clock(&self.engine, ctx.callback());
 
         Ok(CreateScheduleOutput { schedule_arn: arn })

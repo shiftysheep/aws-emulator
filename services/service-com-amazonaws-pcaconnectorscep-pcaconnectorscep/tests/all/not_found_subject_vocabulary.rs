@@ -277,7 +277,7 @@ fn rows() -> Vec<Row> {
 }
 
 /// Every operation that answers this error reports the SAME word in its sentence and in
-/// `ResourceType`, and that word is the TYPE of the resource that was not found.
+/// `ResourceType`, and which word it is follows from HOW the call reached the resource.
 #[tokio::test]
 async fn a_not_found_names_one_word_in_its_sentence_and_in_its_resource_type() {
     for row in rows() {

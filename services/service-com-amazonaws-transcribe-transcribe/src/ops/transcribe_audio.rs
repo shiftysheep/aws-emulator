@@ -1322,7 +1322,8 @@ fn unsupported_redaction_language_message() -> String {
 ///
 /// `Transcript` is the same reading as text: the words of each utterance separated by
 /// single spaces with its punctuation attached to the word it follows, which is how a
-/// transcript is written.
+/// transcript is written (`crate::state::sentence_reading`, the one reading the batch
+/// families' documents are written with too).
 ///
 /// Two LAYERS over that word stream are reported where the request asked for them, exactly
 /// as the batch families report them in their transcript documents: the SPEAKER each word
@@ -1376,7 +1377,7 @@ fn results_of(
             vocabulary_filter_match: None,
             redactions: None,
         });
-        sentences.push(format!("{}{SENTENCE_PUNCTUATION}", spoken.join(" ")));
+        sentences.push(crate::state::sentence_reading(&spoken));
     }
     TranscribeAudioResults {
         transcript: Some(sentences.join(" ")),
@@ -1384,12 +1385,14 @@ fn results_of(
     }
 }
 
-/// The punctuation mark a transcript closes a sentence with.
+/// The punctuation mark a transcript closes a sentence with, which is this service's one
+/// spelling of it (`crate::state::SENTENCE_PUNCTUATION`): the document a finished batch job
+/// serves closes its sentences with the same mark.
 ///
 /// The speech recovered from the media is divided into UTTERANCES — stretches of speech
 /// the audio itself bounds — and the end of one is the end of what was said, which a
 /// transcript writes as a full stop.
-const SENTENCE_PUNCTUATION: &str = ".";
+const SENTENCE_PUNCTUATION: &str = crate::state::SENTENCE_PUNCTUATION;
 
 /// Where a request's `OutputConfiguration` has this service write the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]

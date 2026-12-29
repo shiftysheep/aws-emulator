@@ -66,7 +66,10 @@ const START_OPERATIONS: &[(&str, &str)] = &[
 ];
 
 /// `leading`, padded with `q` or cut, to exactly `characters` ASCII characters.
-fn padded(leading: &str, characters: usize) -> String {
+///
+/// Shared with the other suites over this member, which hold their values to the same bound
+/// (`crate::execution_trace_header_round_trip`).
+pub(crate) fn padded(leading: &str, characters: usize) -> String {
     let mut value = leading.to_string();
     value.truncate(characters);
     while value.len() < characters {
@@ -77,7 +80,10 @@ fn padded(leading: &str, characters: usize) -> String {
 
 /// A tracing header of X-Ray's own form, padded out to `characters` with a field of the
 /// caller's own — the shape a client's real header has.
-fn tracing_header_of(characters: usize) -> String {
+///
+/// Shared with the other suites over this member
+/// (`crate::execution_trace_header_round_trip`).
+pub(crate) fn tracing_header_of(characters: usize) -> String {
     padded(
         &format!("Root={SUPPLIED_ROOT};Sampled=0;Fill="),
         characters,

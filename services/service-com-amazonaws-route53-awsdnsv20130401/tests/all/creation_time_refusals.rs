@@ -538,11 +538,19 @@ struct AddressRow {
 
 /// The rows walk the special-use ranges the member's own documentation points
 /// at — RFC 1918 private use, RFC 5735 special-use IPv4 (this network,
-/// loopback, link-local, multicast, the reserved block and the broadcast
-/// address), RFC 6598's shared address space, and RFC 5156 special-use IPv6
-/// (the unique-local prefix, loopback, the unspecified address, link-local and
-/// multicast) — each on an address the issue did not cite, beside the addresses
-/// that ARE routable, the model's own IPv4 and IPv6 examples among them.
+/// loopback, link-local, the IETF protocol assignments, the relay anycast, the
+/// benchmarking block, the three TEST-NET blocks, multicast, the reserved block
+/// and the broadcast address), RFC 6598's shared address space, and RFC 5156
+/// special-use IPv6 (the unique-local prefix, loopback, the unspecified
+/// address, link-local, multicast, the documentation block and the transition
+/// blocks) — each on an address the issue did not cite, beside the addresses
+/// that ARE routable, one just outside several of those blocks among them.
+///
+/// The addresses the member's documentation GIVES AS EXAMPLES are examples of
+/// the FORM a value takes ("four values between 0 and 255, separated by
+/// periods"), and they are drawn from the documentation blocks the same
+/// member's constraint paragraph rules out, so they are refused like every
+/// other address of those blocks.
 const ADDRESS_ROWS: &[AddressRow] = &[
     AddressRow {
         case: "an RFC 1918 10/8 address",
@@ -616,13 +624,59 @@ const ADDRESS_ROWS: &[AddressRow] = &[
     },
     AddressRow {
         case: "a routable IPv4 address",
-        address: "198.51.100.7",
+        address: "8.8.8.7",
         verdict: Verdict::Served,
     },
     AddressRow {
-        case: "the IPv4 address the member's documentation gives as an example",
+        case: "an address of the IETF protocol assignments",
+        address: "192.0.0.8",
+        verdict: Verdict::Forbidden,
+    },
+    AddressRow {
+        case: "a TEST-NET-1 address, which is the IPv4 address the member's documentation \
+               gives as an example of the form",
         address: "192.0.2.44",
+        verdict: Verdict::Forbidden,
+    },
+    AddressRow {
+        case: "the last address of the TEST-NET-1 block",
+        address: "192.0.2.255",
+        verdict: Verdict::Forbidden,
+    },
+    AddressRow {
+        case: "the address just past the TEST-NET-1 block",
+        address: "192.0.3.1",
         verdict: Verdict::Served,
+    },
+    AddressRow {
+        case: "a 6to4 relay anycast address",
+        address: "192.88.99.1",
+        verdict: Verdict::Forbidden,
+    },
+    AddressRow {
+        case: "an address of the benchmarking block",
+        address: "198.18.0.1",
+        verdict: Verdict::Forbidden,
+    },
+    AddressRow {
+        case: "the last address of the benchmarking block",
+        address: "198.19.255.254",
+        verdict: Verdict::Forbidden,
+    },
+    AddressRow {
+        case: "a TEST-NET-2 address",
+        address: "198.51.100.7",
+        verdict: Verdict::Forbidden,
+    },
+    AddressRow {
+        case: "the address just past the TEST-NET-2 block",
+        address: "198.51.101.7",
+        verdict: Verdict::Served,
+    },
+    AddressRow {
+        case: "a TEST-NET-3 address",
+        address: "203.0.113.44",
+        verdict: Verdict::Forbidden,
     },
     AddressRow {
         case: "a unique-local IPv6 address",
@@ -650,8 +704,34 @@ const ADDRESS_ROWS: &[AddressRow] = &[
         verdict: Verdict::Forbidden,
     },
     AddressRow {
-        case: "the IPv6 address the member's documentation gives as an example",
+        case: "an IPv6 documentation address, which is the IPv6 address the member's \
+               documentation gives as an example of the form",
         address: "2001:db8:85a3::abcd:1:2345",
+        verdict: Verdict::Forbidden,
+    },
+    AddressRow {
+        case: "a Teredo address",
+        address: "2001:0:1234::5678",
+        verdict: Verdict::Forbidden,
+    },
+    AddressRow {
+        case: "a 6to4 address",
+        address: "2002:c000:204::1",
+        verdict: Verdict::Forbidden,
+    },
+    AddressRow {
+        case: "an address of the deprecated 6bone block",
+        address: "3ffe::1",
+        verdict: Verdict::Forbidden,
+    },
+    AddressRow {
+        case: "a routable IPv6 address",
+        address: "2600:1f14:85a3::abcd:1:2345",
+        verdict: Verdict::Served,
+    },
+    AddressRow {
+        case: "the address just past the IPv6 documentation block",
+        address: "2001:db9::1",
         verdict: Verdict::Served,
     },
 ];
@@ -779,7 +859,7 @@ async fn an_update_cannot_repoint_a_public_health_check_at_an_unroutable_address
         &router,
         "POST",
         "/2013-04-01/healthcheck",
-        &create_health_check_body("repoint", "<IPAddress>198.51.100.8</IPAddress>"),
+        &create_health_check_body("repoint", "<IPAddress>8.8.8.8</IPAddress>"),
     )
     .await;
     assert_eq!(

@@ -25,8 +25,9 @@
 //!
 //! 3. THE DELETED RECORD. `DeleteDatasetGeneration` "deletes the record of a dataset
 //!    generation", so the generation stops resolving: a read of it afterwards is the modelled
-//!    404. A call on a generation of a dataset the account does not hold is refused about the
-//!    DATASET, since the dataset is resolved first.
+//!    404. The DELETE reports the resource its path addressed — the generation — however much
+//!    of the path failed to resolve, the dataset's own absence included, while a READ addressed
+//!    at a dataset the account does not hold is refused about the dataset.
 //!
 //! Three crates have to agree for a row to hold — CloudWatch Logs holds the agent's traces, the
 //! AgentCore control plane owns the dataset, and this data plane owns the generation — and all
@@ -712,9 +713,9 @@ async fn a_deleted_generation_stops_resolving() {
         "expected a deleted generation to stop resolving, got {status} with {gone}"
     );
 
-    // (case, the path a call addresses, the method, the sentence it is refused with). A dataset
-    // the account does not hold is named by the refusal; a dataset that holds no such
-    // generation names the generation instead.
+    // (case, the path a call addresses, the method, the sentence it is refused with). A DELETE
+    // reports the resource its path addressed, the generation, however much of the path failed
+    // to resolve \u2014 the dataset's own absence included.
     let absent_dataset = "no_such_dataset";
     let other_dataset = given_dataset(&router, "deletion_other").await;
     once_active(&router, &other_dataset).await;
@@ -729,7 +730,7 @@ async fn a_deleted_generation_stops_resolving() {
             "a delete of a generation of a dataset that is not there",
             format!("/datasets/{absent_dataset}/generations/{generation_id}"),
             "DELETE",
-            "Dataset not found",
+            "Dataset generation not found",
         ),
         (
             "a read of a generation another dataset does not hold",

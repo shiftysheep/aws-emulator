@@ -215,15 +215,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let group_vpc_id = group.vpc_id.clone().unwrap_or_default();
 
         // "You cannot use this feature with default security groups"
-        // (`AssociateSecurityGroupVpc`) — refused on the same terms as the default VPC
-        // above: an attribute of the resource, not of the request, forbids the action.
+        // (`AssociateSecurityGroupVpc`): what the request asked for is something the FEATURE
+        // does not do for the group it named, which is a refusal of a VALUE the request
+        // carried and not of the caller's permission to make the call — so it is answered
+        // under EC2's parameter-value code, in the fixed sentence EC2 words that refusal with
+        // ([`crate::state::DEFAULT_SECURITY_GROUP_ASSOCIATION_UNSUPPORTED_MESSAGE`]), exactly
+        // as the primary-VPC refusal below is. The sentence names neither the group nor the
+        // VPC: the caller sent both, and what it does not know is that the feature is not
+        // offered for a group the service created with the VPC.
         if store.is_default_security_group(&input.group_id) {
-            return Err(crate::scaffolded::Scaffolded::operation_not_permitted(
-                format!(
-                    "The security group '{group_id}' is a default security group, which \
-                     cannot be associated with another VPC",
-                    group_id = input.group_id,
-                ),
+            return Err(state::invalid_parameter_value(
+                state::DEFAULT_SECURITY_GROUP_ASSOCIATION_UNSUPPORTED_MESSAGE,
             ));
         }
 

@@ -1403,6 +1403,11 @@ pub struct ListingRevision {
     /// The caller and instant of the change set that recorded this revision.
     pub created_by: String,
     pub created_at_ms: i64,
+    /// The data assets a published DATA PRODUCT packaged when this revision was recorded,
+    /// in the order the product listed them — the members a product listing groups the
+    /// catalog records of ([`data_product_listing_items`]). EMPTY for an asset listing,
+    /// which records one asset and packages nothing.
+    pub member_items: Vec<StoredDataProductItem>,
     /// That change set's `clientToken`, so a replay of it is answered with this
     /// revision rather than recording a second one.
     pub client_token: Option<String>,
@@ -1545,9 +1550,9 @@ pub fn listing_item(
             forms: listing_forms(&revision.forms),
             glossary_terms: Some(detailed_glossary_terms(&revision.glossary_terms)),
             owning_project_id: Some(revision.owning_project_id.clone()),
-            // The assets of a data product listing come from the data product's own
-            // record, which no store holds yet.
-            items: None,
+            // The catalog records of the data assets this published product revision
+            // packages ([`data_product_listing_items`]), grouped under the product.
+            items: Some(data_product_listing_items(domain, &revision.member_items)),
         });
     }
     ListingItem::assetListing(AssetListing {

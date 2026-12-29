@@ -3,9 +3,9 @@
 //! The rules this module derives rather than stores, each over a SET of inputs: which
 //! of a queue's records each receive path serves, where in the stream delivery begins, and which
 //! receipt handles a queue can act on — a value it holds no record under resolves on NO path,
-//! whatever it is written like, and the entry carrying it is reported in the sentence the record
-//! surface words that fault with for the FORM the value is written in
-//! ([`receipt_handle_not_valid_message`]), while a handle this queue DID issue whose record has
+//! whatever it is written like, and the entry carrying it is reported in the ONE sentence the
+//! record surface words that fault with
+//! ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]), while a handle this queue DID issue whose record has
 //! left flight earns the other sentence a visibility update states
 //! ([`RECORD_NOT_AVAILABLE_FOR_VISIBILITY_MESSAGE`]). The same
 //! wording is pinned on the wire — through real requests, over every batch operation and every
@@ -176,7 +176,7 @@ fn a_handle_addresses_its_record_through_the_path_that_record_is_on() {
             "case {case:?}: expected the other path to report the entry, got {refused:?}"
         );
         assert_eq!(
-            record_entry_failure_message(refused, "handle"),
+            record_entry_failure_message(refused),
             format!(
                 "The receipt handle was returned by {}.",
                 expected.receive_operation()
@@ -186,7 +186,7 @@ fn a_handle_addresses_its_record_through_the_path_that_record_is_on() {
         // Every batch of the surface words that same fact identically, the acknowledgements
         // included: the other-path sentence belongs to the entry and not to the operation.
         assert_eq!(
-            record_entry_failure_message(refused, "handle"),
+            record_entry_failure_message(refused),
             format!(
                 "The receipt handle was returned by {}.",
                 expected.receive_operation()
@@ -431,15 +431,12 @@ fn delivery_begins_at_the_configured_position_raised_to_the_trim_horizon() {
 
 /// RULE: a receipt handle a queue holds no record under resolves on NEITHER record path, however
 /// the value is written — so the entry carrying it fails — and the sentence it is reported in is
-/// selected by the FORM the value is written in, whichever record path the operation addresses: a
-/// value written wholly in the alphabet a receive hands a handle out in is quoted back as no valid
-/// receipt handle, and any other value earns the fixed format sentence.
+/// ONE fixed sentence, whichever record path the operation addresses and however the value reads:
+/// nothing of the value reaches the message, which is why the entry echoes it in its own member.
 #[test]
-fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_is_worded_by_its_form() {
-    // The sentences, spelled out rather than rebuilt: the text is what a client matches on, so the
-    // cases state both templates literally.
-    let fixed = "The input receipt handle is invalid.".to_string();
-    let quoted = |value: &str| format!("The input receipt handle {value:?} is not a valid receipt handle.");
+fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_one_sentence() {
+    // The sentence, spelled out rather than borrowed: the text is what a client matches on.
+    let fixed = "The receipt handle is not valid.".to_string();
 
     let now = anchor() + Duration::from_secs(10);
     let lapsed = now - Duration::from_secs(1);
@@ -451,8 +448,8 @@ fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_is_worded_by
     // written: a word, values carrying each character no encoded token does, a digest, a complete
     // encoded token, an unterminated group of the same alphabet, a token of the very form a receive
     // mints ([`receipt_handle`]), one character, a value at the longest its own member admits
-    // ([`MAX_RECEIPT_HANDLE_LENGTH`]) and one past it — and the sentence each earns follows the
-    // form alone.
+    // ([`MAX_RECEIPT_HANDLE_LENGTH`]) and one past it — and every one of them earns the same
+    // sentence, which is the rule.
     let minted = receipt_handle(&queue_arn(DEFAULT_REGION, "q", anchor()), "r", 1);
     let rows: Vec<(&str, String, String)> = vec![
         ("a word", "not-a-handle".to_string(), fixed.clone()),
@@ -471,32 +468,32 @@ fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_is_worded_by
             "handle\u{00e9}".to_string(),
             fixed.clone(),
         ),
-        ("a hex digest", "0".repeat(64), quoted(&"0".repeat(64))),
+        ("a hex digest", "0".repeat(64), fixed.clone()),
         (
             "a complete encoded token",
             "bm90LWEtcmVjZWlwdC1oYW5kbGU=".to_string(),
-            quoted("bm90LWEtcmVjZWlwdC1oYW5kbGU="),
+            fixed.clone(),
         ),
         (
             "an unterminated group of the same alphabet",
             "bm90LWlzc3VlZC1oZXJl".to_string(),
-            quoted("bm90LWlzc3VlZC1oZXJl"),
+            fixed.clone(),
         ),
         (
             "a handle a receive would hand out",
             minted.clone(),
-            quoted(&minted),
+            fixed.clone(),
         ),
-        ("one character", "a".to_string(), quoted("a")),
+        ("one character", "a".to_string(), fixed.clone()),
         (
             "a value at the longest the member admits",
             "A".repeat(MAX_RECEIPT_HANDLE_LENGTH),
-            quoted(&"A".repeat(MAX_RECEIPT_HANDLE_LENGTH)),
+            fixed.clone(),
         ),
         (
             "a value one character past that length",
             "A".repeat(MAX_RECEIPT_HANDLE_LENGTH + 1),
-            quoted(&"A".repeat(MAX_RECEIPT_HANDLE_LENGTH + 1)),
+            fixed.clone(),
         ),
     ];
     for (case, value, expected) in rows {
@@ -536,10 +533,9 @@ fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_is_worded_by
                 );
             }
             // ...and the sentence that miss is reported in, spelled out here rather than borrowed
-            // from the producer: the quoted-value sentence for a value written as one of the tokens
-            // a receive hands out, and the fixed format sentence for every other value, whichever
-            // path the operation addresses.
-            let stated = record_entry_failure_message(RecordEntry::HandleNotValid, &value);
+            // from the producer: one fixed sentence for every value, whichever path the operation
+            // addresses and however the value reads.
+            let stated = record_entry_failure_message(RecordEntry::HandleNotValid);
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected the entry to state {expected:?}, got {stated:?}"

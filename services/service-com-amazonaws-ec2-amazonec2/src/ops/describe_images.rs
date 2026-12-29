@@ -571,12 +571,13 @@ fn flag(value: Option<bool>) -> Vec<String> {
         .collect()
 }
 
-/// A modelled timestamp as a filter value: the ISO 8601 UTC rendering the
-/// `image-watermark.*` filters document.
+/// A modelled timestamp as a filter value: the spellings of the instant this service reports
+/// it in ([`crate::state::filter_timestamp_values`], which is where that rule lives), which is
+/// what the `image-watermark.*` filters compare against.
 fn timestamp(value: Option<&::aws_smithy_types::DateTime>) -> Vec<String> {
-    value
-        .and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok())
+    crate::state::filter_timestamp_values(value.copied())
         .into_iter()
+        .map(::std::borrow::Cow::into_owned)
         .collect()
 }
 

@@ -35,6 +35,13 @@
 //!   corpus, fixtures `lambda-delete-layer-version-layer-name-length-bounds` (step `task#1`)
 //!   and `lambda-get-layer-version-policy-name-length-edge` (step `task#5`), where a name past
 //!   that maximum earns the expression clause before the bound clause.
+//! * `CheckpointDurableExecution$CheckpointToken` and every other member targeting
+//!   `com.amazonaws.lambda#CheckpointToken` (`@length(min: 1, max: 2048)`), recorded from the
+//!   refusal of an EMPTY token, which breaks the expression and the minimum at once and is
+//!   answered with the expression clause before the bound clause.
+//!   `com.amazonaws.lambda#CallbackId` declares the same expression and so shares that row,
+//!   which changes nothing about it: that member is refused opaquely, with no clause at all
+//!   ([`super::opaque_members`]).
 //!
 //! Every other member is stated BOUND FIRST — among them the `DurableExecutionName`,
 //! `LogGroup`, `StatementId`, `LayerVersionArn`, `SourceOwner`, `RevisionId` and
@@ -68,6 +75,7 @@ fn stated_before_its_bound(pattern: &str) -> bool {
         crate::state::VERSION_WITH_LATEST_PUBLISHED_PATTERN,
         crate::state::LAYER_PERMISSION_ALLOWED_ACTION_PATTERN,
         crate::state::CODE_SIGNING_CONFIG_ARN_PATTERN,
+        crate::state::CHECKPOINT_TOKEN_PATTERN,
         super::published_patterns::DECLARED_LAYER_NAME_PATTERN,
     ]
     .contains(&pattern)

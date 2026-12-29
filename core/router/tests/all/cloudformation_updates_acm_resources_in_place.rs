@@ -31,17 +31,20 @@
 //! ACM's own read resolves the one the stack reports.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 // The awsQuery form encoder, the XML element readers and the keyed-list pairing this crate
 // writes ONCE (`tests/all/query_wire.rs`): "Nothing new should write another one — call this
 // module."
-use super::query_wire::{form_encode, opt_element, physical_ids_of};
+use super::query_wire::{opt_element, physical_ids_of};
+// ...and the router these two services are mounted on, the `Authorization` header that routes a
+// request, and the two wires they are reached over, which this crate writes ONCE as well
+// (`tests/all/cloudformation_acm_acme_estate.rs`): every copy of a caller carries another copy
+// of the router's whole dispatch future into the one test binary this crate links.
+use super::cloudformation_acm_acme_estate::{acm, build_router, cloudformation};
 
 /// How long the suite goes on polling for an outcome that is already due, and how often: a
 /// stack settles on its own clock, so the wait is for the CONDITION rather than for a span.
@@ -70,87 +73,6 @@ const PRIVATE_CA: &str = "arn:aws:acm-pca:us-west-2:000000000000:certificate-aut
 /// told about, which shows nothing about the role.
 const ROLE: &str = "arn:aws:iam::000000000000:role/acme-enrolment";
 const OTHER_ROLE: &str = "arn:aws:iam::000000000000:role/acme-enrolment-standby";
-
-/// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
-/// `core/router/src/lib.rs` mounts them. Request authentication is off, as in every other
-/// suite here; the in-process callback CloudFormation makes signs its request either way (the
-/// credential scope is what routes it).
-fn build_router() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_cloudformation_cloudformation::EmulatedService::new(Arc::clone(
-            &engine,
-        )),
-    );
-    router.register_service(
-        service_com_amazonaws_acm_certificatemanager::EmulatedService::new(engine),
-    );
-    router
-}
-
-/// A SigV4 `Authorization` header whose credential scope names `service` in `region`, which
-/// is what routes the request and what each handler reads its Region from. The signature is
-/// never checked: this router runs with request authentication off.
-fn authorization(service: &str, region: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{region}/{service}/aws4_request, \
-         SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000"
-    )
-}
-
-/// Call one CloudFormation operation over its awsQuery wire, signed for `region`.
-async fn cloudformation(
-    router: &MultiServiceRouter,
-    region: &str,
-    action: &str,
-    members: &[(&str, &str)],
-) -> (u16, String) {
-    let mut body = format!("Action={action}&Version=2010-05-15");
-    for (key, value) in members {
-        body.push('&');
-        body.push_str(&form_encode(key));
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("cloudformation.{region}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization("cloudformation", region))
-        .body(Bytes::from(body))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let payload = String::from_utf8_lossy(response.body()).to_string();
-    (status, payload)
-}
-
-/// Call one ACM operation over its awsJson1_1 wire, signed for `region`.
-async fn acm(
-    router: &MultiServiceRouter,
-    region: &str,
-    operation: &str,
-    body: &Value,
-) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("acm.{region}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("CertificateManager.{operation}"))
-        .header("authorization", authorization("acm", region))
-        .body(Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let payload: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    (status, payload)
-}
 
 /// One ACM read that addresses a resource by `member`, as `(status, body)`.
 async fn acm_read(

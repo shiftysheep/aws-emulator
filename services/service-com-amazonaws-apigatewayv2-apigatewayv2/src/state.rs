@@ -35,6 +35,9 @@ pub mod authorizer_type;
 pub mod cors;
 pub mod cors_origin;
 pub mod duplicate_identity;
+// Which `EndpointType` a custom domain name of this api type is served through — one rule for
+// both writers of a domain name.
+pub mod domain_name_endpoint_type;
 pub mod domain_name_transport;
 pub mod ec2_subnets;
 pub mod integration_maps;
@@ -48,6 +51,9 @@ pub mod integration_subtype;
 pub mod integration_timeout;
 pub mod invoke_plane_transport;
 pub mod invoke_transport;
+// How this service names an identity source in a refusal, and the separator its list spells
+// one expression with — shared by every grammar that member is held to.
+pub mod identity_source_expression;
 // What a JWT authorizer's `IdentitySource` may name — one rule for both writers of an
 // authorizer.
 pub mod jwt_identity_source;
@@ -69,6 +75,9 @@ pub mod parameter_mapping;
 pub mod patch;
 pub mod portal_transport;
 pub mod private_integration_uri;
+// What a `REQUEST` authorizer's `IdentitySource` may name on an api whose authorizers read
+// the request through selection expressions — one rule for every writer of an authorizer.
+pub mod request_identity_source;
 pub mod route_authorization;
 pub mod route_key;
 pub mod route_request_parameters;
@@ -88,6 +97,7 @@ pub mod tag_entry_bounds;
 // How many tags the resource a request writes may be left carrying — one rule for every writer
 // of a tag collection.
 pub mod tag_set_bound;
+pub mod websocket_identity_source;
 pub mod websocket_transport;
 pub mod wire_status;
 
@@ -2181,105 +2191,13 @@ impl Authorizer {
 pub const AUTHORIZER_URI_REQUIRED_MESSAGE: &str =
     "AuthorizerUri is a required field in an Authorizer";
 
-/// `Ok(())`, or the reason this configuration is not one its own `AuthorizerType`
-/// admits — the message for the caller's `BadRequestException`.
-///
-/// Every clause is a member's own documentation, which makes a member required for one
-/// authorizer type, or one api protocol, and undefined for another:
-///
-/// * `AuthorizerType` — "Specify JWT to use JSON Web Tokens (supported only for HTTP
-///   APIs)", so a WebSocket api takes only `REQUEST` authorizers, and a value naming no
-///   modelled type names nothing either api runs ([`authorizer_type`], which owns that
-///   rule and its sentence).
-/// * `JwtConfiguration` — "Required for the JWT authorizer type", and its `Issuer` is
-///   "the base domain of the identity provider that issues JSON Web Tokens", from which
-///   API Gateway fetches the provider's OpenID discovery document when the authorizer is
-///   created — so a JWT authorizer cannot validate a token without an issuer that can carry
-///   one ([`jwt_issuer`]);
-/// * `IdentitySource` — "For JWT, a single entry that specifies where to extract the JSON
-///   Web Token (JWT) from inbound requests. Currently only header-based and query
-///   parameter-based selections are supported", so a JWT authorizer's list names one request
-///   header or one request query-string parameter ([`jwt_identity_source`]);
-/// * `AuthorizerUri` — "For REQUEST authorizers, this must be a well-formed Lambda
-///   function URI": the Lambda to invoke, so that type cannot authorize without it.
-/// * `AuthorizerPayloadFormatVersion` — "Specifies the format of the payload sent to an
-///   HTTP API Lambda authorizer. Required for HTTP API Lambda authorizers. Supported
-///   values are 1.0 and 2.0" ([`authorizer_payload_format`], which owns both clauses and
-///   words each refusal).
-/// * `AuthorizerResultTtlInSeconds` — "The time to live (TTL) for cached authorizer results,
-///   in seconds. If it equals 0, authorization caching is disabled. If it is greater than 0,
-///   API Gateway caches authorizer responses … Supported only for HTTP API Lambda
-///   authorizers", so a value GREATER THAN ZERO asks for caching that an api of the other
-///   protocol has no implementation of, and is refused in that member's own words
-///   ([`authorizer_result_ttl_unsupported_message`]). A value of zero asks for no caching at
-///   all, which is what such an api does anyway, so it configures nothing and is accepted.
-///
-/// `EnableSimpleResponses` is deliberately NOT cross-checked against the payload format
-/// version: a simple-response authorizer under payload format 1.0 is a configuration the
-/// service accepts and that fails when the authorizer is INVOKED, not when it is created.
-///
-/// Shared by every writer of an authorizer, so the requirement cannot differ between
-/// the create and a later update — the GROWTH bound an `IdentitySource` list is held to
-/// ([`MAX_IDENTITY_SOURCES_PER_AUTHORIZER`]) included, stated here as the first clause so no
-/// writer of an authorizer can store a list the api's authorization step would then read the
-/// whole of on every request. A writer that weighs the bound itself answers its own modelled
-/// quota error before reaching this (`CreateAuthorizer`, `UpdateAuthorizer`, `ImportApi`); this
-/// clause is what makes the bound hold for any writer that does not.
-pub fn validate_authorizer_config(
-    protocol_type: &str,
-    authorizer_type: &str,
-    authorizer_uri: Option<&str>,
-    payload_format_version: Option<&str>,
-    authorizer_result_ttl_in_seconds: Option<i32>,
-    jwt_configuration: Option<&wire::JWTConfiguration>,
-    identity_source: &[String],
-) -> Result<(), String> {
-    if identity_source.len() > MAX_IDENTITY_SOURCES_PER_AUTHORIZER {
-        return Err(identity_source_limit_message());
-    }
-    let is_websocket = protocol_type == WEBSOCKET_PROTOCOL_TYPE;
-    // WHICH TYPES THE API ADMITS AT ALL comes first, because a type the api's protocol has no
-    // implementation of carries no requirements of its own to check: a WebSocket api takes
-    // only `REQUEST` authorizers, and a value naming no modelled type names nothing either
-    // api can run ([`authorizer_type`] states the whole rule and words the refusal).
-    validate_authorizer_type_for_protocol(protocol_type, authorizer_type)?;
-    // And the member whose whole behaviour one protocol's APIs alone have: caching the
-    // authorizer's result (see the clause above).
-    if is_websocket && authorizer_result_ttl_in_seconds.is_some_and(|seconds| seconds > 0) {
-        return Err(authorizer_result_ttl_unsupported_message(protocol_type));
-    }
-    if authorizer_type == AUTHORIZER_TYPE_JWT {
-        let Some(configuration) = jwt_configuration else {
-            return Err(jwt_issuer::JWT_CONFIGURATION_REQUIRED_MESSAGE.to_string());
-        };
-        jwt_issuer::validate_jwt_issuer(configuration.issuer.as_deref())?;
-        // And WHERE such an authorizer takes its token from: "for JWT, a single entry that
-        // specifies where to extract the JSON Web Token (JWT) from inbound requests"
-        // (`CreateAuthorizer$IdentitySource`), which is the rule
-        // [`jwt_identity_source`] owns and words the refusal of.
-        jwt_identity_source::validate_jwt_identity_source(identity_source)?;
-    }
-    if authorizer_type == AUTHORIZER_TYPE_REQUEST && authorizer_uri.is_none_or(str::is_empty) {
-        return Err(AUTHORIZER_URI_REQUIRED_MESSAGE.to_string());
-    }
-    // And the PAYLOAD FORMAT that type's authorizer is invoked under on an api of the one
-    // protocol whose Lambda authorizers take a payload format at all, beside the catalog every
-    // stated value has to name ([`authorizer_payload_format`] owns both and words each
-    // refusal).
-    validate_authorizer_payload_format_version(
-        protocol_type,
-        authorizer_type,
-        payload_format_version,
-    )?;
-    Ok(())
-}
-
 /// Which `Authorizer` resource a route of each `AuthorizationType` has to be associated
 /// with, and how the service refuses one that is not — see [`route_authorization`].
 pub use route_authorization::{
     authorizer_type_authorizing, invalid_authorizer_reference_message,
     jwt_authorization_restriction, validate_route_authorization,
-    validate_websocket_route_authorization, CONNECT_ONLY_AUTHORIZATION_MESSAGE,
+    validate_route_authorization_scopes, validate_websocket_route_authorization,
+    AUTHORIZATION_SCOPES_TYPE_MESSAGE, CONNECT_ONLY_AUTHORIZATION_MESSAGE,
     CUSTOM_AUTHORIZATION_TYPE, JWT_AUTHORIZATION_TYPE, UNRESOLVED_AUTHORIZER_MESSAGE,
 };
 
@@ -2308,6 +2226,13 @@ pub use route_response_parameters::{
 pub use cors::{
     canonical_cors_configuration, validate_cors_configuration, validate_cors_protocol,
     CORS_WILDCARD,
+};
+
+/// Which `EndpointType` a custom domain name of this api type is served through, and the
+/// sentence a configuration naming another is refused with — see
+/// [`domain_name_endpoint_type`], one rule for both writers of a domain name.
+pub use domain_name_endpoint_type::{
+    unsupported_endpoint_type_message, validate_endpoint_type, SUPPORTED_ENDPOINT_TYPE,
 };
 
 // Selection expressions — the `$`-variable expressions several members of this service
@@ -3352,6 +3277,11 @@ mod quick_create_integration;
 /// What a route that names REQUEST MODELS has to carry beside them — see
 /// [`route_request_models`], one rule for both writers of a route.
 pub mod route_request_models;
+/// The whole CONFIGURATION one authorizer has to hold together as, and the order its clauses
+/// are asked in — see [`authorizer_config`], the one gate every writer of an authorizer
+/// weighs a configuration through.
+mod authorizer_config;
+pub use authorizer_config::*;
 pub use quick_create_integration::*;
 pub use route_request_models::{
     validate_route_request_models, MODEL_SELECTION_EXPRESSION_REQUIRED_FOR_REQUEST_MODELS,
@@ -4289,6 +4219,10 @@ pub fn resolve_domain_name_endpoint(
         DEFAULT_ENDPOINT_TYPE,
         wire::ENDPOINT_TYPE_VALUES,
     )?;
+    // A type the catalog carries but this api type does not serve a domain name through is
+    // refused here, in the ONE place every writer of the resource resolves an entry: see
+    // [`domain_name_endpoint_type`].
+    domain_name_endpoint_type::validate_endpoint_type(&endpoint_type)?;
     let security_policy = checked_enum(
         index,
         "SecurityPolicy",

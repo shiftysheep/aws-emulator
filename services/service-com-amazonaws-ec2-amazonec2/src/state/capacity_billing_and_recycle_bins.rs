@@ -1115,13 +1115,64 @@ impl ComAmazonawsEc2Amazonec2State {
 // AMI watermarks
 // =============================================================================
 
-/// The characters a `WatermarkName` may carry beside letters and digits: "Constraints: 3-128
-/// alphanumeric characters, parentheses (()), square brackets ([]), spaces ( ), periods (.),
-/// slashes (/), dashes (-), single quotes ('), at-signs (@), or underscores(_)"
-/// (`AttachImageWatermarkRequest$WatermarkName`). The LENGTH of that sentence is modelled
-/// (`@length(min: 3, max: 128)`) and refused before a handler runs; the character set is
-/// not, so a handler is the only place it can be enforced.
-pub const WATERMARK_NAME_PUNCTUATION: &str = "()[] ./-'@_";
+/// The characters a `WatermarkName` may carry beside letters and digits, as EC2 LISTS them in
+/// the refusal of a name outside the rule ([`invalid_watermark_name_message`]): "Constraints:
+/// 3-128 alphanumeric characters, parentheses (()), square brackets ([]), spaces ( ), periods
+/// (.), slashes (/), dashes (-), single quotes ('), at-signs (@), or underscores(_)"
+/// (`AttachImageWatermarkRequest$WatermarkName`).
+///
+/// Read as a character SET by the reader below — the separators between the listed characters
+/// are the space the name may also carry — so the list and the set cannot drift apart.
+pub const WATERMARK_NAME_PUNCTUATION: &str = "() [] . / - ' @ _";
+
+/// The fewest characters a `WatermarkName` may carry, as the member's own `@length` declares
+/// (`smithy_query(query="operation",operation="AttachImageWatermark")` reports `length 3..128`
+/// on `ImageWatermarkNameRequest`) and as the sentence above states the rule.
+pub const MIN_WATERMARK_NAME_CHARS: usize = 3;
+
+/// The most characters a `WatermarkName` may carry (see [`MIN_WATERMARK_NAME_CHARS`]).
+pub const MAX_WATERMARK_NAME_CHARS: usize = 128;
+
+/// How EC2 states a watermark name outside the rule its member publishes: `The watermark name
+/// isn't valid. The name must be 3-128 characters and can contain only letters (A-Z, a-z),
+/// numbers (0-9), spaces, and the following characters: () [] . / - ' @ _.`
+///
+/// ONE sentence for the whole rule, which is why either half of it is answered with this: the
+/// LENGTH half the model declares and the boundary's walk refuses before a handler runs, and the
+/// character half only a handler can read. The sentence states the rule rather than the value,
+/// so nothing of the request is echoed into it, and the bounds and the characters it lists come
+/// from the constants above rather than from a second copy of the rule.
+pub fn invalid_watermark_name_message() -> String {
+    format!(
+        "The watermark name isn't valid. The name must be \
+         {MIN_WATERMARK_NAME_CHARS}-{MAX_WATERMARK_NAME_CHARS} characters and can contain only \
+         letters (A-Z, a-z), numbers (0-9), spaces, and the following characters: \
+         {WATERMARK_NAME_PUNCTUATION}."
+    )
+}
+
+/// Refuse a watermark name outside that rule: HTTP 400 [`INVALID_PARAMETER`] — the code EC2
+/// answers for this parameter rather than the model-constraint code the framework's walk would
+/// report — with the sentence above.
+///
+/// The one definition of that refusal, so the name a handler reads and the name the boundary's
+/// walk measures carry one code and one wording.
+pub fn invalid_watermark_name<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        invalid_watermark_name_message(),
+    )
+}
+
+/// The path the constraint walk reports a watermark NAME under
+/// (`AttachImageWatermarkRequest$WatermarkName`, pathed in lowerCamel).
+const WATERMARK_NAME_MEMBER_PATH: &str = "watermarkName";
+
+/// Whether the member the walk reports at `path` is that name.
+pub fn is_image_watermark_name_member(path: &str) -> bool {
+    path == WATERMARK_NAME_MEMBER_PATH
+}
 
 /// How many watermarks one AMI carries before an attach is refused.
 ///

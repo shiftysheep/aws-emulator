@@ -243,12 +243,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut guard = state.lock();
-        guard.advance_clock(::std::time::SystemTime::now());
+        let now = ::std::time::SystemTime::now();
+        guard.advance_clock(now);
         // The namespace this call resolved, remembered by id and name, so a service naming the
         // same namespace by NAME and the ARN this cluster stores are read as one namespace
         // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::namespace_identity_key`]).
         if let Some(namespace) = &default_namespace {
             guard.remember_namespace_name(namespace.id.clone(), namespace.name.clone());
+            // A name nothing held is a namespace Cloud Map CREATES, asynchronously: the cluster
+            // stores its ARN now and the namespace follows on the clock
+            // ([`crate::state::settle_service_connect_namespaces`]).
+            if namespace.pending_create {
+                guard.file_service_connect_namespace_create(namespace, now);
+            }
         }
 
         // A deleted cluster is not one this operation may act in ("The cluster has been

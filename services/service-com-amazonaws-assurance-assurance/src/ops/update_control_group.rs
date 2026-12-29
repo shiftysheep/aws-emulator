@@ -5,7 +5,9 @@
 //! VERSION that holds it, with the optional members the request carries — a member the request
 //! omits keeps the value the group already has — so `GetControlGroup` reports what this update
 //! last wrote. An environment, a framework version or an identifier no create minted is the
-//! modelled `ResourceNotFoundException`. This is the ONLY file to touch for this operation.
+//! modelled `ResourceNotFoundException`, and a framework version that has been published holds
+//! the definition the publish released, so an update of its groups is the modelled
+//! `ConflictException`. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -185,12 +187,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             })?;
+        // A published framework version is a released one: what it holds is the definition the
+        // publish released, so this update would change it and is refused.
+        if framework.is_published() {
+            return Err(UpdateControlGroupErrorModeled::ConflictException(
+                ConflictException {
+                    message: crate::state::framework_published_message(
+                        &input.framework,
+                        &input.framework_version,
+                    ),
+                },
+            )
+            .into());
+        }
         // The `controlId` is the group's identity within its framework version, so it SELECTS
         // the record to rewrite rather than being rewritten by this call: an identifier the
         // version holds no group under names nothing to update.
         let group = framework.control_group_mut(&input.control_id).ok_or_else(|| {
             UpdateControlGroupErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::control_group_to_update_not_found_message(&input.control_id),
+                message: crate::state::named_control_group_not_found_message(&input.control_id),
             })
         })?;
 

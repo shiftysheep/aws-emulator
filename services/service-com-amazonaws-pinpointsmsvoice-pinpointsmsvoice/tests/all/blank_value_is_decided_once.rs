@@ -9,8 +9,11 @@
 //! `CreateConfigurationSetEventDestination$EventDestinationName` — both target `NonEmptyString`,
 //! `smithy_query(query="shape",shape="NonEmptyString",model_path="services/service-com-amazonaws-pinpointsmsvoice-pinpointsmsvoice/smithy-model/com-amazonaws-pinpointsmsvoice-pinpointsmsvoice.json")`),
 //! and a stored event destination whose ARN-bearing member carries one names no resource for the
-//! publication to hand its records to. The two readings cannot disagree, so a value refused as
-//! blank on the way in is never read as naming a topic, stream or log group on the way out.
+//! publication to hand its records to. The reading side asks that question of its own account:
+//! the five ARN-bearing members of the three destination shapes target `String`, which states no
+//! form, so a blank value bound to one of them is refused nothing on the way in — it is stored and
+//! reported back as sent, and only the publication's target resolution reads it as naming no
+//! topic, stream or log group (`crate::destination_arn_members_take_any_string` states that half).
 //!
 //! The rows span what the rule generalises over: the FORM blankness arrives in (the empty value,
 //! a space, a tab, a newline, a carriage return, several kinds of whitespace together, a run of
@@ -202,7 +205,7 @@ fn every_kind_naming(value: &str) -> Value {
 
 /// The three resources a stored destination names, as the publication asks for them: the topic,
 /// the delivery stream and the log group, in that order.
-fn named_targets(stored: &EventDestinationRecord) -> [Option<String>; 3] {
+pub(crate) fn named_targets(stored: &EventDestinationRecord) -> [Option<String>; 3] {
     [
         stored
             .sns

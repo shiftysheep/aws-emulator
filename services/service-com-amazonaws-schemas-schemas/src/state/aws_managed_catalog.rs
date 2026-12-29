@@ -294,6 +294,51 @@ pub const AWS_SERVICE_EVENT_TYPES: &[ManagedEventType] = &[
         "Application Auto Scaling Scaling Activity State Change",
         "ApplicationAutoScalingScalingActivityStateChange",
     ),
+    // The autoshift event types `aws.arc-zonal-shift` publishes BESIDE the
+    // CloudTrail-delivered family [`AWS_EVENT_SOURCES`] carries for it: an autoshift
+    // starting and finishing, and the same pair again for the autoshift a
+    // fault-injection experiment starts, which the service delivers under
+    // `detail-type`s of their own.
+    ManagedEventType::identified(
+        "aws.arc-zonal-shift",
+        "Autoshift Completed",
+        "AutoshiftCompleted",
+    ),
+    ManagedEventType::identified(
+        "aws.arc-zonal-shift",
+        "Autoshift In Progress",
+        "AutoshiftInProgress",
+    ),
+    ManagedEventType::identified(
+        "aws.arc-zonal-shift",
+        "FIS Experiment Autoshift Completed",
+        "FISExperimentAutoshiftCompleted",
+    ),
+    ManagedEventType::identified(
+        "aws.arc-zonal-shift",
+        "FIS Experiment Autoshift In Progress",
+        "FISExperimentAutoshiftInProgress",
+    ),
+    // The delegation and deployment event types `aws.asas` publishes: the accounts a
+    // delegation covers being added and removed, the delegation and renewal a customer
+    // accepted, and the monitoring role the service could not assume. It publishes
+    // nothing of the CloudTrail-delivered family, which is why it is absent from
+    // [`AWS_EVENT_SOURCES`].
+    //
+    // The published block is known to carry FURTHER entries, collating between the
+    // delegation and the monitoring entries below, whose names are not known here: a name
+    // nobody is known to publish is not written out (see this table's header), because an
+    // entry the catalogue does not hold displaces a walk of the registry exactly as an
+    // absent one does. They belong in this block when they are read off the catalogue.
+    ManagedEventType::identified("aws.asas", "Accounts Added", "AccountsAdded"),
+    ManagedEventType::identified("aws.asas", "Accounts Removed", "AccountsRemoved"),
+    ManagedEventType::identified("aws.asas", "Delegation Accepted", "DelegationAccepted"),
+    ManagedEventType::identified(
+        "aws.asas",
+        "Monitoring Role Inaccessible",
+        "MonitoringRoleInaccessible",
+    ),
+    ManagedEventType::identified("aws.asas", "Renewal Accepted", "RenewalAccepted"),
     // `aws.b2bi` publishes the acknowledgement event of its own BESIDE the
     // CloudTrail-delivered family [`AWS_EVENT_SOURCES`] carries for it.
     ManagedEventType::identified(
@@ -493,6 +538,42 @@ pub const AWS_SERVICE_EVENT_TYPES: &[ManagedEventType] = &[
         "ECS Container Instance Health Change",
         "ECSContainerInstanceHealthChange",
     ),
+    // The event types `aws.emr` publishes: the state changes of a cluster and of the
+    // instance groups and instance fleets it runs on, of a step and of an auto-scaling
+    // policy, beside an application's health, a cluster upgrade and a configuration
+    // error. It is the source the service delivers its OWN events under — its API calls
+    // are recorded under the `aws.elasticmapreduce` namespace, which is why that source
+    // is the one in [`AWS_EVENT_SOURCES`] and this one publishes no CloudTrail-delivered
+    // schema.
+    //
+    // As with `aws.asas` above, the published block is known to carry further entries
+    // whose names are not known here — among them the compute events that collate between
+    // the cluster-upgrade and the configuration-error entries — and they are left to be
+    // written when they are read off the catalogue rather than invented.
+    ManagedEventType::identified(
+        "aws.emr",
+        "EMR Application Health State Change",
+        "EMRApplicationHealthStateChange",
+    ),
+    ManagedEventType::identified(
+        "aws.emr",
+        "EMR Auto Scaling Policy State Change",
+        "EMRAutoScalingPolicyStateChange",
+    ),
+    ManagedEventType::identified("aws.emr", "EMR Cluster State Change", "EMRClusterStateChange"),
+    ManagedEventType::identified("aws.emr", "EMR Cluster Upgrade", "EMRClusterUpgrade"),
+    ManagedEventType::identified("aws.emr", "EMR Configuration Error", "EMRConfigurationError"),
+    ManagedEventType::identified(
+        "aws.emr",
+        "EMR Instance Fleet State Change",
+        "EMRInstanceFleetStateChange",
+    ),
+    ManagedEventType::identified(
+        "aws.emr",
+        "EMR Instance Group State Change",
+        "EMRInstanceGroupStateChange",
+    ),
+    ManagedEventType::identified("aws.emr", "EMR Step Status Change", "EMRStepStatusChange"),
     // `aws.epfs` publishes the job and session lifecycle event types below and nothing
     // of the CloudTrail-delivered family.
     ManagedEventType::identified(
@@ -976,6 +1057,11 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     // event source there is.
     "aws.access-insights",
     "aws.account",
+    // `aws.account-resolution-center` is a source of its own, publishing the
+    // CloudTrail-delivered family and no event types of its own: the account namespace
+    // and the resolution-centre namespace are two sources, so the catalogue holds a block
+    // for each. Its namespace extends the stem of the one before it.
+    "aws.account-resolution-center",
     "aws.acm",
     "aws.acm-pca",
     "aws.act",
@@ -1011,6 +1097,10 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     "aws.appstream",
     "aws.appsync",
     "aws.aps",
+    // `aws.arc-zonal-shift` publishes the CloudTrail-delivered family BESIDE the
+    // autoshift event types held for it in [`AWS_SERVICE_EVENT_TYPES`]; its namespace
+    // collates between the Prometheus and the artifact sources, a `c` preceding a `t`.
+    "aws.arc-zonal-shift",
     "aws.artifact",
     "aws.athena",
     "aws.auditmanager",
@@ -1039,6 +1129,11 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     "aws.cloudshell",
     "aws.cloudtrail",
     "aws.cloudwatch",
+    // `aws.coda-access` and `aws.coda-capability` are two sources of their own, both
+    // publishing the CloudTrail-delivered family and nothing else; `-a` collates ahead of
+    // `-c`, and both collate ahead of the `aws.code*` namespaces below.
+    "aws.coda-access",
+    "aws.coda-capability",
     "aws.codeartifact",
     "aws.codebuild",
     "aws.codecommit",
@@ -1059,6 +1154,7 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     "aws.connect",
     "aws.connect-contact-lens",
     "aws.controltower",
+    "aws.cti-connect",
     "aws.databrew",
     "aws.dataexchange",
     "aws.datapipeline",
@@ -1124,6 +1220,10 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     "aws.inspector",
     "aws.inspector-scan",
     "aws.inspector2",
+    // Two sources of their own, each publishing the CloudTrail-delivered family: their
+    // namespaces share the `aws.inter` stem, and `interc` collates ahead of `intern`.
+    "aws.interconnect",
+    "aws.internetmonitor",
     "aws.iot",
     "aws.iot1click",
     "aws.iotanalytics",

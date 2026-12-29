@@ -23,15 +23,24 @@
 //! number.
 //!
 //! The artifact a run writes for a segment goes to the S3 location the definition names for
-//! the migration's output ([`mapper_segment_artifact_location`]), under the run's own key
-//! prefix, which is the location the segment reports it at.
+//! the migration's output ([`mapper_segment_artifact_location`]), under the key the mapping
+//! STAGE of that run holds it at ([`mapper_segment_artifact_key`]), which is the location the
+//! segment reports it at. The checksum reported beside that location is the WHOLE digest of
+//! the bytes stored there ([`mapper_segment_artifact_hash`]), which is 44 characters of the
+//! base64 alphabet and therefore wider than the model's `Hash` (@length 32) states: the
+//! recorded service reports the whole digest — the same value the object store itself reports
+//! for those bytes — and a slice of a digest verifies nothing, so the width the model states
+//! is understated rather than the value being wrong. Leave it whole.
 //!
 //! The segments are recorded WITH the run that translates them (on
 //! [`NetworkMigrationMappingJob`]), so their ids and composition are stored once and every
 //! read answers the same records. What follows the clock is only whether the run has
 //! translated them yet: a run still in flight has translated nothing, and from the instant
 //! its completion is owed its segments are what it translated — read from the run's stored
-//! instants exactly as its status is, so no read has to move anything on.
+//! instants exactly as its status is, so no read has to move anything on. What a CALLER
+//! changes on a translated segment is stored there too
+//! ([`ComAmazonawsMgnApplicationmigrationserviceState::update_network_migration_mapper_segment`]),
+//! so the scope tags an update sets are the ones every later read of that segment reports.
 
 use std::collections::HashSet;
 use std::time::SystemTime;
@@ -46,8 +55,8 @@ use crate::ops::types::{Checksum, S3Configuration};
 /// The run it belongs to carries which execution, definition and account it is of and the
 /// instant it was translated at, so the record holds what is the SEGMENT's own: its id, what
 /// kind of grouping it is, the name and description the construct it was translated from
-/// give it, the name the generated code gives it, the artifact the run wrote for it and the
-/// account it is to be deployed into.
+/// give it, the name the generated code gives it, the artifact the run wrote for it, the
+/// account it is to be deployed into and the scope tags a caller set on it.
 #[derive(Debug, Clone)]
 pub struct NetworkMigrationMapperSegmentRecord {
     /// The segment's own id, in the model's `SegmentID` form.
@@ -63,7 +72,8 @@ pub struct NetworkMigrationMapperSegmentRecord {
     /// ([`mapper_segment_description`]).
     pub description: String,
     /// The name the infrastructure code gives this grouping, in the model's `LogicalID`
-    /// form.
+    /// form: the logical name of the construct it was translated from
+    /// ([`mapper_segment_logical_id`]).
     pub logical_id: String,
     /// The artifact the run WROTE for this segment, or `None` while nothing holds one: a
     /// location no object store took an object into, or a hash of bytes nothing holds,
@@ -74,6 +84,14 @@ pub struct NetworkMigrationMapperSegmentRecord {
     /// plan with no cross-account target names no target account at all, rather than
     /// looking cross-account-targeted at the account that holds it.
     pub target_account: Option<String>,
+    /// The scope tags a caller SET on this segment (`UpdateNetworkMigrationMapperSegment`),
+    /// and empty while none were set: a setting of the segment, so every read of the
+    /// segment reports what was last written here.
+    pub scope_tags: BTreeMap<String, String>,
+    /// The instant something last CHANGED this segment, and `None` while nothing has: a
+    /// segment nobody has updated was last changed when the run translated it, which is the
+    /// instant it was created at.
+    pub updated_at: Option<SystemTime>,
 }
 
 /// The segment artifact a mapping run wrote: WHERE the object store took it, and the hash
@@ -116,16 +134,17 @@ impl TranslatedMapperSegment<'_> {
     /// `ListNetworkMigrationMapperSegments` lists.
     ///
     /// `createdAt` is the instant the run that translated it completed, which is also the
-    /// instant from which it is reported at all, and `updatedAt` is that same instant while
-    /// nothing has changed the segment since.
+    /// instant from which it is reported at all, and `updatedAt` is the instant something
+    /// last changed the segment — that same instant while nothing has changed it since.
     ///
     /// `checksum` and `outputS3Configuration` are the artifact the run wrote
     /// ([`MapperSegmentArtifact`]) and are absent together while nothing holds one, because
     /// a hash without a location to verify, or a location without the hash of what is
     /// there, is half an answer.
     ///
-    /// `scopeTags` and `referencedSegments` are absent: nothing scopes or links one
-    /// grouping to another, and an empty claim is worse than no claim.
+    /// `scopeTags` is the map a caller set on the segment, and absent while none was set;
+    /// `referencedSegments` is absent because nothing links one grouping to another, and an
+    /// empty claim is worse than no claim.
     pub fn to_shape(&self) -> NetworkMigrationMapperSegmentShape {
         let translated_at = self.job.completes_at;
         let artifact = self.segment.artifact.as_ref();
@@ -148,8 +167,10 @@ impl TranslatedMapperSegment<'_> {
                 s3_key: Some(artifact.s3_key.clone()),
             }),
             created_at: Some(to_date_time(translated_at)),
-            updated_at: Some(to_date_time(translated_at)),
-            scope_tags: None,
+            updated_at: Some(to_date_time(
+                self.segment.updated_at.unwrap_or(translated_at),
+            )),
+            scope_tags: map_shape(&self.segment.scope_tags),
             target_account: self.segment.target_account.clone(),
             referenced_segments: None,
         }
@@ -236,11 +257,77 @@ pub fn mapper_segment_type_of(environment: &str) -> &'static str {
     }
 }
 
-/// The stem of a translated segment's logical name, followed by that source
-/// configuration's 1-based place among the definition's — so the names one run translates
-/// are distinct, in the model's `LogicalID` (`^[a-zA-Z][a-zA-Z0-9-]*$`) form.
+/// The stem of the name of a grouping the definition itself describes, followed by that
+/// source configuration's 1-based place among the definition's — the construct name a source
+/// whose export described none is read as, and the logical name such a grouping falls back
+/// to, in the model's `LogicalID` (`^[a-zA-Z][a-zA-Z0-9-]*$`) form.
 const WORKLOAD_SEGMENT_STEM: &str = "Workload";
 const APPLIANCE_SEGMENT_STEM: &str = "Appliance";
+
+/// The longest a logical name is, from the model's `LogicalID` (@length 1..255).
+const LOGICAL_ID_LIMIT: usize = 255;
+
+/// The one separator the model's `LogicalID` admits beside letters and digits.
+const LOGICAL_ID_SEPARATOR: char = '-';
+
+/// The logical name the infrastructure code gives a segment translated from `construct`,
+/// `place` among the segments of its run: the construct's OWN name, written the way the
+/// model's own example of this member writes one
+/// (`smithy_query(query="operation",operation="ListNetworkMigrationMapperSegments")` carries
+/// it, `logical-id1`) — the words of that name in lower case, joined by the one separator the
+/// `LogicalID` form (@length 1..255, @pattern `^[a-zA-Z][a-zA-Z0-9-]*$`) admits, closed with
+/// the segment's place.
+///
+/// Named after the construct rather than numbered alone, so a client that keys infrastructure
+/// code off `logicalID` reads the name of the network the grouping carries, and the artifact
+/// key composed from it ([`mapper_segment_artifact_key`]) names that network too. The place
+/// is what makes one run's names distinct: two constructs of one source network can be named
+/// the same, and the artifact of each segment is its own.
+///
+/// `stem` is what a construct whose own name the form admits nothing of is named by instead —
+/// the kind of grouping it is, which is a word of that form by construction.
+pub fn mapper_segment_logical_id(
+    construct: &MappedNetworkConstruct,
+    stem: &str,
+    place: usize,
+) -> String {
+    let named = logical_id_words(&construct.name);
+    let named = if named.is_empty() {
+        logical_id_words(stem)
+    } else {
+        named
+    };
+    let place = place.to_string();
+    // Bounded by the model's `LogicalID` (@length 1..255), with the place kept: it is what
+    // tells one segment of a run from another.
+    let room = LOGICAL_ID_LIMIT.saturating_sub(place.chars().count());
+    let named: String = named.chars().take(room).collect();
+    let named = named.trim_end_matches(LOGICAL_ID_SEPARATOR);
+    format!("{named}{place}")
+}
+
+/// The words of `name` as one name of the model's `LogicalID` form: the runs of letters and
+/// digits the characters that form does not admit separate, in lower case and joined by its
+/// one separator, with whatever precedes the first letter dropped — the form starting at one.
+fn logical_id_words(name: &str) -> String {
+    let mut words = String::new();
+    let mut separated = false;
+    for character in name.chars() {
+        if !character.is_ascii_alphanumeric() {
+            separated = true;
+            continue;
+        }
+        if words.is_empty() && !character.is_ascii_alphabetic() {
+            continue;
+        }
+        if separated && !words.is_empty() {
+            words.push(LOGICAL_ID_SEPARATOR);
+        }
+        separated = false;
+        words.push(character.to_ascii_lowercase());
+    }
+    words
+}
 
 /// The fixed text a segment's description opens with, followed by the construct the segment
 /// was generated from: what the service says a segment was generated using.
@@ -339,20 +426,34 @@ fn source_construct_name(s3_key: &str) -> Option<String> {
 }
 
 /// The key a mapping run stores the artifact of one segment under, within the bucket the
-/// definition names for the migration's output: the run's own prefix — the definition, the
-/// execution and the job the segment was translated by — and the segment's id, so no two
-/// runs and no two segments write over one another's artifact, and nothing else the caller
-/// holds in that bucket is written over either.
+/// definition names for the migration's output: the definition, the execution, the STAGE
+/// that wrote it ([`MAPPER_STAGE_KEY_COMPONENT`]) and the job the segment was translated by,
+/// and then the segment's own logical name, so no two stages, no two runs and no two
+/// segments write over one another's artifact, and nothing else the caller holds in that
+/// bucket is written over either.
 ///
-/// In the model's `S3KeyName` form (`^[^\x00]{1,1024}$`): every part is a minted id.
+/// The object is named after the segment's `logicalID` rather than its id, so a client that
+/// reads a segment out of the listing composes the location of its artifact from the names
+/// the listing reports; the logical names one run translates are distinct
+/// ([`mapper_segment_logical_id`]), so one run's segments never share a key.
+///
+/// In the model's `S3KeyName` form (`^[^\x00]{1,1024}$`): the ids are minted and the logical
+/// name is in the modelled `LogicalID` form, which carries no separator of its own.
 pub fn mapper_segment_artifact_key(
     definition_id: &str,
     execution_id: &str,
     job_id: &str,
-    segment_id: &str,
+    logical_id: &str,
 ) -> String {
-    format!("{definition_id}/{execution_id}/{job_id}/segments/{segment_id}.json")
+    format!(
+        "{definition_id}/{execution_id}/{MAPPER_STAGE_KEY_COMPONENT}/{job_id}/{logical_id}.json"
+    )
 }
+
+/// The path component naming the pipeline STAGE a mapper-segment artifact is the product of:
+/// the artifacts of one execution are grouped per stage under the execution's own prefix, so
+/// the mapping stage's product is told apart from the product of the stages that follow it.
+const MAPPER_STAGE_KEY_COMPONENT: &str = "mapper";
 
 /// WHERE a mapping run stores the artifacts of the segments it translates: the S3 location
 /// the definition the run is of names for the migration's output
@@ -399,16 +500,18 @@ pub fn mapper_segment_artifact_document(
 }
 
 /// The `Hash` of the artifact bytes `stored`: their SHA-256 digest
-/// ([`MAPPER_SEGMENT_CHECKSUM_ALGORITHM`]), carried in the 32 characters of the base64
-/// alphabet the model's `Hash` admits (@length 32, @pattern `^[A-Za-z0-9+/=]{32}$`), which
-/// is the digest's leading 24 bytes.
+/// ([`MAPPER_SEGMENT_CHECKSUM_ALGORITHM`]), base64-encoded whole — the same value the object
+/// store itself reports for those bytes, so a client that fetches the artifact and takes the
+/// digest of what it fetched compares two identical strings.
+///
+/// The whole digest, not a slice of it: the model's `Hash` (@length 32, @pattern
+/// `^[A-Za-z0-9+/=]{32}$`) understates the width a SHA-256 digest needs in that alphabet (44
+/// characters), and a hash a client cannot compare against the bytes it holds verifies
+/// nothing.
 pub fn mapper_segment_artifact_hash(stored: &[u8]) -> String {
     use ::sha2::Digest as _;
-    /// How many leading bytes of the digest 32 base64 characters carry: base64 renders 3
-    /// bytes as 4 characters.
-    const CARRIED_BYTES: usize = 24;
     let digest = ::sha2::Sha256::digest(stored);
-    ::aws_smithy_types::base64::encode(&digest[..CARRIED_BYTES])
+    ::aws_smithy_types::base64::encode(digest.as_slice())
 }
 
 impl ComAmazonawsMgnApplicationmigrationserviceState {
@@ -462,6 +565,60 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             .collect()
     }
 
+    /// Set what a caller asked `UpdateNetworkMigrationMapperSegment` to leave on the segment
+    /// `segment_id` of the execution `execution_id` names under `definition_id` within
+    /// `account_id`, as of `now`: the segment as it stands afterwards, and whether this
+    /// changed anything — and `None` when no run of that execution has translated such a
+    /// segment, which is a segment the account holds no record of.
+    ///
+    /// `scope_tags` is the map the request CARRIED and `None` when it carried none: a member
+    /// a request omits leaves the stored value as it was, exactly as an update of the
+    /// definition does, and a map it carries replaces the stored one whole — the model's
+    /// `scopeTags` is one map rather than a set of pairs to merge, so a caller clears the
+    /// scope tags by sending an empty one.
+    ///
+    /// `updatedAt` moves only for a call that CHANGED the segment: the operation is
+    /// `@idempotent`, so a call leaving every member as it already was has the same effect as
+    /// never having been made.
+    pub fn update_network_migration_mapper_segment(
+        &mut self,
+        account_id: &str,
+        definition_id: &str,
+        execution_id: &str,
+        segment_id: &str,
+        scope_tags: Option<BTreeMap<String, String>>,
+        now: SystemTime,
+    ) -> Option<(NetworkMigrationMapperSegmentShape, bool)> {
+        // Which run translated it, read through the one selection every read of this
+        // execution's segments is taken through, so a segment no run has translated yet is no
+        // segment to update either.
+        let job_id = self
+            .network_migration_mapper_segments_of(account_id, definition_id, execution_id, now)
+            .into_iter()
+            .find(|translated| translated.segment_id() == segment_id)
+            .map(|translated| translated.job.job_id.clone())?;
+        let job = self.network_migration_mapping_jobs.get_mut(&job_id)?;
+        let place = job
+            .segments
+            .iter()
+            .position(|segment| segment.segment_id == segment_id)?;
+        let mut changed = false;
+        if let Some(wanted) = scope_tags {
+            let segment = job.segments.get_mut(place)?;
+            if segment.scope_tags != wanted {
+                segment.scope_tags = wanted;
+                segment.updated_at = Some(now);
+                changed = true;
+            }
+        }
+        let job: &NetworkMigrationMappingJob = job;
+        let translated = TranslatedMapperSegment {
+            job,
+            segment: job.segments.get(place)?,
+        };
+        Some((translated.to_shape(), changed))
+    }
+
     /// The segments a mapping run translates for the definition `configuration` is the plan
     /// of: one grouping per network construct it maps, of the kind the source environment
     /// that construct came from gives it, each named after that construct
@@ -493,8 +650,9 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             .flat_map(|job| job.segments.iter())
             .map(|segment| segment.segment_id.clone())
             .collect();
-        // The place a segment's logical name carries is its 1-based place among the segments
-        // this run translated, so the names one run translates are distinct.
+        // A segment's logical name closes on its 1-based place among the segments this run
+        // translated, so the names one run translates are distinct — which is what keeps the
+        // artifacts it writes distinct too.
         let mut place = 0usize;
         let mut records: Vec<NetworkMigrationMapperSegmentRecord> = Vec::new();
         for (index, source) in configuration.source_configurations.iter().enumerate() {
@@ -522,13 +680,18 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
                     segment_type: segment_type.to_string(),
                     name: mapper_segment_name(&construct),
                     description: mapper_segment_description(&construct),
-                    logical_id: format!("{stem}-{place}"),
+                    logical_id: mapper_segment_logical_id(&construct, stem, place),
                     // Set by the run that writes the artifact, and only for an artifact an
                     // object store took.
                     artifact: None,
                     // Nothing in a mapping request names an account to deploy a segment
                     // into, so no segment this run translates is cross-account-targeted.
                     target_account: None,
+                    // Nothing in a mapping request scopes a segment either: the scope tags a
+                    // segment carries are the ones a caller SET on it.
+                    scope_tags: BTreeMap::new(),
+                    // Nothing has changed the segment since it was translated.
+                    updated_at: None,
                 });
             }
         }
@@ -576,6 +739,18 @@ fn mapped_network_construct(
         .or_else(|| configuration.target_network.inbound_cidr.clone());
     MappedNetworkConstruct { name, cidr }
 }
+
+/// The modelled refusal for a `segmentID` no run of the named execution has translated: the
+/// kind spelled as the API spells it, which for this kind is the modelled structure's own
+/// name, and the id the request asked for.
+pub fn network_migration_mapper_segment_not_found(segment_id: &str) -> ResourceNotFoundException {
+    resource_not_found(MAPPER_SEGMENT_RESOURCE_TYPE, segment_id)
+}
+
+/// The `resourceType` such a refusal names: the modelled shape
+/// `com.amazonaws.mgn#NetworkMigrationMapperSegment`, the model binding no segment resource
+/// of its own, so the structure's name is how the API names the kind.
+const MAPPER_SEGMENT_RESOURCE_TYPE: &str = "NetworkMigrationMapperSegment";
 
 #[cfg(test)]
 mod tests {
@@ -681,10 +856,12 @@ mod tests {
         }
     }
 
-    /// RULE: the hash of an artifact is a function of the bytes stored, in the form the
-    /// model's `Hash` admits.
+    /// RULE: the hash of an artifact is the WHOLE SHA-256 digest of the bytes stored,
+    /// base64-encoded — the value a client that hashes what it fetched compares against.
     #[test]
     fn an_artifacts_hash_is_of_the_bytes_that_were_stored() {
+        use ::sha2::Digest as _;
+
         // The rows span what the hashing generalises over: no bytes at all, a short
         // document, a long one, and two that differ in one byte.
         let rows: [(&str, Vec<u8>); 4] = [
@@ -697,9 +874,10 @@ mod tests {
         for (case, bytes) in rows {
             let hash = mapper_segment_artifact_hash(&bytes);
             assert_eq!(
-                hash.chars().count(),
-                32,
-                "case {case:?}: expected the modelled 32-character hash, got {hash:?}"
+                hash,
+                ::aws_smithy_types::base64::encode(::sha2::Sha256::digest(&bytes).as_slice()),
+                "case {case:?}: expected the base64 of the whole SHA-256 digest of the stored \
+                 bytes, got {hash:?}"
             );
             assert!(
                 hash.chars()
@@ -718,6 +896,116 @@ mod tests {
                 panic!("case {case:?}: expected a hash no other document has, got the one of {other:?}");
             }
             seen.push((case.to_string(), hash));
+        }
+    }
+
+    /// RULE: a segment's logical name is the logical name of the construct it was translated
+    /// from — the words of that construct's name, in the form the model's own example of this
+    /// member writes one — closed with the segment's place among its run's segments, and the
+    /// kind of grouping it is where the form admits nothing of the construct's name.
+    #[test]
+    fn a_segments_logical_name_is_the_constructs_own_name() {
+        // The rows span what the derivation generalises over: a name already in the form, one
+        // carrying the separators a path and an address bring, one opening on characters the
+        // form does not admit at all, one opening on digits, one longer than the modelled
+        // bound, one the form admits nothing of, and the place the segment holds.
+        for (case, construct_name, place, expected) in [
+            ("a name of one word", "edge".to_string(), 1, "edge1".to_string()),
+            ("a name under a path", "/dvs-edge".to_string(), 1, "dvs-edge1".to_string()),
+            (
+                "a name carrying spaces",
+                "edge switch".to_string(),
+                2,
+                "edge-switch2".to_string(),
+            ),
+            ("a name carrying dots", "dvs.edge.v2".to_string(), 3, "dvs-edge-v23".to_string()),
+            (
+                "runs of characters the form rejects",
+                "dvs//__edge".to_string(),
+                1,
+                "dvs-edge1".to_string(),
+            ),
+            (
+                "a name opening on digits",
+                "10-net-core".to_string(),
+                1,
+                "net-core1".to_string(),
+            ),
+            (
+                "a name closing on a separator",
+                "dvs-edge/".to_string(),
+                4,
+                "dvs-edge4".to_string(),
+            ),
+            (
+                "a name longer than the modelled bound",
+                // Past the modelled `LogicalID` @length 1..255.
+                "n".repeat(300),
+                7,
+                format!("{}7", "n".repeat(LOGICAL_ID_LIMIT - 1)),
+            ),
+            (
+                "a name the form admits nothing of",
+                "///".to_string(),
+                9,
+                "workload9".to_string(),
+            ),
+            ("the empty name", String::new(), 10, "workload10".to_string()),
+        ] {
+            let construct = MappedNetworkConstruct {
+                name: construct_name.clone(),
+                cidr: Some("10.0.0.0/16".to_string()),
+            };
+            let logical = mapper_segment_logical_id(&construct, WORKLOAD_SEGMENT_STEM, place);
+            assert_eq!(
+                logical, expected,
+                "case {case:?}: expected the logical name {expected:?} of {construct_name:?}, \
+                 got {logical:?}"
+            );
+            assert!(
+                (1..=LOGICAL_ID_LIMIT).contains(&logical.chars().count())
+                    && logical.starts_with(|character: char| character.is_ascii_alphabetic())
+                    && logical.chars().all(|character| character.is_ascii_alphanumeric()
+                        || character == LOGICAL_ID_SEPARATOR),
+                "case {case:?}: expected a name in the modelled LogicalID form, got {logical:?}"
+            );
+        }
+    }
+
+    /// RULE: a segment's artifact key is the definition, the execution, the mapping STAGE and
+    /// the run that wrote it, and then the segment's own logical name — so a client composes
+    /// the location of an artifact out of what the listing reports.
+    #[test]
+    fn an_artifact_key_names_the_stage_the_run_and_the_segments_logical_name() {
+        // The rows span what the composition generalises over: the ids and the logical name
+        // it is given.
+        for (case, definition_id, execution_id, job_id, logical_id) in [
+            (
+                "a workload segment",
+                "nmd-123538a386dfe4ab0",
+                "17267f74-4335-cc88-0000-000000000001",
+                "4767b813-cb9a-d1a3-0000-000000000003",
+                "dvs-edge1",
+            ),
+            (
+                "another run of another definition",
+                "nmd-db58a2a3378466c80",
+                "367ed181-9c4f-08e3-0000-000000000001",
+                "12575f41-d0bb-6558-0000-000000000003",
+                "workload1",
+            ),
+        ] {
+            let key =
+                mapper_segment_artifact_key(definition_id, execution_id, job_id, logical_id);
+            assert_eq!(
+                key,
+                format!("{definition_id}/{execution_id}/mapper/{job_id}/{logical_id}.json"),
+                "case {case:?}: expected the stage-scoped key of {logical_id:?}, got {key:?}"
+            );
+            assert!(
+                (1..=1024).contains(&key.chars().count()) && !key.contains('\0'),
+                "case {case:?}: expected a key in the modelled S3KeyName form, got {key:?}"
+            );
         }
     }
 }

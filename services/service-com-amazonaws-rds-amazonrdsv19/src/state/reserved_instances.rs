@@ -11,12 +11,11 @@
 //!
 //! * an OFFERING is published BY the service — "lists available reserved DB instance
 //!   offerings" — so no request creates one and none is stored per account. It is REFERENCE
-//!   data, derived from the dimensions a reservation is bought along (the DB instance class,
-//!   the product description, the term, the payment option and whether it covers a Multi-AZ
-//!   deployment) exactly as this crate's engine-version catalogue is derived from its own
-//!   tables, and the prices follow from the published rate tables — the capacity's own rate
-//!   ([`CLASS_HOURLY_RATE_PER_VCPU`]) and the rate of the database software it runs
-//!   ([`ENGINE_HOURLY_RATE_FACTOR`]);
+//!   data: the dimensions a reservation is bought along (the DB instance class, the product
+//!   description, the term, the payment option and whether it covers a Multi-AZ deployment)
+//!   say which rows the catalogue has, and the published price list
+//!   ([`super::reserved_offering_prices`]) says what each row COSTS — a price is read from
+//!   that table rather than computed from the request;
 //! * a RESERVATION is what `PurchaseReservedDBInstancesOffering` persists for the account,
 //!   so it is a record in the store, keyed per Region like every other record of this
 //!   service, and `DescribeReservedDBInstances` reports what is there.
@@ -149,207 +148,10 @@ pub const RESERVED_DB_INSTANCE_CLASSES: [&str; 8] = [
     "db.r6g.large",
 ];
 
-/// The hourly on-demand rate, in US dollars, of ONE vCPU of a DB instance class, keyed by
-/// the first letter of the class's instance family (`t3`, `m5`, `m6g`, `r5`, `r6g`).
-///
-/// This is the emulator's OWN price list: AWS's price list is not in the Smithy model and is
-/// not published through this API, so there is nothing to read it from. What the catalogue
-/// therefore guarantees is the RELATION between its prices, not an AWS price: a burstable
-/// vCPU costs less than a general-purpose one and a general-purpose one less than a
-/// memory-optimised one, the class's vCPU count scales each
-/// ([`crate::ops::describe_orderable_db_instance_options::class_vcpus`], the one table this
-/// crate reads a class's hardware from), and a Multi-AZ deployment runs two of them
-/// ([`MULTI_AZ_FACTOR`]). Every price the catalogue reports is derived from this table, so
-/// one offering costs the same on every call and in every run.
-pub const CLASS_HOURLY_RATE_PER_VCPU: [(char, f64); 3] = [
-    // Burstable (`t3`, `t4g`).
-    ('t', 0.0085),
-    // General purpose (`m5`, `m6g`).
-    ('m', 0.0480),
-    // Memory optimised (`r5`, `r6g`).
-    ('r', 0.0600),
-];
-
 /// What a Multi-AZ deployment costs against a Single-AZ one: Amazon RDS runs a standby in a
 /// second Availability Zone for it, so the deployment is two DB instances of the class and
 /// its offering is priced as two.
 pub const MULTI_AZ_FACTOR: f64 = 2.0;
-
-/// What the ENGINE of an offering costs against the community-licensed engines
-/// ([`OPEN_SOURCE_RATE_FACTOR`]), keyed by the longest matching prefix of the offering's
-/// product description.
-///
-/// An offering buys the capacity a DB instance of ONE engine runs on —
-/// `ReservedDBInstancesOffering$ProductDescription` is "the database engine used by the
-/// offering" — so the engine is a dimension of the offering's price and not a label on a
-/// price fixed by the hardware alone: two offerings differing only in their product
-/// description carry their own prices.
-///
-/// The figures are the emulator's own, exactly as [`CLASS_HOURLY_RATE_PER_VCPU`]'s are, so
-/// what this table fixes is the RELATION between the engines: an engine whose database
-/// software a vendor licenses commercially costs more than a community-licensed one, a
-/// higher edition of such an engine costs more than a lower one, an engine managed on a
-/// customer-owned host (the `custom-` engines) costs more than the same edition managed
-/// wholly by Amazon RDS, and the Aurora engines are priced for the storage their capacity
-/// runs on. The licence itself is the separate [`LICENSE_INCLUDED_UPLIFT`], so an engine
-/// offered under a licence of each kind prices the licence-included offering above the one
-/// that only buys capacity.
-///
-/// The keys are the engine tokens of this service's engine catalogue
-/// ([`DB_INSTANCE_ENGINES`]) as [`reserved_product_descriptions`] spells them, grouped where
-/// a whole engine family shares one rate (`db2`), so an engine token the catalogue grows is
-/// priced by its family rather than falling to the community rate.
-pub const ENGINE_HOURLY_RATE_FACTOR: &[(&str, f64)] = &[
-    // The community-licensed engines are the reference rate: the MySQL-family engines share
-    // it, and PostgreSQL's own offering sits just above them.
-    ("mysql", 1.00),
-    ("mariadb", 1.00),
-    ("postgresql", 1.04),
-    // The Aurora engines run on Aurora's own storage, which their capacity is priced for.
-    ("aurora-mysql", 1.20),
-    ("aurora-postgresql", 1.25),
-    // Db2 is a commercially licensed engine, ordered through a Marketplace subscription or
-    // under a licence the account brings; every edition shares one capacity rate.
-    ("db2", 1.10),
-    // Oracle, by edition: Standard Edition Two below Enterprise Edition.
-    ("oracle-se2", 1.15),
-    ("oracle-ee", 1.30),
-    // The same two editions on a customer-owned host.
-    ("custom-oracle-se2", 1.25),
-    ("custom-oracle-ee", 1.40),
-    // SQL Server, by edition, cheapest first; the Developer editions are licensed for
-    // development rather than production, so they sit below Web and above Express.
-    ("sqlserver-ex", 1.05),
-    ("sqlserver-dev-se", 1.10),
-    ("sqlserver-dev-ee", 1.15),
-    ("sqlserver-web", 1.20),
-    ("sqlserver-se", 1.55),
-    ("sqlserver-ee", 1.95),
-    // The same editions on a customer-owned host.
-    ("custom-sqlserver-dev", 1.15),
-    ("custom-sqlserver-web", 1.30),
-    ("custom-sqlserver-se", 1.65),
-    ("custom-sqlserver-ee", 2.05),
-];
-
-/// The rate of a community-licensed engine, which [`ENGINE_HOURLY_RATE_FACTOR`] is relative
-/// to: no vendor licence is bought with such an offering, so its price is the capacity's.
-pub const OPEN_SOURCE_RATE_FACTOR: f64 = 1.00;
-
-/// What the LICENCE of a licence-included offering costs on top of its engine's rate.
-///
-/// A description carrying [`LICENSE_INCLUDED_SUFFIX`] is published for the offerings whose
-/// price covers the engine's licence, so such an offering buys the licence as well as the
-/// capacity and costs more than the same engine's offering for an account that brings its
-/// own. The emulator's own figure, like the tables above; what it fixes is that relation.
-pub const LICENSE_INCLUDED_UPLIFT: f64 = 1.25;
-
-/// What `product_description`'s engine multiplies the capacity's hourly rate by: its entry in
-/// [`ENGINE_HOURLY_RATE_FACTOR`], raised by [`LICENSE_INCLUDED_UPLIFT`] when the description
-/// is the licence-included one.
-///
-/// The LONGEST matching prefix wins, so an edition with a rate of its own
-/// (`oracle-se2` against `oracle-ee`, a `custom-` engine against the Amazon RDS-managed one)
-/// is not priced as the family it shares a leading token with. A description no entry matches
-/// is priced as a community-licensed engine rather than left out of the catalogue: which
-/// engines exist is this service's engine catalogue, and an engine it publishes is one a
-/// reservation can be bought for.
-fn engine_rate_factor(product_description: &str) -> f64 {
-    let (token, license_included) = match product_description.strip_suffix(LICENSE_INCLUDED_SUFFIX) {
-        Some(bare) => (bare, true),
-        None => (product_description, false),
-    };
-    let software = ENGINE_HOURLY_RATE_FACTOR
-        .iter()
-        .filter(|(prefix, _)| token.starts_with(prefix))
-        .max_by_key(|(prefix, _)| prefix.len())
-        .map_or(OPEN_SOURCE_RATE_FACTOR, |(_, factor)| *factor);
-    if license_included {
-        software * LICENSE_INCLUDED_UPLIFT
-    } else {
-        software
-    }
-}
-
-/// The fraction of the on-demand rate a ONE-year reservation costs, before the payment
-/// option's own discount. The emulator's own figure, like [`CLASS_HOURLY_RATE_PER_VCPU`];
-/// what it fixes is that reserving is cheaper than paying on demand.
-const ONE_YEAR_RATE: f64 = 0.70;
-
-/// The same fraction for a THREE-year reservation: a longer commitment costs less per hour
-/// than a shorter one, so this is below [`ONE_YEAR_RATE`].
-const THREE_YEAR_RATE: f64 = 0.48;
-
-/// The further discount for paying the whole term upfront — the largest of the three, so
-/// `All Upfront` is the cheapest payment option of a term.
-const ALL_UPFRONT_DISCOUNT: f64 = 0.92;
-
-/// The further discount for paying part of the term upfront: between
-/// [`ALL_UPFRONT_DISCOUNT`] and [`NO_UPFRONT_DISCOUNT`].
-const PARTIAL_UPFRONT_DISCOUNT: f64 = 0.96;
-
-/// Paying nothing upfront earns no further discount, so that payment option is the most
-/// expensive of a term.
-const NO_UPFRONT_DISCOUNT: f64 = 1.0;
-
-/// How many seconds make an hour, for turning a term's `Duration` into the hours its charges
-/// are billed over.
-const SECONDS_PER_HOUR: f64 = 3600.0;
-
-/// The hourly on-demand rate of one DB instance class running one ENGINE in one deployment
-/// shape: its family's rate per vCPU times the class's vCPU count, times the engine's own
-/// rate ([`engine_rate_factor`]), doubled for a Multi-AZ deployment.
-///
-/// `None` for a class whose hardware this service publishes nothing about, or whose family
-/// is outside [`CLASS_HOURLY_RATE_PER_VCPU`] — such a class carries no offering rather than
-/// one priced as a family it is not.
-fn on_demand_hourly_price(
-    db_instance_class: &str,
-    product_description: &str,
-    multi_az: bool,
-) -> Option<f64> {
-    let vcpus = crate::ops::describe_orderable_db_instance_options::class_vcpus(db_instance_class)?;
-    let family = db_instance_class
-        .strip_prefix("db.")
-        .and_then(|rest| rest.split('.').next())?;
-    let generation = family.chars().next()?;
-    let (_, rate) = CLASS_HOURLY_RATE_PER_VCPU
-        .iter()
-        .find(|(letter, _)| *letter == generation)?;
-    let deployment = if multi_az { MULTI_AZ_FACTOR } else { 1.0 };
-    Some(rate * f64::from(vcpus) * engine_rate_factor(product_description) * deployment)
-}
-
-/// The fraction of the on-demand rate a reservation of this term and offering type costs:
-/// the term's rate times the payment option's discount.
-///
-/// `None` for an offering type outside [`RESERVED_OFFERING_TYPES`], so a value added to that
-/// list is left out of the catalogue rather than silently priced as one of the three.
-fn reserved_rate(duration: i32, offering_type: &str) -> Option<f64> {
-    let term = if duration >= RESERVED_TERM_THREE_YEARS {
-        THREE_YEAR_RATE
-    } else {
-        ONE_YEAR_RATE
-    };
-    let upfront = match offering_type {
-        OFFERING_TYPE_ALL_UPFRONT => ALL_UPFRONT_DISCOUNT,
-        OFFERING_TYPE_PARTIAL_UPFRONT => PARTIAL_UPFRONT_DISCOUNT,
-        OFFERING_TYPE_NO_UPFRONT => NO_UPFRONT_DISCOUNT,
-        _ => return None,
-    };
-    Some(term * upfront)
-}
-
-/// `value` rounded to whole cents, the precision an upfront charge is quoted at.
-fn cents(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
-}
-
-/// `value` rounded to the precision an hourly rate is quoted at — thousandths of a cent, so
-/// a small class's hourly charge does not round away to zero.
-fn hourly(value: f64) -> f64 {
-    (value * 100_000.0).round() / 100_000.0
-}
 
 /// The `ReservedDBInstancesOfferingId` of one catalogue entry.
 ///
@@ -375,12 +177,19 @@ pub fn reserved_offering_id(
 /// One catalogue entry: what one DB instance class costs to reserve for one term under one
 /// payment option, for one product description and one deployment shape.
 ///
+/// The term's price is READ from the published price list
+/// ([`published_term_price`]) and the payment option says how that price is charged
+/// ([`published_offering_charges`]); nothing here is computed from the request. `None` for a
+/// (class, description) pair the price list does not publish, or an offering type outside the
+/// published list — such a tuple carries no offering rather than one priced as something it
+/// is not.
+///
 /// The three price members hold together the way a reservation is billed: the upfront charge
 /// is `FixedPrice`, whatever is left of the term is a recurring hourly charge, and
 /// `UsagePrice` — "the hourly price charged for this offering", the rate charged for USING
 /// the reserved capacity — is zero, because the reservation has already paid for those
 /// hours. So `All Upfront` carries the whole term as a fixed price and nothing hourly, `No
-/// Upfront` everything hourly and no fixed price, and `Partial Upfront` half the term each
+/// Upfront` everything hourly and no fixed price, and `Partial Upfront` part of the term each
 /// way.
 ///
 /// `RecurringCharges` carries ONE entry whatever the payment option: the charge is billed per
@@ -395,17 +204,14 @@ fn reserved_offering(
     offering_type: &str,
     multi_az: bool,
 ) -> Option<ReservedDBInstancesOffering> {
-    let on_demand = on_demand_hourly_price(db_instance_class, product_description, multi_az)?;
-    let effective_hourly = on_demand * reserved_rate(duration, offering_type)?;
-    let term_hours = f64::from(duration) / SECONDS_PER_HOUR;
-    let (fixed_price, recurring_hourly) = match offering_type {
-        OFFERING_TYPE_ALL_UPFRONT => (effective_hourly * term_hours, 0.0),
-        OFFERING_TYPE_PARTIAL_UPFRONT => {
-            (effective_hourly * term_hours / 2.0, effective_hourly / 2.0)
-        }
-        OFFERING_TYPE_NO_UPFRONT => (0.0, effective_hourly),
-        _ => return None,
-    };
+    let term_price = published_term_price(
+        db_instance_class,
+        product_description,
+        duration,
+        multi_az,
+    )?;
+    let (fixed_price, recurring_hourly) =
+        published_offering_charges(term_price, duration, offering_type)?;
     Some(ReservedDBInstancesOffering {
         reserved_db_instances_offering_id: Some(reserved_offering_id(
             db_instance_class,
@@ -416,14 +222,14 @@ fn reserved_offering(
         )),
         db_instance_class: Some(db_instance_class.to_string()),
         duration: Some(duration),
-        fixed_price: Some(cents(fixed_price)),
+        fixed_price: Some(fixed_price),
         usage_price: Some(0.0),
         currency_code: Some(RESERVED_CURRENCY_CODE.to_string()),
         product_description: Some(product_description.to_string()),
         offering_type: Some(offering_type.to_string()),
         multi_az: Some(multi_az),
         recurring_charges: Some(vec![RecurringCharge {
-            recurring_charge_amount: Some(hourly(recurring_hourly)),
+            recurring_charge_amount: Some(recurring_hourly),
             recurring_charge_frequency: Some(RECURRING_CHARGE_HOURLY.to_string()),
         }]),
     })
@@ -432,12 +238,13 @@ fn reserved_offering(
 /// The whole offering catalogue this service publishes, in the order
 /// `DescribeReservedDBInstancesOfferings` reports it.
 ///
-/// Published BY the service rather than created by a caller, so it is reference data derived
-/// ONCE from the tables above: every DB instance class in [`RESERVED_DB_INSTANCE_CLASSES`],
+/// Published BY the service rather than created by a caller, so it is reference data built
+/// ONCE: every DB instance class in [`RESERVED_DB_INSTANCE_CLASSES`],
 /// crossed with every product description in [`reserved_product_descriptions`], every term in
 /// [`RESERVED_TERMS`], every offering type in [`RESERVED_OFFERING_TYPES`] and both deployment
 /// shapes — bounded and complete, so a class a client can RUN a reservation for is one it can
-/// read every term and payment option of.
+/// read every term and payment option of, each row priced from the published price list
+/// ([`RESERVED_OFFERING_TERM_PRICE_USD`]).
 ///
 /// The ORDER is the order a price list is read in: one class's engines, and within one engine
 /// one DEPLOYMENT SHAPE's terms, each term followed by the payment options that term is

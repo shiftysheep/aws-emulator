@@ -151,14 +151,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx)
             .map_err(DeleteDBClusterAutomatedBackupError::validation)?;
-        // "Deletes automated backups using the DbClusterResourceId value of the source DB
-        // cluster OR the Amazon Resource Name (ARN) of the automated backups": either spelling
-        // names the one backup of one cluster, so the value is read to the resource id it
-        // carries before anything is resolved against it
-        // ([`crate::state::cluster_resource_id_named_by`]) — the same two spellings the report
-        // resolves in its `db-cluster-resource-id` filter.
-        let requested = crate::state::cluster_resource_id_named_by(&input.db_cluster_resource_id);
-
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
         // 501 is the honest answer, never a delete nothing performed.
@@ -171,6 +163,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cluster whose own delete has run its course is gone by now, which is what leaves its
         // RETAINED backup as the only one under this id.
         store.settle_due_transitions(&region);
+        // "Deletes automated backups using the DbClusterResourceId value of the source DB
+        // cluster OR the Amazon Resource Name (ARN) of the automated backups": either spelling
+        // names the one backup of one cluster, so the value is read to the source cluster's
+        // resource id before anything is resolved against it. The ARN names the backup by an
+        // id of the backup's own, so reading it back is resolving that id against this
+        // Region's state ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::cluster_resource_id_named_by`])
+        // — the same two spellings the report resolves in its `db-cluster-resource-id`
+        // filter.
+        let requested = store.cluster_resource_id_named_by(&region, &input.db_cluster_resource_id);
 
         // "The automated backup is in an invalid state. For example, this automated backup is
         // associated with an active cluster": the backup of a LIVE cluster goes with that

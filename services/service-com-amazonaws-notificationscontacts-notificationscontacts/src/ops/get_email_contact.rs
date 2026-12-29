@@ -148,9 +148,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // naming nothing is this handler's 404.
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            GetEmailContactErrorModeled::InternalServerException(InternalServerException {
-                message: "the email contact store is unavailable".to_string(),
-            })
+            // This call only REPORTS, so it opens no audit record and this server error is
+            // worded, not attributed — see `crate::state::store_unavailable`.
+            GetEmailContactErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
         })?;
 
         let store = state.lock();

@@ -31,6 +31,9 @@
 //! reachable over the wire — the router mounts this service on the engine its store lives
 //! in, and a served request draws its code from the system's generator — so those rows
 //! drive the handlers directly, with the engine and the code source as their variables.
+//! Attribution follows the CLASS of the call rather than how it ended, so the server error
+//! a REPORTING call answers is worded with the same sentence and attributed nowhere
+//! ([`a_reporting_call_that_could_not_be_served_is_worded_but_not_attributed`]).
 //!
 //! This suite is a child module of `tests/all/email_contacts.rs`, the suite that owns
 //! the harness every case drives, so the wire path, the engine and the request builder
@@ -44,12 +47,16 @@ use serde_json::{json, Value};
 use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::activate_email_contact::ActivateEmailContact;
 use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::create_email_contact::CreateEmailContact;
 use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::delete_email_contact::DeleteEmailContact;
+use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::get_email_contact::GetEmailContact;
+use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::list_email_contacts::ListEmailContacts;
+use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::list_tags_for_resource::ListTagsForResource;
 use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::send_activation_code::{
     ActivationCodeSource, SendActivationCode,
 };
 use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::tag_resource::TagResource;
 use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::types::{
     ActivateEmailContactInput, CreateEmailContactInput, DeleteEmailContactInput,
+    GetEmailContactInput, ListEmailContactsInput, ListTagsForResourceInput,
     SendActivationCodeInput, TagResourceInput, UntagResourceInput,
 };
 use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::untag_resource::UntagResource;
@@ -67,6 +74,12 @@ use super::{
 /// below name it independently of the recorder under test.
 const AUDIT_TARGET: &str = "emulator::audit";
 
+/// The sentence this service's server error carries when a call could not reach the
+/// contact store at all, transcribed here for the same reason: so the assertions name the
+/// wording independently of the assemblers that word it, whichever class of call took the
+/// exit.
+const STORE_UNAVAILABLE_SENTENCE: &str = "the email contact store is unavailable";
+
 /// The access key id each test signs with — one per test, so the records of a sibling
 /// test or a sibling suite running in parallel over the same routes are neither counted
 /// here nor drained from under it. That is what lets an assertion demand EXACTLY one
@@ -81,6 +94,7 @@ const FIRST_IDENTITY_AKID: &str = "AKIDAUDITFIRSTCALLER";
 const SECOND_IDENTITY_AKID: &str = "AKIDAUDITSECONDCALLER";
 const ASSOCIATION_AKID: &str = "AKIDAUDITASSOCIATIONS";
 const SERVER_FAULT_AKID: &str = "AKIDAUDITSERVERFAULTS";
+const REPORTING_FAULT_AKID: &str = "AKIDAUDITREPORTINGFAULTS";
 const CODE_SOURCE_AKID: &str = "AKIDAUDITCODESOURCE";
 
 /// What `::emulator_server::extract_akid` attributes a request that presents no
@@ -939,6 +953,86 @@ async fn a_server_fault_is_attributed_as_a_fault_rather_than_as_a_refusal() {
             "unavailable",
             0,
         );
+    }
+}
+
+/// A REPORTING operation's own answer when its handler is driven over an engine holding
+/// no store — the three reads beside [`store_unavailable_answer`]'s six writes, reached
+/// the same way, because this fault is no more reachable over the wire for a read than it
+/// is for a write.
+async fn reporting_store_unavailable_answer(
+    operation: &str,
+    ctx: &OperationContext<'_>,
+) -> Option<String> {
+    let engine = Arc::new(StorelessEngine);
+    let arn = unknown_arn('q');
+    match operation {
+        "GetEmailContact" => answered_error(
+            GetEmailContact::new(engine)
+                .handle(GetEmailContactInput { arn }, ctx)
+                .await,
+        ),
+        "ListEmailContacts" => answered_error(
+            ListEmailContacts::new(engine)
+                .handle(ListEmailContactsInput::default(), ctx)
+                .await,
+        ),
+        "ListTagsForResource" => answered_error(
+            ListTagsForResource::new(engine)
+                .handle(ListTagsForResourceInput { arn }, ctx)
+                .await,
+        ),
+        other => panic!("{other:?} is not a reporting operation of this service"),
+    }
+}
+
+/// RULE: attribution is owed by the class of call that CHANGES stored state, so a call
+/// that only REPORTS leaves the trail empty however it ended — a read the emulator could
+/// not serve at all words the same server error as a write that could not be served, and
+/// records nothing beside it, because there was no attempted change to attribute.
+///
+/// The rows span the boundary the rule draws: every reporting operation of this service,
+/// each driven over an engine whose store is out of reach, and a state-changing call over
+/// the same engine beside them (the other five writes are the rows of
+/// [`a_server_fault_is_attributed_as_a_fault_rather_than_as_a_refusal`] above).
+#[tokio::test]
+async fn a_reporting_call_that_could_not_be_served_is_worded_but_not_attributed() {
+    let capture = audit_capture();
+    let akid = REPORTING_FAULT_AKID;
+    let direct = DirectCall::new(akid);
+    let ctx = direct.ctx();
+    let _ = capture.drain_for(akid);
+
+    // (operation, whether a call of it CHANGES stored state and so owes a record)
+    for (operation, changes_state) in [
+        ("GetEmailContact", false),
+        ("ListEmailContacts", false),
+        ("ListTagsForResource", false),
+        ("DeleteEmailContact", true),
+    ] {
+        let case = format!("{operation} over a store it could not reach");
+        let answered = if changes_state {
+            store_unavailable_answer(operation, &ctx).await
+        } else {
+            reporting_store_unavailable_answer(operation, &ctx).await
+        };
+        assert!(
+            answered.as_deref().is_some_and(|error| {
+                error.contains("InternalServerException") && error.contains(STORE_UNAVAILABLE_SENTENCE)
+            }),
+            "case {case:?}: expected the modelled InternalServerException worded \
+             {STORE_UNAVAILABLE_SENTENCE:?}, got {answered:?}"
+        );
+        let records = capture.drain_for(akid);
+        if changes_state {
+            assert_attributed(&records, &case, operation, akid, "unavailable", 0);
+        } else {
+            assert!(
+                records.is_empty(),
+                "case {case:?}: a reporting call attempts no change, so the fault it answers \
+                 is attributed nowhere, got {records:?}"
+            );
+        }
     }
 }
 

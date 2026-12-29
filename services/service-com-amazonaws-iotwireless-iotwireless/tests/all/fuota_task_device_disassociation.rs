@@ -151,7 +151,12 @@ async fn list_for_task(router: &MultiServiceRouter, task_id: &str, max_results: 
             .unwrap_or_else(|| panic!("WirelessDeviceList must be a list, got {body}"))
             .clone();
         entries.extend(page);
-        token = body["NextToken"].as_str().map(str::to_string);
+        // The listing reports the token on every page it serves, EMPTY when no further page
+        // follows, so an empty token ends the walk exactly as an absent one does.
+        token = body["NextToken"]
+            .as_str()
+            .filter(|next| !next.is_empty())
+            .map(str::to_string);
         if token.is_none() {
             break;
         }

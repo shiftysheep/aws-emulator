@@ -133,7 +133,7 @@ async fn markered_listings(router: &MultiServiceRouter, run: &str) -> Vec<Marker
         let check = create_health_check(
             router,
             &format!("{run}-cursor-check-{index}"),
-            "<Type>HTTP</Type><IPAddress>192.0.2.10</IPAddress><Port>80</Port>",
+            "<Type>HTTP</Type><IPAddress>8.8.8.10</IPAddress><Port>80</Port>",
         )
         .await;
         assert_eq!(

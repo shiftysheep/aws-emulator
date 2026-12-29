@@ -2888,4 +2888,168 @@ mod tests {
             );
         }
     }
+
+    /// One value of a slot, as a turn resolved it.
+    fn slot_value(said: &str) -> crate::ops::types::Value {
+        crate::ops::types::Value {
+            original_value: Some(said.to_string()),
+            interpreted_value: Some(said.to_string()),
+            resolved_values: Some(vec![said.to_string()]),
+        }
+    }
+
+    /// One row of the table below: the case, the arity the bot authored for the
+    /// slot, the slot as it was written, the shape the event must name for it, and
+    /// the values its list must hold.
+    type EventShapeRow<'a> = (
+        &'a str,
+        bool,
+        crate::ops::types::Slot,
+        Option<&'a str>,
+        &'a [&'a str],
+    );
+
+    /// RULE: `shape` names which member a slot's value is in — "when the `shape`
+    /// value is `List`, it indicates that the `values` field contains a list of
+    /// slot values. When the value is `Scalar`, it indicates that the `value`
+    /// field contains a single value" (`Slot$shape`) — so the slot map handed to a
+    /// code hook names `Scalar` beside the single value in `value`, `List` beside
+    /// the `values` of a multi-valued slot (each entry of which holds one value of
+    /// its own and so is a `Scalar` too) and `Composite` beside a composite's
+    /// `subSlots`, while a slot nothing has filled is the documented `null` of
+    /// `Intent$slots`.
+    ///
+    /// The rows span what the rule generalises over: the ARITY the bot authored
+    /// for the slot, WHICH member the value is held in, and HOW MANY values a list
+    /// holds (one, three) — asserted on the JSON the event is written with, which
+    /// is what a function reads.
+    #[test]
+    fn the_event_names_the_shape_of_the_member_each_slot_value_is_in() {
+        // (case, the arity the bot authored, the slot as it was written, the shape
+        //  the event must name, the values its list must hold)
+        let rows: [EventShapeRow; 5] = [
+            (
+                "one value, for a slot the bot authored single-valued",
+                false,
+                crate::ops::types::Slot {
+                    value: Some(slot_value("large")),
+                    ..crate::ops::types::Slot::default()
+                },
+                Some("Scalar"),
+                &[],
+            ),
+            (
+                "one value, for a slot the bot authored multi-valued",
+                true,
+                crate::ops::types::Slot {
+                    value: Some(slot_value("olive")),
+                    ..crate::ops::types::Slot::default()
+                },
+                Some("List"),
+                &["olive"],
+            ),
+            (
+                "three values, for a slot the bot authored multi-valued",
+                true,
+                crate::ops::types::Slot {
+                    values: Some(
+                        ["olive", "basil", "mushroom"]
+                            .into_iter()
+                            .map(|said| crate::ops::types::Slot {
+                                value: Some(slot_value(said)),
+                                ..crate::ops::types::Slot::default()
+                            })
+                            .collect(),
+                    ),
+                    ..crate::ops::types::Slot::default()
+                },
+                Some("List"),
+                &["olive", "basil", "mushroom"],
+            ),
+            (
+                "the constituent sub slots of a composite slot",
+                false,
+                crate::ops::types::Slot {
+                    value: Some(slot_value("rowboat")),
+                    sub_slots: Some(HashMap::from([(
+                        "Hull".to_string(),
+                        crate::ops::types::Slot {
+                            value: Some(slot_value("wood")),
+                            ..crate::ops::types::Slot::default()
+                        },
+                    )])),
+                    ..crate::ops::types::Slot::default()
+                },
+                Some("Composite"),
+                &[],
+            ),
+            (
+                "a slot nothing has filled",
+                false,
+                crate::ops::types::Slot::default(),
+                None,
+                &[],
+            ),
+        ];
+
+        for (case, multiple, written, shape, values) in rows {
+            let mut authored = slot("Craft", None, None);
+            authored.allow_multiple_values = multiple;
+            let held = nlu::under_arity(&authored, written);
+            let state = SessionState {
+                intent: Some(crate::ops::types::Intent {
+                    name: "OrderFlatbread".to_string(),
+                    slots: Some(HashMap::from([("Craft".to_string(), held)])),
+                    state: None,
+                    confirmation_state: None,
+                }),
+                ..SessionState::default()
+            };
+
+            let written_event = struct_json("sessionState", &SessionState::SCHEMA, &state)
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: the event's session state must be written: {error:?}")
+                });
+            let entry = written_event
+                .pointer("/intent/slots/Craft")
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: the slot map names the slot, got {written_event}")
+                });
+
+            assert_eq!(
+                entry.get("shape").and_then(Value::as_str),
+                shape,
+                "case {case:?}: expected the shape {shape:?}, got {entry}"
+            );
+            let held_values: Vec<&str> = entry
+                .get("values")
+                .and_then(Value::as_array)
+                .map(|held| {
+                    held.iter()
+                        .filter_map(|value| {
+                            value.pointer("/value/interpretedValue").and_then(Value::as_str)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert_eq!(
+                held_values, values,
+                "case {case:?}: expected the values {values:?}, got {entry}"
+            );
+            for (index, value) in entry
+                .get("values")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                assert_eq!(
+                    value.get("shape").and_then(Value::as_str),
+                    Some("Scalar"),
+                    "case {case:?}: entry {index} of the list holds one value, so the event names \
+                     that member's shape, got {value}"
+                );
+            }
+        }
+    }
 }

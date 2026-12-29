@@ -10,11 +10,11 @@
 //! service words for a `nextToken` it cannot resume, rather than answering it with a page of a
 //! different result set or an empty final page a client would read as "the walk is finished".
 //!
-//! That rule lives in ONE place per paging style (`crate::state::decode_resource_page_token`,
-//! beside `boundary_page`, which states which items a page carries and the token that follows it;
-//! `crate::state::resume_offset` beside `offset_page` for a reader that walks a sequence nothing
-//! re-derives). What this suite pins is that every reader that used to spell the resume check out
-//! for itself answers by that one rule.
+//! That rule lives in ONE place (`crate::state::decode_resource_page_token`,
+//! beside `boundary_page`, which states which items a page carries and the token that follows it)
+//! \u2014 every paged reader of this service walks its selection by a boundary identifier that
+//! selection is ordered by. What this suite pins is that every reader that used to spell the
+//! resume check out for itself answers by that one rule.
 //!
 //! Both readers below walk a selection RE-DERIVED on every call — the export jobs a Region holds,
 //! whose status the clock owes, and the idle resources of the account's live inventory — so each

@@ -11,6 +11,8 @@
 //! type", so it is literally the full record's projection minus `details`. The same
 //! holds for an instrument and its summary.
 
+use ::aws_smithy_types::DateTime;
+
 use crate::ops::types::{
     AccountBalance, Balances, BillingPeriod, BusinessUnit, CreditMemoDetails, CurrencyAmount,
     FinancialRecord, FinancialRecordDetails, FinancialRecordSummary, InvoiceDetails,
@@ -62,13 +64,20 @@ pub fn billing_period(held: &BillingPeriodRange) -> BillingPeriod {
 }
 
 /// A held record's details as the `FinancialRecordDetails` union, with the member
-/// that matches the record's type populated.
-pub fn financial_record_details(held: &RecordDetails) -> FinancialRecordDetails {
-    match held {
+/// that matches the record's type populated, read for the instant `at`.
+///
+/// `InvoiceDetails$dueStatus` is not a stored member but a comparison of the stored
+/// due date against that instant ([`FinancialRecordRecord::due_status`]), so the
+/// rendered details and the due date they carry always agree.
+pub fn financial_record_details(
+    held: &FinancialRecordRecord,
+    at: DateTime,
+) -> FinancialRecordDetails {
+    match &held.details {
         RecordDetails::Invoice(invoice) => {
             FinancialRecordDetails::invoiceDetails(InvoiceDetails {
                 invoice_id: invoice.invoice_id.clone(),
-                due_status: invoice.due_status.map(|due| due.as_str().to_string()),
+                due_status: held.due_status(at).map(|due| due.as_str().to_string()),
                 billing_period: billing_period(&invoice.billing_period),
                 due_date: invoice.due_date,
                 payment_terms: invoice.payment_terms.clone(),
@@ -84,8 +93,8 @@ pub fn financial_record_details(held: &RecordDetails) -> FinancialRecordDetails 
     }
 }
 
-/// A held record as the full `FinancialRecord`.
-pub fn financial_record(held: &FinancialRecordRecord) -> FinancialRecord {
+/// A held record as the full `FinancialRecord`, read for the instant `at`.
+pub fn financial_record(held: &FinancialRecordRecord, at: DateTime) -> FinancialRecord {
     FinancialRecord {
         id: held.id.clone(),
         r#type: held.record_type().as_str().to_string(),
@@ -96,7 +105,7 @@ pub fn financial_record(held: &FinancialRecordRecord) -> FinancialRecord {
         status: held.status.as_str().to_string(),
         issued_at: held.issued_at,
         closed_at: held.closed_at,
-        details: financial_record_details(&held.details),
+        details: financial_record_details(held, at),
     }
 }
 

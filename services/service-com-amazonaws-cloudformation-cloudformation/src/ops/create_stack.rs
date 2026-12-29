@@ -11,7 +11,10 @@
 //! parameters, which is what `DescribeStacks` reports once the create completes. A request
 //! naming a live stack's name IN THE REGION IT IS SIGNED FOR is refused with the modelled
 //! `AlreadyExistsException` — a stack name is a per-Region namespace, so the same name in
-//! another Region is a second stack — one whose template declares or INVOKES a transform it
+//! another Region is a second stack, and the namespace is consulted only once the submitted
+//! template has been validated, since a template CloudFormation cannot resolve is answered
+//! as that template defect rather than as a name conflict — one whose template declares or
+//! INVOKES a transform it
 //! has not acknowledged with `CAPABILITY_AUTO_EXPAND` with the modelled
 //! `InsufficientCapabilitiesException`, and one naming a `RoleARN` the account's IAM
 //! records show CloudFormation cannot assume with the
@@ -318,10 +321,10 @@ impl From<CreateStackErrorModeled> for CreateStackError {
 /// "The name must be unique in the Region in which you are creating the stack" — unique
 /// among the LIVE stacks OF THAT REGION: the same name in another Region is another stack
 /// and both coexist, and a name is free again once its stack's deletion has completed. The
-/// decision is this function's alone, so the create makes it in ONE place: once BEFORE the
-/// template it submits is weighed — a request that cannot have the name is refused for the
-/// name, whatever the body says — and again under the writing lock, where another request
-/// may have taken the name since.
+/// decision is this function's alone, so the create makes it in ONE place: once after the
+/// template it submits has been weighed — a template CloudFormation cannot resolve is
+/// answered as the template defect it is, before the namespace is consulted at all — and
+/// again under the writing lock, where another request may have taken the name since.
 fn name_in_use(
     store: &crate::state::ComAmazonawsCloudformationCloudformationState,
     region: &str,
@@ -544,12 +547,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // 501 is the only honest answer.
             return Err(crate::scaffolded::Scaffolded::not_implemented("CreateStack"));
         };
-        // "The name must be unique in the Region in which you are creating the stack": the
-        // name is a property of the REQUEST, so a create naming a live stack of this Region
-        // is refused with the modelled `AlreadyExistsException` HERE — before the template
-        // it submits is weighed at all — and the stack that already has the name is left
-        // exactly as it was. A create weighing the body first would answer a request that
-        // cannot have the name for something about its template instead ([`name_in_use`]).
+        // `Parameter$UsePreviousValue` is a stack-UPDATE instruction ("During a stack
+        // update, use the existing parameter value that the stack is using for a given
+        // parameter key"), so a create — which has no previous values at all — is refused
+        // rather than silently storing an empty one. That is the shared resolution with an
+        // empty previous set.
+        let parameters = crate::state::merged_parameters(&[], input.parameters.as_deref())
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        // What the stack reports as `Parameters`: the values the request supplied, plus
+        // the template's own `Default` for a declared parameter it passed none for.
+        // Resolved HERE because the template's own processing reads them — a
+        // language-extensions directive counting a list-typed parameter's items among them.
+        let mut parameters = crate::state::parameters_in_force(&template_body, parameters);
+        // A parameter the template declares with an SSM-typed `Type` carries the NAME of a
+        // Parameter Store parameter, not a value: the value the store holds is read HERE,
+        // before anything is written or deployed, so every expression the template builds
+        // from the parameter carries that value while the stack goes on reporting the name
+        // as `Parameter$ParameterValue` (`crate::state::ssm_parameters`).
+        crate::state::ssm_parameters::resolve(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            &template_body,
+            &mut parameters,
+        )
+        .await;
+        let parameter_values = crate::state::parameter_value_map(&parameters);
+        // Applying the template's transforms is caller-sized work, so it happens HERE —
+        // before the store lock below — and never while every other request waits on that
+        // lock. The stage it computes is what the stack deploys.
+        let processed_template =
+            crate::state::template::process_with_parameters(&template_body, &parameter_values);
+        // "Creates a stack as specified in the template" — a template CloudFormation
+        // VALIDATES first: a body whose own declarations it cannot resolve is refused HERE,
+        // with nothing created, rather than accepted with a stack id and then deployed into
+        // a stack whose resources carry nulls (`crate::state::template_validation`). It is
+        // weighed BEFORE this service's store is consulted at all: CloudFormation validates
+        // the body on every create, so a template it cannot resolve is answered as the
+        // template defect it is rather than as something about the stacks the account
+        // already holds.
+        crate::state::validate_submitted_template(
+            &template_body,
+            &processed_template,
+            &parameter_values,
+            &crate::state::request_region(ctx.parts()),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        // "The name must be unique in the Region in which you are creating the stack": a
+        // create naming a live stack of this Region is refused with the modelled
+        // `AlreadyExistsException` — once the template it submits has been validated, and
+        // before anything the request CARRIES is weighed against the account — and the stack
+        // that already has the name is left exactly as it was. A create AWS refuses creates
+        // no stack, so the name it asked for stays free for the next attempt
+        // ([`name_in_use`]). Asked here as well as under the writing lock below, so the
+        // caller-sized work the deploy does — reading an included snippet, invoking a
+        // registered macro — is not done for a create the namespace already refuses.
         {
             let mut store = state.lock();
             // Materialises only the transitions the clock already owed, which would have
@@ -616,47 +667,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // `Parameter$UsePreviousValue` is a stack-UPDATE instruction ("During a stack
-        // update, use the existing parameter value that the stack is using for a given
-        // parameter key"), so a create — which has no previous values at all — is refused
-        // rather than silently storing an empty one. That is the shared resolution with an
-        // empty previous set.
-        let parameters = crate::state::merged_parameters(&[], input.parameters.as_deref())
-            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
-        // What the stack reports as `Parameters`: the values the request supplied, plus
-        // the template's own `Default` for a declared parameter it passed none for.
-        // Resolved HERE because the template's own processing reads them — a
-        // language-extensions directive counting a list-typed parameter's items among them.
-        let mut parameters = crate::state::parameters_in_force(&template_body, parameters);
-        // A parameter the template declares with an SSM-typed `Type` carries the NAME of a
-        // Parameter Store parameter, not a value: the value the store holds is read HERE,
-        // before anything is written or deployed, so every expression the template builds
-        // from the parameter carries that value while the stack goes on reporting the name
-        // as `Parameter$ParameterValue` (`crate::state::ssm_parameters`).
-        crate::state::ssm_parameters::resolve(
-            ctx,
-            &crate::state::request_region(ctx.parts()),
-            &template_body,
-            &mut parameters,
-        )
-        .await;
-        let parameter_values = crate::state::parameter_value_map(&parameters);
-        // Applying the template's transforms is caller-sized work, so it happens HERE —
-        // before the store lock below — and never while every other request waits on that
-        // lock. The stage it computes is what the stack deploys.
-        let processed_template =
-            crate::state::template::process_with_parameters(&template_body, &parameter_values);
-        // "Creates a stack as specified in the template" — a template CloudFormation
-        // VALIDATES first: a body whose own declarations it cannot resolve is refused HERE,
-        // with nothing created, rather than accepted with a stack id and then deployed into
-        // a stack whose resources carry nulls (`crate::state::template_validation`).
-        crate::state::validate_submitted_template(
-            &template_body,
-            &processed_template,
-            &parameter_values,
-            &crate::state::request_region(ctx.parts()),
-        )
-        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         // The `Parameters` section is the template's input CONTRACT, so the parameter set
         // this create resolved is held to it before anything is created: a declared
         // parameter with no `Default` and no value in force has no value at all, and a key

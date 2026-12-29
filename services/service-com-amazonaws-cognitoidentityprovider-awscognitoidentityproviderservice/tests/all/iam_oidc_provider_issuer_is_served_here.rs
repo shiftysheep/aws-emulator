@@ -11,25 +11,23 @@
 //! The RULE the rows assert:
 //!
 //! > The `Url` a read of an OIDC provider reports is the issuer the create REGISTERED with its
-//! > `https://` scheme removed and its PATH kept — "the URL that the IAM OIDC provider resource
-//! > object is associated with" (`GetOpenIDConnectProvider$Url`) — announced at the address this
-//! > emulator is reached at where the registered host is one AWS publishes its OWN endpoints at,
-//! > because a relying party DEREFERENCES the value: it fetches
-//! > `<Url>/.well-known/openid-configuration` and then the key set that document locates, and a
-//! > host in AWS's own zones resolves nowhere near this process. An issuer on any other host
-//! > keeps the authority the account registered, which this emulator neither answers for nor can
-//! > redirect. Either way the announced value is dereferenced HERE for a resource this emulator
-//! > holds: both documents are served at the very authority and path the read announced, and the
-//! > discovery document states that announced issuer as its own (RFC 8414 §3.3).
+//! > `https://` scheme removed and every other character kept — "the URL that the IAM OIDC
+//! > provider resource object is associated with" (`GetOpenIDConnectProvider$Url`) is the issuer
+//! > the registration named, the value that "should correspond to the iss claim in the
+//! > provider's OpenID Connect ID tokens" — so the authority it carries is the registered one
+//! > and never the address that served the read. A provider registered under the address this
+//! > emulator serves a pool's documents on is therefore the one a relying party dereferences
+//! > HERE: both documents are served at the very authority and path the read reported, and the
+//! > discovery document states that base as its own issuer (RFC 8414 §3.3).
 //!
 //! The rows span what the rule generalises over: whether the registered issuer's host is one AWS
 //! publishes an endpoint at (the documented regional host, which is the pool's own provider name
 //! and what a client configured from AWS's documentation submits), the address this emulator
 //! serves the same pool's documents on (what a client reading the pool's own published locator
-//! submits), and a third-party host nothing here hosts. The first two are DEREFERENCED here,
-//! against the authority each announced value names, so the issuer a read announces is one this
-//! emulator itself answers for — and the provider's IDENTITY, its ARN, still names the text the
-//! account registered.
+//! submits), and a third-party host nothing here hosts. Each is read back, and the one
+//! registered under this emulator's own address is DEREFERENCED against that address — so the
+//! pool's documents are reachable through a provider registered for them, while the provider's
+//! IDENTITY, its ARN and its reported `Url` alike, still name the text the account registered.
 
 use std::sync::Arc;
 
@@ -64,8 +62,8 @@ struct Answer {
 
 /// An emulator carrying this service beside the IAM service the provider is registered
 /// through, on ONE shared engine, SERVED at [`SERVED_BASE`] — which is what the production
-/// router is once its data port is bound, and what gives a read an address of its own to
-/// announce.
+/// router is once its data port is bound, and the address a reported issuer must take no part
+/// of unless the caller registered it.
 fn served_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -229,8 +227,9 @@ async fn registered_and_read(
     (arn, element(&read, "Url"))
 }
 
-/// RULE: a read announces an issuer this emulator SERVES, and the documents under the
-/// announced value are served at the very authority and path it names.
+/// RULE: a read reports the issuer the registration named, and the provider registered for the
+/// address this emulator serves the pool's documents on is dereferenced at that very authority
+/// and path.
 #[tokio::test]
 async fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
     let router = served_router();
@@ -249,12 +248,13 @@ async fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
     // 2. The registrations: the pool's own issuer in the form AWS documents for it, the
     //    address this emulator serves the same pool's documents on, and a third-party
     //    identity provider nothing here hosts. The second column is the issuer registered,
-    //    the third what a read must announce it as.
+    //    the third what a read must report — the registered text with its scheme removed, in
+    //    every row.
     let rows: [(&str, String, String); 3] = [
         (
             "the pool's issuer in AWS's own documented form",
             format!("https://cognito-idp.{REGION}.amazonaws.com/{pool_id}"),
-            format!("{SERVED_AUTHORITY}/{pool_id}"),
+            format!("cognito-idp.{REGION}.amazonaws.com/{pool_id}"),
         ),
         (
             "the address this emulator serves the same pool's documents on",
@@ -275,7 +275,7 @@ async fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
             "case {case:?}: expected the read to report {expected:?}, got {url:?}"
         );
         // The provider's IDENTITY is the registered text: its ARN names the issuer the
-        // account registered, whatever a read announces it on.
+        // account registered, which is the same text the read reports.
         let registered = issuer
             .strip_prefix("https://")
             .expect("the row's issuer is an https URL");
@@ -284,51 +284,48 @@ async fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
             "case {case:?}: expected the ARN to name the registered issuer {registered:?}, got \
              {arn:?}"
         );
+        // Nothing of the serving address reaches the value unless the caller registered that
+        // very address, which is what the second row does.
+        if !registered.starts_with(SERVED_AUTHORITY) {
+            assert!(
+                !url.contains(SERVED_AUTHORITY),
+                "case {case:?}: an issuer registered elsewhere must keep its own authority, got \
+                 {url:?}"
+            );
+        }
     }
 
-    // 3. The announced value is an address this emulator answers at, so a relying party
-    //    dereferences it HERE: the discovery document fetched under it states that very base
-    //    as its own issuer (RFC 8414 §3.3) — which is also the issuer the pool's tokens lead a
-    //    verifier to — and locates a key set that is served too. The third row's issuer is a
-    //    provider nothing here hosts, so nothing here publishes documents for it, which is why
-    //    only the pool rows are dereferenced.
-    for (case, _issuer, announced) in rows.iter().take(2) {
-        let announced = format!("https://{announced}");
-        let discovered = fetch(&router, case, &format!("{announced}{OPENID_CONFIGURATION}")).await;
-        assert_eq!(
-            discovered.status, 200,
-            "case {case:?}: {announced}{OPENID_CONFIGURATION} must be served by this emulator, \
-             got {} {}",
-            discovered.status, discovered.text
-        );
-        let stated = as_str(case, &discovered.body, "issuer");
-        assert_eq!(
-            stated, announced,
-            "case {case:?}: the discovery document must state the base it was fetched under \
-             ({announced:?}) as its issuer, got {stated:?}"
-        );
-        let jwks_uri = as_str(case, &discovered.body, "jwks_uri");
-        let key_set = fetch(&router, case, &jwks_uri).await;
-        assert_eq!(
-            key_set.status, 200,
-            "case {case:?}: {jwks_uri} must be served by this emulator, got {} {}",
-            key_set.status, key_set.text
-        );
-        assert!(
-            key_set.body["keys"]
-                .as_array()
-                .is_some_and(|keys| !keys.is_empty()),
-            "case {case:?}: the key set at {jwks_uri} must publish the issuer's keys, got {}",
-            key_set.text
-        );
-    }
-
-    // 4. And the third-party issuer, which nothing here hosts, never acquires this emulator's
-    //    address: it keeps the authority the account registered.
-    let (case, _issuer, reported) = &rows[2];
+    // 3. The provider registered for the address this emulator answers at is dereferenced
+    //    HERE: the discovery document fetched under the reported value states that very base as
+    //    its own issuer (RFC 8414 §3.3) — which is also the issuer the pool's tokens lead a
+    //    verifier to — and locates a key set that is served too. The other rows name issuers
+    //    nothing here hosts, so nothing here publishes documents for them.
+    let (case, _issuer, reported) = &rows[1];
+    let base = format!("https://{reported}");
+    let discovered = fetch(&router, case, &format!("{base}{OPENID_CONFIGURATION}")).await;
+    assert_eq!(
+        discovered.status, 200,
+        "case {case:?}: {base}{OPENID_CONFIGURATION} must be served by this emulator, got {} {}",
+        discovered.status, discovered.text
+    );
+    let stated = as_str(case, &discovered.body, "issuer");
+    assert_eq!(
+        stated, base,
+        "case {case:?}: the discovery document must state the base it was fetched under \
+         ({base:?}) as its issuer, got {stated:?}"
+    );
+    let jwks_uri = as_str(case, &discovered.body, "jwks_uri");
+    let key_set = fetch(&router, case, &jwks_uri).await;
+    assert_eq!(
+        key_set.status, 200,
+        "case {case:?}: {jwks_uri} must be served by this emulator, got {} {}",
+        key_set.status, key_set.text
+    );
     assert!(
-        !reported.contains(SERVED_AUTHORITY),
-        "case {case:?}: an issuer nothing here hosts must keep its own authority, got \
-         {reported:?}"
+        key_set.body["keys"]
+            .as_array()
+            .is_some_and(|keys| !keys.is_empty()),
+        "case {case:?}: the key set at {jwks_uri} must publish the issuer's keys, got {}",
+        key_set.text
     );
 }

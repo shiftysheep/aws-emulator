@@ -74,6 +74,15 @@ fn rds_resource_plane(code: &str, quota_name: &str, value: f64, resource: &str) 
 /// window it states and as not adjustable), each published below under its own code with the
 /// members that listing does not state taken from the form this service publishes the class
 /// in and marked where the row is built.
+///
+/// For that Data API rate row it states three more members, all published below: the `Data
+/// API requests per second` name it publishes the plane under, and the `AWS/Usage` `CallCount`
+/// series it is metered by, whose `Service` dimension is the Data API's own display name
+/// ([`RDS_DATA_API_USAGE_SERVICE`]) rather than this service's. It states two further planes
+/// too — the DB SHARD GROUPS of the account (`L-75AC651F`, at the limit and over the
+/// five-minute window it states) and the SIZE one Data API JSON response string may reach
+/// (`L-C0506D15`, at the limit and in the megabytes it states) — so each is published below
+/// under its own code.
 pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
     vec![
         // The read-replica plane of ONE primary DB instance, metered like the rows
@@ -278,19 +287,68 @@ pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
         )
         .describe("The maximum number of DB cluster parameter groups"),
         // The per-second REQUEST plane of the Aurora Serverless v1 Data API, published under
-        // the code, over the one-second window and as NOT adjustable as the recorded listing
-        // states for it — the rate half of the Data API planes whose concurrency halves are
-        // published above. That listing states neither the row's name nor its limit, so the
-        // name is the form this service's own sourced Data API rows are published in and the
-        // limit is the one the "Data API" quotas of the Amazon RDS User Guide publish for the
-        // plane; both are replaced the moment the row's own can be sourced.
-        quota("Data API maximum requests per second", 1000.0)
+        // the code, at the limit, over the one-second window, as NOT adjustable and under the
+        // `AWS/Usage` CALL COUNT the recorded listing states for it — the rate half of the
+        // Data API planes whose concurrency halves are published above. That listing states
+        // the name it publishes the plane under, which names the requests per second with no
+        // "maximum" in it, and meters the plane under the Data API's OWN `AWS/Usage` service
+        // dimension rather than under this service's: the call count is published for the Data
+        // API as a whole, which is why its `Resource` dimension is ALL of that API's usage
+        // rather than one operation's series. The limit is the one the "Data API" quotas of
+        // the Amazon RDS User Guide publish for the plane and the sentence is the form this
+        // service's own sourced Data API rows are published in; both are replaced the moment
+        // the row's own can be sourced.
+        quota("Data API requests per second", 1000.0)
             .code("L-ECDFB241")
             .fixed()
             .period(1, "SECOND")
+            .metric(call_count_metric(RDS_DATA_API_USAGE_SERVICE, "All"))
             .describe(
                 "The maximum number of Data API requests per second to an Aurora Serverless \
                  v1 DB cluster.",
             ),
+        // The DB SHARD GROUP plane of the account, published under the code, at the limit,
+        // over the FIVE-MINUTE window and under the `AWS/Usage` resource count the recorded
+        // listing states for it — a count of the account's shard groups rather than one of this
+        // service's hourly resource planes. The series that count is published under is this
+        // service's series-name form of the plane's own name, as its other metered planes name
+        // theirs, and the sentence is the counted-plane form every sourced row of this service
+        // is worded in; both are replaced the moment the row's own can be sourced.
+        quota("DB shard groups", 5.0)
+            .code("L-75AC651F")
+            .period(5, "MINUTE")
+            .metric(usage_metric(
+                RDS_USAGE_SERVICE,
+                &[
+                    ("Class", "None"),
+                    ("Resource", "DBShardGroups"),
+                    ("Type", "Resource"),
+                ],
+            ))
+            .describe("The maximum number of DB shard groups"),
+        // The SIZE one Data API JSON response string may reach, published under the code, at
+        // the limit and in the MEGABYTES the recorded listing states for it: a measured plane
+        // like the request-body and result-set sizes above, so it carries the adjustability
+        // this service publishes that class with — a hard limit — and the class's own sentence
+        // around this row's measured plane, each replaced the moment the row's own can be
+        // sourced.
+        quota("Data API maximum size of JSON response string", 10.0)
+            .code("L-C0506D15")
+            .unit("Megabytes")
+            .fixed()
+            .describe(
+                "The maximum size of the JSON response string that can be returned by the \
+                 Data API.",
+            ),
     ]
 }
+
+/// The name `AWS/Usage` publishes the RDS Data API's call counts under, which is the
+/// `Service` dimension of the Data API's metered row.
+///
+/// SOURCE: the `MetricDimensions` of the `UsageMetric` the recorded default-quota listing of
+/// `rds` carries on its Data API rate row, which name the Data API itself rather than the
+/// service the quota is published under ([`RDS_USAGE_SERVICE`]). It is the dimension VALUE a
+/// client puts in the `GetMetricData` query it builds from `UsageMetric`, so a query built
+/// from the service's own name selects no data at all.
+const RDS_DATA_API_USAGE_SERVICE: &str = "RDS Data API";

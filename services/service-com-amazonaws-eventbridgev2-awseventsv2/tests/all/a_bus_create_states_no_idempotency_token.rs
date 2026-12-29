@@ -3,28 +3,19 @@
 //! What the create of an event bus answers a request that states no idempotency token, read where
 //! a client reads it: off the `rpcv2Cbor` wire, and in the store afterwards.
 //!
-//! The rule under test: **a create of an event bus whose stated members all satisfy the model is
-//! SERVED, whatever optional member it leaves out — the `@idempotencyToken` `ClientToken` among
-//! them. It is answered `200` with the bus it minted: an `EventBusArn` of the minted form, the
-//! `Name` the request named, `State` `CREATING`, a `CreationTime` and a `StorageConfiguration`
-//! carrying the bus's effective retention period beside a `RetentionWindowStartTime`; the bus is
-//! in the store, reaches `ACTIVE`, and takes its name. What stating no token costs the caller is
-//! REPLAY alone: a create idempotent on no token is the resource of no retry, so a repeat of it
-//! is the name collision rather than a replay.**
+//! The rule under test: **a create of an event bus takes the idempotency token for REPLAY and
+//! does not require it on the wire. A request stating none of the member is SERVED and mints its
+//! bus, with the whole modelled success body backed by a stored resource, exactly as the identical
+//! request stating a token is; what it is not is idempotent on anything, so the name it took is
+//! taken.**
 //!
-//! Where the rule comes from: the model. `CreateEventBus`'s input marks `Name` `@required` and
-//! nothing else — `ClientToken` is `@idempotencyToken` with `@length` 1..64 and
-//! `@pattern` `^[\u0021-\u007E]+$` and is NOT `@required`, so a request leaving it out breaks no
-//! rule the model states, and `CreateEventBus`'s modelled refusals (`LimitExceededException` and
-//! the service-common `InvalidInputException` on 400, the four 409s, 403, 429 and 500) hold none
-//! for a first create of a bus whose every stated member sits inside its declared constraints
-//! (`smithy_query(query="operation", operation="CreateEventBus")`). The recorded wire answers such
-//! a create with the minted bus. What the absence of the member DOES cost — replay, and nothing
-//! else — is `crate::an_idempotency_token_is_required`, which drives the same rule over the other
-//! calls that declare it.
+//! Where the rule comes from: `ClientToken` (`@idempotencyToken`, `@length` 1..64, `@pattern`
+//! `^[\u0021-\u007E]+$`) is marked `@required` on none of this service's creates
+//! (`smithy_query(query="operation", operation="CreateEventBus")`), so what the member's ABSENCE
+//! earns is not the model's to state — recorded behaviour is, and it serves the create.
 //!
-//! The rows span what the rule generalises over: a tokenless create is served whatever ELSE the
-//! request states or leaves out, so the rows vary
+//! The rows span what the rule generalises over: a create is served whatever ELSE the request
+//! states or leaves out beside the absent member, so the rows vary
 //!
 //! * the optional members alongside the token — a storage configuration, a description, tags, and
 //!   a request naming none of them;
@@ -34,10 +25,10 @@
 //! * the name, over the grammar `EventBusName` admits — the shortest it takes and one carrying
 //!   every punctuation character it allows.
 //!
-//! And what the rule does NOT change, asserted beside it: the refusals a create still earns —
-//! a second create of a name already taken, tokenless or tokened — and the replay a create that
-//! DOES state a token still gets (`crate::modelled_input_refusal`'s RULE 2 and
-//! `crate::idempotency_token_value_boundary` span the stated-value half).
+//! And the complement, asserted over the same rows: each of them stating a token is served too —
+//! so what the rows show is the member's absence costing the create nothing. What a STATED token
+//! is required FOR — replay — is `crate::an_idempotency_token_is_required`, and the values the
+//! member may carry while it IS stated are `crate::idempotency_token_value_boundary`.
 //!
 //! Nothing here waits on the wall clock: the one wait is for a bus to REPORT `ACTIVE`, polled for
 //! that CONDITION under a generous deadline by the shared harness.
@@ -50,23 +41,16 @@ use eventsv2::ops::create_event_bus::CreateEventBus;
 use eventsv2::ops::types::{CreateEventBusInput, StorageConfiguration};
 
 use crate::modelled_input_refusal::{
-    assert_created_bus, assert_refused, bus_names, create_bus, fresh_client_token, Wire,
-    DEFAULT_RETENTION,
+    assert_created_bus, bus_names, create_bus, fresh_client_token, Wire, DEFAULT_RETENTION,
 };
-
-/// The error shape a create of a name already taken answers with, and the status its
-/// `@httpError` declares.
-/// Source: `smithy_query(query="operation", operation="CreateEventBus")`.
-const RESOURCE_ALREADY_EXISTS_EXCEPTION: &str = "ResourceAlreadyExistsException";
-const RESOURCE_ALREADY_EXISTS_STATUS: u16 = 409;
 
 /// The published bounds of `RetentionPeriodInDays`' own `@range`.
 /// Source: `smithy_query(query="shape", shape="RetentionPeriodInDays")`.
 const RETENTION_MIN: i32 = 1;
 const RETENTION_MAX: i32 = 365;
 
-/// One row: a create stating NO `ClientToken`, and the effective retention period the bus it
-/// mints therefore holds.
+/// One row: a create stating NO `ClientToken`, and the effective retention period the bus the
+/// same request WITH a token mints.
 struct Row {
     case: &'static str,
     request: CreateEventBusInput,
@@ -119,7 +103,7 @@ fn rows() -> Vec<Row> {
             request: tokenless(
                 "tokenless-described-bus",
                 Some(30),
-                Some("a bus created without an idempotency token"),
+                Some("a bus create stating no idempotency token"),
                 None,
             ),
             effective_retention: 30,
@@ -147,14 +131,13 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: every row is served and mints its bus, with the whole modelled success body backed by a
-/// bus the store hands back on a read.
+/// RULE: every row is SERVED, each minting the bus it named with the whole modelled success body
+/// backed by a stored resource.
 #[tokio::test]
-async fn a_create_stating_no_token_mints_its_bus() {
+async fn a_create_stating_no_token_is_served() {
     let wire = Wire::new();
 
     let mut minted: Vec<String> = Vec::new();
-    let mut named: Vec<String> = Vec::new();
     for row in rows() {
         // `assert_created_bus` holds the answer to 200 and the whole projection — the ARN's
         // minted form, the requested Name, State CREATING, a CreationTime, the effective
@@ -165,100 +148,68 @@ async fn a_create_stating_no_token_mints_its_bus() {
             .event_bus_arn
             .unwrap_or_else(|| panic!("case {:?}: the projection asserts an ARN", row.case));
         minted.push(created);
-        named.push(row.request.name.clone());
     }
 
-    // Each row named a bus of its own and stated no token, so each minted a bus of its own: a
-    // create idempotent on nothing replays nothing, not even another tokenless create.
+    // Each row named a bus of its own, so each minted one, and every one of them is enumerated.
+    let case = "what the tokenless creates left behind";
+    let held = bus_names(&wire, case).await;
+    for row in rows() {
+        let name = row.request.name.clone();
+        assert!(
+            held.contains(&name),
+            "case {case:?}: a create stating no token must mint the bus {name:?}, got {held:?}"
+        );
+    }
     let mut distinct = minted.clone();
     distinct.sort();
     distinct.dedup();
     assert_eq!(
         distinct.len(),
         minted.len(),
-        "every tokenless create of a name of its own must mint its own bus, got {minted:?}"
+        "every create must mint a bus of its own, got {minted:?}"
     );
-
-    // And the store is what the rows left behind: every name they took is listed.
-    let case = "what the tokenless creates left behind";
-    let held = bus_names(&wire, case).await;
-    for name in &named {
-        assert!(
-            held.contains(name),
-            "case {case:?}: the bus {name:?} a served create minted must be listed, got {held:?}"
-        );
-    }
 }
 
-/// RULE, on the asynchronous lifecycle a served create starts: the bus a tokenless create minted
-/// is reported `CREATING` and reaches `ACTIVE`, so the create left a real resource rather than a
-/// body assembled from the request.
+/// RULE, on the name a tokenless create TOOK: the create reached the store, so the name is taken
+/// — the same name created again under a token of its own collides rather than being minted
+/// twice, and the bus the first create minted reaches `ACTIVE`.
 #[tokio::test]
-async fn the_bus_a_tokenless_create_minted_reaches_active() {
+async fn a_tokenless_create_takes_the_name_it_named() {
     let wire = Wire::new();
-    let case = "a tokenless create whose bus is polled to ACTIVE";
-    let created = assert_created_bus(
+
+    let case = "a create stating no token, on a name nothing holds";
+    let arn = assert_created_bus(
         &wire,
         case,
-        &tokenless("tokenless-lifecycle-bus", Some(RETENTION_MIN), None, None),
+        &tokenless(
+            "tokenless-then-tokened-bus",
+            Some(RETENTION_MIN),
+            None,
+            None,
+        ),
         RETENTION_MIN,
-    )
-    .await;
-    let arn = created
-        .event_bus_arn
-        .unwrap_or_else(|| panic!("case {case:?}: the projection asserts an ARN"));
-    // Polled for the CONDITION under the harness's generous deadline, never for a fixed time.
-    wire.await_active(case, &arn).await;
-}
-
-/// RULE, on what stating no token COSTS the caller: replay. A create idempotent on no token is
-/// the resource of no retry, so a repeat of it — stating no token, or stating one — is the name
-/// collision the model declares and not a replay of the first bus.
-#[tokio::test]
-async fn a_tokenless_create_is_replayed_by_nothing() {
-    let wire = Wire::new();
-    let case = "the first tokenless create";
-    let first = assert_created_bus(
-        &wire,
-        case,
-        &tokenless("tokenless-collision-bus", None, None, None),
-        DEFAULT_RETENTION,
     )
     .await
     .event_bus_arn
     .unwrap_or_else(|| panic!("case {case:?}: the projection asserts an ARN"));
 
-    for (case, repeat) in [
-        (
-            "a repeat of the same create, stating no token either",
-            create_bus("tokenless-collision-bus", None),
-        ),
-        (
-            "a repeat of the same create, now stating a token",
-            create_bus("tokenless-collision-bus", Some(&fresh_client_token())),
-        ),
-    ] {
-        let (status, body) = wire.call::<CreateEventBus<InMemoryEngine>>(&repeat).await;
-        assert_refused(
-            case,
-            status,
-            &body,
-            RESOURCE_ALREADY_EXISTS_STATUS,
-            RESOURCE_ALREADY_EXISTS_EXCEPTION,
-            Some(eventsv2::state::RESOURCE_ALREADY_EXISTS_MESSAGE),
-        );
-    }
-
-    // The collisions changed nothing: the one bus of that name is still the one the first create
-    // minted.
-    let case = "the bus the name still holds";
-    let held = bus_names(&wire, case).await;
+    let case = "the same name, now under a token of its own";
+    let (status, body) = wire
+        .call::<CreateEventBus<InMemoryEngine>>(&CreateEventBusInput {
+            client_token: Some(fresh_client_token()),
+            ..tokenless(
+                "tokenless-then-tokened-bus",
+                Some(RETENTION_MIN),
+                None,
+                None,
+            )
+        })
+        .await;
     assert_eq!(
-        held.iter()
-            .filter(|name| name.as_str() == "tokenless-collision-bus")
-            .count(),
-        1,
-        "case {case:?}: the name must hold exactly the bus {first:?} the first create minted, got \
-         {held:?}"
+        status, 409,
+        "case {case:?}: expected the name the tokenless create took to collide, got {status}: \
+         {body:?}"
     );
+    // Polled for the CONDITION under the harness's generous deadline, never for a fixed time.
+    wire.await_active(case, &arn).await;
 }

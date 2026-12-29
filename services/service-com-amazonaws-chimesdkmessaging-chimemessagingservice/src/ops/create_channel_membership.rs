@@ -226,12 +226,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        if !CHANNEL_MEMBERSHIP_TYPE_VALUES.contains(&input.r#type.as_str()) {
-            return Err(bad_request(format!(
-                "Type must be one of {CHANNEL_MEMBERSHIP_TYPE_VALUES:?}; got {:?}",
-                input.r#type
-            )));
-        }
         let now = crate::state::now_millis();
         // Every ARN this request carries must name the KIND of resource its member
         // addresses, before any channel is resolved: the `ChimeArn` pattern says only that

@@ -33,11 +33,14 @@ pub struct UserPoolDomain {
     /// `DomainDescriptionType.CloudFrontDistribution`, "The Amazon CloudFront
     /// endpoint that hosts your custom domain". Every hosted domain is served
     /// through one, which is why a read of a domain reports it whichever kind
-    /// the domain is: a PREFIX domain is served by the distribution that already
-    /// fronts the pool's hosted UI assets
-    /// ([`UserPool::hosted_ui_asset_distribution`]), while a CUSTOM domain has
-    /// one of its own — and only a custom domain's is the caller's to point an
-    /// alias record at, which is what
+    /// the domain is — and what it reports is an address the hosted UI of the
+    /// pool is actually served on, because a client takes this value to DIAL the
+    /// hosted UI or to point an alias record at it: a PREFIX domain is served by
+    /// the managed login infrastructure that already serves the pool's hosted UI
+    /// assets, so it reports THAT authority
+    /// ([`UserPool::hosted_ui_asset_authority`]), while a CUSTOM domain has a
+    /// distribution of its own — and only a custom domain's is the caller's to
+    /// point an alias record at, which is what
     /// [`UserPoolDomain::created_cloud_front_domain`] answers.
     pub cloud_front_distribution: String,
     /// The bucket this domain's static files are served from:
@@ -66,16 +69,16 @@ impl UserPoolDomain {
     ///
     /// Every value the record holds about where the domain is served comes from
     /// the POOL it attaches to: its Region is what the domain's static files are
-    /// served from ([`domain_assets_bucket`]), and the distribution that fronts
-    /// its hosted UI assets ([`UserPool::hosted_ui_asset_distribution`]) is what
-    /// an Amazon Cognito prefix domain of it is served through.
+    /// served from ([`domain_assets_bucket`]), and the authority its hosted UI is
+    /// served on ([`UserPool::hosted_ui_asset_authority`]) is what an Amazon
+    /// Cognito prefix domain of it is served through.
     ///
     /// A CUSTOM domain has a CloudFront distribution of its own to provision, so
     /// it comes up `CREATING`, the clock makes its activation due one
     /// [`DOMAIN_ACTIVATION_SPAN`] from `now`, and the distribution it reports is
     /// that new one. An Amazon Cognito PREFIX domain is served by the managed
-    /// login infrastructure that is already running — the same distribution that
-    /// fronts the pool's hosted UI assets — so it reports THAT one and is
+    /// login infrastructure that is already running — the same authority the
+    /// pool's hosted UI assets are served on — so it reports THAT one and is
     /// `ACTIVE` as soon as the create returns, which is the status a read
     /// straight after the create reports.
     pub fn new(
@@ -96,7 +99,7 @@ impl UserPoolDomain {
             cloud_front_distribution: if custom {
                 new_cloud_front_domain()
             } else {
-                pool.hosted_ui_asset_distribution.clone()
+                pool.hosted_ui_asset_authority.clone()
             },
             s3_bucket: domain_assets_bucket(&pool.region),
             version: version_stamp(now),

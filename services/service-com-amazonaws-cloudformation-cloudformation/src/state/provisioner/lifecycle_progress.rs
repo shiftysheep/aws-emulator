@@ -320,6 +320,20 @@ impl Provisioner {
             Self::BedrockDataSource => {
                 data_source_readiness(ctx, region, physical_resource_id).await
             }
+            // `CreateRetrievalInstruction` and `UpdateRetrievalInstruction` each answer 202 with
+            // the instruction's `lastTransitionStatus` still `CREATING` or `UPDATING` — "the
+            // operation is still running", in which nothing can resolve the instruction's new
+            // content and a further update, a version cut and its own delete are all refused —
+            // so the resource is held open until Amazon Bedrock Agent reports the content review
+            // settled and the instruction `ACTIVE`.
+            Self::BedrockRetrievalInstruction => {
+                Box::pin(retrieval_instruction_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // `CreateFlow` leaves the flow `NotPrepared` and the preparation this type's
             // create then asks for answers it `Preparing` — in neither can the flow be
             // invoked — so the resource is held open until Amazon Bedrock Agent reports the
@@ -940,6 +954,18 @@ impl Provisioner {
             // read off the data source again when it reports it `AVAILABLE`.
             Self::BedrockDataSource => {
                 data_source_ready_attributes(ctx, region, physical_resource_id).await
+            }
+            // A retrieval instruction's `Status`, `LastTransitionStatus` and `UpdatedAt` are not
+            // the ones its create answered with once that service has finished the content
+            // review, so the type's attributes are read off the instruction again when it
+            // reports it `ACTIVE`.
+            Self::BedrockRetrievalInstruction => {
+                Box::pin(retrieval_instruction_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
             }
             // A flow's `Status` and `UpdatedAt` are not the ones its create answered with once
             // that service has prepared it, so the type's attributes are read off the flow

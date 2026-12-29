@@ -690,6 +690,13 @@ pub struct SchemaEntry {
     /// The versions registered against it, in registration order, so the last is the
     /// latest.
     pub versions: Vec<SchemaVersionEntry>,
+    /// A description of the status of a schema set a delete is draining: the instant from which
+    /// this store holds no such schema set at all — neither it nor the versions it holds — which
+    /// is the due instant the delete that accepted it recorded ([`Self::begin_deletion`]), or
+    /// `None` while nothing has deleted it. Until that instant the record is still READ, in
+    /// [`SCHEMA_STATUS_DELETING`], which is what "to get the status of the delete operation, you
+    /// can call the GetSchema API after the asynchronous call" reads; from it the record is gone.
+    pub removed_at: Option<SystemTime>,
     /// The highest `VersionNumber` ever registered against this schema set, and
     /// [`NO_SCHEMA_VERSION`] for a set nothing has ever been registered against.
     ///
@@ -702,6 +709,37 @@ pub struct SchemaEntry {
 }
 
 impl SchemaEntry {
+    /// Whether a delete has been accepted for this schema set, i.e. it is draining: "deleting a
+    /// registry will deactivate all online operations for the schema, such as the
+    /// GetSchemaByDefinition, and RegisterSchemaVersion APIs" (`DeleteSchema`), so such a record
+    /// serves no write and no read of what it holds — only the read of its own status.
+    pub fn is_deleting(&self) -> bool {
+        self.removed_at.is_some()
+    }
+
+    /// Whether this schema set's REMOVAL is already due at `at` — a delete accepted it and the
+    /// instant from which this store holds no such set has been reached, so nothing reports it
+    /// and nothing counts it any more.
+    pub fn removal_due(&self, at: SystemTime) -> bool {
+        self.removed_at.is_some_and(|removed_at| at >= removed_at)
+    }
+
+    /// Accept a delete of this schema set at `at`: it enters [`SCHEMA_STATUS_DELETING`], and its
+    /// removal — "the entire schema set, including the schema set and all of its versions" —
+    /// falls due [`REGISTRY_DELETE_SETTLES_AFTER`] later, the same span a registry's delete is
+    /// owed after, both being the one asynchronous delete this registry publishes.
+    pub fn begin_deletion(&mut self, at: SystemTime) {
+        self.status = SCHEMA_STATUS_DELETING.to_string();
+        // The schema set itself has changed, which is what `UpdatedTime` reports.
+        self.updated_time = at;
+        // Saturating, like every other settle span this store records: an instant that cannot be
+        // advanced leaves the removal due at once rather than failing the delete.
+        self.removed_at = Some(
+            at.checked_add(REGISTRY_DELETE_SETTLES_AFTER)
+                .unwrap_or(at),
+        );
+    }
+
     /// `LatestSchemaVersion`, "the latest version of the schema associated with the
     /// returned schema definition": the number of the latest version registered, or
     /// [`NO_SCHEMA_VERSION`] for a schema set nothing has been registered against.

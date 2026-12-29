@@ -3,14 +3,17 @@
 //! The CREDENTIAL ADMISSION in front of every request this endpoint serves: whether the
 //! credential the request presented resolves to a principal of this account at all.
 //!
-//! Two kinds of credential resolve to nobody, and each is refused for what the credential IS
+//! Three kinds of credential resolve to nobody, and each is refused for what the credential IS
 //! rather than for what any document says about the identity behind it: an access key the
-//! account holds whose stored `Status` it has moved off `Active`, and a temporary credential
+//! account holds whose stored `Status` it has moved off `Active`, a temporary credential
 //! whose principal is gone — the role an `AssumeRole` session was assumed from, or the IAM
-//! user a `GetSessionToken` or `GetFederationToken` session stands on, deleted since the mint.
-//! Neither is a document, so no `Allow` anywhere lifts the refusal: there is no principal to
-//! collect documents for and nothing to authorize, which is why the request is refused ahead
-//! of every operation instead of being answered with an authorization denial.
+//! user a `GetSessionToken` or `GetFederationToken` session stands on, deleted since the mint —
+//! and a credential another service vended for its OWN data plane, which no token service
+//! issued and which therefore names no principal here at all
+//! ([`::service_common::data_plane_session_credentials`]). None is a document, so no `Allow`
+//! anywhere lifts the refusal: there is no principal to collect documents for and nothing to
+//! authorize, which is why the request is refused ahead of every operation instead of being
+//! answered with an authorization denial.
 //!
 //! The rule and the sentence are the tree's one copy
 //! ([`::service_common::unusable_credential`], [`::service_common::authentication_refusal`]),
@@ -49,12 +52,13 @@ pub(super) fn refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     req: &RtRequest,
     ctx: &OperationContext<'_>,
+    serving_signing_name: &str,
 ) -> Option<RtResponse> {
     if super::region_admission::is_in_process_call(ctx) {
         return None;
     }
     let access_key_id = ::engine::extract_akid(&ctx.parts().headers);
-    if account_accepts(engine, &access_key_id) {
+    if account_accepts(engine, &access_key_id, serving_signing_name) {
         return None;
     }
     Some(super::query_json::authentication_refusal(
@@ -65,14 +69,24 @@ pub(super) fn refusal<Eng: Send + Sync + 'static>(
 }
 
 /// Whether the account accepts the credential `access_key_id` names at all: its access-key
-/// records do not withhold it, and the principal a session of it stands on is still held.
+/// records do not withhold it, the principal a session of it stands on is still held, and it
+/// is not a credential vended for another service's own data plane.
 ///
-/// The two halves are the account's own answers, read from the services that OWN those
-/// records — the identity service's `AccessKey$Status` and the session registry's record of
-/// the identity each mint read — so this endpoint refuses exactly the credentials every other
-/// front door of this emulator refuses.
-fn account_accepts<Eng: Send + Sync + 'static>(engine: &Eng, access_key_id: &str) -> bool {
+/// The three halves are the account's own answers, read from the services that OWN those
+/// records — the identity service's `AccessKey$Status`, the session registry's record of
+/// the identity each mint read, and the register the vending service wrote — so this endpoint
+/// refuses exactly the credentials every other front door of this emulator refuses.
+fn account_accepts<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    access_key_id: &str,
+    serving_signing_name: &str,
+) -> bool {
     iam_store::service_state(engine)
         .is_none_or(|iam| iam.lock().access_key_is_usable(access_key_id))
         && !sts_store::credential_principal_is_withdrawn(engine, access_key_id)
+        && !::service_common::data_plane_session_credentials::vended_for_another_service(
+            engine,
+            access_key_id,
+            serving_signing_name,
+        )
 }

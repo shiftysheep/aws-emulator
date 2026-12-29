@@ -289,6 +289,41 @@ pub(crate) async fn await_terminal_merge(
     }
 }
 
+/// How long a wait for the clock-owed DELETION keeps looking before it gives up: the
+/// service's own span (`state::DELETION_SPAN`) with room for a machine far slower than
+/// this one, so nothing that waits depends on how fast the host runs.
+pub(crate) const DELETION_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Read the association `read_path` names until the deletion the clock owes it has been
+/// PERFORMED, and answer the refusal the reader then gives.
+///
+/// A wait on the CONDITION rather than on a fixed time: the reader is asked again until it
+/// stops answering the association, or [`DELETION_DEADLINE`] passes. Looking schedules
+/// nothing — the due instant was stored by the disassociate — so the deletion observed
+/// here is still owed by the clock alone. The one poll-until-gone every association suite
+/// uses.
+pub(crate) async fn await_association_gone(
+    router: &MultiServiceRouter,
+    label: &str,
+    read_path: &str,
+) -> Answer {
+    let deadline = tokio::time::Instant::now() + DELETION_DEADLINE;
+    loop {
+        let answer = call(router, "GET", read_path, None).await;
+        if answer.status != 200 {
+            return answer;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "case {label:?}: expected the association to be gone once the deletion the clock \
+             owes came due, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+        tokio::time::sleep(POLL_SPACING).await;
+    }
+}
+
 /// One row of the association table: how the request names the Merged API and what it
 /// asks for, and what the stored association must then report.
 #[derive(Debug)]

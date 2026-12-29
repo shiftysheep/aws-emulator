@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateConnection
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateConnection`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`UpdateConnection::handle`] with real behaviour and
@@ -166,12 +163,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-context-context.json");
 // here — hence the `UpdateConnectionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.context#UpdateConnection")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.context#UpdateConnection",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum UpdateConnectionErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -218,25 +219,282 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "UpdateConnection";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_CONNECTION_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_CONNECTION_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    // Not the modelled `@http` code: that binding is inert under this service's single
+    // RPC protocol ([`crate::state::WIRE_SUCCESS_STATUS`]).
+    const SUCCESS_STATUS: u16 = crate::state::WIRE_SUCCESS_STATUS;
 
     async fn handle(
         &self,
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateConnection` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateConnectionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateConnection"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        // What the request is judged against is the STORED connection, read under this
+        // service's guard and copied out of it — so every rule below, including the one
+        // that reads the AWS Glue Data Catalog's own store, is decided with no guard of
+        // this service held. `execute_sql` reaches the catalog the same way.
+        let stored = {
+            let mut store = state.lock();
+            // A connection whose cleanup the clock has already finished is gone, and one
+            // whose pending status it has already settled reads that status: both were
+            // owed at the same instant whether or not anybody called.
+            store.advance_connections(now);
+            store.connection(&input.connection_id).cloned()
+        };
+
+        // The resource the request ADDRESSES is resolved first: an update naming a
+        // connection this account does not hold is that miss, whatever else the body
+        // carries. `connectionId` accepts "its ID (which starts with conn-) or its ARN",
+        // so both address the one stored record.
+        let Some(stored) = stored else {
+            return Err(UpdateConnectionErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::RESOURCE_TYPE_CONNECTION,
+                    &input.connection_id,
+                ),
+            )
+            .into());
+        };
+        let connection_type = stored.data_source.r#type.clone();
+
+        // A connection that is being deleted is not one a configuration change can land
+        // on: the record and the connectivity resources behind it are on their way out,
+        // which is a conflict with the resource's current state.
+        if stored.is_deleting() {
+            return Err(UpdateConnectionErrorModeled::ConflictException(crate::state::conflict(
+                crate::state::RESOURCE_TYPE_CONNECTION,
+                &stored.id,
+                format!(
+                    "Connection {} is being deleted and can no longer be updated.",
+                    stored.arn
+                ),
+            ))
+            .into());
+        }
+
+        // `publish`'s doc: "false is not accepted, because a connection can't be
+        // unpublished. Delete the connection instead."
+        if input.publish == Some(false) {
+            return Err(UpdateConnectionErrorModeled::ValidationException(
+                crate::state::field_validation(
+                    "publish",
+                    "A connection cannot be unpublished. Delete the connection instead.",
+                ),
+            )
+            .into());
+        }
+
+        // `syncSchedule`'s doc: "Not accepted for GLUE_DATA_CATALOG and
+        // BEDROCK_KNOWLEDGE_BASE connections", whichever call carries it.
+        if input.sync_schedule.is_some() && !crate::state::syncs_on_a_schedule(&connection_type) {
+            return Err(UpdateConnectionErrorModeled::ValidationException(
+                crate::state::sync_schedule_on_an_event_driven_source(&connection_type),
+            )
+            .into());
+        }
+
+        // "The new sync schedule … If you omit it, the existing schedule is unchanged."
+        let sync_schedule = match input.sync_schedule.clone() {
+            None => stored.sync_schedule.clone(),
+            Some(requested) => {
+                crate::state::effective_sync_schedule(&connection_type, Some(requested))
+            }
+        };
+        // Which connection `publish: true` publishes: `ResourceSubStatus`' doc —
+        // "CREATING at GLUE_CONNECTION_VALIDATED on a connection created with publish:
+        // false means it is waiting for UpdateConnection publish: true" — names the one
+        // state that is waiting for it. `publish` "has no effect on an ACTIVE connection",
+        // and a connection in any other status is not waiting to be published: FAILED
+        // "can't recover" and DELETING was refused above, so the request conflicts with
+        // the resource's current state.
+        let waiting_to_publish = stored.status == crate::state::STATUS_CREATING
+            && stored.sub_status.as_deref()
+                == Some(crate::state::SUB_STATUS_GLUE_CONNECTION_VALIDATED);
+        let publishes = input.publish == Some(true) && waiting_to_publish;
+        if input.publish == Some(true)
+            && !waiting_to_publish
+            && stored.status != crate::state::STATUS_ACTIVE
+        {
+            return Err(UpdateConnectionErrorModeled::ConflictException(crate::state::conflict(
+                crate::state::RESOURCE_TYPE_CONNECTION,
+                &stored.id,
+                format!(
+                    "Connection {} is {} and is not waiting to be published.",
+                    stored.arn, stored.status
+                ),
+            ))
+            .into());
+        }
+        // Catalog synchronization rejects the schedules `SyncSchedule` documents as
+        // unsupported, so a connection that is published — already ACTIVE, or being
+        // published by this very call — cannot be left holding one.
+        if publishes || stored.status == crate::state::STATUS_ACTIVE {
+            if let Some(reason) = sync_schedule
+                .as_ref()
+                .and_then(crate::state::unpublishable_sync_schedule)
+            {
+                return Err(UpdateConnectionErrorModeled::ValidationException(
+                    crate::state::field_validation("syncSchedule", reason),
+                )
+                .into());
+            }
+        }
+
+        // `accessConfig`'s doc: "For GLUE_DATA_CATALOG and BEDROCK_KNOWLEDGE_BASE, you
+        // cannot add or remove the iamRole. An update that adds an iamRole to a
+        // connection stored without one fails with ValidationException … To change how
+        // such a connection reads its data source, delete the connection and create it
+        // again."
+        if input.access_config.is_some()
+            && crate::state::is_event_driven(&connection_type)
+            && stored.access_config.is_none()
+        {
+            return Err(UpdateConnectionErrorModeled::ValidationException(
+                crate::state::field_validation(
+                    "accessConfig",
+                    format!(
+                        "A {connection_type} connection stored without an iamRole cannot have one \
+                         added. Delete the connection and create it again to change how it reads \
+                         its data source."
+                    ),
+                ),
+            )
+            .into());
+        }
+
+        // `glueConnectionMappings`' doc: "You can't change the list of a SNOWFLAKE
+        // connection, which is keyed by snowflakeDatabase: omit it or send it unchanged."
+        // The list is KEYED by that database, so what makes two lists the same list is
+        // which entries they hold rather than the order they arrive in.
+        if connection_type == crate::state::CONNECTION_TYPE_SNOWFLAKE {
+            if let Some(requested) = input.glue_connection_mappings.as_deref() {
+                let sent =
+                    crate::state::unordered_fingerprint_part("glueConnectionMappings", requested);
+                let held = crate::state::unordered_fingerprint_part(
+                    "glueConnectionMappings",
+                    &stored.glue_connection_mappings,
+                );
+                if sent != held {
+                    return Err(UpdateConnectionErrorModeled::ValidationException(
+                        crate::state::field_validation(
+                            "glueConnectionMappings",
+                            format!(
+                                "A {connection_type} connection's glueConnectionMappings are keyed \
+                                 by snowflakeDatabase and cannot be changed. Omit the member or \
+                                 send the stored list unchanged."
+                            ),
+                        ),
+                    )
+                    .into());
+                }
+            }
+        }
+
+        // The new scope is checked against the STORED one, because what an update may
+        // select depends on what the connection already selects.
+        if let Some(requested) = input.scope.as_ref() {
+            if let Some(reason) =
+                crate::state::scope_service_selection_rejection(stored.scope.as_ref(), requested)
+            {
+                return Err(UpdateConnectionErrorModeled::ValidationException(
+                    crate::state::field_validation("scope", reason),
+                )
+                .into());
+            }
+            if let Some(reason) = crate::state::scope_cardinality_rejection(
+                &connection_type,
+                requested,
+                stored.scope.as_ref(),
+            ) {
+                return Err(UpdateConnectionErrorModeled::ValidationException(
+                    crate::state::field_validation("scope", reason),
+                )
+                .into());
+            }
+            // A scope is "the part of the data source that a connection ingests", so a
+            // selector naming a resource the data source does not hold selects nothing.
+            // Only the scope this request SENDS is resolved: a stored scope the update
+            // keeps was resolved when it was stored.
+            if let Some(missing) = crate::state::missing_scope_resource(
+                &*self.engine,
+                &region,
+                &stored.data_source,
+                Some(requested),
+            ) {
+                return Err(
+                    UpdateConnectionErrorModeled::ResourceNotFoundException(missing).into()
+                );
+            }
+        }
+
+        // The write, under the guard again. The connection was resolved above and this
+        // service's own store is the only thing that removes one, so the miss here is the
+        // same miss as above rather than a second rule: a record that disappeared between
+        // the two is a connection this account no longer holds.
+        let mut store = state.lock();
+        let Some(record) = store.connection_mut(&input.connection_id) else {
+            return Err(UpdateConnectionErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::RESOURCE_TYPE_CONNECTION,
+                    &input.connection_id,
+                ),
+            )
+            .into());
+        };
+
+        // Each member the request carries replaces its stored value, and each one it
+        // omits leaves that value alone.
+        if let Some(name) = input.name {
+            record.name = name;
+        }
+        if let Some(scope) = input.scope {
+            record.scope = Some(scope);
+        }
+        if let Some(access_config) = input.access_config {
+            // "If you provide one, it replaces the stored configuration, including its
+            // variant."
+            record.access_config = Some(access_config);
+        }
+        record.sync_schedule = sync_schedule;
+        // `ingestionConfig` is "Required on every update, so that an existing connection
+        // always has an ingestion role that AWS Context can authorize. You can't clear
+        // the role."
+        record.ingestion_config = input.ingestion_config;
+        if let Some(mappings) = input.glue_connection_mappings {
+            // "A list replaces the stored list, and an empty list clears it."
+            record.glue_connection_mappings = mappings;
+        }
+        record.updated_at = now;
+
+        if publishes {
+            // `publish`'s doc: "If true, AWS Context configures catalog synchronization.
+            // The connection moves to ACTIVE when AWS Glue finishes provisioning the
+            // managed crawler" — so the sync job is the milestone this call reaches, and
+            // ACTIVE is owed one span later rather than during the call.
+            record.sub_status = Some(crate::state::SUB_STATUS_SYNC_JOB_CREATED.to_string());
+            record.begin(crate::state::STATUS_CREATING, now);
+        } else if record.status == crate::state::STATUS_ACTIVE {
+            // `ConnectionStatus.UPDATING`: "The connection is being updated", which it is
+            // until the change has been applied behind it. `subStatus` is "Absent in
+            // every other status" than CREATING and DELETING.
+            record.sub_status = None;
+            record.begin(crate::state::STATUS_UPDATING, now);
+        }
+        // A connection that is still CREATING and is not being published keeps the
+        // milestone it was waiting at: "CREATING at GLUE_CONNECTION_VALIDATED on a
+        // connection created with publish: false means it is waiting for
+        // UpdateConnection publish: true."
+
+        Ok(crate::connection_output!(UpdateConnectionOutput, record))
     }
 }
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own, so the refusal
+/// is the wrapper's `ValidationException` rather than a 501, which would claim the
+/// operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The connection store is unavailable.";

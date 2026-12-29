@@ -300,6 +300,37 @@ pub fn resolved_default_user_settings(mut settings: UserSettings) -> UserSetting
     settings
 }
 
+/// `AutoMountHomeEFS`'s resolved value for a USER PROFILE whose write named none: the profile
+/// follows its domain — `DefaultAsDomain` is the value of that enum which "is only supported for
+/// user profiles" (`smithy_query(query="doc", shape="UserSettings", member="AutoMountHomeEFS")`),
+/// i.e. the one that says the profile takes the domain's own setting.
+///
+/// RECORDED behaviour: a read of a profile reports it where the write named no value of its own,
+/// as a read of a DOMAIN reports [`DEFAULT_AUTO_MOUNT_HOME_EFS`].
+pub const DEFAULT_USER_PROFILE_AUTO_MOUNT_HOME_EFS: &str = "DefaultAsDomain";
+
+/// A user profile's `UserSettings` as the service RESOLVES them, i.e. what every reader of the
+/// profile reports: the settings the write carried, with each member the service resolves a
+/// value for a profile filled in.
+///
+/// A reader of a profile reports the configuration the PROFILE carries and not the subset the
+/// request happened to mention, exactly as a reader of a domain does
+/// ([`resolved_default_user_settings`]) — so the one member SageMaker resolves for a profile,
+/// `AutoMountHomeEFS` ([`DEFAULT_USER_PROFILE_AUTO_MOUNT_HOME_EFS`]), is resolved ONCE here, on
+/// the write path. A write that named no settings at all carries that resolved member too: the
+/// value is the profile's and not a restatement of the request.
+///
+/// Every value the request DID carry is kept exactly as it was sent: this fills gaps and
+/// overrides nothing.
+#[must_use]
+pub fn resolved_user_profile_settings(settings: Option<UserSettings>) -> Option<UserSettings> {
+    let mut settings = settings.unwrap_or_default();
+    settings
+        .auto_mount_home_efs
+        .get_or_insert_with(|| DEFAULT_USER_PROFILE_AUTO_MOUNT_HOME_EFS.to_string());
+    Some(settings)
+}
+
 /// How `CreateDomain` states that the request named no network for the domain to
 /// communicate through: the whole sentence is fixed text for this refusal — it interpolates
 /// nothing from the request.

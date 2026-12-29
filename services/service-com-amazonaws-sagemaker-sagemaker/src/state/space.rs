@@ -101,27 +101,36 @@ pub fn space_key(domain_id: &str, space_name: &str) -> (String, String) {
     (domain_id.to_string(), space_name.to_string())
 }
 
-/// The path segment that names a SPACE under its domain's own Studio landing address, i.e.
-/// the `<kind>` segment in `…/studio/space/<SpaceName>`.
-///
-/// Named once here so the address [`studio_space_url`] publishes and the address
-/// `crate::service::studio_landing` SERVES cannot drift apart.
-pub const SPACE_PATH_SEGMENT: &str = "space";
-
 /// Where the space `space_name` of the domain whose Studio address is `domain_url` is
 /// served, i.e. the `Url` `DescribeSpace` reports.
 ///
-/// Derived from the domain's own Studio address ([`studio_domain_url`]) and the space's
-/// name, so it is stable across reads and distinct per space — the space is reached THROUGH
-/// its domain, and the member's doc has the caller append a redirect parameter to whatever
-/// this answers (`smithy_query(query="doc", shape="DescribeSpaceResponse", member="Url")`).
+/// The domain's own Studio address ([`studio_domain_url`]) carrying the space's name in its
+/// QUERY, under the field this service already names a space with in a Studio address
+/// ([`PRESIGNED_SESSION_SPACE_FIELD`], the field a presigned domain URL carries a `SpaceName`
+/// in) — a space is reached THROUGH its domain, so the domain's half of the address is the
+/// address itself and the space's half is its name. Derived from both, so the value is stable
+/// across reads and distinct per space.
+///
+/// The name travels in the QUERY rather than in a further path segment because of what the
+/// member's doc has the caller DO with this value: federate into the space by APPENDING a
+/// parameter to it ("users can navigate to the URL after appending the respective redirect
+/// parameter for the application type", `&redirect=JupyterLab`,
+/// `smithy_query(query="doc", shape="DescribeSpaceResponse", member="Url")`). A parameter
+/// appended to an address that carries NO query is swallowed by its last path segment instead
+/// of being read as a parameter, so an address published for that use carries one already.
 ///
 /// Composed on EVERY call that publishes it, from the domain address THIS request resolves,
 /// for the reason [`studio_domain_url`] gives: the space's own half of the address is its name
 /// and is replayed, while the authority is the answering request's and is re-read, so the
 /// `Url` always names where the caller being answered reaches this emulator.
+///
+/// One function for the mint and for the route that SERVES the address
+/// (`crate::service::studio_landing`), so the two cannot drift apart.
 pub fn studio_space_url(domain_url: &str, space_name: &str) -> String {
-    format!("{domain_url}/{SPACE_PATH_SEGMENT}/{space_name}")
+    format!(
+        "{domain_url}?{PRESIGNED_SESSION_SPACE_FIELD}={space}",
+        space = encoded_url_value(space_name),
+    )
 }
 
 /// How the operations whose SUBJECT is the space itself state a `(DomainId, SpaceName)` pair

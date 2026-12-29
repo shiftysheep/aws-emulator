@@ -154,13 +154,24 @@ impl ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
     ///
     /// A delete resolves and removes the record in one step, so that the refusal a second
     /// delete of one ARN meets is the reader's: the record is gone rather than flagged.
+    /// Because the resolution and the removal are one step, the settle a record-reaching
+    /// call owes its record is paid HERE rather than by the caller — the record the caller
+    /// is handed is no longer in the store for it to settle — and it is the decision a call
+    /// that ACTS on the record asks ([`SettlingRecord::settle_unless_in_flight`]), because
+    /// taking the snapshot away is an action on it and not a report of it. So the record a
+    /// delete goes on to decide from carries the status the clock owes it, exactly as the
+    /// record every other call of this store reaches does
+    /// ([`tags_of_mut`](Self::tags_of_mut)).
     pub fn remove_snapshot(
         &mut self,
         snapshot_arn: &str,
     ) -> Result<SnapshotRecord, ResourceNotFoundException> {
-        self.snapshots
+        let mut record = self
+            .snapshots
             .remove(snapshot_arn)
-            .ok_or_else(|| not_found(ResourceKind::ClusterSnapshot, snapshot_arn))
+            .ok_or_else(|| not_found(ResourceKind::ClusterSnapshot, snapshot_arn))?;
+        record.settle_unless_in_flight();
+        Ok(record)
     }
 
     /// The tags persisted on the resource `arn` names, whichever kind of taggable
@@ -1000,8 +1011,18 @@ pub struct Page<T> {
 ///   re-applies the filters, so the record the cursor names is neither lost nor listed
 ///   twice.
 ///
-/// Only the records up to the end of the page are visited, so the work done — and the
-/// lock held — is bounded by the page size rather than by the store.
+/// What the walk REACHES is therefore the records from `first` up to and INCLUDING the
+/// first selected record the page has no room for, and nothing past that one: the page's
+/// own entries, every record the filters excluded along the way, and the record the
+/// cursor names. That reach is bounded by the collection rather than by `page_size`, and
+/// it is the cursor rule above that makes it so — a response carries a cursor only while
+/// matching data is left (`ListClustersOutput$nextToken`: "If there is no more data in
+/// the responce, the `nextToken` will not be returned.") — so deciding whether to mint
+/// one at all means finding the next record the filters select, and the records they
+/// exclude lie between. A request whose filters select nothing therefore reaches the end
+/// of the collection, reports an empty page and mints no cursor, however small a
+/// `page_size` it named; what bounds that walk is the collection's own ceiling
+/// ([`MAX_CLUSTERS`], [`MAX_CLUSTER_SNAPSHOTS`]).
 pub fn page_of<R: SettlingRecord, T>(
     records: &mut BTreeMap<String, R>,
     token_key: &PageTokenKey,
@@ -1026,6 +1047,31 @@ pub fn page_of<R: SettlingRecord, T>(
     }
     Page { items, next_token }
 }
+
+/// How many entries a listing answers a request with, from the `maxResults` that request
+/// carried.
+///
+/// Every list operation reads its page size the same way, so the rule lives here once,
+/// beside the way they all read their cursor ([`page_start_bound`]) and walk their page
+/// ([`page_of`]): a request naming `maxResults` is answered at most that many entries, and
+/// a request naming NONE is answered the largest page the member can ask for. The bounds
+/// a named value must lie within are the model's, and the boundary validator has already
+/// refused anything outside them by the time this runs, so nothing is clamped here that
+/// would hide a change to them.
+///
+/// That largest page is one value for every listing this serves, because the CEILING of
+/// the member's modelled range is one value for all of them, even though their floors are
+/// not: `ListClustersInput$maxResults` and `ListPendingMaintenanceActionsInput$maxResults`
+/// are modelled `range(min: 1, max: 100)` and `ListClusterSnapshotsInput$maxResults`
+/// `range(min: 20, max: 100)` — so a request naming no `maxResults` is answered
+/// [`DEFAULT_PAGE_SIZE`], the ceiling all three share.
+pub fn page_size(max_results: Option<i32>) -> usize {
+    max_results.unwrap_or(DEFAULT_PAGE_SIZE) as usize
+}
+
+/// The page size every listing of this service answers a request that names no
+/// `maxResults` with: the largest page the member can ask for, as [`page_size`] documents.
+pub const DEFAULT_PAGE_SIZE: i32 = 100;
 
 /// The wording every handler uses when the shared engine does not carry this
 /// service's store. It is a server-side fault, so it is answered as the modelled
@@ -1104,12 +1150,6 @@ pub fn is_printable_ascii(value: char) -> bool {
 ///
 /// Source: their `CreateClusterInput` docs — "from 1 to 63".
 pub const NAME_LEN: (usize, usize) = (1, 63);
-
-/// The page size `ListClusters` uses when the caller names no `maxResults`.
-///
-/// `ListClustersInput$maxResults` is modelled `range(min: 1, max: 100)`, so the
-/// largest page the member can ask for is the natural default.
-pub const DEFAULT_PAGE_SIZE: i32 = 100;
 
 // ---------------------------------------------------------------------------
 // Resource guards
@@ -1600,11 +1640,22 @@ pub fn name_conflict(kind: ResourceKind, existing_arn: &str) -> ConflictExceptio
 /// client, a waiter or a runbook recognise it.
 pub const CLUSTER_IN_USE: &str = "Can't perform operation on cluster as it's in use";
 
-/// Refuse an operation on a cluster whose status does not admit one, for every call that
-/// ACTS on the cluster and models `ConflictException` — a modification of it
+/// Refuse an operation on a cluster whose status does not admit one, for the three calls
+/// this service ANSWERS that refusal for — a modification of the cluster
 /// (`UpdateCluster`), a snapshot taken of it (`CreateClusterSnapshot`) and an opt-in
 /// recorded on one of its pending maintenance actions
 /// (`ApplyPendingMaintenanceAction`).
+///
+/// What picks those three out is what each operation is recorded answering — the statuses
+/// it is served from, and the refusal it gets outside them — and never its modelled error
+/// set, which bounds the refusals an operation may answer without choosing one of them.
+/// `DeleteCluster` is the operation that makes the difference visible: it acts on a stored
+/// cluster and models `ConflictException` too (`smithy_query(query="operation",
+/// operation="DeleteCluster")`), yet it is not held to this gate, because a delete is
+/// SERVED from the transient statuses this gate refuses and is refused only from the two
+/// stopped ones, with the `ValidationException` (HTTP 400) of [`ensure_deletable`]. So the
+/// three named above are a list of the calls this gate serves, not a census of the calls
+/// whose model declares `ConflictException`.
 ///
 /// An elastic cluster carries out one change at a time and serves such a call only from
 /// its settled available status. A change the service is still applying leaves the cluster
@@ -1636,10 +1687,13 @@ pub fn ensure_modifiable(record: &ClusterRecord) -> Result<(), ConflictException
 /// A cluster acts on a stop only from its settled available status: `StopCluster`
 /// documents that "the elastic cluster must be in the available state", so a cluster the
 /// service is still building or changing, or one that is already stopping or stopped, is
-/// refused instead of taking the action. The refusal is `ValidationException` (HTTP 400)
-/// because that is the client refusal the operation models for a request it will not act
-/// on — it models no `ConflictException` (`smithy_query(query="operation",
-/// operation="StopCluster")`).
+/// refused instead of taking the action. The refusal is `ValidationException` (HTTP 400),
+/// the refusal the service answers a stop it will not act on; the operation's modelled
+/// error set only bounds that answer, and here it leaves nothing else to bound it to —
+/// `StopCluster` models no `ConflictException` at all (`smithy_query(query="operation",
+/// operation="StopCluster")`). Where a gated operation DOES model one, that still does not
+/// decide its refusal: see [`ensure_modifiable`], whose three operations model it and
+/// answer it, and [`ensure_deletable`], whose operation models it and answers this 400.
 ///
 /// This gate is the stop's alone, and the status it admits is NOT one a start is served
 /// from: `StartCluster` "restarts the stopped elastic cluster", so the gate it asks is
@@ -1708,10 +1762,16 @@ pub const UNDELETABLE_STATUSES: &[&str] = &[STATUS_STOPPING, STATUS_STOPPED];
 /// Refuse a delete of a cluster whose stored status does not admit one
 /// ([`UNDELETABLE_STATUSES`]).
 ///
-/// The refusal is `ValidationException` (HTTP 400) — the client refusal `DeleteCluster`
-/// models for a request it will not act on (`smithy_query(query="operation",
-/// operation="DeleteCluster")`) — and the service states it as one sentence whose only
-/// variable part is the status the cluster is stored in. Ask it after
+/// The refusal is `ValidationException` (HTTP 400): the refusal the service answers a
+/// delete it will not act on. It is not the only client refusal the operation models —
+/// `DeleteCluster` models `ConflictException` (HTTP 409) as well
+/// (`smithy_query(query="operation", operation="DeleteCluster")`) — so the modelled set
+/// bounds this answer without choosing it, and the two are not interchangeable here: the
+/// access conflict [`ensure_modifiable`] answers is for a cluster busy with a change, and
+/// a delete is SERVED from exactly those statuses. It is refused only from the settled
+/// stopped status and the one leading to it, which name a cluster that is not running
+/// rather than one with a change in flight. The service states the refusal as one sentence
+/// whose only variable part is the status the cluster is stored in. Ask it after
 /// [`SettlingRecord::settle_unless_in_flight`] and BEFORE anything is removed, so the
 /// judgement is on the status the cluster is owed and a refused delete leaves the record
 /// readable in that status.
@@ -2248,6 +2308,88 @@ mod tests {
         }
     }
 
+    /// RULE: which refusal a status gate on a stored cluster answers is the one that
+    /// operation is recorded giving — the statuses it is served from, and the refusal it
+    /// gets outside them — and never what its model declares, which bounds the refusals an
+    /// operation may answer without choosing one. Over the whole modelled `Status` catalog
+    /// the conflict gate [`ensure_modifiable`] admits the available status alone and
+    /// answers `ConflictException` (HTTP 409) everywhere else, while the delete gate
+    /// [`ensure_deletable`] is SERVED from the statuses the conflict gate refuses and
+    /// answers `ValidationException` (HTTP 400) from the two stopped ones — so a delete,
+    /// whose model declares `ConflictException` exactly as a modification's does, shares
+    /// with it neither the statuses nor the refusal.
+    #[test]
+    fn each_cluster_status_gate_answers_the_refusal_its_operation_is_recorded_giving() {
+        // Every status a cluster of this service can be stored in (source:
+        // `ops::types::STATUS_VALUES`), so the two gates are compared on the transient
+        // lifecycle statuses, both settled ones and the configuration failures alike.
+        let catalog = crate::ops::types::STATUS_VALUES;
+        // The statuses a delete is refused from, spelled out here rather than read off
+        // [`UNDELETABLE_STATUSES`], so this test keeps an oracle of its own for the list the
+        // gate consults: a cluster that has been stopped, and one on its way to stopped.
+        let refused_delete: [&str; 2] = ["STOPPING", "STOPPED"];
+        // The statuses a delete is served from while a modification of the same cluster is
+        // refused: what makes the two gates two gates rather than one.
+        let mut delete_only: Vec<&str> = Vec::new();
+        for status in catalog.iter().copied() {
+            let record = cluster_in(status);
+            let modify = ensure_modifiable(&record);
+            let delete = ensure_deletable(&record);
+            assert_eq!(
+                modify.is_ok(),
+                status == STATUS_ACTIVE,
+                "case {status:?}: a modification is served from {STATUS_ACTIVE} alone, got \
+                 {modify:?}"
+            );
+            assert_eq!(
+                delete.is_ok(),
+                !refused_delete.contains(&status),
+                "case {status:?}: a delete is served from every status but \
+                 {refused_delete:?}, got {delete:?}"
+            );
+            if let Err(refusal) = &modify {
+                assert_eq!(
+                    refusal.message, CLUSTER_IN_USE,
+                    "case {status:?}: the conflict gate states {CLUSTER_IN_USE:?}, got {:?}",
+                    refusal.message
+                );
+                assert_eq!(
+                    (refusal.resource_id.as_str(), refusal.resource_type.as_str()),
+                    (
+                        record.cluster_arn.as_str(),
+                        ResourceKind::Cluster.type_name()
+                    ),
+                    "case {status:?}: the conflict names the cluster and its class, got \
+                     {refusal:?}"
+                );
+            }
+            if let Err(refusal) = &delete {
+                // The refused delete states the status it was refused from, and states it in
+                // its own sentence rather than the access conflict's.
+                let expected =
+                    format!("Can't delete the cluster because it is in {status} state.");
+                assert_eq!(
+                    refusal.message, expected,
+                    "case {status:?}: expected {expected:?}, got {:?}",
+                    refusal.message
+                );
+            }
+            if delete.is_ok() && modify.is_err() {
+                delete_only.push(status);
+            }
+        }
+        // A cluster the service is still building, changing or tearing down takes a delete
+        // and refuses a modification, so the delete cannot be held to the conflict gate:
+        // doing so would refuse the very calls this service serves.
+        for status in [STATUS_CREATING, STATUS_UPDATING, STATUS_DELETING, STATUS_STARTING] {
+            assert!(
+                delete_only.contains(&status),
+                "case {status:?}: a delete is served where a modification is refused, got \
+                 {delete_only:?}"
+            );
+        }
+    }
+
     /// RULE: a stop is served only from the available status and a start only from the
     /// stopped one, so the two cluster lifecycle gates admit disjoint statuses and no
     /// status admits both — [`ensure_available`] accepts [`STATUS_ACTIVE`] alone and
@@ -2739,6 +2881,110 @@ mod tests {
             },
             data,
             change_in_flight_until: None,
+        }
+    }
+
+    /// A capture holding nothing: the documents a snapshot carries are not what every case
+    /// here is about.
+    fn empty_capture() -> cluster_data_plane::SnapshotData {
+        ::std::sync::Arc::new(cluster_data_plane::CapturedData {
+            documents: cluster_data_plane::Volume::default(),
+            shard_keys: cluster_data_plane::sharding::ShardKeys::default(),
+        })
+    }
+
+    /// How far ahead a change this test calls "still in flight" runs: wide enough that it
+    /// is still in flight however slowly the host runs the case, and never waited for —
+    /// the instant is read off the record, never slept until.
+    const WELL_BEYOND_THIS_TEST: Duration = Duration::from_secs(3600);
+
+    /// RULE: taking the addressed snapshot OUT of this store is a call that REACHES that
+    /// record, so it materialises the status transition the clock already owes the record
+    /// before anything is decided from it — and it asks the decision a call that ACTS on a
+    /// record asks ([`SettlingRecord::settle_unless_in_flight`]): a change that has fallen
+    /// due is completed, a change still in flight is not brought forward.
+    #[test]
+    fn removing_the_addressed_snapshot_settles_the_record_it_resolves() {
+        // The ARN the cases address, and the name it holds: the reader is addressed by ARN
+        // alone, so one ARN serves every row.
+        let arn = "arn:aws:docdb-elastic:eu-west-1:000000000000:cluster-snapshot/abc123";
+
+        // The rows span what a record can be carrying when a delete reaches it: no change
+        // at all, the transition a mint started and the clock has owed since that call
+        // answered — `CREATING` for a snapshot taken of a cluster, `COPYING` for one copied
+        // from another snapshot — and a change still in flight for a call that acts, in
+        // each of those transient statuses.
+        let in_flight = Instant::now() + WELL_BEYOND_THIS_TEST;
+        // (case, the status carried, until when the change is in flight, the status the
+        // resolved record must carry, whether it must still carry a change)
+        let rows: Vec<(&str, &str, Option<Instant>, &str, bool)> = vec![
+            (
+                "a snapshot carrying no change at all",
+                STATUS_ACTIVE,
+                None,
+                STATUS_ACTIVE,
+                false,
+            ),
+            (
+                "the transition a snapshot taken of a cluster was minted with",
+                STATUS_CREATING,
+                Some(mint_in_flight_until()),
+                STATUS_ACTIVE,
+                false,
+            ),
+            (
+                "the transition a copy of a snapshot was minted with",
+                STATUS_COPYING,
+                Some(mint_in_flight_until()),
+                STATUS_ACTIVE,
+                false,
+            ),
+            (
+                "a snapshot whose creation is still in flight",
+                STATUS_CREATING,
+                Some(in_flight),
+                STATUS_CREATING,
+                true,
+            ),
+            (
+                "a snapshot whose copy is still in flight",
+                STATUS_COPYING,
+                Some(in_flight),
+                STATUS_COPYING,
+                true,
+            ),
+        ];
+
+        for (case, carried, until, expected_status, expected_in_flight) in rows {
+            let mut store = ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState::default();
+            let mut record = snapshot_holding("abc123", empty_capture());
+            record.snapshot_arn = arn.to_string();
+            record.status = carried.to_string();
+            record.change_in_flight_until = until;
+            store.snapshots.insert(arn.to_string(), record);
+
+            let resolved = store
+                .remove_snapshot(arn)
+                .unwrap_or_else(|refusal| panic!("case {case:?}: this store holds the snapshot under {arn}, got {refusal:?}"));
+            assert_eq!(
+                resolved.status, expected_status,
+                "case {case:?}: expected the resolved record in {expected_status}, got {:?}",
+                resolved.status
+            );
+            assert_eq!(
+                resolved.change_in_flight_until.is_some(),
+                expected_in_flight,
+                "case {case:?}: expected change-in-flight {expected_in_flight} on the resolved \
+                 record, got {} with the record in {:?}",
+                resolved.change_in_flight_until.is_some(),
+                resolved.status
+            );
+            assert!(
+                store.snapshots.is_empty(),
+                "case {case:?}: the record is resolved and removed in the one step, but {} is \
+                 still held",
+                store.snapshots.len()
+            );
         }
     }
 }

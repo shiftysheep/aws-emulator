@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AddCandidate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AddCandidate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AddCandidate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Adds a candidate to one leaderboard of this account, or adds evaluation metrics to the
+//! candidate its configuration already identifies there.
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +167,148 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AddCandidate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AddCandidateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AddCandidate"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // The Region the request signed for decides which leaderboard ARNs resolve at all,
+        // exactly as it does for the family's own reader.
+        let region = crate::state::request_region(ctx);
+        // "SageMaker derives the CandidateId from the configuration, so the same
+        // configuration always produces the same CandidateId on a leaderboard": the id is a
+        // function of the configuration and of nothing else, so it is derived before the
+        // store is reached and it is what decides whether this call creates a candidate or
+        // adds to the one already there.
+        let candidate_id = crate::state::candidate_id_of_config(&input.candidate_config);
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        // "The Amazon Resource Name (ARN) of the leaderboard to add the candidate to": there
+        // is no leaderboard to add to otherwise, so the call is refused with the modelled
+        // not-found rather than storing a candidate nothing can read.
+        let Some(leaderboard_arn) = store
+            .leaderboard(&region, &input.leaderboard_arn)
+            .map(|leaderboard| leaderboard.arn.clone())
+        else {
+            return Err(AddCandidateErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::leaderboard_not_found(&input.leaderboard_arn)),
+            })
+            .into());
+        };
+
+        // An idempotency token identifies one CALL, so a token already spent answers the id
+        // that call derived and adds its results no second time — checked FIRST, because a
+        // retry of an add is not a second add. A token spent on a candidate of another
+        // configuration asks for something else, and gets the operation's modelled
+        // `ConflictException`.
+        if let Some(spent) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.leaderboard_candidate_by_client_token(&leaderboard_arn, token))
+        {
+            let spent_on = spent.candidate_id.clone();
+            if spent_on != candidate_id {
+                return Err(AddCandidateErrorModeled::ConflictException(ConflictException {
+                    message: Some(crate::state::leaderboard_candidate_client_token_reused(
+                        &spent_on,
+                    )),
+                })
+                .into());
+            }
+            return Ok(AddCandidateOutput {
+                candidate_id: Some(spent_on),
+            });
+        }
+
+        // "SageMaker sets this value. If you specify it in AddCandidate, SageMaker ignores
+        // it" (`LeaderboardEvaluationResult$IngestedAt`): each result the request carries is
+        // stamped with the instant SageMaker added it to the leaderboard, which is this call,
+        // whatever the request said.
+        let ingested: Vec<LeaderboardEvaluationResult> = input
+            .evaluation_results
+            .into_iter()
+            .map(|result| LeaderboardEvaluationResult {
+                ingested_at: Some(crate::state::timestamp(now)),
+                ..result
+            })
+            .collect();
+
+        let key = crate::state::LeaderboardCandidateKey {
+            leaderboard_arn: leaderboard_arn.clone(),
+            candidate_id: candidate_id.clone(),
+        };
+        match store.leaderboard_candidates.get_mut(&key) {
+            // "If a candidate with the same configuration already exists on the leaderboard,
+            // AddCandidate updates it": the results in the request are ADDED to the ones the
+            // candidate holds, `Labels` REPLACE its labels when the request carries them and
+            // are kept when it does not, and the display name is kept either way —
+            // "DisplayName takes effect only when the candidate is created".
+            Some(candidate) => {
+                // What one candidate accumulates is bounded too: a caller may add results to
+                // the same candidate as often as it likes, so without this one candidate
+                // could grow without end. `ResourceLimitExceeded` is the limit failure this
+                // operation models, and the stored candidate is left untouched by it.
+                let held = candidate.evaluation_results.len();
+                if held + ingested.len() > crate::state::LEADERBOARD_EVALUATION_RESULT_QUOTA {
+                    return Err(AddCandidateErrorModeled::ResourceLimitExceeded(
+                        ResourceLimitExceeded {
+                            message: Some(
+                                crate::state::leaderboard_evaluation_results_quota_exceeded(
+                                    &candidate_id,
+                                    held,
+                                ),
+                            ),
+                        },
+                    )
+                    .into());
+                }
+                candidate.evaluation_results.extend(ingested);
+                if let Some(labels) = input.labels {
+                    candidate.labels = labels;
+                }
+                candidate.last_modified_time = now;
+            }
+            None => {
+                // The store is bounded, so a caller varying `CandidateConfig` cannot grow one
+                // leaderboard without end. `ResourceLimitExceeded` is the limit failure this
+                // operation models, and it is weighed only where this call would ADD a
+                // candidate: adding metrics to one already there asks for no further room.
+                let held = store.leaderboard_candidates(&leaderboard_arn).len();
+                if held >= crate::state::LEADERBOARD_CANDIDATE_QUOTA {
+                    return Err(AddCandidateErrorModeled::ResourceLimitExceeded(
+                        ResourceLimitExceeded {
+                            message: Some(crate::state::leaderboard_candidates_quota_exceeded(
+                                held,
+                            )),
+                        },
+                    )
+                    .into());
+                }
+                store.leaderboard_candidates.insert(
+                    key,
+                    crate::state::LeaderboardCandidate {
+                        leaderboard_arn: leaderboard_arn.clone(),
+                        candidate_id: candidate_id.clone(),
+                        config: input.candidate_config,
+                        display_name: input.display_name,
+                        // The label map the candidate holds, resolved to the EMPTY one for a
+                        // create that mentioned none, so a reader reports what it holds
+                        // rather than deciding again what an absent member meant.
+                        labels: input.labels.unwrap_or_default(),
+                        evaluation_results: ingested,
+                        client_token: input.client_token,
+                        creation_time: now,
+                        last_modified_time: now,
+                    },
+                );
+            }
+        }
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &leaderboard_arn, ctx);
+        // "The ID of the candidate. If the candidate already existed, this is its existing
+        // ID" — which the derivation above makes the same value either way.
+        Ok(AddCandidateOutput {
+            candidate_id: Some(candidate_id),
+        })
     }
 }

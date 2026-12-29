@@ -379,6 +379,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::namespace_identity_key`]).
         if let Some(namespace) = &default_namespace {
             guard.remember_namespace_name(namespace.id.clone(), namespace.name.clone());
+            // A name nothing held is a namespace Cloud Map CREATES, asynchronously: the cluster
+            // stores its ARN now and the namespace follows on the clock
+            // ([`crate::state::settle_service_connect_namespaces`]).
+            if namespace.pending_create {
+                guard.file_service_connect_namespace_create(namespace, now);
+            }
         }
 
         // A `capacityProviders` list associates providers with the cluster as it is
@@ -443,8 +449,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The whole `clusters` map, every Region's clusters together, is what the bound is
         // over: the Region a call is signed for adds a KEY to that one budget and never a
         // budget of its own, so a caller that varies the Region cannot grow the store past
-        // [`crate::state::MAX_CLUSTERS`] records.
-        } else if guard.clusters.len() >= crate::state::MAX_CLUSTERS {
+        // [`crate::state::MAX_CLUSTERS`] records. What that bound counts is the clusters the
+        // account HOLDS, so the tombstones of the clusters a client has already deleted do
+        // not stand between it and its next create
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::cluster_capacity_reached`]).
+        } else if guard.cluster_capacity_reached() {
             return Err(CreateClusterErrorModeled::ClientException(ClientException {
                 message: Some(format!(
                     "this emulator holds at most {} clusters; delete one before creating \
@@ -489,6 +498,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ([`crate::state::settle_container_insights`]).
             insights_published_at: None,
             insights_published_tally: None,
+            // This create is what the account holds the cluster from; only a delete
+            // tombstones a record.
+            tombstoned_at: None,
         };
         // Associating capacity providers with a cluster is what updates its ATTACHMENTS —
         // `Cluster$attachments`: "When using a capacity provider with a cluster, the

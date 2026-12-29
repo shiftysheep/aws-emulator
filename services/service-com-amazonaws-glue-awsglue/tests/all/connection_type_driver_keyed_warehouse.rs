@@ -296,7 +296,7 @@ async fn the_driver_keyed_warehouse_publishes_what_its_keys_stand_for() {
     let read = describe(&router, "SNOWFLAKE").await;
 
     for (property, required) in [
-        ("WAREHOUSE", true),
+        ("WAREHOUSE", false),
         ("SCHEMA", false),
         ("TABLE_DEPTH", false),
     ] {

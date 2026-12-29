@@ -898,16 +898,16 @@ async fn a_modify_replaces_the_network_and_a_delete_leaves_nothing() {
 }
 
 /// A cluster subnet group name is resolved WITHOUT REGARD TO CASE, and the
-/// identifier its `ClusterSubnetGroupNotFoundFault` reports is the one the
-/// REQUEST named — character for character, so a caller is told about the string
-/// it sent.
+/// identifier its `ClusterSubnetGroupNotFoundFault` reports is the FOLDED one the
+/// lookup was made with — the documented lower-case form — rather than the
+/// spelling the request sent.
 ///
 /// The rows differ along what that rule generalises over: the case form of the
 /// requested name (upper, capitalised, mixed with digits, already folded), its
 /// length (both ends of the documented 255-character rule) and the OPERATION
 /// that resolves it, which fixes which of the two sentences the fault carries.
 #[tokio::test]
-async fn a_subnet_group_refusal_names_the_identifier_the_request_sent() {
+async fn a_subnet_group_refusal_names_the_identifier_the_lookup_was_made_with() {
     let emulator = Emulator::new();
     let subnets = emulator.subnet_ids("the network every row shares", 1).await;
 
@@ -956,9 +956,11 @@ async fn a_subnet_group_refusal_names_the_identifier_the_request_sent() {
 
     for (case, requested) in &absent {
         // The sentences, written out here rather than computed from the code
-        // under test: the only variable part is the identifier the request sent.
-        let read_refusal = format!("Cluster Subnet group '{requested}' not found.");
-        let dereference_refusal = format!("Cluster subnet group '{requested}' does not exist.");
+        // under test: the only variable part is the identifier the lookup was
+        // made with, which is the requested name folded to lower case.
+        let named = requested.to_ascii_lowercase();
+        let read_refusal = format!("Cluster Subnet group '{named}' not found.");
+        let dereference_refusal = format!("Cluster subnet group '{named}' does not exist.");
 
         let described = describe_group(&emulator, requested).await;
         let read_case = format!("DescribeClusterSubnetGroups on {case}");

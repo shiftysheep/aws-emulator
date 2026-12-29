@@ -230,7 +230,11 @@ pub(crate) fn listings(event_id: &str) -> Vec<Listing> {
 }
 
 /// The items one response reports under `member_name`.
-fn items_of(body: &Value, member_name: &str) -> Vec<Value> {
+///
+/// `pub(crate)` so a sibling suite that drives this same census of listings
+/// reads a page out of its member through this one reader
+/// ([`crate::modelled_page_size_ceiling`]).
+pub(crate) fn items_of(body: &Value, member_name: &str) -> Vec<Value> {
     body.get(member_name)
         .and_then(Value::as_array)
         .cloned()

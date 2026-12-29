@@ -2841,13 +2841,31 @@ pub(in crate::state) fn millisecond_instant_text(value: &Value) -> Option<String
 pub(in crate::state) const ACM_SIGNING_NAME: &str = "acm";
 pub(super) const ACM_TARGET_PREFIX: &str = "CertificateManager";
 
+/// The properties of `AWS::CertificateManager::AcmeEndpoint` that are `CreateAcmeEndpoint`'s
+/// own members, spelled identically on both sides: the authorization behavior the endpoint is
+/// made under, the contact requirement it registers accounts with, the certificate authority
+/// it issues through and the tags it stamps issued certificates with
+/// (`smithy_query(operation="CreateAcmeEndpoint")`).
+///
+/// Every property of the type OUTSIDE this list is one that call carries no member for: its
+/// own `Tags`, which travel as the set CloudFormation gives the resource ([`tags_of`]); the
+/// `EndpointUrl` ACM assigns, which is the type's read-only property
+/// ([`super::super::template::read_only_properties`]); and the `AcmeEndpointArn` a
+/// declaration may state to NAME the endpoint it asks for, which is read back by the
+/// pre-deployment existence check and reaches no member of any create.
+pub(super) const ACME_ENDPOINT_CREATE_MEMBERS: &[(&str, &str)] = &[
+    ("AuthorizationBehavior", "AuthorizationBehavior"),
+    ("Contact", "Contact"),
+    ("CertificateAuthority", "CertificateAuthority"),
+    ("CertificateTags", "CertificateTags"),
+];
+
 /// Create the ACME endpoint an `AWS::CertificateManager::AcmeEndpoint` declares.
 ///
-/// The type's properties ARE `CreateAcmeEndpoint`'s own members, spelled identically on
-/// both sides — `AuthorizationBehavior`, `Contact`, `CertificateAuthority`,
-/// `CertificateTags` and `Tags` (`smithy_query(operation="CreateAcmeEndpoint")`) — so the
-/// evaluated property document IS the request. There is no member for a name or an
-/// identifier, so nothing CloudFormation computed is sent with it.
+/// The request is the declared properties that ARE `CreateAcmeEndpoint`'s own members
+/// ([`ACME_ENDPOINT_CREATE_MEMBERS`]), spelled identically on both sides. There is no member
+/// for a name, an identifier or the endpoint's address, so nothing CloudFormation computed and
+/// no value ACM assigns is sent with it.
 ///
 /// `Tags` is the one member not carried verbatim: the endpoint carries the tags
 /// CloudFormation gives it beside the declared ones ([`tags_of`]), as the `[{Key, Value}]`
@@ -2855,9 +2873,10 @@ pub(super) const ACM_TARGET_PREFIX: &str = "CertificateManager";
 ///
 /// The endpoint's identifier is ACM's OWN to mint — the create takes no identifier and
 /// answers with `AcmeEndpointArn` — so that answer is reported back as the resource's
-/// physical id, which is what a client then passes to `DescribeAcmeEndpoint`, and as the
-/// ARN attributes read off the resource, so neither reports a value the naming rules
-/// computed instead.
+/// physical id, which is what a client then passes to `DescribeAcmeEndpoint`. The values the
+/// resource PUBLISHES are read off the endpoint itself ([`acme_endpoint_attributes`]), so
+/// neither its identity nor its address reports a value the naming rules computed or the
+/// declaration stated instead.
 ///
 /// The call STATES the operation it is making, because this type's provider reports a refusal
 /// of it with the refused call named in the diagnostic
@@ -2869,10 +2888,13 @@ pub(super) async fn create_acme_endpoint(
     resource: &StoredResource,
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
-    let mut request = match &resource.properties {
-        Value::Object(object) => object.clone(),
-        _ => Map::new(),
-    };
+    let properties = resource
+        .properties
+        .as_object()
+        .cloned()
+        .unwrap_or_else(Map::new);
+    let mut request = Map::new();
+    copy_members(&properties, ACME_ENDPOINT_CREATE_MEMBERS, &mut request);
     let tags = tags_of(&resource.properties, propagated);
     if !tags.is_empty() {
         request.insert("Tags".to_string(), tags_as_list(&tags, UPPER_CASED_TAG));
@@ -2896,9 +2918,7 @@ pub(super) async fn create_acme_endpoint(
             message: "CreateAcmeEndpoint answered no AcmeEndpointArn".to_string(),
         });
     };
-    let mut attributes = BTreeMap::new();
-    attributes.insert("Arn".to_string(), arn.to_string());
-    attributes.insert("AcmeEndpointArn".to_string(), arn.to_string());
+    let attributes = acme_endpoint_attributes(ctx, region, arn).await?;
     Ok(Created {
         physical_resource_id: Some(arn.to_string()),
         attributes,

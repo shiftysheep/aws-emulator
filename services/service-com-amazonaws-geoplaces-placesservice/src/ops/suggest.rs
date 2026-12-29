@@ -18,17 +18,24 @@
 //! * a `QueryRefinements` entry per word the caller typed only in part, replacing
 //!   that span with the catalog word it completes to.
 //!
-//! Three request members this catalog cannot distinguish on:
+//! Two request members this catalog cannot distinguish on:
 //!
 //! * `TravelMode` "is used to improve the relevance of search results". The catalog
 //!   holds no road network, so no mode of mobility reaches a record the others do
 //!   not, and every mode reports the same suggestions.
-//! * `AdditionalFeatures` values `Phonemes` and `CrossReferences` ask for data no
-//!   record holds (no transcription, no other data source's id), so those members
-//!   stay absent whether or not they are asked for; `Core` is the core fields every
-//!   suggestion carries, and `TimeZone` and `Access` report what the records hold.
 //! * `IntendedUse` models only `SingleUse` ("currently, Suggest does not support
 //!   storage of results"), so every call is charged in the default pricing tier.
+//!
+//! `AdditionalFeatures` (Core | TimeZone | Phonemes | Access | CrossReferences)
+//! asks for the members a place suggestion gates behind it, each reported only
+//! when the request named its value and the record holds something for it
+//! ([`crate::state::RequestedFeatures`]): `Core` is the core fields every
+//! suggestion carries, `TimeZone` and `Access` report the time zone and the access
+//! points the record holds, `Phonemes` how the suggestion's own name and the
+//! components of the address it reports are pronounced
+//! ([`crate::state::pronunciation`]), and `CrossReferences` the third-party
+//! suppliers' identifiers for the place
+//! ([`crate::state::CrossReferenceRecord`]).
 //!
 //! ## Shape of an operation
 //!
@@ -413,6 +420,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // for the whole service.
                         access_points: features.access_points(place),
                         time_zone: features.time_zone(place),
+                        phonemes: features.phonemes(place, view, language),
+                        cross_references: features.cross_references(place),
                         political_view: political_view.clone(),
                         address: Some(address),
                         ..SuggestPlaceResult::default()

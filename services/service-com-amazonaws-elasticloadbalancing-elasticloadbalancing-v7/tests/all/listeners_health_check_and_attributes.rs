@@ -1343,6 +1343,9 @@ async fn attribute_values_the_rules_rule_out_are_refused() {
             Some("InvalidConfigurationRequest"),
         ),
         (
+            // An entry naming an attribute this service does not publish is an ARGUMENT of the
+            // request it cannot accept, not an attribute of the load balancer it could not
+            // find, so it answers under the request-validation code.
             "an additional attribute this service does not publish",
             vec![
                 param(
@@ -1355,7 +1358,7 @@ async fn attribute_values_the_rules_rule_out_are_refused() {
                 ),
             ],
             400,
-            Some("LoadBalancerAttributeNotFound"),
+            Some("ValidationError"),
         ),
         (
             "a desync mitigation mode outside the documented values",
@@ -1369,8 +1372,8 @@ async fn attribute_values_the_rules_rule_out_are_refused() {
                     "reckless",
                 ),
             ],
-            409,
-            Some("InvalidConfigurationRequest"),
+            400,
+            Some("ValidationError"),
         ),
     ];
 

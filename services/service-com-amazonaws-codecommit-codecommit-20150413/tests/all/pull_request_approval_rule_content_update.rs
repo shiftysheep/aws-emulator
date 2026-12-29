@@ -518,7 +518,7 @@ async fn a_request_naming_no_rule_the_pull_request_can_change_is_refused() {
 }
 
 #[tokio::test]
-async fn the_precondition_refusal_states_the_class_s_sentence_and_no_value() {
+async fn the_precondition_refusal_states_the_class_s_sentence_quoting_the_supplied_hash() {
     let original = document(1, &[]);
     let fixture = fixture(&original).await;
     let stored = content_sha256(&original);
@@ -547,19 +547,25 @@ async fn the_precondition_refusal_states_the_class_s_sentence_and_no_value() {
         );
         assert_eq!(
             message,
-            "The SHA-256 hash signature for the rule content is not valid. You can retrieve the \
-             signature for this rule by using GetPullRequest.",
+            format!(
+                "The SHA-256 hash for the current rule content does not match the hash you \
+                 provided: {supplied}. Use GetPullRequest to get the SHA-256 of the current \
+                 approval rule."
+            ),
             "case {supplied:?}: unexpected refusal text {message:?}"
         );
-        // Neither signature is in the sentence: not the stored one, which the named
-        // read reports instead, and not the one the caller sent, which it already
-        // holds.
-        for signature in [&stored, &supplied] {
-            assert!(
-                !message.contains(signature.as_str()),
-                "case {supplied:?}: the refusal must name no signature, got {message:?}"
-            );
-        }
+        // The STORED signature is not in the sentence: the named read reports that one,
+        // and what the sentence quotes back is the value the caller itself sent.
+        assert!(
+            !message.contains(stored.as_str()),
+            "case {supplied:?}: the refusal must not disclose the stored signature, got \
+             {message:?}"
+        );
+        assert!(
+            message.contains(supplied.as_str()),
+            "case {supplied:?}: the refusal quotes the signature the request carried, got \
+             {message:?}"
+        );
     }
 }
 

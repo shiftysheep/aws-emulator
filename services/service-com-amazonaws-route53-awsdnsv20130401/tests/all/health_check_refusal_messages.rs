@@ -68,7 +68,7 @@ async fn fresh_health_check(
     let created = create_health_check(
         router,
         caller_reference,
-        "<Type>HTTP</Type><IPAddress>192.0.2.44</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.44</IPAddress><Port>80</Port>",
     )
     .await;
     assert_eq!(
@@ -264,31 +264,31 @@ const COLLISIONS: &[CollisionRow] = &[
     CollisionRow {
         case: "a different IPAddress on a TCP check",
         caller_reference: "collision-address",
-        created: "<Type>TCP</Type><IPAddress>192.0.2.10</IPAddress><Port>80</Port>",
-        differing: "<Type>TCP</Type><IPAddress>192.0.2.11</IPAddress><Port>80</Port>",
+        created: "<Type>TCP</Type><IPAddress>8.8.8.10</IPAddress><Port>80</Port>",
+        differing: "<Type>TCP</Type><IPAddress>8.8.8.11</IPAddress><Port>80</Port>",
     },
     CollisionRow {
         case: "a different ResourcePath",
         caller_reference: "collision-path",
-        created: "<Type>HTTP</Type><IPAddress>192.0.2.12</IPAddress><Port>80</Port>\
+        created: "<Type>HTTP</Type><IPAddress>8.8.8.12</IPAddress><Port>80</Port>\
                   <ResourcePath>/first</ResourcePath>",
-        differing: "<Type>HTTP</Type><IPAddress>192.0.2.12</IPAddress><Port>80</Port>\
+        differing: "<Type>HTTP</Type><IPAddress>8.8.8.12</IPAddress><Port>80</Port>\
                     <ResourcePath>/second</ResourcePath>",
     },
     CollisionRow {
         case: "a different FailureThreshold",
         caller_reference: "collision-threshold",
-        created: "<Type>HTTP</Type><IPAddress>192.0.2.13</IPAddress><Port>80</Port>\
+        created: "<Type>HTTP</Type><IPAddress>8.8.8.13</IPAddress><Port>80</Port>\
                   <FailureThreshold>3</FailureThreshold>",
-        differing: "<Type>HTTP</Type><IPAddress>192.0.2.13</IPAddress><Port>80</Port>\
+        differing: "<Type>HTTP</Type><IPAddress>8.8.8.13</IPAddress><Port>80</Port>\
                     <FailureThreshold>7</FailureThreshold>",
     },
     CollisionRow {
         case: "a different SearchString on a string-match check",
         caller_reference: "collision-search",
-        created: "<Type>HTTP_STR_MATCH</Type><IPAddress>192.0.2.14</IPAddress><Port>80</Port>\
+        created: "<Type>HTTP_STR_MATCH</Type><IPAddress>8.8.8.14</IPAddress><Port>80</Port>\
                   <SearchString>healthy</SearchString>",
-        differing: "<Type>HTTP_STR_MATCH</Type><IPAddress>192.0.2.14</IPAddress><Port>80</Port>\
+        differing: "<Type>HTTP_STR_MATCH</Type><IPAddress>8.8.8.14</IPAddress><Port>80</Port>\
                     <SearchString>ready</SearchString>",
     },
     CollisionRow {

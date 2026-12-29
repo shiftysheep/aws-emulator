@@ -263,6 +263,28 @@ fn nonexistent_instance_types(
 /// crate words that class with — recorded for material that is all ASCII as well as for material
 /// beyond it), which is the class the screen that reads a blob parameter reports
 /// ([`super::blob_parameters`]).
+///
+/// A value outside the value set a member of one network performance DATA QUERY publishes is
+/// refused by the same parameter layer the subscription surface beside it validates through, in
+/// the sentence THAT READ words for it ([`crate::state::data_query_unpublished_value_message`]):
+/// the two surfaces carry the same two catalogs and state a value outside them differently, so
+/// the sentence is keyed on the member the walk paths rather than on the catalog alone.
+///
+/// A member whose refusal EC2 answers its own `InvalidParameterValue` for over AWS's OWN
+/// validation clause is the one shape `crate::state` cannot word, the clause being built from the
+/// violation: the boundary states the CODE and leaves the clause whole
+/// ([`crate::state::catalog_refused_as_parameter_value_over_the_clause`]).
+///
+/// A WATERMARK name outside the rule its member publishes — its modelled `@length`, whose
+/// character half the handler that attaches a watermark reads — is EC2's own `InvalidParameter`
+/// with the one sentence that states that whole rule
+/// ([`crate::state::invalid_watermark_name_message`]).
+///
+/// One ENTRY of an AMI's instance type specification, past the length an entry takes, is EC2's
+/// own `InvalidParameter` with the sentence it words for that rule
+/// ([`crate::state::instance_type_name_length_message`]), whose bound is read off the `@length`
+/// the violation reports — the same answer the reader that takes a specification apart gives for
+/// an entry outside the bound at either end.
 pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation) -> Option<Refused> {
     use aws_smithy_schema_server::ViolationKind;
 
@@ -568,6 +590,27 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
             })
         }
         ViolationKind::EnumValue(allowed)
+            if crate::state::is_subscription_parameter_catalog(allowed)
+                && crate::state::is_network_performance_data_query_member(&violation.path) =>
+        {
+            // The same two catalogs, carried by a member of one DATA QUERY rather than by the
+            // subscription surface beside it: the READ of network performance data words a
+            // value outside a published value set in its OWN sentence
+            // ([`crate::state::data_query_unpublished_value_message`]), under the same
+            // parameter code, so which sentence a refusal carries is a fact of the surface the
+            // member sits on. The member is named as the REQUEST spells it — the last segment
+            // of the path the walk reports — and the value it names is bounded the way every
+            // echoed value of this crate is.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER.to_string(),
+                message: crate::state::data_query_unpublished_value_message(
+                    violation.path.rsplit('.').next().unwrap_or(&violation.path),
+                    violation.value.as_deref().unwrap_or_default(),
+                    &allowed.iter().map(String::as_str).collect::<Vec<&str>>(),
+                ),
+            })
+        }
+        ViolationKind::EnumValue(allowed)
             if crate::state::is_subscription_parameter_catalog(allowed) =>
         {
             // A value outside the catalog a network-performance metric subscription names
@@ -692,6 +735,63 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
                 code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
                 message: aws_smithy_schema_server::envelope(::std::slice::from_ref(violation))
                     .unwrap_or_default(),
+            })
+        }
+        ViolationKind::EnumValue(allowed)
+            if crate::state::catalog_refused_as_parameter_value_over_the_clause(
+                &crate::state::parameter_member_name(&violation.path),
+                allowed,
+            ) =>
+        {
+            // A member whose refusal EC2 answers its own `InvalidParameterValue` for over AWS's
+            // OWN validation clause for the value — the sentence the framework builds from the
+            // violation, naming the member, the value the request sent and the value set it
+            // failed. RECORDED: that clause IS what AWS answers for this parameter, so only the
+            // CODE is this service's and nothing of one run's request is written here. Keyed on
+            // the member together with its value set, because the two words that catalog
+            // publishes are published by many other members of this model
+            // ([`crate::state::catalog_refused_as_parameter_value_over_the_clause`]). The clause
+            // is built from this violation alone, because EC2 reports one parameter at a time.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message: aws_smithy_schema_server::envelope(::std::slice::from_ref(violation))
+                    .unwrap_or_default(),
+            })
+        }
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+            if crate::state::is_image_watermark_name_member(&violation.path) =>
+        {
+            // The LENGTH half of the WATERMARK-name rule. "Constraints: 3-128 alphanumeric
+            // characters, parentheses (()), square brackets ([]), spaces ( ), periods (.),
+            // slashes (/), dashes (-), single quotes ('), at-signs (@), or underscores(_)"
+            // (`AttachImageWatermarkRequest$WatermarkName`) is ONE rule, whose character half
+            // this service reads inside the handler that attaches a watermark: EC2 answers its
+            // own `InvalidParameter` and the one sentence that states the whole rule for either
+            // half ([`crate::state::invalid_watermark_name_message`]), so a caller reads one
+            // code and one wording whichever side of dispatch refused the name. Nothing of the
+            // request is echoed: the sentence states the rule.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER.to_string(),
+                message: crate::state::invalid_watermark_name_message(),
+            })
+        }
+        ViolationKind::MaxLength(maximum)
+            if crate::state::is_image_instance_type_entry(&violation.path) =>
+        {
+            // One ENTRY of an AMI's instance type specification, past the length an entry
+            // takes: "each entry must be 1-24 characters"
+            // (`InstanceTypeSpecificationRequest$SupportedInstanceTypes`). EC2 answers its own
+            // `InvalidParameter` over the sentence it words for that rule
+            // ([`crate::state::instance_type_name_length_message`], which the reader that takes
+            // a specification apart answers too), whose upper bound is read off the `@length`
+            // this violation reports rather than written here. Nothing of the request is echoed:
+            // the sentence states the rule.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER.to_string(),
+                message: crate::state::instance_type_name_length_message(
+                    usize::try_from(*maximum)
+                        .unwrap_or(crate::state::MAX_INSTANCE_TYPE_ENTRY_CHARS),
+                ),
             })
         }
         ViolationKind::MinValue(minimum)

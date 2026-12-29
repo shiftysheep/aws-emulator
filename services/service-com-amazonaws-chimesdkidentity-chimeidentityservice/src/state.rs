@@ -150,12 +150,25 @@ pub const MAX_APP_INSTANCE_USER_ENDPOINTS: usize = 100;
 /// The ceiling on
 /// [`idempotency`](ComAmazonawsChimesdkidentityChimeidentityserviceState::idempotency).
 ///
-/// That map's size is already one entry per LIVE resource, which the two caps above
-/// bound: an entry is written only where a create actually minted a new resource
-/// (`insert_user` refuses to overwrite a live ARN, and an instance ARN is a fresh
-/// uuid), and it is released again when that resource is deleted. This constant is
-/// the structural ceiling that keeps the map bounded even if a future create path
-/// records a token without minting anything: past it, a token is not recorded.
+/// That map's size is already one entry per LIVE resource, which is why the expression
+/// is the three resource caps its entries can be keyed on: one entry for an
+/// `AppInstance` itself, plus one for each `AppInstanceUser`
+/// ([`MAX_APP_INSTANCE_USERS`]) and each `AppInstanceBot` ([`MAX_APP_INSTANCE_BOTS`])
+/// that instance can hold, over every instance the store holds
+/// ([`MAX_APP_INSTANCES`]). [`MAX_APP_INSTANCE_USER_ENDPOINTS`] is no term of it
+/// because a register token is held ON the endpoint record rather than in this map.
+///
+/// An entry is written only where a create actually minted a new resource. Three
+/// creates record a token — `CreateAppInstance`, `CreateAppInstanceUser` and
+/// `CreateAppInstanceBot`, one per term of the expression — and none of them can
+/// collect a second entry against one live resource: an instance ARN and a bot ARN
+/// each carry a freshly minted uuid (which is why [`InsertBot`] has no already-exists
+/// arm), and `insert_user` refuses to overwrite a live ARN ([`InsertUser::AlreadyExists`]).
+/// Every entry is released again when the resource it minted is deleted, whether that
+/// is the resource's own delete (`remove_user`, `remove_bot`) or the cascade of its
+/// instance's (`remove_app_instance`). This constant is the structural ceiling that
+/// keeps the map bounded even if a future create path records a token without minting
+/// anything: past it, a token is not recorded.
 pub const MAX_IDEMPOTENCY_TOKENS: usize =
     MAX_APP_INSTANCES * (1 + MAX_APP_INSTANCE_USERS + MAX_APP_INSTANCE_BOTS);
 

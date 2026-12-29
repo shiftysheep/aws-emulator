@@ -619,14 +619,13 @@ fn component_serving_variant(
 ) -> Option<ServingVariant> {
     // "The name of an existing production variant where you host the inference component"
     // (`CreateInferenceComponent$VariantName`) is the variant the invocation is attributed to; a
-    // component created without one is hosted on the endpoint's own, and the modelled
-    // `ProductionVariantList` is `@length 1..10`, so there is one to attribute it to.
+    // component created without one is hosted on the endpoint's own, which
+    // [`hosting_variant_name`] resolves for every reader of a hosting variant.
     let variant_name = component.variant_name.clone().or_else(|| {
         store
             .endpoints
             .get(&component.endpoint_name)
-            .and_then(|endpoint| endpoint.production_variants.first())
-            .map(|variant| variant.variant_name.clone())
+            .and_then(|endpoint| hosting_variant_name(endpoint, None))
     })?;
     let specifications = component.specifications();
     let resolved = specifications

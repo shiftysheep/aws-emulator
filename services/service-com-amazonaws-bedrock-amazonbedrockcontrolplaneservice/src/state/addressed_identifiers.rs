@@ -221,25 +221,45 @@ pub const AUTOMATED_REASONING_POLICY_RESOURCE_MAX_LENGTH: usize = 12 + 1 + 12;
 
 /// Whether `policy_arn` reads as the ARN of one Automated Reasoning policy revision: a value
 /// the member's own bound admits ([`AUTOMATED_REASONING_POLICY_ARN_MAX_LENGTH`]) carrying,
-/// behind the policy's resource type, a resource field that is not empty and no wider than the
-/// id and version that field holds ([`AUTOMATED_REASONING_POLICY_RESOURCE_MAX_LENGTH`]).
+/// behind the policy's resource type, a resource field that is not empty and no wider than
+/// the id and version that field holds
+/// ([`AUTOMATED_REASONING_POLICY_RESOURCE_MAX_LENGTH`]).
 ///
 /// The resource field is what the ARN places: a value naming the type with NO id behind it
 /// names no policy at all, and one carrying more there than any policy id and version could
 /// spell is no policy ARN either — there is no policy anywhere, in this region or another,
-/// that such a value could name, so it is reported as the ARN this service could not read
-/// rather than as one placed at another endpoint. What an id and a version of that width SPELL
+/// that such a value could name. What an id and a version of that width SPELL
 /// is the member's own expression rather than part of the ARN's structure, so a value their
 /// clause refuses still names a policy for this reading.
 #[must_use]
 pub fn policy_arn_reads_as_a_revision(policy_arn: &str) -> bool {
-    if policy_arn.len() > AUTOMATED_REASONING_POLICY_ARN_MAX_LENGTH {
-        return false;
-    }
+    policy_arn.len() <= AUTOMATED_REASONING_POLICY_ARN_MAX_LENGTH
+        && policy_arn_resource_field(policy_arn)
+            .is_some_and(|resource| (1..=AUTOMATED_REASONING_POLICY_RESOURCE_MAX_LENGTH).contains(&resource.len()))
+}
+
+/// The resource field an `AutomatedReasoningPolicyArn` carries behind the policy's resource
+/// type, read where the ARN form puts it; `None` for a value that names another type or is no
+/// resource ARN.
+fn policy_arn_resource_field(policy_arn: &str) -> Option<&str> {
     ::service_common::arn::resource_id_of_type(policy_arn, AUTOMATED_REASONING_POLICY_RESOURCE_TYPE)
-        .is_some_and(|resource| {
-            (1..=AUTOMATED_REASONING_POLICY_RESOURCE_MAX_LENGTH).contains(&resource.len())
-        })
+}
+
+/// Whether `policy_arn` is an ARN of THIS service's own namespace naming one Automated
+/// Reasoning policy revision: an ARN of the policy's resource type whose resource field names
+/// one revision ([`policy_arn_reads_as_a_revision`]).
+///
+/// The two halves answer different questions: the first is whether the value is one of this
+/// service's own policy ARNs at all — a value of another vendor's namespace or another resource
+/// type is not — and the second is whether what it carries behind that type names one revision.
+/// Read where a layer has to decide whether this service READ the value as a policy at all
+/// ([`SelfReadIdentifier::reads_one_of_its_resources`]), rather than whether the policy it names
+/// is served here.
+#[must_use]
+pub fn policy_arn_reads_as_a_policy_revision(policy_arn: &str) -> bool {
+    ::service_common::arn::parse_of(policy_arn, ARN_NAMESPACE)
+        .is_some_and(|arn| arn.resource_type() == AUTOMATED_REASONING_POLICY_RESOURCE_TYPE)
+        && policy_arn_reads_as_a_revision(policy_arn)
 }
 
 /// Whether `policy_arn` is an ARN of this service's own namespace NAMING a revision of an
@@ -255,6 +275,18 @@ pub fn policy_arn_names_another_region(policy_arn: &str, region: &str) -> bool {
     ) && policy_arn_reads_as_a_revision(policy_arn)
 }
 
+/// The longest a value this control plane READS as an ARN is: a value longer than this is
+/// reported as the ARN it could not read rather than placed by the endpoint its fields name.
+///
+/// RECORDED behaviour, not a modelled rule: the corpus (`simparity-wire-aws-v1`) records the
+/// export of a policy version answering the region sentence for a `policyArn` of another region
+/// exactly this long and the unreadable-identifier sentence for the same value one character
+/// longer, while the member's own `@length` admits both
+/// ([`AUTOMATED_REASONING_POLICY_ARN_MAX_LENGTH`]) — so the bound belongs to the ARN this
+/// service reads and not to the member that carried it. It is a bound many an AWS service
+/// declares on an ARN-valued member of its own.
+pub const ARN_READ_MAX_LENGTH: usize = 1600;
+
 /// Whether the REGION FIELD `value` carries — the fourth field of the ARN form, read where
 /// the form puts it ([`service_common::arn::parse`]) rather than off a value this service
 /// read as one of its OWN resources' ARNs — names a region other than the one the request
@@ -267,13 +299,24 @@ pub fn policy_arn_names_another_region(policy_arn: &str, region: &str) -> bool {
 /// covers values the narrower ones ([`arn_of_type_names_another_region`], which reads an ARN
 /// of this service's own namespace naming a resource of a given type) decline.
 ///
-/// An EMPTY region field names no region to disagree with — it is how a partition-global
-/// resource is written ([`service_common::arn::Arn::region`] is "empty for a partition-global
-/// resource") — so it is left to the readings of the rest of the value.
+/// Two things have to hold of the value for that field to place anything:
+///
+/// * it has to BE an ARN this service reads, which is one no longer than
+///   [`ARN_READ_MAX_LENGTH`] — a value past that is reported as the ARN it could not read,
+///   whatever its fields then name;
+/// * the field has to BE a region: one spelled as every ARN `@pattern` of this service spells
+///   it ([`region_shaped`]), which is the same form the reading of a well-formed ARN's
+///   addressing fields holds it to ([`arn_addressing_fields_read`]), so the two layers that
+///   place a resource by its region field cannot disagree about which fields name a region. A
+///   field of another shape — one past a region's length, one carrying characters no region
+///   does — names NO region, neither this endpoint's nor another; an EMPTY region field names
+///   none either, being how a partition-global resource is written
+///   ([`service_common::arn::Arn::region`] is "empty for a partition-global resource").
 #[must_use]
 pub fn arn_region_field_names_another_region(value: &str, region: &str) -> bool {
-    ::service_common::arn::parse(value)
-        .is_some_and(|arn| !arn.region.is_empty() && arn.region != region)
+    value.len() <= ARN_READ_MAX_LENGTH
+        && ::service_common::arn::parse(value)
+            .is_some_and(|arn| region_shaped(arn.region) && arn.region != region)
 }
 
 /// Whether `policy_arn` is read as naming an Automated Reasoning policy placed at an
@@ -285,9 +328,10 @@ pub fn arn_region_field_names_another_region(value: &str, region: &str) -> bool 
 /// endpoint does not serve. The REGION half is read of the ARN's own field, so a value this
 /// service could not read as a policy revision — one whose service namespace is not this
 /// service's, whose resource id is wider than any policy id, or whose version suffix is not
-/// one — is still placed by the region it names; the PARTITION half is read of a value this
-/// service DID read as a policy revision, because a partition is compared against the one
-/// this endpoint mints ARNs in rather than against a field of the request.
+/// one — is still placed by the region it names, as long as the value is an ARN this service
+/// READS at all ([`ARN_READ_MAX_LENGTH`]); the PARTITION half is read of a value this service
+/// DID read as a policy revision, because a partition is compared against the one this
+/// endpoint mints ARNs in rather than against a field of the request.
 #[must_use]
 pub fn policy_arn_names_another_endpoint(policy_arn: &str, region: &str) -> bool {
     arn_region_field_names_another_region(policy_arn, region)

@@ -523,13 +523,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::ops::put_integration::validate_integration`]).
         let resource_path = resource.path.clone();
         // ... and the integration it patches is ONE record of that resource, reached
-        // THROUGH the method keyed by the verb in the URI, so the refusal names the FIRST
-        // link of that address which does not resolve: the verb naming no method of the
-        // resource is reported as the method, and a method standing with an empty slot —
-        // nothing to patch — as the integration
-        // (`crate::state::integration_address`).
+        // THROUGH the method keyed by the verb in the URI, and this patch needs that record
+        // to be there — so the refusal names the integration it could not produce, whether
+        // the method stands with an empty slot (nothing to patch) or the verb names no method
+        // of the resource at all (`crate::state::integration_address`).
         let method = resource
-            .method_mut(&input.http_method)
+            .method_of_an_integration_mut(&input.http_method)
             .map_err(|message| not_found(&message))?;
         // Patched on a COPY: a list whose later op is refused leaves the stored
         // integration untouched, rather than keeping the ops before it.

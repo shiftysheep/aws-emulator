@@ -183,15 +183,27 @@ fn invalid_client(failure: st::ClientAuthFailure) -> CreateTokenError {
     .into()
 }
 
-/// `InvalidRequestException` (400): a member this grant needs is missing, or the
-/// `grantType` names no grant flow this operation has at all. The text is the
-/// FIXED one of the class, so the parameter is a `&'static str`: a refusal cannot
+/// `InvalidRequestException` (400): a member this grant needs is missing. The text is
+/// the FIXED one of the class, so the parameter is a `&'static str`: a refusal cannot
 /// be handed prose formatted out of the request.
 fn invalid_request(description: &'static str) -> CreateTokenError {
     CreateTokenErrorModeled::InvalidRequestException(InvalidRequestException {
         error: Some("invalid_request".to_string()),
         reason: None,
         error_description: Some(description.to_string()),
+    })
+    .into()
+}
+
+/// `UnsupportedGrantTypeException` (400): the `grantType` names a grant flow this
+/// operation does not serve — "the grant type in the request is not supported by the
+/// service", whose `error` "will be `unsupported_grant_type`"
+/// (`smithy_query(query="shape",shape="com.amazonaws.ssooidc#UnsupportedGrantTypeException")`).
+/// The text is the FIXED one of the class, so the rejected value is not echoed back.
+fn unsupported_grant_type() -> CreateTokenError {
+    CreateTokenErrorModeled::UnsupportedGrantTypeException(UnsupportedGrantTypeException {
+        error: Some("unsupported_grant_type".to_string()),
+        error_description: Some(st::DESCRIPTION_UNSUPPORTED_GRANT_TYPE.to_string()),
     })
     .into()
 }
@@ -254,6 +266,19 @@ fn presented_grant(
             if !store.device_auths.contains_key(device_code) {
                 return Err(invalid_grant(st::DESCRIPTION_INVALID_DEVICE_CODE));
             }
+            // An authorization is held by the regional endpoint that minted it and
+            // approved at that region's own verification endpoint, so the device code
+            // it was handed out under names no grant of ANOTHER region's endpoint. It
+            // is refused as what it is here — a `deviceCode` this endpoint cannot
+            // resolve, the same answer an unknown, a spent and another client's code
+            // get — so the exchange below never runs and the region the token chain it
+            // would begin is bound to cannot be the one its holder happened to poll.
+            if store
+                .device_authorization_issued_elsewhere(device_code, region)
+                .is_some()
+            {
+                return Err(invalid_grant(st::DESCRIPTION_INVALID_DEVICE_CODE));
+            }
             Ok(PresentedGrant::DeviceCode(device_code.to_string()))
         }
         st::GRANT_TYPE_REFRESH_TOKEN => {
@@ -297,12 +322,13 @@ fn presented_grant(
         // that you want" — the three grants above and no other
         // (`smithy_query(query="doc",shape="com.amazonaws.ssooidc#CreateTokenRequest",member="grantType")`).
         // Any other value, an empty one included, names no grant flow of this
-        // endpoint at all, so the request itself is malformed rather than a
-        // well-formed request for a grant that was refused — and it is settled on
-        // the request alone, whatever grants the presenting client registered. The
-        // text is the fixed sentence of the class, so the rejected value is not
-        // echoed back.
-        _ => Err(invalid_request(st::DESCRIPTION_INVALID_REQUEST)),
+        // endpoint at all, and the model declares the refusal for exactly that
+        // condition: `UnsupportedGrantTypeException` (HTTP 400) "indicates that the
+        // grant type in the request is not supported by the service". It is settled
+        // on the grant type alone, whatever grants the presenting client registered
+        // and whatever credential it presented. The text is the fixed sentence of
+        // the class, so the rejected value is not echoed back.
+        _ => Err(unsupported_grant_type()),
     }
 }
 
@@ -520,12 +546,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let narrowed = (!requested_scopes.is_empty()).then_some(requested_scopes);
                 // The grant was settled as one of THIS endpoint above, so the region
                 // the new pair is recorded as issued by is the one that issued the
-                // grant being spent.
+                // grant being spent, and the set it grants is narrowed to the entitling
+                // application's scopes exactly as the device-code arm's is.
                 match store.rotate_refresh_token(
                     refresh_token,
                     &input.client_id,
                     &region,
                     narrowed,
+                    &entitled_scopes,
                     now,
                 ) {
                     Ok(token) => token,

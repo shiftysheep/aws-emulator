@@ -12,12 +12,17 @@
 //! started in so a listing pages deterministically.
 //!
 //! An export is reported IN_PROGRESS by the call that starts it and settles a span later
-//! ([`ANALYSIS_LOG_EXPORT_SETTLE_DELAY`]) in the outcome of its own WRITE: SUCCESS once the
-//! log object really sits in the destination bucket, FAILED with the reason the object store
-//! refused it otherwise. The write is the one thing that makes a SUCCESS mean anything —
-//! the object is written through the object store's own write
+//! ([`ANALYSIS_LOG_EXPORT_SETTLE_DELAY`]) in the outcome of its own WRITE: SUCCESS once its
+//! objects really sit in the destination bucket, FAILED with the reason the object store
+//! refused them otherwise. The write is the one thing that makes a SUCCESS mean anything —
+//! the objects are written through the object store's own write
 //! ([`store_result_object`]), so a later `GetObject` or `ListObjectsV2` on the
 //! destination serves exactly what the export says it wrote.
+//!
+//! A delivery is TWO objects: the zero-length destination probe at the configured key prefix
+//! ([`ANALYSIS_LOG_EXPORT_VALIDATION_OBJECT_NAME`]), written first because it is what proves the
+//! export could write where it was told to, and the log payload under the analysis's own folder
+//! ([`analysis_log_export_object_key`]).
 //!
 //! What those bytes hold is the RUN RECORD this emulator keeps for the exported query — its
 //! identity, the status its run reached, how long it took and what it failed with — with the
@@ -79,6 +84,22 @@ pub const MAX_ANALYSIS_LOG_EXPORT_WRITES_PER_CALL: usize = 1;
 /// The object one export writes under the folder it was given, named for what it holds.
 pub const ANALYSIS_LOG_EXPORT_OBJECT_NAME: &str = "analysis-log.json";
 
+/// The zero-length object a SUCCESS export leaves at the configured key prefix itself: the
+/// DESTINATION PROBE that says the export could write where it was told to.
+///
+/// "You don't need to create an IAM role for log export. Clean Rooms writes the exported logs
+/// using your own identity, so Clean Rooms writes the exported logs only where your existing
+/// permissions allow" (`StartAnalysisLogExport$resultConfiguration`) — so an export proves it
+/// can write to the destination before it writes any logs there, and the recorded delivery of a
+/// successful export carries that marker beside the log payload. Its name and its length (zero)
+/// are fixed; where it sits is the caller's own key prefix.
+pub const ANALYSIS_LOG_EXPORT_VALIDATION_OBJECT_NAME: &str = "validationSuccess";
+
+/// The PARTITION TOKEN the folder of one analysis's logs is named with, before the id of the
+/// analysis itself — the Hive-style `analysis=<id>` segment the delivered keys carry, which is
+/// what lets a listing of the destination be filtered by the analysis it holds the logs of.
+pub const ANALYSIS_LOG_EXPORT_ANALYSIS_PARTITION: &str = "analysis=";
+
 /// The `AnalysisLogExportError$code` an export that could not be written reports: the
 /// destination bucket is one the object store does not hold. The member is a free-form
 /// `String` in the model, so these are worded as this service's other failure codes are
@@ -135,6 +156,10 @@ pub struct DueAnalysisLogExport {
     pub export_id: String,
     /// The destination bucket the caller named.
     pub bucket: String,
+    /// The key the zero-length destination probe goes at
+    /// ([`analysis_log_export_validation_object_key`]), written BEFORE the logs because it is
+    /// what proves the destination can be written to at all.
+    pub validation_key: String,
     /// The key the log object goes at ([`analysis_log_export_object_key`]).
     pub key: String,
     /// The bytes of that object ([`analysis_log_export_log_object`]).
@@ -142,26 +167,46 @@ pub struct DueAnalysisLogExport {
 }
 
 /// The folder ONE export's objects are written under, and the key of the object in it: the
-/// configured key prefix, then the collaboration, the protected query and the export itself.
+/// configured key prefix, then the collaboration, the analysis partition of the protected
+/// query, and the export itself.
 ///
 /// "The exported logs are written under the bucket and key prefix that you specify. The path
 /// includes the collaboration ID, the protected query ID, and the analysis log export ID.
 /// Because the path includes the export ID, exporting the same query more than once doesn't
 /// overwrite the logs from an earlier export"
-/// (`AnalysisLogExportS3OutputConfiguration`).
+/// (`AnalysisLogExportS3OutputConfiguration`) — and the segment naming the protected query is
+/// the partition token [`ANALYSIS_LOG_EXPORT_ANALYSIS_PARTITION`] followed by its id, as the
+/// recorded delivery shows, so the export id is the segment under it.
+///
+/// The key prefix is a PREFIX: it is concatenated VERBATIM, nothing added and nothing trimmed,
+/// so a caller that reads the delivery back by putting its own prefix in front of a path finds
+/// the objects whatever that prefix ends with (the member's pattern `^[\w!.=*/-]*$` admits the
+/// separator, so a prefix meant as a folder carries it).
 pub fn analysis_log_export_object_key(
     key_prefix: Option<&str>,
     collaboration_id: &str,
     analysis_id: &str,
     export_id: &str,
 ) -> String {
-    let folder = format!("{collaboration_id}/{analysis_id}/{export_id}");
-    match key_prefix.map(|prefix| prefix.trim_end_matches('/')) {
-        Some(prefix) if !prefix.is_empty() => {
-            format!("{prefix}/{folder}/{ANALYSIS_LOG_EXPORT_OBJECT_NAME}")
-        }
-        _ => format!("{folder}/{ANALYSIS_LOG_EXPORT_OBJECT_NAME}"),
-    }
+    format!(
+        "{prefix}{collaboration_id}/{ANALYSIS_LOG_EXPORT_ANALYSIS_PARTITION}{analysis_id}/\
+         {export_id}/{ANALYSIS_LOG_EXPORT_OBJECT_NAME}",
+        prefix = key_prefix.unwrap_or_default(),
+    )
+}
+
+/// The key of the zero-length destination probe one export leaves
+/// ([`ANALYSIS_LOG_EXPORT_VALIDATION_OBJECT_NAME`]): the configured key prefix itself, followed
+/// by that name.
+///
+/// The prefix is concatenated verbatim for the same reason the log object's key concatenates it
+/// verbatim (see [`analysis_log_export_object_key`]), which is what puts the marker at the
+/// prefix a caller lists rather than one segment below it.
+pub fn analysis_log_export_validation_object_key(key_prefix: Option<&str>) -> String {
+    format!(
+        "{prefix}{ANALYSIS_LOG_EXPORT_VALIDATION_OBJECT_NAME}",
+        prefix = key_prefix.unwrap_or_default(),
+    )
 }
 
 /// The bytes one export writes: the run record this emulator holds for the exported query.
@@ -416,6 +461,9 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
                     claimed.push(DueAnalysisLogExport {
                         export_id: id,
                         bucket: target.bucket.clone(),
+                        validation_key: analysis_log_export_validation_object_key(
+                            target.key_prefix.as_deref(),
+                        ),
                         key: analysis_log_export_object_key(
                             target.key_prefix.as_deref(),
                             &collaboration_id,
@@ -470,9 +518,16 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     }
 }
 
-/// Materialize every analysis-log-export write the clock owes at `now`, WRITING the log object
-/// of each export whose write has fallen due — at most
+/// Materialize every analysis-log-export write the clock owes at `now`, WRITING the objects of
+/// each export whose write has fallen due — at most
 /// [`MAX_ANALYSIS_LOG_EXPORT_WRITES_PER_CALL`] of them.
+///
+/// One export delivers TWO objects, in this order: the zero-length destination probe at the
+/// configured key prefix ([`ANALYSIS_LOG_EXPORT_VALIDATION_OBJECT_NAME`]), which is what proves
+/// the export could write where it was told to, and then the log payload under the analysis's
+/// own folder. The probe goes first, so an export whose destination refuses a write settles
+/// FAILED without leaving a log object behind, and a SUCCESS means both objects really sit in
+/// the bucket.
 ///
 /// This is what an operation of this slice calls BEFORE it takes the store's guard: the due
 /// writes are claimed under the guard ([`CleanRoomsState::claim_due_analysis_log_exports`]),
@@ -488,28 +543,35 @@ pub async fn settle_analysis_log_exports<Eng: Send + Sync + 'static>(
     };
     let claimed = state.lock().claim_due_analysis_log_exports(now);
     for due in claimed {
-        let outcome = store_result_object(&**engine, &due.bucket, &due.key, due.body).map_err(
-            |refusal| match refusal {
-                // A bucket the result configuration names that nothing holds is a resource the
-                // export referenced and that does not exist.
-                ResultObjectRefusal::NoSuchBucket => AnalysisLogExportError {
-                    code: ANALYSIS_LOG_EXPORT_ERROR_CODE_RESOURCE_NOT_FOUND.to_string(),
+        let outcome = store_result_object(
+            &**engine,
+            &due.bucket,
+            &due.validation_key,
+            // Zero-length: the marker carries no content, it carries the fact that the write
+            // happened.
+            Vec::new(),
+        )
+        .and_then(|()| store_result_object(&**engine, &due.bucket, &due.key, due.body))
+        .map_err(|refusal| match refusal {
+            // A bucket the result configuration names that nothing holds is a resource the
+            // export referenced and that does not exist.
+            ResultObjectRefusal::NoSuchBucket => AnalysisLogExportError {
+                code: ANALYSIS_LOG_EXPORT_ERROR_CODE_RESOURCE_NOT_FOUND.to_string(),
+                message: format!(
+                    "The bucket {} the analysis logs are exported to does not exist.",
+                    due.bucket
+                ),
+            },
+            ResultObjectRefusal::NoObjectStore | ResultObjectRefusal::PastTheRoomItHad => {
+                AnalysisLogExportError {
+                    code: ANALYSIS_LOG_EXPORT_ERROR_CODE_INTERNAL_ERROR.to_string(),
                     message: format!(
-                        "The bucket {} the analysis logs are exported to does not exist.",
+                        "The analysis logs could not be written to the bucket {}.",
                         due.bucket
                     ),
-                },
-                ResultObjectRefusal::NoObjectStore | ResultObjectRefusal::PastTheRoomItHad => {
-                    AnalysisLogExportError {
-                        code: ANALYSIS_LOG_EXPORT_ERROR_CODE_INTERNAL_ERROR.to_string(),
-                        message: format!(
-                            "The analysis logs could not be written to the bucket {}.",
-                            due.bucket
-                        ),
-                    }
                 }
-            },
-        );
+            }
+        });
         state
             .lock()
             .apply_analysis_log_export_write(&due.export_id, outcome, SystemTime::now());

@@ -957,6 +957,38 @@ pub async fn settled_stack(
     }
 }
 
+/// The `(LogicalResourceId, ResourceStatus, ResourceStatusReason)` of every resource of `stack`
+/// whose own status says it did not come up, for a failure message that names it.
+///
+/// The ONE reader of a stack's failed-resource events for the suites of this target, so a case
+/// that reports why a deployment did not complete does not grow a copy of the scan.
+pub async fn reported_failures(
+    router: &MultiServiceRouter,
+    region: &str,
+    stack: &str,
+) -> Vec<(String, String, String)> {
+    let (_, events) = call_in(
+        router,
+        region,
+        "DescribeStackEvents",
+        &[member("StackName", stack)],
+    )
+    .await;
+    xml_blocks(&events, "member")
+        .iter()
+        .map(|event| {
+            (
+                xml_text(event, "LogicalResourceId").unwrap_or_default(),
+                xml_text(event, "ResourceStatus").unwrap_or_default(),
+                xml_text(event, "ResourceStatusReason")
+                    .map(|reason| xml_unescape(&reason))
+                    .unwrap_or_default(),
+            )
+        })
+        .filter(|(_, reported, _)| reported.ends_with("_FAILED"))
+        .collect()
+}
+
 /// The quoted provider message and the reported `HandlerErrorCode` of one
 /// `ResourceStatusReason`.
 ///
@@ -1301,8 +1333,21 @@ pub async fn physical_resource_id(
     stack: &str,
     logical_id: &str,
 ) -> String {
-    let (code, body) = call(
+    physical_resource_id_in(router, case, REGION, stack, logical_id).await
+}
+
+/// [`physical_resource_id`], read in `region`: a stack is a REGIONAL record, so a suite that
+/// deployed outside this harness's own Region reads what the stack published THERE.
+pub async fn physical_resource_id_in(
+    router: &MultiServiceRouter,
+    case: &str,
+    region: &str,
+    stack: &str,
+    logical_id: &str,
+) -> String {
+    let (code, body) = call_in(
         router,
+        region,
         "DescribeStackResource",
         &[
             member("StackName", stack),
@@ -1318,4 +1363,52 @@ pub async fn physical_resource_id(
     xml_text(&body, "PhysicalResourceId").unwrap_or_else(|| {
         panic!("case {case:?}: expected a physical resource id for {logical_id}, got {body}")
     })
+}
+
+// ---------------------------------------------------------------------------
+// Amazon Data Firehose
+// ---------------------------------------------------------------------------
+
+/// The `X-Amz-Target` prefix Amazon Data Firehose names its operations under: that service's
+/// own service shape (`Firehose_20150804`), on the `awsJson1_1` protocol its model declares.
+pub const FIREHOSE_TARGET_PREFIX: &str = "Firehose_20150804";
+
+/// One Amazon Data Firehose request over that wire, at `region`'s endpoint and signed for that
+/// same Region, answered with the HTTP status and the document that service answered.
+///
+/// HERE rather than in one suite, for the reason [`cloudfront`] is: both suites that drive the
+/// stream an `AWS::KinesisFirehose::DeliveryStream` declares — what that service answered a
+/// refused provider call with (`firehose_refused_resource_sdk_diagnostic`), and what it reports
+/// for a deployed stream (`firehose_delivery_stream_deployed_by_a_stack`) — read it through this
+/// one spelling of the request, so the two cannot drift in how they address or sign that wire.
+pub async fn firehose(
+    router: &MultiServiceRouter,
+    region: &str,
+    operation: &str,
+    body: &::serde_json::Value,
+) -> (u16, ::serde_json::Value) {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://firehose.{region}.amazonaws.com/"))
+        .header("content-type", "application/x-amz-json-1.1")
+        .header(
+            "x-amz-target",
+            format!("{FIREHOSE_TARGET_PREFIX}.{operation}"),
+        )
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential={AMBIENT_ACCESS_KEY_ID}/20260101/{region}/firehose/\
+                 aws4_request, SignedHeaders=host;x-amz-target, Signature=0123456789abcdef"
+            ),
+        )
+        .body(bytes::Bytes::from(body.to_string()))
+        .expect("a well-formed Firehose request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let answered = response.into_body().to_vec();
+    (
+        status,
+        ::serde_json::from_slice(&answered).unwrap_or(::serde_json::Value::Null),
+    )
 }

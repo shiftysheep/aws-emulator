@@ -36,8 +36,9 @@ pub fn claimed(parts: &http::request::Parts) -> bool {
 /// service — which leaves the request to the answer it would otherwise get.
 ///
 /// The authenticator the address carries is verified first
-/// ([`crate::state::addresses_legal_term_document`]), so only an address this service published
-/// is answered at all; everything else leaves this seam as it found it.
+/// ([`crate::state::addresses_legal_term_document`]), so only an address this service published,
+/// for this document, inside the window the capability still answers in is answered at all;
+/// everything else leaves this seam as it found it ([`tests`] drives that at this seam).
 ///
 /// A READ of published data: the document restates the term every offer of this control plane
 /// is made on, so fetching it changes nothing a later caller sees.
@@ -68,4 +69,99 @@ pub fn answer(req: &aws_smithy_runtime_api::http::Request) -> Option<RtResponse>
     // may be treated as.
     headers.insert("x-content-type-options", "nosniff");
     Some(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::aws_smithy_types::body::SdkBody;
+
+    /// One fetch of `path` by `method`, as a client holding an address sends one: no
+    /// credential, no target header, no modelled operation named.
+    fn fetch(method: &str, path: &str) -> aws_smithy_runtime_api::http::Request {
+        let mut req = aws_smithy_runtime_api::http::Request::new(SdkBody::empty());
+        req.set_uri(path.to_string()).expect("the test URI is valid");
+        req.set_method(method).expect("the test method is valid");
+        req
+    }
+
+    /// The segments of the published path: the reserved namespace, this plane, the
+    /// authenticator and the document's own name.
+    fn published_segments(path: &str) -> (String, String, String, String) {
+        let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        let at = |index: usize| segments.get(index).copied().unwrap_or_default().to_string();
+        (at(0), at(1), at(2), at(3))
+    }
+
+    /// RULE: this seam answers the document ONLY at an address this process published for it.
+    /// The capability the path carries is verified before anything is served, so an address
+    /// assembled out of this plane's layout, one carrying an authenticator this process did not
+    /// mint, one naming a path below the document and one of another plane are each answered by
+    /// NOTHING — and so is a method a document fetch is not made with, whatever the path.
+    ///
+    /// The rows that need this process's own secret to mint — an authenticator minted for
+    /// another document, and one minted in a window the capability no longer answers in — are
+    /// driven where that secret is reachable
+    /// (`crate::state::agreement_legal_term`'s own unit tests), over the same one verification
+    /// this seam calls.
+    #[test]
+    fn only_the_published_address_is_answered_with_the_document() {
+        let published = crate::state::legal_term_document_path();
+        let (namespace, plane, minted, file) = published_segments(&published);
+        let forged = minted.replacen(['0', 'a'], "1", 1);
+        // (case, the method, the path the fetch carries, whether the document is served)
+        let rows: &[(&str, &str, String, bool)] = &[
+            ("the published address", "GET", published.clone(), true),
+            ("the published address, asked what is there", "HEAD", published.clone(), true),
+            (
+                "the published address in absolute form",
+                "GET",
+                format!("https://127.0.0.1:9297{published}"),
+                true,
+            ),
+            (
+                "an authenticator this process did not mint",
+                "GET",
+                format!("/{namespace}/{plane}/{forged}/{file}"),
+                false,
+            ),
+            (
+                "no authenticator at all",
+                "GET",
+                format!("/{namespace}/{plane}/{file}"),
+                false,
+            ),
+            (
+                "the document's own name where the authenticator belongs",
+                "GET",
+                format!("/{namespace}/{plane}/{file}/{file}"),
+                false,
+            ),
+            ("a path below the document", "GET", format!("{published}/appendix"), false),
+            (
+                "the published authenticator on another plane",
+                "GET",
+                format!("/{namespace}/another-plane/{minted}/{file}"),
+                false,
+            ),
+            (
+                "the published address outside the reserved namespace",
+                "GET",
+                format!("/{plane}/{minted}/{file}"),
+                false,
+            ),
+            ("a modelled control-plane route", "GET", "/foundation-models".to_string(), false),
+            ("the published address, written to", "PUT", published.clone(), false),
+            ("the published address, posted to", "POST", published, false),
+        ];
+        for (case, method, path, served) in rows {
+            let answered = answer(&fetch(method, path));
+            assert_eq!(
+                answered.is_some(),
+                *served,
+                "case {case:?}: expected the document to be served: {served:?}, got {:?}",
+                answered.map(|response| response.status().as_u16())
+            );
+        }
+    }
 }

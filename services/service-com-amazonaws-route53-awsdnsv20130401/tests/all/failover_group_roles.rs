@@ -129,7 +129,7 @@ pub(crate) async fn failover_health_check(router: &MultiServiceRouter, suite: &s
     let created = create_health_check(
         router,
         &format!("ref-{suite}-health"),
-        "<IPAddress>192.0.2.80</IPAddress><Port>80</Port><Type>HTTP</Type>\
+        "<IPAddress>8.8.8.80</IPAddress><Port>80</Port><Type>HTTP</Type>\
          <ResourcePath>/</ResourcePath><RequestInterval>30</RequestInterval>\
          <FailureThreshold>3</FailureThreshold>",
     )

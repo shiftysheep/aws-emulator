@@ -14,11 +14,7 @@
 //! What is decided EARLIER is only what is a function of the request alone AND
 //! names no resource of this service to resolve: the SHAPE of the path reference
 //! itself
-//! (`cluster_arn_refusal.rs`), WHICH members the request carries, and a body
-//! member that references a resource of ANOTHER service
-//! (`BatchAssociateScramSecret`'s `secretArnList`, whose table
-//! `scram_secret_reference_order.rs` carries), which no cluster of this endpoint
-//! could make readable.
+//! (`cluster_arn_refusal.rs`) and WHICH members the request carries.
 //!
 //! An operation whose model binds `NotFoundException` answers the absence as
 //! HTTP 404 with the service's one fixed not-found sentence; one whose model
@@ -27,7 +23,7 @@
 //! cluster rather than of the body, which is what the rule is about.
 //!
 //! The rows span what the rule generalises over: which operation answers
-//! (`BatchDisassociateScramSecret`, `RebootBroker`,
+//! (`BatchAssociateScramSecret`, `BatchDisassociateScramSecret`, `RebootBroker`,
 //! `UpdateBrokerStorage`, `CreateTopic` and `PutClusterPolicy` — every HTTP
 //! method of the set: POST, PATCH, PUT), which body member is at fault
 //! (`secretArnList`, `brokerIds`, `targetBrokerEBSVolumeInfo`, `topicName`,
@@ -165,12 +161,13 @@ fn rows(current_version: &str) -> Vec<Row> {
     };
 
     let mut rows = Vec::new();
-    // Only the DISASSOCIATION is a row here. It reads no entry at all — every entry
-    // that names no association of the cluster is answered per item in its one 200 —
-    // so the cluster is what answers for an absent one. The ASSOCIATION reads each
-    // entry as a Secrets Manager secret reference from the REQUEST ALONE, ahead of
-    // the cluster, so it is answered about the entry whatever cluster the batch
-    // names; `scram_secret_reference_order.rs` carries that table.
+    // BOTH batch operations are rows: each resolves the cluster its path addresses
+    // before it reads the list, so a batch addressed to a cluster this endpoint
+    // holds no record of is the absence whatever the list carries. Once the cluster
+    // resolves they differ — the ASSOCIATION refuses a list carrying an entry it
+    // cannot read as a Secrets Manager secret reference, while the DISASSOCIATION
+    // reads no entry at all and answers every entry that names no association of
+    // the cluster per item in its one 200.
     //
     // Every entry below IS an ARN, so each references some resource — and
     // none of them a Secrets Manager secret: another service's resource, this
@@ -191,6 +188,12 @@ fn rows(current_version: &str) -> Vec<Row> {
             json!([secret_arn("order"), "arn:aws:s3:::a-bucket/a-key"]),
         ),
     ] {
+        rows.push(scram(
+            "BatchAssociateScramSecret",
+            "POST",
+            entry_case,
+            list.clone(),
+        ));
         rows.push(scram(
             "BatchDisassociateScramSecret",
             "PATCH",
@@ -250,9 +253,9 @@ fn assert_blames(reply: &Reply, case: &str, member: &str) {
 /// resolves no cluster for is answered about that absent cluster — and the
 /// identical request against a cluster the endpoint DOES hold is answered about
 /// the body member instead. What comes even earlier is only what the request
-/// alone decides: a body member the operation reads as an ARN is refused on its
-/// SHAPE before the cluster is looked up, since such a value names nothing to
-/// look anything up by.
+/// alone decides without resolving anything: the SHAPE of the path reference
+/// itself, since a value that is no cluster reference names nothing to look
+/// anything up by.
 #[tokio::test]
 async fn a_cluster_the_endpoint_does_not_hold_is_answered_before_any_body_member() {
     let emulator = Emulator::new();
@@ -358,10 +361,12 @@ async fn a_cluster_the_endpoint_does_not_hold_is_answered_before_any_body_member
         }
     }
 
-    // The SAME requests against the cluster this endpoint DOES hold are answered
-    // about the body member instead — so the member values the rows carry really
-    // are ones the service will not act on, and the answers above were the
-    // cluster gate rather than a refusal that never reaches the body.
+    // RULE: the cluster the `{ClusterArn}` path label names is resolved before the
+    // VALUE of any body member is judged, so the SAME requests against the cluster
+    // this endpoint DOES hold are answered about the body member instead — which is
+    // what makes the member values the rows carry ones the service will not act on,
+    // and the answers above the cluster gate rather than a refusal that never
+    // reaches the body.
     for row in rows(&live_version) {
         let case = format!("live: {}", row.case);
         let reply = send(&emulator, &live, &row).await;

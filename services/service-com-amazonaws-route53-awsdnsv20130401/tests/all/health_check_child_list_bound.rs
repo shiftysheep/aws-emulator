@@ -74,7 +74,7 @@ async fn children(router: &MultiServiceRouter, tag: &str, count: usize) -> Vec<S
             router,
             &format!("{tag}-child-{index}"),
             &format!(
-                "<Type>TCP</Type><IPAddress>192.0.2.{}</IPAddress><Port>443</Port>",
+                "<Type>TCP</Type><IPAddress>8.8.8.{}</IPAddress><Port>443</Port>",
                 index + 1
             ),
         )

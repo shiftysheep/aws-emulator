@@ -195,7 +195,7 @@ type Read = fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<(String, String)>;
 /// Both are read off the operation's own [`Operation`] impl when it is filed ([`serve`]),
 /// so neither can drift from the operation behind the wrapper.
 #[derive(Debug, Clone, Copy)]
-struct ServedOperation {
+pub(super) struct ServedOperation {
     collect: Collect,
     /// `None` for an operation whose input carries no application name, which is what
     /// keeps a request of one from being read a second time for a requirement that
@@ -205,7 +205,7 @@ struct ServedOperation {
 
 impl ServedOperation {
     /// The two facts about `O`.
-    fn of<O: Operation>() -> Self {
+    pub(super) fn of<O: Operation>() -> Self {
         Self {
             collect: refusing_violations_with_echoes::<O>,
             read: reads_an_application_name(O::INPUT_SCHEMA)
@@ -217,11 +217,23 @@ impl ServedOperation {
 /// The refusal `req` earns from `served`'s own constraints, with the clauses this module
 /// states — or `None` when the request breaks none of them, which leaves it to the
 /// operation behind this wrapper.
-fn refusal(svc: &dyn Service, req: &RtRequest, served: &ServedOperation) -> Option<RtResponse> {
+///
+/// A violation stating the one requirement this service does not apply on the wire
+/// ([`super::unapplied_environment_info_type`]) earns NO clause and is not counted in the
+/// envelope's prefix: the requirement is not applied, so a request that breaks it and a
+/// requirement this service does apply is refused for the latter alone. A request whose
+/// violations are ALL unapplied is served rather than refused, which is the layer in front
+/// of this one.
+pub(super) fn refusal(
+    svc: &dyn Service,
+    req: &RtRequest,
+    served: &ServedOperation,
+) -> Option<RtResponse> {
     let definition = svc.definition();
     let protocol = definition.protocol();
     let mut violations: Vec<Violation> = (served.collect)(protocol, req)
         .into_iter()
+        .filter(|(violation, _)| !super::unapplied_environment_info_type::is_unapplied(violation))
         .map(|(violation, echo)| quoting_the_whole_submitted_value(violation, &echo))
         .collect();
     if let Some(read) = served.read {
@@ -371,9 +383,7 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         list_platform_versions::ListPlatformVersions,
         list_tags_for_resource::ListTagsForResource,
         rebuild_environment::RebuildEnvironment,
-        request_environment_info::RequestEnvironmentInfo,
         restart_app_server::RestartAppServer,
-        retrieve_environment_info::RetrieveEnvironmentInfo,
         swap_environment_cnam_es::SwapEnvironmentCNAMEs,
         terminate_environment::TerminateEnvironment,
         update_application::UpdateApplication,
@@ -383,6 +393,20 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         update_environment::UpdateEnvironment,
         update_tags_for_resource::UpdateTagsForResource,
         validate_configuration_settings::ValidateConfigurationSettings,
+    );
+    // The two operations whose request names a KIND of environment information are served
+    // through the layer that stands in FRONT of the framework's constraint walk, because
+    // the value set of the enumerated type that member targets is the one modelled
+    // requirement this service does not apply on the wire
+    // ([`super::unapplied_environment_info_type`]). Everything else about their refusals is
+    // the wrapper above, which that layer serves every other request of theirs through.
+    super::unapplied_environment_info_type::serve(
+        &mut table,
+        crate::ops::request_environment_info::RequestEnvironmentInfo::new(Arc::clone(engine)),
+    );
+    super::unapplied_environment_info_type::serve(
+        &mut table,
+        crate::ops::retrieve_environment_info::RetrieveEnvironmentInfo::new(Arc::clone(engine)),
     );
     table
 }

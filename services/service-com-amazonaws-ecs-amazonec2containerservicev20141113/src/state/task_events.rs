@@ -438,6 +438,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // dependency earns: that container never starts, so nothing else will ever move
             // the task ([`super::container_health`], `ContainerDefinition$startTimeout`).
             self.next_dependency_give_up_due_at(now),
+            // And so is the settling of the Cloud Map namespace create Amazon ECS filed for a
+            // cluster's Service Connect default: the namespace appears whether or not anybody
+            // calls again ([`super::service_connect_namespace_creates`]).
+            self.next_service_connect_namespace_create_due_at(),
         ]
         .into_iter()
         .flatten()
@@ -1236,6 +1240,13 @@ pub(super) async fn settle_and_publish<Eng: Send + Sync + 'static>(
     // another service ([`super::settle_lifecycle_hook_runs`]) — a client polling that
     // deployment makes no call that would otherwise invoke it.
     super::settle_lifecycle_hook_runs(callback, engine);
+    // The Cloud Map namespace Amazon ECS asked for when a cluster defaulted to a name nothing
+    // held, which that service carries out asynchronously — and the Cloud Map services the
+    // services that joined that namespace then ask for
+    // ([`super::settle_service_connect_resources`], which settles that create first). A client
+    // that set the default and then watches Cloud Map makes no Amazon ECS call that would
+    // otherwise materialise either.
+    super::settle_service_connect_resources(&**engine);
     // And what all of that produced goes onto the account's default event bus.
     publish_pending(callback, &**engine, region).await;
 }

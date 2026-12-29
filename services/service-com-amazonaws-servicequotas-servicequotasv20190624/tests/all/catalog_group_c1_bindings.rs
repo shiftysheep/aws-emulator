@@ -31,9 +31,9 @@
 //! 0 to 100 000; the one-second window a rate is published over beside the five-minute window
 //! a resource count is published over, the one-hour window Amazon RDS publishes its counts
 //! over and rows published over no window at all; rows metered by an `AWS/Usage` call count,
-//! rows metered by a resource count and rows metered by nothing — including a rate published
-//! over a window with NO series, because its quota is shared across the requests that use one
-//! kind of key rather than throttling one operation.
+//! rows metered by a resource count and rows metered by nothing — including a call count
+//! published under the display name of the API it meters rather than under the service's own,
+//! because the series counts that API's whole usage rather than one operation's calls.
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`, `codes_publishing`,
 //! `published_row`, `served_facts`, `call_count`, `resource_count`) is the one
@@ -72,6 +72,10 @@ const ELB_USAGE_SERVICE: &str = "Elastic Load Balancing";
 
 /// The `AWS/Usage` display name Amazon RDS publishes its resource counts under.
 const RDS_USAGE_SERVICE: &str = "RDS";
+
+/// The `AWS/Usage` display name the RDS Data API's call counts are published under, which is
+/// the Data API's own rather than the service's ([`RDS_USAGE_SERVICE`]).
+const RDS_DATA_API_USAGE_SERVICE: &str = "RDS Data API";
 
 /// The rows this suite pins, one block per service code.
 const ROWS: &[PublishedRow] = &[
@@ -242,19 +246,21 @@ const ROWS: &[PublishedRow] = &[
     .describe("The maximum number of resources that can be associated with a chat agent."),
     // rds — the IAM-ROLE plane of ONE DB INSTANCE, metered by its own series over the one-hour
     // window this service publishes its counts over; the per-second REQUEST plane of the
-    // Aurora Serverless v1 Data API, a hard limit over a one-second window with no series; and
-    // the INTEGRATION plane of the account, with the sentence the recording states for it.
+    // Aurora Serverless v1 Data API, a hard limit over a one-second window metered by the Data
+    // API's own call count; and the INTEGRATION plane of the account, with the sentence the
+    // recording states for it.
     published_row("rds", "L-DD2301CA", "IAM roles per DB instance", 5.0)
         .period(1, "HOUR")
         .metered(resource_count(RDS_USAGE_SERVICE, "DBInstanceRoles")),
-    published_row(
-        "rds",
-        "L-ECDFB241",
-        "Data API maximum requests per second",
-        1000.0,
-    )
-    .fixed()
-    .period(1, "SECOND"),
+    published_row("rds", "L-ECDFB241", "Data API requests per second", 1000.0)
+        .fixed()
+        .period(1, "SECOND")
+        .metered(call_count(RDS_DATA_API_USAGE_SERVICE, "All")),
+    // The DB SHARD GROUP plane of the account: a count published over the FIVE-MINUTE window
+    // this service publishes it on, metered by the resource count of the plane's own series.
+    published_row("rds", "L-75AC651F", "DB shard groups", 5.0)
+        .period(5, "MINUTE")
+        .metered(resource_count(RDS_USAGE_SERVICE, "DBShardGroups")),
     published_row("rds", "L-CB9BE6F8", "Integrations", 100.0)
         .fixed()
         .period(1, "HOUR")
@@ -441,12 +447,14 @@ fn the_pinned_table_spans_the_class() {
             && ROWS.iter().any(|row| row.metric.is_none()),
         "expected the table to span the metric shapes a row publishes"
     );
-    // A rate published over a window with NO series: the shape a quota shared across the
-    // requests that use one kind of key takes, which no per-operation row has.
+    // The Data API rate row is metered under the DATA API's own `AWS/Usage` display name
+    // rather than under its service's, so the table spans a row whose series names something
+    // other than the service the quota is published under.
     assert!(
-        ROWS.iter()
-            .any(|row| row.period.is_some() && row.metric.is_none()),
-        "expected the table to span a windowed row published with no series"
+        ROWS.iter().any(|row| row.metric.as_ref().is_some_and(|metric| {
+            metric.usage_service == RDS_DATA_API_USAGE_SERVICE
+        })),
+        "expected the table to span a row metered under its own display name"
     );
     assert!(
         ROWS.iter().any(|row| pinned_sentence(row).is_some())

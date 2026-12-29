@@ -4,14 +4,14 @@
 //! over the base table and over a secondary index.
 //!
 //! THE RULE: a resume token is read back through the schema being paged, and a token that is
-//! no key of that schema is refused as the invalid TOKEN it is — AWS's fixed sentence
-//! naming neither the attribute nor the schema — whether it names an
+//! no key of that schema is refused as the invalid TOKEN it is — AWS's fixed lead-in over the
+//! reason clause the key schema states for a key that is not the one it declares, naming
+//! neither the attribute nor the schema — whether it names an
 //! attribute the schema declares no key for, carries one beside the key, LEAVES A DECLARED
 //! KEY ATTRIBUTE OUT, carries no attribute at all, or carries exactly that schema's key
 //! attributes while stating one of the TABLE's in another TYPE than the schema declares.
-//! Both reads state that one sentence, and nothing after it, for every one of those shapes:
-//! the key schema's own mismatch clause belongs to a `Key` MEMBER rather than behind this
-//! sentence.
+//! Both reads state that one message for every one of those shapes: they are one defect class,
+//! the token being no key of the schema it was read through.
 //!
 //! The one element of an index cursor stated further is a key attribute the KEY SCHEMA of the
 //! index being paged declares, carrying another type than the table's `AttributeDefinitions`
@@ -36,12 +36,13 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
 /// AWS's refusal of a token that is no key of the schema being paged: the invalid-token
-/// sentence, which is the whole message.
-const INVALID: &str = "The provided starting key is invalid";
+/// lead-in over the key schema's own mismatch clause, which is the whole message.
+const INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// AWS's refusal of a token that carries exactly the key attributes of the schema being
 /// paged while stating one of the TABLE's in another type than that schema declares: the same
-/// invalid-token sentence, every token that is no key of that schema earning the one message.
+/// message, every token that is no key of that schema earning the one refusal.
 const TYPE_MISMATCH: &str = INVALID;
 
 /// How that typed sentence opens, which is what tells a row the table walk DETAILS from a

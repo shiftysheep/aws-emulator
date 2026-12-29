@@ -823,16 +823,13 @@ const ROOT_VALUE_KEY: &str = "root";
 
 /// Where a value a statement spells stands in what the statement writes.
 ///
-/// The refusals about such a value name that place in three different ways, so all three
-/// readings are carried here: the DOCUMENT holding the value for a token standing where a
-/// value belongs ([`unsupported_value_data_type`]), the value's own PATH for a number outside
-/// the stored domain ([`statement_number`]), and the chain of TUPLE MEMBERS leading to it for
-/// a negative-zero literal ([`negative_zero_decimal_unsupported`]).
+/// The refusals about such a value name that place in two different ways, so both readings
+/// are carried here: the value's own PATH for a number outside the stored domain
+/// ([`statement_number`]), and the chain of TUPLE MEMBERS leading to it for every refusal
+/// that names a KEY ([`unsupported_value_data_type`], [`ion_literal_unsupported`],
+/// [`negative_zero_decimal_unsupported`]).
 #[derive(Debug, Clone)]
-struct ValuePosition<'p> {
-    /// The key of the document holding the value: [`ROOT_VALUE_KEY`] for the statement's
-    /// own document, and the name a nested document is held under.
-    document: &'p str,
+struct ValuePosition {
     /// Where the value sits INSIDE the value of the attribute it belongs to, from that
     /// value's own root — `None` for the statement's own document, whose members each begin
     /// an attribute's value of their own, rooted there.
@@ -842,25 +839,25 @@ struct ValuePosition<'p> {
     /// collection holds stands under the key that collection itself stands under. `None`
     /// for the statement's own document, as `inside` is.
     members: Option<String>,
+    /// Whether the value stands as a MEMBER OF A COLLECTION — an element of a list or of a
+    /// bag — rather than as the value of an attribute in its own right, which is what decides
+    /// how a NAME standing here is named by its refusal ([`Self::names_a_term_by_its_node`]).
+    in_collection: bool,
 }
 
-impl<'p> ValuePosition<'p> {
+impl ValuePosition {
     /// The statement's own document: what it writes, and the root of nothing itself.
     const ROOT: Self = Self {
-        document: ROOT_VALUE_KEY,
         inside: None,
         members: None,
+        in_collection: false,
     };
 
     /// Where the value one member of this document, named `name`, stands: at the root of
-    /// that attribute's own value where this is the statement's document and one step deeper
-    /// inside it otherwise, standing in this document unless it is one of its own (`nested`).
-    fn member<'n>(&self, name: &'n str, nested: bool) -> ValuePosition<'n>
-    where
-        'p: 'n,
-    {
+    /// that attribute's own value where this is the statement's document, and one step
+    /// deeper inside that value otherwise.
+    fn member(&self, name: &str) -> ValuePosition {
         ValuePosition {
-            document: if nested { name } else { self.document },
             inside: Some(match &self.inside {
                 Some(inside) => format!("{inside}.{name}"),
                 None => ROOT_VALUE_KEY.to_string(),
@@ -869,6 +866,10 @@ impl<'p> ValuePosition<'p> {
                 Some(members) => format!("{members}.{name}"),
                 None => ROOT_VALUE_KEY.to_string(),
             }),
+            // The value of a named attribute, inside whatever held the document that names
+            // it: a document a COLLECTION holds is still inside that collection, so the
+            // reading travels down with the walk ([`Self::names_a_term_by_its_node`]).
+            in_collection: self.in_collection,
         }
     }
 
@@ -880,9 +881,8 @@ impl<'p> ValuePosition<'p> {
     /// holds in no order at all. The position is part of the member's path either way,
     /// because the statement spells its members in the order it spells them; it is part of
     /// the KEY only for a collection that keeps one.
-    fn element(&self, index: usize, ordered: bool) -> ValuePosition<'p> {
+    fn element(&self, index: usize, ordered: bool) -> ValuePosition {
         ValuePosition {
-            document: self.document,
             inside: Some(format!("{}[{index}]", self.path())),
             members: match ordered {
                 true => Some(format!("{}[{index}]", self.key())),
@@ -890,6 +890,7 @@ impl<'p> ValuePosition<'p> {
                 // set holds its members under no position of its own.
                 false => self.members.clone(),
             },
+            in_collection: true,
         }
     }
 
@@ -902,34 +903,73 @@ impl<'p> ValuePosition<'p> {
     fn key(&self) -> &str {
         self.members.as_deref().unwrap_or(ROOT_VALUE_KEY)
     }
+
+    /// How a refusal about a NAME standing here names what the statement wrote: by the
+    /// language's own name for the NODE a name spells ([`IDENTIFIER_NODE_NAME`]) where the
+    /// name stands inside a COLLECTION the statement spells — a list or a bag, at any depth
+    /// below it — and by the name itself where it stands as the value of an ATTRIBUTE: the
+    /// statement's own value, or one its tuple holds under a key.
+    ///
+    /// RECORDED behaviour, and the one thing about these refusals that follows the place
+    /// rather than the term: a collection's members are read into a collection value, which
+    /// reports the node it could not read, while a value read for an ATTRIBUTE reports the
+    /// name that was written there. Both halves are read back by
+    /// `tests/all/partiql_clause_and_value_refusals.rs`.
+    fn names_a_term_by_its_node(&self) -> bool {
+        self.in_collection
+    }
 }
 
-/// How a statement spelling an unquoted word where only a VALUE may stand is refused: the
-/// token the statement wrote, the key of the document that holds it, and where the
-/// statement spells that token.
+/// How a statement spelling a TERM where only a VALUE may stand is refused: the language's
+/// own name for the kind of term it wrote, the KEY it stands under, and where the statement
+/// spells that term.
 ///
 /// A value position takes a literal, a collection of literals or a `?` marker — a string
-/// is spelled `'in single quotes'` — so an unquoted word there denotes no value an item can
-/// hold, and the statement is told WHICH token it wrote and which document holds it:
-/// [`ROOT_VALUE_KEY`] for the statement's own value, and the attribute a nested document is
-/// held under once the parse steps inside one.
-fn unsupported_value_data_type(token: &str, key: &str, at: Position) -> RequestError {
+/// is spelled `'in single quotes'` — so a NAME there denotes no value an item can hold, and
+/// the statement is told WHAT it wrote and WHERE it wrote it. What it wrote is named either
+/// by the language's name for the NODE or by the name itself, following where it stands
+/// ([`ValuePosition::names_a_term_by_its_node`]); an Ion literal is named by its Ion TYPE
+/// ([`ion_literal_unsupported`]), which is the type half of this sentence, not the
+/// text the statement spelled it with. The key is the chain of documents leading to the
+/// value, named from the root of the attribute's own value ([`ValuePosition::key`]), so the
+/// same name standing at two depths is told apart — [`ROOT_VALUE_KEY`] alone for the
+/// statement's own value, and a step per document the parse has stepped inside.
+fn unsupported_value_data_type(named: &str, key: &str, at: Position) -> RequestError {
     RequestError::Validation(format!(
-        "Unsupported data type: {token} under key {key} at {}",
+        "Unsupported data type: {named} under key {key} at {}",
         at.stated()
     ))
 }
 
+/// The language's own name for the node a NAME spells, whichever way the statement spells
+/// one: a bare word that is no keyword of the dialect, or a double-quoted name.
+///
+/// Both spellings denote the SAME kind of node — an identifier, which addresses an attribute
+/// rather than denoting a value — so a refusal that names the NODE names this one whichever
+/// spelling it read ([`named_term`] is where the choice between the node and the name is
+/// made).
+const IDENTIFIER_NODE_NAME: &str = "Id";
+
+/// How a refusal names the NAME `spelled` standing where a value belongs, at `position`: the
+/// language's name for the node where that place names a term by its node, and the name the
+/// statement wrote otherwise ([`ValuePosition::names_a_term_by_its_node`]).
+fn named_term(position: &ValuePosition, spelled: &str) -> String {
+    if position.names_a_term_by_its_node() {
+        return IDENTIFIER_NODE_NAME.to_string();
+    }
+    spelled.to_string()
+}
+
 /// How a statement that spells an ION LITERAL is refused: the Ion TYPE the literal
-/// denotes, the key of the document that holds it, and where the statement spells it.
+/// denotes, the KEY it stands under, and where the statement spells it.
 ///
 /// PartiQL embeds Ion with `` `backticks` ``, and this surface stores DynamoDB attribute
 /// values rather than Ion values — "Each attribute value is described as a name-value pair.
 /// The name is the data type" over the `AttributeValue` union — so a literal of Ion's own
 /// type system denotes no value an item can hold. The sentence is stated like every other
 /// refusal about a value this surface cannot store ([`unsupported_value_data_type`]): the
-/// type, the document holding it, and the position, so a client is told what it wrote and
-/// where.
+/// type, the KEY it stands under ([`ValuePosition::key`]) and the position, so a client is
+/// told what it wrote and where.
 fn ion_literal_unsupported(ion_type: &str, key: &str, at: Position) -> RequestError {
     RequestError::Validation(format!(
         "Ion Literals are not supported: {ion_type} under key {key} at {}",
@@ -3247,12 +3287,8 @@ impl StatementParser<'_> {
     /// its members stand inside it. The same reading a tuple's entries are stepped into
     /// under ([`ValuePosition::member`]), so an `INSERT` and an `UPDATE` writing the
     /// identical value report the identical place.
-    fn assigned_value_position<'n>(&self, assigned: &'n str) -> ValuePosition<'n> {
-        let nested = matches!(
-            self.peek(),
-            Some(Token::OpenBrace | Token::OpenBracket | Token::OpenBag)
-        );
-        ValuePosition::ROOT.member(assigned, nested)
+    fn assigned_value_position(&self, assigned: &str) -> ValuePosition {
+        ValuePosition::ROOT.member(assigned)
     }
 
     /// Refuse an arithmetic operator standing where a `SET` clause has just read an
@@ -3272,7 +3308,7 @@ impl StatementParser<'_> {
     /// says.
     fn set_operand(
         &mut self,
-        position: &ValuePosition<'_>,
+        position: &ValuePosition,
     ) -> Result<AssignmentOperand, RequestError> {
         if self.peek_word("list_append") && self.tokens.get(self.at + 1) == Some(&Token::Open) {
             let opens_at = self.position();
@@ -3812,7 +3848,7 @@ impl StatementParser<'_> {
     }
 
     /// The same, for a value standing where `position` says.
-    fn value_in(&mut self, position: &ValuePosition<'_>) -> Result<AttributeValue, RequestError> {
+    fn value_in(&mut self, position: &ValuePosition) -> Result<AttributeValue, RequestError> {
         let value = self.raw_value(position)?;
         // A value a statement carries is held to the same rules a stored one is: the
         // documented nesting depth and this emulator's ceiling on a collection's
@@ -3828,7 +3864,7 @@ impl StatementParser<'_> {
     /// One value as the statement spells it, standing where `position` says — which is what
     /// a refusal about it reports: by its PATH for a number outside the stored domain, and by
     /// the KEY of the document holding it for a token standing where a value belongs.
-    fn raw_value(&mut self, position: &ValuePosition<'_>) -> Result<AttributeValue, RequestError> {
+    fn raw_value(&mut self, position: &ValuePosition) -> Result<AttributeValue, RequestError> {
         match self.peek().cloned() {
             Some(Token::Text(text)) => {
                 self.at += 1;
@@ -3839,7 +3875,7 @@ impl StatementParser<'_> {
                 Ok(AttributeValue::N(statement_number(&lexeme, position.path())?))
             }
             // An ION literal denotes a value of Ion's own type system, which this surface
-            // does not store: the refusal names that TYPE, the document holding it and
+            // does not store: the refusal names that TYPE, the key it stands under and
             // where the statement spells it ([`ion_literal_unsupported`]). Text the Ion
             // reader cannot read as one value of that type system denotes no value at all,
             // which is the lexical defect the run is ([`ParseDefect::Lexeme`]).
@@ -3849,7 +3885,7 @@ impl StatementParser<'_> {
                 let Some(ion_type) = ion_literal_type(&text) else {
                     return Err(statement_parse_error(ParseDefect::Lexeme));
                 };
-                Err(ion_literal_unsupported(&ion_type, position.document, at))
+                Err(ion_literal_unsupported(&ion_type, position.key(), at))
             }
             Some(Token::Minus | Token::Plus) => {
                 let negative = self.peek() == Some(&Token::Minus);
@@ -3921,16 +3957,29 @@ impl StatementParser<'_> {
                 // spells, and the grammar has no place for one here — `MISSING` included,
                 // since the comparison that reads the absence of an attribute is refused
                 // where an OPERAND is read ([`Self::operand`]) and not where a stored value
-                // belongs. Any other unquoted word is a token standing where a value
-                // belongs, which denotes no value an item can hold
+                // belongs. Any other unquoted word is a NAME standing where a value belongs,
+                // which denotes no value an item can hold
                 // ([`unsupported_value_data_type`]).
                 if is_statement_keyword(&word) {
                     return Err(unexpected_token(self.peek()));
                 }
                 Err(unsupported_value_data_type(
-                    &word,
-                    position.document,
+                    &named_term(position, &word),
+                    position.key(),
                     self.position(),
+                ))
+            }
+            // A DOUBLE-QUOTED word is the other spelling of a NAME, and the quoting is what
+            // makes it one rather than a keyword: `"NULL"` names the attribute NULL and not
+            // the null value. It denotes no value either, so it is refused as the same node
+            // the unquoted spelling is ([`named_term`]).
+            Some(Token::Quoted(name)) => {
+                let at = self.position();
+                self.at += 1;
+                Err(unsupported_value_data_type(
+                    &named_term(position, &name),
+                    position.key(),
+                    at,
                 ))
             }
             // Text that STOPS where a value belongs spells no token at the position at all,
@@ -3951,7 +4000,7 @@ impl StatementParser<'_> {
     fn value_list(
         &mut self,
         closing: &Token,
-        position: &ValuePosition<'_>,
+        position: &ValuePosition,
     ) -> Result<Vec<AttributeValue>, RequestError> {
         let ordered = closing != &Token::CloseBag;
         let mut members = Vec::new();
@@ -3988,7 +4037,7 @@ impl StatementParser<'_> {
     ///
     /// Each member's value is HELD UNDER that member's name, which is the name a refusal
     /// about the value states its path by ([`ValuePosition::member`]).
-    fn tuple_entries(&mut self, position: &ValuePosition<'_>) -> Result<Item, RequestError> {
+    fn tuple_entries(&mut self, position: &ValuePosition) -> Result<Item, RequestError> {
         let mut entries = Item::new();
         if self.accept(&Token::CloseBrace) {
             return Ok(entries);
@@ -4009,11 +4058,7 @@ impl StatementParser<'_> {
                 _ => return Err(unexpected_token(self.peek())),
             };
             self.expect(&Token::Colon)?;
-            let nested = matches!(
-                self.peek(),
-                Some(Token::OpenBrace | Token::OpenBracket | Token::OpenBag)
-            );
-            let value = self.raw_value(&position.member(&name, nested))?;
+            let value = self.raw_value(&position.member(&name))?;
             if entries.insert(name, value).is_some() {
                 return Err(statement_refused(
                     "a tuple names each of its attributes once",

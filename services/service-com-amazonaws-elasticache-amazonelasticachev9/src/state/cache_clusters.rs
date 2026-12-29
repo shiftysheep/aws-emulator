@@ -359,28 +359,6 @@ impl CacheClusterRecord {
         announced_endpoint_address(announced_base, &format!("{cache_cluster_id}.cfg.{region}"))
     }
 
-    /// Whether the endpoints this cluster's OWN sockets are published at are the NAMES its VPC
-    /// resolves for them rather than the address each socket answers at: a standalone cluster placed
-    /// in a cache subnet group, which is what places it in a VPC of the account.
-    ///
-    /// Those names are the ones this service composes for such a cluster
-    /// ([`super::vpc_cache_node_names::configuration_host`] and
-    /// [`super::vpc_cache_node_names::cluster_node_host`]) and the ones its planes are recorded as
-    /// answering at ([`super::vpc_cache_node_names::cluster_authorities`] registers exactly this
-    /// class), so a client inside the VPC reaches the cache by dialling what it was handed or by
-    /// resolving it first. A cluster in no VPC of the account is answered by no resolver a client of
-    /// it has and publishes the address its socket answers at; a MEMBER of a replication group is
-    /// named under its group's own zone instead ([`super::vpc_cache_node_names::node_host`]).
-    ///
-    /// Read by the publishers of the sockets a cluster's nodes and configuration endpoint have of
-    /// their OWN ([`Self::publish_served_node_endpoint`],
-    /// [`Self::publish_served_configuration_endpoint`]) — a cluster served at ONE socket publishes
-    /// that socket's own pair for every endpoint of it ([`Self::publish_served_endpoint`]), which is
-    /// the one value a client of such a cache is handed.
-    pub(super) fn names_endpoints_in_the_vpc(&self) -> bool {
-        self.cache_subnet_group_name.is_some() && self.replication_group_id.is_none()
-    }
-
     /// The CONFIGURATION endpoint address this cluster publishes now: the address the socket
     /// serving that endpoint answers at for a cluster this emulator serves, and the address of
     /// its own [`Self::configuration_endpoint_address`] derives otherwise.
@@ -388,9 +366,10 @@ impl CacheClusterRecord {
     /// A published endpoint is an address a connection to it is accepted at, and no resolver a
     /// client of this emulator has answers a name this service composed — the names the
     /// account's VPC resolves for this endpoint ([`super::vpc_cache_node_names`]) stand beside
-    /// it, for a client inside that VPC, and are not what the control plane publishes for a cluster
-    /// served at ONE socket. The endpoints a cluster's nodes and configuration endpoint have
-    /// SOCKETS of their own are published by [`Self::names_endpoints_in_the_vpc`]'s readers.
+    /// it, for a client inside that VPC that resolves one first. The endpoints a cluster's nodes
+    /// and configuration endpoint have SOCKETS of their own are published at the pair those
+    /// sockets answer at ([`Self::publish_served_node_endpoint`],
+    /// [`Self::publish_served_configuration_endpoint`]).
     pub(super) fn published_configuration_address(&self) -> String {
         if let Some(served) = &self.served_endpoint {
             return served.host.clone();
@@ -420,7 +399,7 @@ impl CacheClusterRecord {
     ///
     /// * a node served by a socket of its OWN — every node of a Memcached cluster, which
     ///   replicate nothing — publishes the address that socket's plane answers at
-    ///   ([`Self::publish_served_node_endpoint`] wrote it);
+    ///   ([`Self::publish_served_node_endpoint`]);
     /// * a node of a cluster served by ONE socket is published at the address that plane
     ///   answers at ([`CacheClusterRecord::served_endpoint`], the pair
     ///   [`crate::state::open_cache_data_plane`] resolved), carrying the port its cache's
@@ -490,12 +469,6 @@ impl CacheClusterRecord {
     /// replicate nothing, so each of them is reached at an endpoint of its own and holds its
     /// own items behind it ([`crate::state::serve_cache_cluster`] opens them).
     pub fn publish_served_node_endpoint(&mut self, cache_node_id: &str, served: &ServedEndpoint) {
-        // Resolved before the node is written, so it takes the host this record publishes for it
-        // ([`Self::names_endpoints_in_the_vpc`]) rather than a second reading of the question.
-        let published = match self.names_endpoints_in_the_vpc() {
-            true => super::vpc_cache_node_names::cluster_node_host(self, cache_node_id),
-            false => served.host.clone(),
-        };
         let Some(node) = self
             .nodes
             .iter_mut()
@@ -503,7 +476,10 @@ impl CacheClusterRecord {
         else {
             return;
         };
-        node.endpoint_address = published;
+        // The pair this node's own socket answers at: a published endpoint is a value a client
+        // DIALS, and the names the account's VPC resolves for this node
+        // ([`super::vpc_cache_node_names`]) stand beside it for a client that resolves one.
+        node.endpoint_address = served.host.clone();
         node.endpoint_port = served.port;
         node.served = true;
     }
@@ -513,13 +489,10 @@ impl CacheClusterRecord {
     /// nodes ([`crate::state::serve_cache_cluster`]).
     pub fn publish_served_configuration_endpoint(&mut self, served: &ServedEndpoint) {
         self.endpoint_port = served.port;
-        // The one reading of what this endpoint publishes
-        // ([`Self::published_configuration_address`]): the name the cluster's own VPC resolves for
-        // it where it was placed in one, and the address this socket answers at otherwise.
-        self.endpoint_address = match self.names_endpoints_in_the_vpc() {
-            true => super::vpc_cache_node_names::configuration_host(self),
-            false => served.host.clone(),
-        };
+        // The address the socket serving this endpoint answers at: the one value a client of
+        // this cache can dial. The names the account's VPC resolves for this endpoint
+        // ([`super::vpc_cache_node_names`]) answer the same plane and stand beside it.
+        self.endpoint_address = served.host.clone();
     }
 
     /// A node of this cluster with the 4-digit id `ordinal` names, in the status

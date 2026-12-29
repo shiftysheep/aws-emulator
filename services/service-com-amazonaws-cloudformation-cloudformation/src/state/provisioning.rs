@@ -1997,6 +1997,16 @@ pub async fn advance_stabilisations_in(
     // instant the event was recorded, and it reaches another service
     // ([`super::stack_status_events`]).
     super::stack_status_events::deliver(ctx, state, region).await;
+    // ...and, where an operation of this Region is STILL in flight once this pass is through,
+    // the Region is put back on this service's own clock: a carrier task of its own carries what
+    // is left, so the next step of a walk waiting on a span the clock has not run out yet is
+    // taken when it falls due rather than at the next read
+    // ([`super::stack_progress::carry_region_again`] states what that is for and why re-arming
+    // costs nothing). Skipped for a pass made from INSIDE a carrier's own walk — a read this
+    // service made while provisioning a nested stack — which names the stack it is reading.
+    if !scope.narrowed() {
+        super::stack_progress::carry_region_again(ctx, state, region);
+    }
 }
 
 /// The properties the resource `logical_id` of `stack` was DECLARED with, or `None` where

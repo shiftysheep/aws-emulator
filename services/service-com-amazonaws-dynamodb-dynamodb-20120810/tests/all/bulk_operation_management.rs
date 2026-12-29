@@ -119,6 +119,8 @@ fn seed_operation(
         failed_item_count: 0,
         processed_input_bytes: 512,
         bulk_put_bytes: 448,
+        global_index_bytes: Default::default(),
+        local_index_bytes: Default::default(),
         failure: None,
         started_at: began,
         ended_at: ends_at,

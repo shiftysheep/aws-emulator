@@ -851,6 +851,218 @@ fn is_iam_principal(identifier: &str) -> bool {
         || ::service_common::iam_role::user_name(identifier).is_some()
 }
 
+/// What Lake Formation grants a principal over the data LOCATIONS it governs, as far as
+/// reading the data under one of them goes.
+///
+/// A data location is "the location of an Amazon S3 path where permissions are granted or
+/// revoked" (`smithy_query(query="shape",shape="Resource")`, Lake Formation's model), and the
+/// permission to reach the data under it is `DATA_LOCATION_ACCESS` — the value of the modelled
+/// `Permission` enum that names it (`smithy_query(query="shape",shape="Permission")`). A data
+/// lake administrator holds every permission of its catalog implicitly, this one included.
+#[derive(Debug, Clone, Default)]
+pub struct DataLocationAccess {
+    /// Whether the principal administers this catalog's data lake.
+    admin: bool,
+    /// The `ResourceArn` of every data location the principal holds `DATA_LOCATION_ACCESS`
+    /// on, as the grant wrote it.
+    granted: Vec<String>,
+}
+
+impl DataLocationAccess {
+    /// Whether this access reaches the data at `path` — an Amazon S3 URI or the ARN of such a
+    /// path.
+    ///
+    /// A grant on a location covers the data UNDER it: the registered path is a prefix, so a
+    /// grant on a bucket covers every key of it and a grant on a folder covers that folder and
+    /// what is below it, matched at the path separator so a grant on one folder does not cover
+    /// another whose name merely starts with the same characters.
+    #[must_use]
+    pub fn covers(&self, path: &str) -> bool {
+        if self.admin {
+            return true;
+        }
+        let Some((bucket, key)) = object_store_path(path) else {
+            return false;
+        };
+        self.granted.iter().any(|granted| {
+            object_store_path(granted).is_some_and(|(granted_bucket, granted_key)| {
+                granted_bucket == bucket && covers_key(&granted_key, &key)
+            })
+        })
+    }
+}
+
+/// Whether the key prefix `granted` covers the key `key`: the whole of a location's bucket
+/// (an empty prefix), that very key, or a key under the folder the prefix names.
+fn covers_key(granted: &str, key: &str) -> bool {
+    let granted = granted.trim_end_matches('/');
+    if granted.is_empty() {
+        return true;
+    }
+    let Some(rest) = key.strip_prefix(granted) else {
+        return false;
+    };
+    rest.is_empty() || rest.starts_with('/')
+}
+
+/// The `(bucket, key)` an Amazon S3 URI (`s3://bucket/key`) or an Amazon S3 ARN
+/// (`arn:<partition>:s3:::bucket/key`) addresses — `None` for a value that is neither.
+///
+/// Both forms address the same data and a grant and a crawl target may each be written in
+/// either, so both are read here rather than compared as text.
+fn object_store_path(path: &str) -> Option<(String, String)> {
+    let remainder = match path.strip_prefix(S3_URI_SCHEME) {
+        Some(remainder) => remainder,
+        None => {
+            let mut segments = path.splitn(6, ':');
+            let (Some("arn"), Some(_partition), Some("s3"), Some(""), Some("")) = (
+                segments.next(),
+                segments.next(),
+                segments.next(),
+                segments.next(),
+                segments.next(),
+            ) else {
+                return None;
+            };
+            segments.next()?
+        }
+    };
+    let (bucket, key) = match remainder.split_once('/') {
+        Some((bucket, key)) => (bucket, key),
+        None => (remainder, ""),
+    };
+    if bucket.is_empty() {
+        return None;
+    }
+    Some((bucket.to_string(), key.trim_end_matches('/').to_string()))
+}
+
+/// How an Amazon S3 URI names the store it addresses.
+const S3_URI_SCHEME: &str = "s3://";
+
+/// What the IAM role `role_arn` may reach of the data locations the Data Catalog `catalog_id`
+/// governs, or `None` when Lake Formation said nothing at all (none is mounted beside this
+/// service, or it could not answer) — the same "no decision" [`catalog_permissions`] answers,
+/// and never a refusal.
+///
+/// The role is asked about rather than the caller for [`role_catalog_permissions`]'s reason: a
+/// crawl reads its data AS the crawler's role, so what that role holds is what decides the
+/// read, and the caller never performs it.
+///
+/// Call this with no guard on this service's store held, for [`catalog_permissions`]'s reason.
+pub async fn role_data_location_access(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    catalog_id: &str,
+    role_arn: &str,
+) -> Option<DataLocationAccess> {
+    let principals = role_data_lake_principals(role_arn);
+    let client = lake_formation_client(ctx, region);
+
+    // The catalog's data lake settings, which name its administrators — and whether Lake
+    // Formation is there to answer at all, exactly as [`permissions_held`] reads them.
+    let settings = match client
+        .get_data_lake_settings()
+        .catalog_id(catalog_id)
+        .send()
+        .await
+    {
+        Ok(answer) => answer.data_lake_settings,
+        Err(error) => {
+            ::tracing::debug!(
+                catalog = %catalog_id,
+                reason = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "Lake Formation answered nothing about this Data Catalog, so no data location \
+                 is refused on its behalf"
+            );
+            return None;
+        }
+    };
+    let admin = settings.iter().any(|settings| {
+        settings
+            .data_lake_admins()
+            .iter()
+            .chain(settings.read_only_admins())
+            .filter_map(DataLakePrincipal::data_lake_principal_identifier)
+            .any(|admin| principals.iter().any(|held| held == admin))
+    });
+
+    let mut granted: Vec<String> = Vec::new();
+    for principal in &principals {
+        let mut next_token: Option<String> = None;
+        let mut pages = 0usize;
+        loop {
+            let page = match client
+                .list_permissions()
+                .catalog_id(catalog_id)
+                .principal(
+                    DataLakePrincipal::builder()
+                        .data_lake_principal_identifier(principal.clone())
+                        .build(),
+                )
+                .max_results(PERMISSIONS_PAGE_SIZE)
+                .set_next_token(next_token.take())
+                .send()
+                .await
+            {
+                Ok(page) => page,
+                // Lake Formation stopped answering part way through: what it holds is then
+                // unknown, and an unknown is not a refusal.
+                Err(error) => {
+                    ::tracing::debug!(
+                        catalog = %catalog_id,
+                        reason = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                        "Lake Formation did not answer which data locations this principal \
+                         holds, so no data location is refused on its behalf"
+                    );
+                    return None;
+                }
+            };
+            for entry in page.principal_resource_permissions() {
+                let Some(location) = entry.resource().and_then(Resource::data_location) else {
+                    continue;
+                };
+                // Only a grant carrying the permission that reaches the data counts; "Super"
+                // carries every permission of the resource, this one included.
+                let reaches = entry
+                    .permissions()
+                    .iter()
+                    .chain(entry.permissions_with_grant_option())
+                    .any(|permission| {
+                        permission.as_str() == DATA_LOCATION_ACCESS_PERMISSION
+                            || permission.as_str() == super::PERMISSION_ALL
+                    });
+                if reaches {
+                    granted.push(location.resource_arn().to_string());
+                }
+            }
+            next_token = page.next_token().map(str::to_string);
+            if next_token.is_none() {
+                break;
+            }
+            pages = pages.saturating_add(1);
+            if pages >= MAX_PERMISSION_PAGES {
+                // The listing is still going at the cap, so this walk has NOT seen everything
+                // the principal holds — the same incomplete answer a failed call is.
+                ::tracing::debug!(
+                    catalog = %catalog_id,
+                    pages,
+                    "Lake Formation listed more permission pages than one data location \
+                     decision walks, so no data location is refused on its behalf"
+                );
+                return None;
+            }
+        }
+    }
+
+    Some(DataLocationAccess { admin, granted })
+}
+
+/// The permission that reaches the data under a registered location: the value of the modelled
+/// `Permission` enum that names it (`smithy_query(query="shape",shape="Permission")`, Lake
+/// Formation's model).
+const DATA_LOCATION_ACCESS_PERMISSION: &str = "DATA_LOCATION_ACCESS";
+
 /// A Lake Formation client over the in-process callback into this same emulator.
 ///
 /// The callback is the framework's documented seam for calling another emulated service: it

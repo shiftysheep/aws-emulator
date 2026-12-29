@@ -19,7 +19,8 @@
 //! * a capability the ENGINE provides (Amazon Cognito authentication, application
 //!   logging, fine-grained access control) is reported off the release that introduced
 //!   it, so it is reported off wherever the engine does not have it and stays reported
-//!   once it is;
+//!   once it is — for every instance type that release offers, whatever that type's own
+//!   hardware provides;
 //! * a capability that needs BOTH (the two encryption features: hardware that provides
 //!   them and an engine release that offers encryption at all) is reported off the
 //!   pairing, so a family that offers it is still reported unsupported on a release older
@@ -64,30 +65,35 @@ const RELEASES: [&str; 12] = [
 const ENGINE_FEATURE_RELEASE: (u32, u32) = (5, 1);
 
 /// The Elasticsearch release fine-grained access control is available from.
-const ADVANCED_SECURITY_RELEASE: (u32, u32) = (6, 7);
+///
+/// Shared with the sibling suites that state the same release-gated rule.
+pub(crate) const ADVANCED_SECURITY_RELEASE: (u32, u32) = (6, 7);
 
 /// One row of the capability table: an instance type, whether its family is one the two
 /// encryption features are available on at all, and whether its family offers the warm
 /// tier.
 ///
-/// The expectations are the FAMILY's: the unencrypted previous generations are the `m3`
-/// and `t2` families, and the warm tier is offered on every family except the burstable
-/// ones (`t2`, `t3`, `t4g`) — the warm answer being the one the create path reads. The
-/// burstable previous generation is sampled at a size the releases of the table offer:
-/// its smallest size carries a release scope of its own
-/// ([`super::burstable_size_release_scope`]), which is not what this suite reads.
-const CAPABILITIES: [(&str, bool, bool); 11] = [
+/// The expectations are the FAMILY's: the two encryption features are unavailable on the
+/// generation that predates them (`m3`, `r3`, `i2`) and on the `t2` family beside it, and
+/// the warm tier is offered on every family except the burstable ones (`t2`, `t3`, `t4g`)
+/// and the warm tier's OWN family, which is not a hot tier UltraWarm attaches to — the warm
+/// answer being the one the create path reads. The burstable previous generation is sampled
+/// at a size the releases of the table offer: its smallest size carries a release scope of
+/// its own ([`super::burstable_size_release_scope`]), which is not what this suite reads.
+const CAPABILITIES: [(&str, bool, bool); 13] = [
     ("r5.large.search", true, true),
     ("r5.24xlarge.search", true, true),
     ("m3.medium.search", false, true),
     ("m3.2xlarge.search", false, true),
+    ("r3.8xlarge.search", false, true),
+    ("i2.2xlarge.search", false, true),
     ("t2.small.search", false, false),
     ("t3.medium.search", true, false),
     ("t4g.small.search", true, false),
     ("c4.large.search", true, true),
     ("i3.large.search", true, true),
     ("or1.medium.search", true, true),
-    ("ultrawarm1.medium.search", true, true),
+    ("ultrawarm1.medium.search", true, false),
 ];
 
 /// An instance type the issue's own cases did not cite, drawn from a generation the
@@ -217,19 +223,15 @@ async fn a_capability_the_engine_provides_is_reported_off_the_release() {
                  and the release ({expected}), got {reported}"
             );
 
-            // Fine-grained access control needs an engine that has it AND both
-            // encryption features, so it is reported only where the two meet.
+            // Fine-grained access control is the ENGINE's capability, so it is reported
+            // off the release that introduced it for every type that release offers —
+            // including a type whose family offers neither encryption feature.
             let advanced = flag(entry, "AdvancedSecurityEnabled", &case);
-            let expected = encryption && has_engine_feature(release, ADVANCED_SECURITY_RELEASE);
+            let expected = has_engine_feature(release, ADVANCED_SECURITY_RELEASE);
             assert_eq!(
                 advanced, expected,
                 "case {case}: expected fine-grained access control to follow the release \
-                 and the family's encryption support ({expected}), got {advanced}"
-            );
-            assert!(
-                !advanced || flag(entry, "EncryptionEnabled", &case),
-                "case {case}: fine-grained access control is never reported without \
-                 encryption"
+                 ({expected}), got {advanced}"
             );
         }
     }

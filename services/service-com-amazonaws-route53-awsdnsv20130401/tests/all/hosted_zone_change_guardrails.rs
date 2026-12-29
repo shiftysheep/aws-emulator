@@ -225,7 +225,7 @@ struct SetRow {
 
 /// The requests a zone in the ENTRY tier can carry: the one guardrail that tier leaves to the
 /// caller, asked on and asked off. Each row's `on` is the set the request leaves over the set
-/// Route 53 turns on for a new zone of that kind.
+/// Route 53 turns on for a new zone of that kind, which is the empty one.
 ///
 /// Only ONE published guardrail is both inside the entry tier and the zone's to configure:
 /// the other two that tier carries are the delegation checks Route 53 manages for every zone
@@ -239,26 +239,21 @@ fn entry_tier_rows() -> [SetRow; 2] {
             name: "guardrail-one.example.com",
             advanced: false,
             requested: &[(ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
-            on: &[
-                "NS_OCCLUSION_CHECK",
-                "NS_DELEGATION_AUTHORITY_CHECK",
-                "NS_FORMAT_CHECK",
-            ],
+            on: &["NS_OCCLUSION_CHECK"],
         },
         SetRow {
             case: "a guardrail the new zone does not start on, asked off",
             name: "guardrail-off.example.net",
             advanced: false,
             requested: &[(ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED)],
-            on: &["NS_DELEGATION_AUTHORITY_CHECK", "NS_FORMAT_CHECK"],
+            on: &[],
         },
     ]
 }
 
 /// The requests a zone in the RICHER tier can carry, which the entry tier cannot: the
-/// guardrails only that tier carries, one at a time and all of them at once. A row's `on`
-/// carries the two checks beside them that Route 53 arms for every zone and no request turns
-/// off.
+/// guardrails only that tier carries, one at a time and all of them at once. A row's `on` is
+/// what the row's own entries leave on, a new zone starting with none of them on.
 fn advanced_tier_rows() -> [SetRow; 3] {
     [
         SetRow {
@@ -266,11 +261,7 @@ fn advanced_tier_rows() -> [SetRow; 3] {
             name: "guardrail-advanced-one.example.com",
             advanced: true,
             requested: &[(ADVANCED_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
-            on: &[
-                "ALIAS_TARGET_CHECK",
-                "NS_DELEGATION_AUTHORITY_CHECK",
-                "NS_FORMAT_CHECK",
-            ],
+            on: &["ALIAS_TARGET_CHECK"],
         },
         SetRow {
             case: "every guardrail a request may name, turned on at once",
@@ -284,8 +275,6 @@ fn advanced_tier_rows() -> [SetRow; 3] {
             ],
             on: &[
                 "NS_OCCLUSION_CHECK",
-                "NS_DELEGATION_AUTHORITY_CHECK",
-                "NS_FORMAT_CHECK",
                 "ALIAS_TARGET_CHECK",
                 "ACTIVE_RECORD_CHECK",
                 "ACTIVE_DELEGATION_CHECK",
@@ -299,11 +288,7 @@ fn advanced_tier_rows() -> [SetRow; 3] {
                 ("ACTIVE_RECORD_CHECK", CHANGE_GUARDRAIL_ENABLED),
                 (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED),
             ],
-            on: &[
-                "ACTIVE_RECORD_CHECK",
-                "NS_DELEGATION_AUTHORITY_CHECK",
-                "NS_FORMAT_CHECK",
-            ],
+            on: &["ACTIVE_RECORD_CHECK"],
         },
     ]
 }
@@ -606,12 +591,11 @@ async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was
 
 #[tokio::test]
 async fn a_private_zone_reports_the_guardrails_that_apply_to_it() {
-    // The same rule where the catalog's own boundary runs: a guardrail checks what a change
-    // does to the zone's name tree, which a private hosted zone has as a public one does, so
-    // every projection of a private zone reports an entry per published guardrail — except
-    // the one that "applies only to public hosted zones" by its own documentation, which has
-    // no subject there, is reported for no private zone and may not be named by a request
-    // against one. The set a new private zone starts in is Route 53's own.
+    // The same rule where the catalog's own boundary runs: a private hosted zone is "visible
+    // only in the VPCs that you specify", so what its projection reports is what has been
+    // turned ON for it — nothing at all for a zone created with no list — and never the
+    // guardrail that "applies only to public hosted zones" by its own documentation, which
+    // has no subject there and may not be named by a request against such a zone.
     let router = router();
     let created = call(
         &router,
@@ -664,6 +648,27 @@ async fn a_private_zone_reports_the_guardrails_that_apply_to_it() {
         );
     }
 
+    // A guardrail turned ON for that zone IS reported, so what the projection above carries
+    // is the zone's own state rather than a reader's default.
+    let turned_on = update_guardrails(
+        &router,
+        &zone_id,
+        &[(ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
+    )
+    .await;
+    assert_eq!(
+        turned_on.status, 200,
+        "expected 200 from UpdateHostedZoneFeatures, got {} with body {}",
+        turned_on.status, turned_on.body
+    );
+    assert_set(
+        "a private zone one guardrail was turned on for",
+        "GetHostedZone",
+        &get_zone(&router, &zone_id).await,
+        true,
+        &[ENTRY_TIER_GUARDRAIL],
+    );
+
     // ... and a request naming it for that zone is refused as invalid input, in the
     // service's own wording, leaving the set the zone held.
     let refusal = update_guardrails(
@@ -697,6 +702,6 @@ async fn a_private_zone_reports_the_guardrails_that_apply_to_it() {
         "GetHostedZone after the refusal",
         &get_zone(&router, &zone_id).await,
         true,
-        guardrails_on_a_new_zone(true),
+        &[ENTRY_TIER_GUARDRAIL],
     );
 }

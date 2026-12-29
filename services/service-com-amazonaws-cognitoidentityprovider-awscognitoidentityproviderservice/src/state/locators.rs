@@ -6,11 +6,12 @@
 //! Each one is paired with the route that serves it (`crate::service`), so a
 //! locator this service hands out and the request a client then makes with it
 //! cannot drift, and this emulator answers the published path whichever authority
-//! the locator carries. The LOGO locator addresses a blob this process alone
-//! holds, so it names an endpoint of this emulator; the STYLE SHEET locator
-//! states where the pool's hosted UI publishes that document, so it names the
-//! content-delivery distribution that fronts the pool's hosted UI assets — the
-//! authority the pool's own domain announces for them. The pre-signed upload
+//! the locator carries. Both the LOGO and the STYLE SHEET locator address a
+//! document this process serves itself, so both name an endpoint of this
+//! emulator: the one the request being answered reached
+//! ([`reached_endpoint_authority`]), and the authority the pool's hosted UI is
+//! served on ([`UserPool::hosted_ui_asset_authority`]) only for a caller that
+//! reached no endpoint of this emulator at all. The pre-signed upload
 //! address of a user import job's CSV file is a locator of the OBJECT STORE
 //! rather than of this endpoint, so it lives beside the file it addresses
 //! (`crate::state::user_import_upload`).
@@ -30,12 +31,11 @@ pub const HOSTED_LOGO_FILE: &str = "assets/login_logo.png";
 /// that same path itself (see `crate::service`), so the locator leads back to
 /// where the caller is already talking. A caller that resolves AWS's own
 /// hostnames reaches no endpoint of this emulator and is published the
-/// CloudFront distribution that fronts the POOL's hosted UI assets
-/// ([`UserPool::hosted_ui_asset_distribution`]) instead, which is the authority
-/// AWS itself publishes there
-/// ([`UserPool::to_ui_customization_type`] chooses between the two for this
-/// locator; the style sheet's beside it names that distribution for every
-/// caller).
+/// authority the POOL's hosted UI is served on
+/// ([`UserPool::hosted_ui_asset_authority`]) instead, there being no address of
+/// this emulator to hand such a caller
+/// ([`UserPool::to_ui_customization_type`] chooses between the two for both
+/// locators).
 ///
 /// `asset_host` is taken only when it LOOKS like a `host[:port]`, so no locator
 /// is published with an empty or invented authority.
@@ -50,47 +50,30 @@ pub fn hosted_logo_url(asset_host: &str, user_pool_id: &str, client_id: &str) ->
 /// cannot drift.
 pub const HOSTED_CSS_FILE: &str = "assets/CSS/custom-css.css";
 
-/// The token a TEMPLATED CSS locator carries where the version of the document
-/// to fetch goes ([`hosted_css_url_template`]).
-///
-/// It is the literal text a caller substitutes the `CSSVersion` it holds into,
-/// and it is not a version itself: it never satisfies
-/// [`is_css_version_shaped`], so no document is served under it.
-pub const HOSTED_CSS_VERSION_SEGMENT: &str = "{{css_version}}";
-
-/// Which `CSSUrl` an answer that renders a hosted UI customization publishes
-/// ([`UserPool::to_ui_customization_type`] is handed one).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CssLocator {
-    /// The locator of the revision being ANSWERED: the stored `CSSVersion`
-    /// stands in the version segment, so a READ names the very document it
-    /// rendered ([`hosted_css_url`]).
-    AtStoredVersion,
-    /// The locator as a TEMPLATE, carrying the literal
-    /// [`HOSTED_CSS_VERSION_SEGMENT`] token in place of a version, which is what
-    /// a WRITE of the branding publishes ([`hosted_css_url_template`]).
-    Templated,
-}
-
 /// Where a client fetches the CSS document stored for `client_id` of
-/// `user_pool_id` at version `css_version`: the `CSSUrl` a READ of a hosted UI
-/// customization reports beside the `CSSVersion` it is published under.
+/// `user_pool_id` at version `css_version`: the `CSSUrl` every answer that
+/// renders a hosted UI customization reports beside the `CSSVersion` it is
+/// published under, a WRITE of the branding and a READ of it alike.
 ///
 /// The stylesheet is published per pool, per app client and per CSS version,
-/// rooted at the authority the pool's hosted UI publishes its assets under —
-/// which is what `asset_host` carries here
-/// ([`UserPool::to_ui_customization_type`] hands it the pool's asset
-/// distribution, the authority a read of the pool's own domain announces for
-/// them). This emulator serves the document on that same path itself (see
+/// rooted at the authority the answered request reached — which is what
+/// `asset_host` carries here
+/// ([`UserPool::to_ui_customization_type`] hands it the endpoint of this
+/// emulator the caller is already talking to, and the authority the pool's
+/// hosted UI is served on only for a caller that reached no endpoint of this
+/// emulator at all). This
+/// emulator serves the document on that same path (see
 /// `crate::service`), which is claimed by the PATH alone, so a client that
-/// resolves the published authority to this process reads the stored document
-/// there. The
-/// version it names is the one the document being answered is stored under, so a
-/// read locates the very document it just rendered.
+/// follows the locator reads the stored document there. Every segment is a value
+/// read off the STORED record, the version included: it is the one the document
+/// being answered is stored under, so the locator an answer publishes locates the
+/// very document that answer rendered and a client needs nothing substituted into
+/// it.
 ///
 /// `asset_host` is taken only when it LOOKS like a `host[:port]`, so no locator
 /// is published with an empty or invented authority, and `css_version` only when
-/// it has the form of a version this service mints.
+/// it has the form of a version this service mints, so no path segment is
+/// published that the route serving it would not resolve.
 pub fn hosted_css_url(
     asset_host: &str,
     user_pool_id: &str,
@@ -100,45 +83,8 @@ pub fn hosted_css_url(
     if !is_css_version_shaped(css_version) {
         return None;
     }
-    css_locator(asset_host, user_pool_id, client_id, css_version)
-}
-
-/// The same locator as a TEMPLATE, carrying the literal
-/// [`HOSTED_CSS_VERSION_SEGMENT`] token where the version goes: the `CSSUrl` a
-/// WRITE of a hosted UI customization reports.
-///
-/// A write states where the level's stylesheet is published rather than which
-/// revision of it to fetch, so the version segment is left for the caller to
-/// substitute the `CSSVersion` in force into — the one a later read of the same
-/// level reports — and a client that keeps the locator keeps fetching the
-/// current document across every later write instead of one pinned revision.
-pub fn hosted_css_url_template(
-    asset_host: &str,
-    user_pool_id: &str,
-    client_id: &str,
-) -> Option<String> {
-    css_locator(
-        asset_host,
-        user_pool_id,
-        client_id,
-        HOSTED_CSS_VERSION_SEGMENT,
-    )
-}
-
-/// The one layout of a hosted UI CSS locator, with `version_segment` where the
-/// version goes: `https://<assets>/<pool>/<level>/<version>/<file>`. ONE place
-/// states it, so the locator a read publishes and the template a write publishes
-/// cannot disagree about anything but that segment.
-fn css_locator(
-    asset_host: &str,
-    user_pool_id: &str,
-    client_id: &str,
-    version_segment: &str,
-) -> Option<String> {
     is_host_shaped(asset_host).then(|| {
-        format!(
-            "https://{asset_host}/{user_pool_id}/{client_id}/{version_segment}/{HOSTED_CSS_FILE}"
-        )
+        format!("https://{asset_host}/{user_pool_id}/{client_id}/{css_version}/{HOSTED_CSS_FILE}")
     })
 }
 

@@ -36,7 +36,7 @@ fn user_based_subscriptions(code: &str, product: &str, subscriptions: f64) -> Qu
 /// license-manager-user-subscriptions` reports), and the recorded default-quota listing of
 /// that code for which `QuotaCode` each quota is published under, the name AWS words it
 /// with, its limit, that the subscription planes are adjustable and the sentence published
-/// under the Visual Studio Enterprise code.
+/// under the Visual Studio Enterprise code and under the instance-association code.
 ///
 /// Every row is published under the `L-` code AWS mints for it, in the order the recorded
 /// listing publishes them.
@@ -45,16 +45,14 @@ pub(in crate::state) fn license_manager_user_subscriptions_quotas() -> Vec<Quota
         user_based_subscriptions("L-79A245D6", "Visual Studio Enterprise", 30.0),
         // The instance plane of ONE user: how many instances a single user may be associated
         // with at once. It is a plane of its own rather than a member of the subscription
-        // class, so its own counted phrase is what the sentence states; the VOICE is this
-        // service's, the one its sourced row words its plane in — the maximum number of
-        // <what the quota counts> that you can create in this account in the current Region
-        // — rather than a wording chosen for this one row, and the row is replaced the moment
-        // its own sentence can be sourced.
+        // class, so the sentence published under its own code is what it carries — this
+        // service words that plane by the ASSOCIATION, naming the instances a user can be
+        // associated with rather than the associations a caller creates.
         quota("Instance associations per user", 25.0)
             .code("L-8BE7CFDB")
             .describe(
-                "The maximum number of instance associations per user that you can create in \
-                 this account in the current Region.",
+                "The maximum number of instances that a user can be associated with in this \
+                 account in the current Region.",
             ),
         user_based_subscriptions("L-FA5F53F9", "Visual Studio Professional", 50.0),
         // The Office Professional Plus plane. The limit AWS publishes for it is not among

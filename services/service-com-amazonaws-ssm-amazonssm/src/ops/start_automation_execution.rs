@@ -576,6 +576,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &supplied,
                 ),
             ),
+            // The TYPE each of those parameters is declared with, read out of the same version:
+            // a step input that names one parameter is handed its value as that type
+            // (`crate::state::automation::AutomationExecutionRecord::typed_values`).
+            parameter_types: version
+                .parsed
+                .parameters
+                .iter()
+                .filter_map(|parameter| {
+                    Some((parameter.name.clone()?, parameter.r#type.clone()?))
+                })
+                .collect(),
             supplied_parameters: supplied,
             targets,
             target_parameter_name: target_parameter_name.map(str::to_string),
@@ -590,6 +601,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             max_errors,
             tags: crate::state::to_btree_map(Some(tags)),
             alarm_configuration: input.alarm_configuration.clone(),
+            // No alarm has STOPPED this execution: the alarms of that configuration are polled
+            // while it runs, and what one of them stops the run with is what this reports
+            // (`crate::state::automation::alarm_watch`).
+            triggered_alarms: Vec::new(),
             client_token: non_empty(input.client_token.as_deref()).map(str::to_string),
             fingerprint,
             // "The Amazon Resource Name (ARN) of the user who ran the automation": the

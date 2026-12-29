@@ -211,12 +211,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The member targets the modelled `LockMode` enum, so the boundary validator refuses
         // every spelling outside it; this is the backstop that keeps a mode the store would
-        // then report out of a stored lock.
+        // then report out of a stored lock, answered through the one place both sides of
+        // dispatch read EC2's code and sentence for that parameter.
         if !LOCK_MODE_VALUES.contains(&input.lock_mode.as_str()) {
-            return Err(state::invalid_parameter_value(format!(
-                "Invalid value '{mode}' for parameter lockMode",
-                mode = state::echoed_resource_id(&input.lock_mode),
-            )));
+            return Err(state::unpublished_value_refusal(
+                state::LOCK_MODE_MEMBER,
+                LOCK_MODE_VALUES,
+                &input.lock_mode,
+            ));
         }
 
         // "You must specify either this parameter or LockDuration, but not both"

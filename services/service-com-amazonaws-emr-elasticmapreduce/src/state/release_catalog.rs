@@ -209,6 +209,13 @@ impl CatalogApplication {
 /// The rows reach back to the oldest line the catalog publishes ([`RELEASE_LINES`]), so
 /// every release it offers reports what it bundles; the source is the Release Guide's
 /// "Application versions" tables, release series by release series.
+///
+/// The rows have to reach FORWARD just as far: a row spans from the line that published it
+/// up to the next row ([`CatalogApplication::version_at`]), so an application whose newest
+/// row sits several lines below the release a caller asks about is reported to that caller
+/// at the version an OLDER release bundled. A line that bundles a new version of an
+/// application is therefore a row of its own here, or every release from it on advertises a
+/// component generation behind the one it ships.
 pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
     CatalogApplication {
         name: "AmazonCloudWatchAgent",
@@ -240,6 +247,8 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             ((6, 15), "1.17.1"),
             ((7, 0), "1.18.0"),
             ((7, 2), "1.19.0"),
+            // The 7.12 line's "Application versions" row for Flink.
+            ((7, 12), "1.20.0"),
         ],
         removed_from: None,
     },
@@ -291,6 +300,8 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             ((6, 9), "2.4.13"),
             ((6, 15), "2.4.17"),
             ((7, 2), "2.5.8"),
+            // The 7.12 line's row for HBase.
+            ((7, 12), "2.6.2"),
         ],
         removed_from: None,
     },
@@ -412,6 +423,8 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             ((5, 36), "0.7.1"),
             ((6, 0), "0.7.0"),
             ((6, 6), "0.7.1"),
+            // The 7.12 line's row for Livy.
+            ((7, 12), "0.8.0"),
         ],
         removed_from: None,
     },
@@ -459,6 +472,8 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             ((6, 0), "5.0.0"),
             ((6, 2), "5.1.2"),
             ((6, 15), "5.1.3"),
+            // The 7.12 line's row for Phoenix.
+            ((7, 12), "5.2.1"),
         ],
         removed_from: None,
     },
@@ -495,6 +510,8 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             // next version arrives on the next line, exactly as every row above spans from
             // the line that published it.
             ((7, 1), "0.284"),
+            // The 7.12 line's row for Presto.
+            ((7, 12), "0.287"),
         ],
         removed_from: None,
     },
@@ -537,6 +554,8 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             // since, as for every row above.
             ((7, 6), "3.5.4"),
             ((7, 9), "3.5.5"),
+            ((7, 12), "3.5.6"),
+            // ^ the 7.12 line's row for Spark.
         ],
         removed_from: None,
     },
@@ -560,6 +579,9 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             ((6, 2), "2.4.1"),
             ((6, 9), "2.10.0"),
             ((6, 12), "2.11.0"),
+            // The 7.12 line's row for TensorFlow, the first of the 7.x series to carry a
+            // version of it newer than the one the 6.x series ended on.
+            ((7, 12), "2.19.0"),
         ],
         removed_from: None,
     },
@@ -587,6 +609,8 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             ((6, 12), "414"),
             ((6, 15), "426"),
             ((7, 2), "435"),
+            // The 7.12 line's row for Trino.
+            ((7, 12), "476"),
         ],
         removed_from: None,
     },
@@ -620,6 +644,8 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             // As for every other application, the first release of the 7.x series carries
             // what the line before it published (see `Presto` above).
             ((7, 1), "3.9.1"),
+            // The 7.12 line's row for ZooKeeper.
+            ((7, 12), "3.9.3"),
         ],
         removed_from: None,
     },

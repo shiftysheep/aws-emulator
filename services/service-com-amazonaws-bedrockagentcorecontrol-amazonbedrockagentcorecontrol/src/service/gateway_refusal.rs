@@ -11,7 +11,9 @@
 //! that presents no credential at all, which is the 401 that authorizer states
 //! ([`super::mcp::unauthenticated`]) — "not authenticated", the refusal a client acts on by
 //! acquiring or re-signing a credential, rather than the 403 it acts on by asking for
-//! permission.
+//! permission. WHICH ENVELOPE words it is that refusal's own reading of the address: the
+//! JSON-RPC error object on the transport path the gateway's MCP protocol speaks, the service's
+//! modelled envelope on every address of the endpoint that speaks no JSON-RPC.
 //!
 //! This emulator verifies every signature centrally and a service never checks one itself, so
 //! a request to that endpoint carrying NO SigV4 presentation is turned away by the
@@ -130,7 +132,7 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for GatewayEndpointRefu
             && !sent_cross_site_by_a_browser(req)
             && self.addresses_a_gateway_data_plane(req)
         {
-            return super::mcp::unauthenticated();
+            return super::mcp::unauthenticated(req);
         }
         self.inner.refusal_response(error, chosen, req)
     }

@@ -252,6 +252,16 @@ pub fn published_list_attribute_names(resource_type: &str) -> &'static [&'static
     if !translate.is_empty() {
         return translate;
     }
+    // An accelerator's two static ADDRESS SETS, each published as the one value carrying the
+    // whole list: "Ipv4Addresses: the array of IPv4 addresses in the IP address set" and the
+    // IPv6 set beside it, which is what the owning service reports for the resource
+    // (`smithy_query(query="shape",shape="Accelerator")`'s `IpSets`). Resolved ahead of the
+    // table for the reason the family above it is.
+    let global_accelerator =
+        crate::state::provisioner::global_accelerator::list_attribute_names(resource_type);
+    if !global_accelerator.is_empty() {
+        return global_accelerator;
+    }
     match resource_type {
         ELB_LOAD_BALANCER => &["SecurityGroups"],
         ELB_TARGET_GROUP => &["LoadBalancerArns"],
@@ -365,6 +375,28 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
     // them, and every later call on the resource takes it
     // ([`crate::state::provisioner::datazone_resources`]).
     crate::state::provisioner::datazone_resources::resource_of(resource_type).is_some()
+        // The three AWS Glue SCHEMA REGISTRY types are three more: that service MINTS a
+        // five-character id for every registry and embeds it in the registry's ARN and in the
+        // ARN of every schema set inside it, and it mints a `SchemaVersionId` UUID for every
+        // version registered. A CONNECTION TYPE registration is a fourth: `RegisterConnectionType`
+        // answers the `ConnectionTypeArn` that service built for it. Each of those is what the
+        // type's `Ref` returns and the handle a client addresses the resource by, so no naming
+        // rule could compute one and the declaration states only what the resource is CALLED
+        // ([`crate::state::provisioner::glue_schema_registry`],
+        // [`crate::state::provisioner::glue_connections`]).
+        || matches!(
+            resource_type,
+            crate::state::provisioner::glue_schema_registry::GLUE_REGISTRY
+                | crate::state::provisioner::glue_schema_registry::GLUE_SCHEMA
+                | crate::state::provisioner::glue_schema_registry::GLUE_SCHEMA_VERSION
+                | crate::state::provisioner::glue_connections::GLUE_CONNECTION_TYPE
+        )
+        // An `AWS::Glue::UserDefinedFunction` is one more: the type's `Ref` returns the
+        // function's ARN, and the naming rules compute the function's NAME — so no stand-in for
+        // the ARN exists before the create and the identity in force is the one the create
+        // reported ([`crate::state::provisioner::glue_user_defined_functions`]).
+        || resource_type
+            == crate::state::provisioner::glue_user_defined_functions::GLUE_USER_DEFINED_FUNCTION
         // An `AWS::Translate::Terminology` is one: the ARN Amazon Translate names a custom
         // terminology by carries a REVISION beside the name
         // (`…:terminology/<name>/<revision>`), derived from the imported FILE rather than from
@@ -383,6 +415,14 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // `Name` such a declaration states is only what the create asks the resource to be
         // called ([`crate::state::provisioner::imagebuilder_resources`]).
         || crate::state::provisioner::imagebuilder_resources::resource_of(resource_type).is_some()
+        // Every `AWS::GlobalAccelerator::*` type is one as well: no create of that family takes
+        // an identifier for the resource it makes — a listener is addressed by its accelerator,
+        // an endpoint group by its listener — and each answers the ARN Global Accelerator
+        // MINTED, carrying a uuid for an accelerator and an attachment and hexadecimal
+        // identifiers for the two resources nested under one. That ARN is what each type's
+        // `Ref` returns and the handle every later call on the resource takes, so no naming
+        // rule could compute it ([`crate::state::provisioner::global_accelerator`]).
+        || crate::state::provisioner::global_accelerator::resource_of(resource_type).is_some()
         // An EC2 Instance Connect Endpoint is one more: `CreateInstanceConnectEndpoint` takes no
         // identifier and answers the `eice-…` id Amazon EC2 assigned, "Ref returns the ID of the
         // EC2 Instance Connect Endpoint", and every call on one takes that id — the type
@@ -809,6 +849,13 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // `UpdateVpcEndpoint` and `DeleteVpcEndpoint` each take.
         || resource_type == AOSS_VPC_ENDPOINT
         || resource_type == ACM_ACME_ENDPOINT
+        // ...and the DOMAIN VALIDATION under one is the same case:
+        // `CreateAcmeDomainValidation` takes no identifier for the validation — the
+        // declaration states the endpoint it authorizes, the domain it validates and the
+        // prevalidation ownership is proved with — and answers the
+        // `AcmeDomainValidationArn` ACM minted, which every later call on the validation
+        // takes.
+        || resource_type == crate::state::provisioner::acm_resources::ACM_ACME_DOMAIN_VALIDATION
         // ...and the EXTERNAL ACCOUNT BINDING of one is the same case:
         // `CreateAcmeExternalAccountBinding` takes no identifier for the binding — the
         // declaration states the endpoint it belongs to and the role it authorizes — and
@@ -947,6 +994,14 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // ([`bedrock_data_source_identity`]). No name CloudFormation decides satisfies that
         // pattern, so the identifier in force is the one that service answered.
         || resource_type == BEDROCK_DATA_SOURCE
+        // An Amazon Bedrock RETRIEVAL INSTRUCTION is the same case:
+        // `CreateRetrievalInstruction` takes the instruction's NAME and answers the
+        // `retrievalInstructionId` Amazon Bedrock Agent minted (`^[a-z0-9]{10}$`, exactly ten
+        // lower-case alphanumeric characters) with the `retrieval-instruction/<id>` ARN built
+        // around it — the ARN that type's `Ref` returns, whose last path segment is the label
+        // every call on one binds. No name CloudFormation decides is either, so the identity in
+        // force is the one that service answered.
+        || resource_type == BEDROCK_RETRIEVAL_INSTRUCTION
         // An Amazon Bedrock FLOW is the same case: `CreateFlow` takes the flow's NAME and
         // answers the `id` Amazon Bedrock Agent minted (`^[0-9a-zA-Z]{10}$`) with the
         // `flow/<id>` ARN built around it, which is the ARN that type's `Ref` returns and the
@@ -1989,6 +2044,24 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         // service takes), and re-pointing it at another pool asks for a DIFFERENT attachment:
         // the pool this one is on would keep the roles it put there.
         COGNITO_IDENTITY_POOL_ROLE_ATTACHMENT => &["IdentityPoolId"],
+        // An `AWS::Glue::DataCatalogEncryptionSettings` is identified by the ONE Data Catalog
+        // whose encryption it configures: the configuration is no entity of AWS Glue's own — a
+        // catalog carries at most one, which `PutDataCatalogEncryptionSettings` REPLACES and
+        // `GetDataCatalogEncryptionSettings` reports, each addressed by the `CatalogId` and
+        // nothing else — so that service mints no identifier for one and the type declares no
+        // name of its own
+        // ([`crate::state::provisioner::glue_catalog_encryption`]).
+        crate::state::provisioner::glue_catalog_encryption::GLUE_DATA_CATALOG_ENCRYPTION_SETTINGS => {
+            crate::state::provisioner::glue_catalog_encryption::GLUE_DATA_CATALOG_ENCRYPTION_IDENTITY
+        }
+        // An `AWS::Glue::SchemaVersionMetadata` is identified by the version the pair is on
+        // together with the pair itself: `PutSchemaVersionMetadata` stores and
+        // `RemoveSchemaVersionMetadata` removes one by the three together, AWS Glue minting no
+        // identifier for a pair, so re-pointing any of them asks for a DIFFERENT pair
+        // ([`crate::state::provisioner::glue_schema_registry`]).
+        crate::state::provisioner::glue_schema_registry::GLUE_SCHEMA_VERSION_METADATA => {
+            crate::state::provisioner::glue_schema_registry::GLUE_SCHEMA_VERSION_METADATA_IDENTITY
+        }
         // The six Amazon Cognito types a template declares ON a user pool that exists. The four
         // CONFIGURATION ones are in the position the role attachment above is in: each is a
         // record Amazon Cognito keeps about resources that already exist, which one call
@@ -2459,6 +2532,15 @@ pub fn composite_identity(resource_type: &str, properties: &Value) -> Option<Str
             return crate::state::provisioner::client_vpn::client_vpn_authorization_rule_identity(
                 properties,
             );
+        }
+        // An `AWS::Glue::Partition` is identified by the catalog, the database, the table and
+        // the partition's own VALUES — the last of which live INSIDE its `PartitionInput`
+        // rather than beside it, and the first of which defaults to the account's own catalog
+        // where the declaration states none, so the identity is composed rather than joined off
+        // a fixed property list
+        // ([`crate::state::provisioner::glue_partitions::glue_partition_identity`]).
+        crate::state::provisioner::glue_partitions::GLUE_PARTITION => {
+            return crate::state::provisioner::glue_partitions::glue_partition_identity(properties);
         }
         _ => {}
     }

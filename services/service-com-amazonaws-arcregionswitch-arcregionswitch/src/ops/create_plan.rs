@@ -9,7 +9,8 @@
 //!
 //! A plan's two Regions have to be two DIFFERENT Regions (the model constrains only their
 //! count), so a request naming one Region twice is refused with a 400
-//! `ValidationException` and nothing is stored — see
+//! `IllegalArgumentException` — the shape this service models for a request carrying an
+//! invalid argument — and nothing is stored — see
 //! [`crate::state::region_pair_violation`], the one reading of that rule. Those two
 //! Regions are also the WHOLE set the plan covers, so a Region the plan's configuration
 //! designates outside them — `primaryRegion`, a trigger's `targetRegion` or a workflow's
@@ -92,7 +93,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregi
 // `IllegalStateException` — "the current state of the resource doesn't allow the
 // operation to proceed" — for a store already holding `crate::state::MAX_PLANS` plans,
 // and `IllegalArgumentException` — "the request processing has an invalid argument" —
-// for a request carrying more than `crate::state::MAX_TAGS_PER_PLAN` tags.
+// for every refusal of an invalid argument this handler makes: a Region pair that names
+// one Region twice, a Region the plan does not cover, a tag key outside its modelled
+// length and more tags than `crate::state::MAX_TAGS_PER_PLAN`.
 #[smithy_macros::operation_error(
     "com.amazonaws.arcregionswitch#CreatePlan",
     extra_errors = ["IllegalArgumentException", "IllegalStateException", "InternalServerException"]
@@ -186,10 +189,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // different Regions. The model constrains the COUNT (`regions` is
         // `@length(2, 2)`, already refused at the boundary) but not their distinctness,
         // so nothing before this handler refuses a pair that names one Region twice —
-        // and such a plan describes no switch at all. Refused as a 400
-        // `ValidationException`, with nothing stored.
+        // and such a plan describes no switch at all. An invalid argument of the request,
+        // so it carries this service's modelled `IllegalArgumentException` (HTTP 400) like
+        // every other argument this handler refuses, with nothing stored.
         if let Some(violation) = crate::state::region_pair_violation(&input.regions) {
-            return Err(crate::scaffolded::Scaffolded::validation(violation));
+            return Err(CreatePlanErrorModeled::IllegalArgumentException(
+                IllegalArgumentException { message: violation },
+            )
+            .into());
         }
 
         // The same incoherence one member further on: `regions` is the WHOLE set of
@@ -208,7 +215,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.workflows,
             &input.regions,
         ) {
-            return Err(crate::scaffolded::Scaffolded::validation(violation));
+            return Err(CreatePlanErrorModeled::IllegalArgumentException(
+                IllegalArgumentException { message: violation },
+            )
+            .into());
         }
 
         // A plan carries at most the documented maximum of tags however they arrive, so

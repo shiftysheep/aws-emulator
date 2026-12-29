@@ -267,13 +267,13 @@ async fn polling_the_summaries_reaches_the_cname_to_publish() {
                 .unwrap_or_else(|| {
                     panic!("case {row}: the polled challenge carries no record: {summary}")
                 });
-            // The configuration that was merely REQUESTED names the same arm and carries no
-            // record in it: the method is what the request stated, and the record is evidence
-            // ACM minted for it.
+            // The configuration that was merely REQUESTED names the same arm and carries the
+            // same record in it: a challenge is what the caller must publish, whichever
+            // configuration reports it.
             assert_eq!(
                 summary[CONFIGURATION_MEMBER]["ValidationChallenge"],
-                json!({ "DnsValidationChallenge": {} }),
-                "case {row}: the requested configuration names the DNS arm and carries no \
+                json!({ "DnsValidationChallenge": { "ResourceRecord": published } }),
+                "case {row}: the requested configuration names the DNS arm and carries the \
                  record, got {summary}"
             );
             assert_resource_record(&row, listed, &json!(name));

@@ -15,6 +15,13 @@
 //!   asked for them ("if this equals True, tags included in the backup will be copied to the
 //!   restored resource", the model doc for
 //!   `StartRestoreJob$CopySourceTagsToRestoredResource`);
+//! * **the file system a restore creates carries the `CreationToken` the restore METADATA
+//!   names** — the token is an input to the file system the restore produces, so a client that
+//!   restores with a token of its own finds what it restored by reading Amazon EFS for that
+//!   token, and a token a file system of this account already holds is refused by Amazon EFS
+//!   ("this operation returns a FileSystemAlreadyExists error with the ID of the existing file
+//!   system", its doc for `CreateFileSystem`), which ends the restore in the modelled failure
+//!   status instead of reporting a resource nothing created;
 //! * **`ListRecoveryPointsByResource` reports the recovery points of ONE protected resource**,
 //!   whichever vault holds them, with `BackupVaultName` only for the resource types AWS reports
 //!   it for ("only Amazon EFS and Amazon EC2 recovery points return BackupVaultName", the model
@@ -248,7 +255,8 @@ async fn an_efs_backup_is_described_and_restored_through_amazon_efs() {
         ("no tags at all, copied", json!({}), true, json!({})),
     ];
 
-    for (case, point_tags, copy_source_tags, expected_tags) in cases {
+    for (row, (case, point_tags, copy_source_tags, expected_tags)) in cases.into_iter().enumerate()
+    {
         let router = emulator();
         let (status, created) = create_vault(&router, "efs-round-trip", "{}").await;
         assert_eq!(
@@ -258,7 +266,7 @@ async fn an_efs_backup_is_described_and_restored_through_amazon_efs() {
         let (source_id, source_arn) = available_file_system(
             &router,
             case,
-            &format!("efs-round-trip-{}", case.len()),
+            &format!("efs-round-trip-{row}"),
             &json!([{ "Key": "Name", "Value": "books" }]),
         )
         .await;
@@ -297,11 +305,18 @@ async fn an_efs_backup_is_described_and_restored_through_amazon_efs() {
         );
 
         // THE RESTORE: it creates a file system in Amazon EFS, and the job reports the ARN
-        // that service answered with.
+        // that service answered with. The metadata handed back is the point's own, with the
+        // creation token this restore asks the new file system to carry — a token "ensures the
+        // uniqueness (idempotency) of the request" (Amazon EFS's doc for
+        // `CreateFileSystem$CreationToken`) and the request is this restore, so a client names
+        // one of its own rather than the source's.
+        let restore_token = format!("efs-round-trip-restored-{row}");
+        let mut requested_metadata = captured.clone();
+        requested_metadata["CreationToken"] = json!(restore_token);
         let mut request = json!({
             "RecoveryPointArn": point_arn,
             "IamRoleArn": role(),
-            "Metadata": captured,
+            "Metadata": requested_metadata,
         });
         if copy_source_tags {
             request["CopySourceTagsToRestoredResource"] = json!(true);
@@ -335,12 +350,19 @@ async fn an_efs_backup_is_described_and_restored_through_amazon_efs() {
         );
 
         // AND AMAZON EFS HOLDS IT: the restored file system is read through that service's own
-        // wire, with the tags the restore was asked to copy and no others.
+        // wire, under the token the restore asked for, with the tags the restore was asked to
+        // copy and no others.
         let restored = reported_file_system(&router, &restored_id).await;
         assert_eq!(
             restored["FileSystemArn"].as_str(),
             Some(restored_arn.as_str()),
             "case {case:?}: Amazon EFS must hold the file system the restore reported, \
+             got {restored:?}"
+        );
+        assert_eq!(
+            restored["CreationToken"].as_str(),
+            Some(restore_token.as_str()),
+            "case {case:?}: the restored file system carries the token the restore asked for, \
              got {restored:?}"
         );
         let carried: serde_json::Map<String, Value> = restored["Tags"]
@@ -356,6 +378,258 @@ async fn an_efs_backup_is_described_and_restored_through_amazon_efs() {
             "case {case:?}: expected the restored file system to carry {expected_tags}, \
              got {restored:?}"
         );
+    }
+}
+
+/// The file systems Amazon EFS reports for `creation_token`, read through that service's own
+/// selector over the listing ("restricts the list to the file system with this creation
+/// token", the model doc for `DescribeFileSystems$CreationToken`) — which is how a client
+/// finds the file system a restore it asked for created.
+async fn file_systems_with_token(router: &MultiServiceRouter, creation_token: &str) -> Vec<Value> {
+    let (status, read) = efs(
+        router,
+        "GET",
+        &format!("/file-systems?CreationToken={creation_token}"),
+        None,
+    )
+    .await;
+    if status != 200 {
+        return Vec::new();
+    }
+    read["FileSystems"].as_array().cloned().unwrap_or_default()
+}
+
+/// The file system `file_system_id` names, looked at again through Amazon EFS's own read until
+/// that service reports it ready or until [`POLL_DEADLINE`] passes — a file system is created
+/// in a transient state, and a restore that reports one created has created a usable one.
+async fn settled_restored_file_system(
+    router: &MultiServiceRouter,
+    case: &str,
+    file_system_id: &str,
+) -> Value {
+    let deadline = std::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        let reported = reported_file_system(router, file_system_id).await;
+        if reported["LifeCycleState"] == json!(EFS_AVAILABLE) {
+            return reported;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the restored file system never became {EFS_AVAILABLE} within \
+             {POLL_DEADLINE:?}, last read {reported:?}"
+        );
+        std::thread::sleep(POLL_WAIT);
+    }
+}
+
+/// One row of the creation-token table: what the restore's metadata says about the token, and
+/// whether the restore can create a file system with it.
+struct TokenRow {
+    case: &'static str,
+    /// The `CreationToken` the restore metadata names, or `None` for metadata carrying none at
+    /// all — in which case the restore creates with a token of its own.
+    requested_token: Option<String>,
+    /// Whether Amazon EFS can create a file system under that token, and so whether the restore
+    /// reaches the terminal status of a restore that created something.
+    creates: bool,
+}
+
+/// RULE: the `CreationToken` the file system a restore creates carries is the one the restore
+/// metadata names, so the file system a client restored is the one its own token finds.
+///
+/// The rows differ along what the rule generalises over: the token the metadata names — a fresh
+/// one, a second fresh one for a SECOND restore of the same recovery point, none at all, and one
+/// a file system of this account already holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_efs_restore_creates_its_file_system_under_the_token_the_metadata_names() {
+    let router = emulator();
+    let (status, created) = create_vault(&router, "efs-restore-token", "{}").await;
+    assert_eq!(
+        status, 200,
+        "setup: CreateBackupVault must answer 200, got {status} {created:?}"
+    );
+    let source_token = "efs-restore-token-source".to_string();
+    let (source_id, source_arn) =
+        available_file_system(&router, "the token table", &source_token, &json!([])).await;
+    let point_arn = backed_up(
+        &router,
+        "the token table",
+        "efs-restore-token",
+        &source_arn,
+        &json!({}),
+    )
+    .await;
+    let (status, metadata) = call(
+        &router,
+        "GET",
+        &format!("/backup-vaults/efs-restore-token/recovery-points/{point_arn}/restore-metadata"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: GetRecoveryPointRestoreMetadata must answer 200, got {status} {metadata:?}"
+    );
+    let captured = metadata["RestoreMetadata"].clone();
+
+    let rows = vec![
+        TokenRow {
+            case: "a token of the restore's own",
+            requested_token: Some("efs-restored-first".to_string()),
+            creates: true,
+        },
+        TokenRow {
+            case: "a second restore of the same point, under a second token",
+            requested_token: Some("efs-restored-second".to_string()),
+            creates: true,
+        },
+        TokenRow {
+            case: "metadata naming no token at all",
+            requested_token: None,
+            creates: true,
+        },
+        TokenRow {
+            case: "a token a file system of this account already holds",
+            requested_token: Some(source_token.clone()),
+            creates: false,
+        },
+    ];
+
+    // Every file system the rows that create produced, so no two of them can be one.
+    let mut restored_ids: Vec<String> = Vec::new();
+    for row in rows {
+        let TokenRow {
+            case,
+            requested_token,
+            creates,
+        } = row;
+        let mut requested_metadata = captured.clone();
+        match &requested_token {
+            Some(token) => requested_metadata["CreationToken"] = json!(token),
+            None => {
+                requested_metadata
+                    .as_object_mut()
+                    .expect("the captured metadata is an object")
+                    .remove("CreationToken");
+            }
+        }
+        let (status, started) = call(
+            &router,
+            "PUT",
+            "/restore-jobs",
+            Some(
+                &json!({
+                    "RecoveryPointArn": point_arn,
+                    "IamRoleArn": role(),
+                    "Metadata": requested_metadata,
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: StartRestoreJob must answer 200, got {status} {started:?}"
+        );
+        let settled = settled_restore_job(&router, case, &string_at(&started, "RestoreJobId")).await;
+
+        if !creates {
+            // Amazon EFS refuses the create, so the restore created nothing: the job says so
+            // rather than reporting a resource, and the token still names the one file system
+            // that already carried it.
+            assert_eq!(
+                string_at(&settled, "Status"),
+                "FAILED",
+                "case {case:?}: a restore Amazon EFS refused reports no resource, got {settled:?}"
+            );
+            assert!(
+                settled.get("CreatedResourceArn").is_none(),
+                "case {case:?}: a restore that created nothing names no resource, got {settled:?}"
+            );
+            let held = file_systems_with_token(
+                &router,
+                requested_token.as_deref().expect("this row names a token"),
+            )
+            .await;
+            assert_eq!(
+                held.iter()
+                    .map(|file_system| string_at(file_system, "FileSystemId"))
+                    .collect::<Vec<_>>(),
+                vec![source_id.clone()],
+                "case {case:?}: the token still names the file system that holds it, got {held:?}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            string_at(&settled, "Status"),
+            "COMPLETED",
+            "case {case:?}: a restore that created a file system reports it, got {settled:?}"
+        );
+        let restored_arn = string_at(&settled, "CreatedResourceArn");
+        let restored_id = restored_arn
+            .rsplit('/')
+            .next()
+            .expect("the ARN names a file system")
+            .to_string();
+        assert_ne!(
+            restored_id, source_id,
+            "case {case:?}: a restore creates a file system of its own, got {settled:?}"
+        );
+        assert!(
+            !restored_ids.contains(&restored_id),
+            "case {case:?}: each restore creates its own file system, got {restored_id:?} \
+             after {restored_ids:?}"
+        );
+        restored_ids.push(restored_id.clone());
+
+        // AMAZON EFS HOLDS IT, UNDER THE TOKEN THE RESTORE ASKED FOR: the file system is read
+        // back through that service's own wire and settles ready there.
+        let restored = settled_restored_file_system(&router, case, &restored_id).await;
+        assert_eq!(
+            restored["FileSystemArn"].as_str(),
+            Some(restored_arn.as_str()),
+            "case {case:?}: Amazon EFS must hold the file system the restore reported, \
+             got {restored:?}"
+        );
+        let carried_token = string_at(&restored, "CreationToken");
+        match &requested_token {
+            Some(token) => {
+                assert_eq!(
+                    &carried_token, token,
+                    "case {case:?}: expected the file system to carry the requested token \
+                     {token:?}, got {restored:?}"
+                );
+                // AND THE TOKEN FINDS IT: the selector a client looks the restored file system
+                // up by reports exactly that one file system.
+                let held = file_systems_with_token(&router, token).await;
+                assert_eq!(
+                    held.iter()
+                        .map(|file_system| string_at(file_system, "FileSystemArn"))
+                        .collect::<Vec<_>>(),
+                    vec![restored_arn.clone()],
+                    "case {case:?}: the requested token must find the restored file system, \
+                     got {held:?}"
+                );
+            }
+            None => {
+                // A restore given no token still had to create with one, and it is not the
+                // source's: the source's token names the source alone.
+                assert!(
+                    !carried_token.is_empty() && carried_token != source_token,
+                    "case {case:?}: a restore given no token creates with one of its own, \
+                     got {restored:?}"
+                );
+                let held = file_systems_with_token(&router, &source_token).await;
+                assert_eq!(
+                    held.iter()
+                        .map(|file_system| string_at(file_system, "FileSystemId"))
+                        .collect::<Vec<_>>(),
+                    vec![source_id.clone()],
+                    "case {case:?}: the source's token names the source alone, got {held:?}"
+                );
+            }
+        }
     }
 }
 

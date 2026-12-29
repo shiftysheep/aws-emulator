@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A create's unresolvable-reference refusal names the TYPE of the resource that is missing,
+//! A create's unresolvable-reference refusal names the MEMBER the reference arrived in,
 //! whatever made that reference unresolvable.
 //!
 //! The rule: a create of this service that cannot resolve a reference one of its OTHER members
 //! carried answers the modelled 404 `ResourceNotFoundException` (smithy_query: operations
-//! CreateConnector, CreateChallenge) naming the resource type of the resource the reference
-//! identifies — the same word opening the `Message` and carried as `ResourceType` — over the ARN
-//! the request supplied as `ResourceId`. A connector this service holds nothing under is one of
-//! its own kinds, the same word a call addressed AT that connector reports; a certificate
-//! authority Amazon Web Services Private CA holds nothing under is that service's resource, so
-//! the word is its own resource type. Neither is the name of the request member the ARN arrived
-//! in: the field is a resource type, and a parameter name is not one.
+//! CreateConnector, CreateChallenge) naming that MEMBER — the same word opening the `Message`
+//! and carried as `ResourceType` — over the ARN the request supplied as `ResourceId`, which is
+//! the value of the request the caller has to fix. It holds whichever service owns the
+//! referenced resource: `CreateChallenge`'s `ConnectorArn` names a connector of this service,
+//! `CreateConnector`'s `CertificateAuthorityArn` a certificate authority of Amazon Web Services
+//! Private CA, and neither is a resource KIND of this service — that is what a call ADDRESSED
+//! AT one of its resources reports instead.
 //!
-//! Which word a create reports therefore follows from WHICH resource is missing and NOT from how
-//! the reference came to resolve to nothing. The rows here span that: a reference nothing was
-//! ever created under, one named beside records the store does hold, and — the case no other
+//! Which word a create reports therefore follows from WHICH member carried the reference and
+//! NOT from how that reference came to resolve to nothing. The rows here span that: a reference
+//! nothing was ever created under, one named beside records the store does hold, and — the case
+//! no other
 //! suite covers — a reference that RESOLVED for the very same request a moment earlier and was
 //! then taken away through the owning service's own front door: a private certificate authority
 //! permanently deleted in Amazon Web Services Private CA, and a connector deleted here and torn
@@ -310,9 +311,10 @@ async fn create_connector_names_the_missing_ca_however_the_reference_stopped_res
 }
 
 /// `CreateChallenge` handed a `ConnectorArn` this Region holds no connector under names that
-/// connector's KIND — whether nothing was ever created under the ARN, other connectors are held
-/// beside it, or the connector it names minted a challenge for this very request and was then
-/// deleted and torn down. The reads addressed at that same ARN report the same word.
+/// MEMBER — whether nothing was ever created under the ARN, other connectors are held beside
+/// it, or the connector it names minted a challenge for this very request and was then deleted
+/// and torn down. The reads addressed at that same ARN are about the resource, so they report
+/// its KIND instead.
 #[tokio::test]
 async fn create_challenge_names_the_missing_connector_however_the_reference_stopped_resolving() {
     for (case, region, torn_down, connector_id) in [

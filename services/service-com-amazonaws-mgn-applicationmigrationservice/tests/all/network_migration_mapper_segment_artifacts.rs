@@ -52,18 +52,15 @@ const INBOUND_CIDR: &str = "10.0.0.0/16";
 /// `smithy_query(query="shape",shape="EncryptionAlgorithm")` → `values` (`SHA256`).
 const CHECKSUM_ALGORITHM: &str = "SHA256";
 
-/// How many characters the model's `Hash` carries (@length 32..32, @pattern
-/// `^[A-Za-z0-9+/=]{32}$`).
-const HASH_LENGTH: usize = 32;
-
-/// How many leading digest bytes those 32 base64 characters carry: base64 renders 3 bytes as
-/// 4 characters.
-const HASH_BYTES: usize = 24;
+/// The path component the artifact key names the mapping STAGE with, and the extension the
+/// artifact document carries.
+const MAPPER_STAGE: &str = "mapper";
+const ARTIFACT_EXTENSION: &str = ".json";
 
 /// A `CreateNetworkMigrationDefinition` body naming one source configuration per entry of
 /// `exports` — each the name of the source export object the definition points the mapping
 /// at — and the CIDR mappings `mappings` names.
-fn definition_request(name: &str, exports: &[&str], mappings: &[(&str, &str)]) -> Value {
+pub(crate) fn definition_request(name: &str, exports: &[&str], mappings: &[(&str, &str)]) -> Value {
     let mut request = json!({
         "name": name,
         "targetS3Configuration": {
@@ -108,7 +105,7 @@ fn definition_request(name: &str, exports: &[&str], mappings: &[(&str, &str)]) -
 /// A definition and the execution its create stages, with its mapping run carried to the
 /// instant the clock owes its completion at: the ids of the definition and of that
 /// execution.
-async fn mapped_run(
+pub(crate) async fn mapped_run(
     emulator: &Imports,
     case: &str,
     request: &Value,
@@ -178,7 +175,7 @@ async fn mapped_run(
 }
 
 /// The segments `ListNetworkMigrationMapperSegments` reports for one execution.
-async fn segments(
+pub(crate) async fn segments(
     emulator: &Imports,
     case: &str,
     definition_id: &str,
@@ -204,19 +201,19 @@ async fn segments(
         .clone()
 }
 
-fn member<'a>(case: &str, value: &'a Value, name: &str) -> &'a str {
+pub(crate) fn member<'a>(case: &str, value: &'a Value, name: &str) -> &'a str {
     value[name]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: no {name} in {value:?}"))
 }
 
-/// The hash a client verifies `stored` with: the 32 characters of the base64 alphabet the
-/// model's `Hash` carries, of the SHA-256 digest of those bytes. Computed here from what the
-/// object store served, independently of how the service computed what it reported.
+/// The hash a client verifies `stored` with: the base64 of the WHOLE SHA-256 digest of those
+/// bytes — what a client that downloads the artifact and hashes it holds. Computed here from
+/// what the object store served, independently of how the service computed what it reported.
 fn verification_hash(stored: &[u8]) -> String {
     use ::sha2::Digest as _;
     let digest = ::sha2::Sha256::digest(stored);
-    ::aws_smithy_types::base64::encode(&digest[..HASH_BYTES])
+    ::aws_smithy_types::base64::encode(digest.as_slice())
 }
 
 /// RULE: a mapped segment carries the name and description of the construct it was
@@ -310,6 +307,19 @@ async fn a_mapped_segment_reports_its_construct_and_the_artifact_that_was_stored
                  names for the migration's output and its owner, got {item:?}"
             );
             let key = member(case, location, "s3Key").to_string();
+            // The key is the definition, the execution, the mapping STAGE and the run that
+            // wrote it, and then the segment's own logical name: a client composes the
+            // location of a segment's artifact out of what the listing reports about it.
+            assert_eq!(
+                key,
+                format!(
+                    "{definition_id}/{execution_id}/{MAPPER_STAGE}/{}/{}{ARTIFACT_EXTENSION}",
+                    member(case, item, "jobID"),
+                    member(case, item, "logicalID"),
+                ),
+                "case {case:?}: the artifact key must name the stage, the run and the \
+                 segment's logical name, got {item:?}"
+            );
 
             // The artifact is read back out of the object store itself: a location is a
             // claim about what Amazon S3 holds, so what Amazon S3 serves decides it.
@@ -345,12 +355,6 @@ async fn a_mapped_segment_reports_its_construct_and_the_artifact_that_was_stored
                  {item:?}"
             );
             let hash = member(case, checksum, "hash").to_string();
-            assert_eq!(
-                hash.chars().count(),
-                HASH_LENGTH,
-                "case {case:?}: expected the modelled {HASH_LENGTH}-character hash, got \
-                 {hash:?}"
-            );
             assert_eq!(
                 hash,
                 verification_hash(served.as_bytes()),

@@ -129,6 +129,26 @@ pub const ANALYSIS_ID_PREFIX: &str = "ja-";
 /// observing is always among them.
 pub const MAX_JOB_UPGRADE_ANALYSES: usize = 8;
 
+/// How many analyses of DELETED job definitions one process keeps
+/// ([`ComAmazonawsGlueAwsglueState::retired_job_upgrade_analyses`]).
+///
+/// CHOSEN for the reason above: the delete stops an analysis rather than removing it, so a
+/// client that creates and deletes jobs on the channel repeatedly would otherwise grow this
+/// record without bound. Past this many the analysis that ENDED longest ago is dropped.
+pub const MAX_RETIRED_JOB_UPGRADE_ANALYSES: usize = 64;
+
+/// ONE analysis of a job definition a delete removed, with the job name it was observing.
+///
+/// The name is kept beside the analysis because an analysis is addressed by the PAIRING of its
+/// id and the job it belongs to, and the definition that held it is gone.
+#[derive(Debug, Clone)]
+pub struct RetiredJobUpgradeAnalysis {
+    /// The name of the job definition this analysis was observing.
+    pub job_name: String,
+    /// The analysis itself, in the status the delete left it in.
+    pub analysis: JobUpgradeAnalysis,
+}
+
 /// A fresh `AnalysisId`, in the form the member publishes.
 ///
 /// Server-minted, through this crate's ONE generated-identifier source
@@ -483,6 +503,86 @@ impl ComAmazonawsGlueAwsglueState {
         name: &str,
     ) -> Option<&mut JobEntry> {
         self.job_runs_mut(region, name)
+    }
+
+    /// Keep every analysis of `job`, which a delete removed, so a read still reports it.
+    ///
+    /// The record the delete retains beside the job's runs is dropped as soon as a create takes
+    /// the name again ([`Self::insert_job`]) — a run of the definition that is gone is no run of
+    /// the new one — but an ANALYSIS is addressed by an id of its own, which no later analysis
+    /// of any job shares, so it stays readable under the job name it observed however many
+    /// definitions are created under that name afterwards.
+    ///
+    /// Bounded by [`MAX_RETIRED_JOB_UPGRADE_ANALYSES`]: past that many the one that ended
+    /// longest ago is dropped, so one process holds a bounded number of them however many jobs
+    /// are switched onto the channel and deleted through it.
+    pub fn retire_job_upgrade_analyses(&mut self, region: &str, job: &JobEntry) {
+        if job.upgrade_analyses.is_empty() {
+            return;
+        }
+        let retired = self
+            .retired_job_upgrade_analyses
+            .entry(region.to_string())
+            .or_default();
+        for analysis in &job.upgrade_analyses {
+            retired.insert(
+                analysis.analysis_id.clone(),
+                RetiredJobUpgradeAnalysis {
+                    job_name: job.name.clone(),
+                    analysis: analysis.clone(),
+                },
+            );
+        }
+        while self.retired_job_upgrade_analyses_held() > MAX_RETIRED_JOB_UPGRADE_ANALYSES {
+            let Some((oldest_region, oldest_id)) = self
+                .retired_job_upgrade_analyses
+                .iter()
+                .flat_map(|(region, held)| {
+                    held.iter().map(move |(analysis_id, retired)| {
+                        (region, analysis_id, retired.analysis.ended_at)
+                    })
+                })
+                .min_by_key(|(_, _, ended_at)| *ended_at)
+                .map(|(region, analysis_id, _)| (region.clone(), analysis_id.clone()))
+            else {
+                break;
+            };
+            if let Some(held) = self.retired_job_upgrade_analyses.get_mut(&oldest_region) {
+                held.remove(&oldest_id);
+                if held.is_empty() {
+                    self.retired_job_upgrade_analyses.remove(&oldest_region);
+                }
+            }
+        }
+    }
+
+    /// How many analyses of deleted definitions this store holds, across every Region. The walk
+    /// is over the Regions one process has been addressed in, so it is bounded.
+    #[must_use]
+    pub fn retired_job_upgrade_analyses_held(&self) -> usize {
+        self.retired_job_upgrade_analyses
+            .values()
+            .map(BTreeMap::len)
+            .sum()
+    }
+
+    /// The analysis `analysis_id` a delete retained under the job name `job_name`, or `None`
+    /// when this store holds no such pairing.
+    ///
+    /// The PAIRING is what is matched, exactly as it is on a live definition: an analysis is
+    /// addressed by its id together with the job it observed, so an id retained under another
+    /// job's name names no analysis of this one.
+    #[must_use]
+    pub fn retired_job_upgrade_analysis(
+        &self,
+        region: &str,
+        job_name: &str,
+        analysis_id: &str,
+    ) -> Option<&RetiredJobUpgradeAnalysis> {
+        self.retired_job_upgrade_analyses
+            .get(region)?
+            .get(analysis_id)
+            .filter(|retired| retired.job_name == job_name)
     }
 
     /// Give every assessment in `region` the state the CLOCK had already made due by `now`.

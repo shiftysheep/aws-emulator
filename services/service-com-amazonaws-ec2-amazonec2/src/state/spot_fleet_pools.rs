@@ -166,6 +166,13 @@ pub fn spot_fleet_template_pools<E>(
             // held to before anything retains a copy of them.
             let launch_tags = LaunchTags::of_launch_template(&launch_data);
             launch_tags.validate()?;
+            // ...and the two system tags Amazon EC2 puts on an instance launched FROM a launch
+            // template, naming this template and the version NUMBER the pool resolved, through
+            // the one writer of that pair
+            // ([`crate::state::apply_launch_template_system_tags`]). Stamped AFTER the bound
+            // above: they are the SERVICE's own rather than part of what the caller asked a
+            // resource to carry.
+            let launch_tags = launch_tags.with_launch_template_system_tags(&template_id, number);
             // The type this pool's instances are PLACED as has to be one the catalog holds.
             // An override names it on the request, where the model's own value set holds it to
             // the catalog, but a type the pool took from the template VERSION reached here
@@ -197,7 +204,10 @@ pub fn spot_fleet_template_pools<E>(
 /// "The launch template and overrides" (`SpotFleetRequestConfigData$LaunchTemplateConfigs`):
 /// an override names the instance type, the subnet, the Availability Zone and the weighted
 /// capacity of ONE pool, and everything else about the launch comes from the template — so
-/// the pools of one template differ exactly where the overrides say they do.
+/// the pools of one template differ exactly where the overrides say they do. The subnet a pool
+/// that names none runs in is the one the version's PRIMARY network interface declares
+/// ([`crate::state::launch_template_subnet_id`]), a version carrying no subnet member of its
+/// own.
 pub fn spot_fleet_launch_from_template(
     data: &RequestLaunchTemplateData,
     over: Option<&LaunchTemplateOverrides>,
@@ -233,7 +243,9 @@ pub fn spot_fleet_launch_from_template(
             .and_then(|over| over.instance_type.clone())
             .or_else(|| data.instance_type.clone()),
         key_name: data.key_name.clone(),
-        subnet_id: over.and_then(|over| over.subnet_id.clone()),
+        subnet_id: over
+            .and_then(|over| over.subnet_id.clone())
+            .or_else(|| crate::state::launch_template_subnet_id(data)),
         user_data: data.user_data.clone(),
         addressing_type: None,
         kernel_id: data.kernel_id.clone(),

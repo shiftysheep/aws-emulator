@@ -1570,7 +1570,7 @@ mod describe_launch_template_versions {
             ),
             (
                 "a well-formed id no mint of this service ever reached",
-                vec![p("LaunchTemplateId", "lt-00000000000099999")],
+                vec![p("LaunchTemplateId", "lt-00099999000000000")],
                 "InvalidLaunchTemplateId.Malformed",
             ),
             (

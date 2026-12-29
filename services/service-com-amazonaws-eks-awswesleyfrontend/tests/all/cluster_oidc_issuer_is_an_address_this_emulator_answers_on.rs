@@ -3,26 +3,26 @@
 //! The AUTHORITY a cluster announces its OpenID Connect issuer at, and that the two
 //! documents of that issuer answer under it.
 //!
-//! RULE under test: `Cluster$identity.oidc.issuer` is consumed VERBATIM by whoever reads
-//! it — IAM keys an OpenID Connect provider on its `<host><path>` and mints the provider
-//! ARN from that, and an IRSA trust policy embeds the same `<host>/id/<id>` as its
-//! federated principal and condition-key prefix — so the authority the member publishes is
-//! exactly the `oidc.` label and the service endpoint's host and NOTHING else: no port, no
-//! userinfo, no query, no fragment. An address no client can name a host at carries the
-//! label onto the zone RFC 6761 reserves for the loopback interface instead. The documents
-//! under the issuer are served by PATH, so a fetch of the published URL still reaches them.
+//! RULE under test: `Cluster$identity.oidc.issuer` is a URL whoever reads it FETCHES — IAM
+//! reads it to register the cluster's OpenID Connect provider, and a holder of a projected
+//! service account token reads it to verify that token — so it is published the way every
+//! fetchable address of this emulator is: the address THIS emulator is reached at, its port
+//! included, followed by the resource's own path, and never a host only AWS answers on. No
+//! label is composed onto that host, because a resolver answers the names a zone holds and
+//! not labels prepended to them. The documents under the issuer are served by PATH, so a
+//! fetch of the published URL reaches them.
 //!
 //! The documents' CONTENTS are the subject of `cluster_oidc_provider_documents.rs`, which
 //! addresses them by path; what this suite adds is the AUTHORITY half — that the announced
-//! authority is the labelled host alone and that a client dialling the member verbatim is
-//! served — because an authority carrying a port is one no reader of the member splits the
-//! way a host-and-path reader does.
+//! authority is this emulator's own address and that a client dialling the member verbatim
+//! is served — because an authority a resolver does not answer is one no client of this
+//! emulator can fetch the provider's metadata at.
 //!
 //! The rows differ along what the rule generalises over: the form of the address the
 //! emulator is served at — a loopback literal with a port, a loopback NAME on another port,
 //! a name an operator serves it under, a bracketed IPv6 literal and a wildcard bind (two
-//! addresses no client can dial a NAME at) — and an emulator served on no address of its
-//! own, where the regional host Amazon EKS itself labels stands instead.
+//! addresses no client can dial a NAME at, so the loopback name carries their port) — and an
+//! emulator served on no address of its own, which has no reachable address to publish.
 
 use serde_json::Value;
 use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
@@ -46,32 +46,32 @@ const ROWS: &[Served] = &[
     Served {
         case: "a loopback literal with a port",
         base: Some("https://127.0.0.1:45923"),
-        authority: "oidc.127.0.0.1",
+        authority: "127.0.0.1:45923",
     },
     Served {
         case: "the loopback named on another port",
         base: Some("https://localhost:9297"),
-        authority: "oidc.localhost",
+        authority: "localhost:9297",
     },
     Served {
         case: "a name an operator serves this emulator under",
         base: Some("https://emulator.test:8443"),
-        authority: "oidc.emulator.test",
+        authority: "emulator.test:8443",
     },
     Served {
-        case: "a bracketed IPv6 literal, which no hostname member can carry",
+        case: "a bracketed IPv6 literal, which no client dials a name at",
         base: Some("https://[::1]:9443"),
-        authority: "oidc.localhost",
+        authority: "localhost:9443",
     },
     Served {
         case: "the wildcard bind, which names no one interface",
         base: Some("https://0.0.0.0:9297"),
-        authority: "oidc.localhost",
+        authority: "localhost:9297",
     },
     Served {
         case: "an emulator served on no address of its own",
         base: None,
-        authority: "oidc.eks.us-west-2.amazonaws.com",
+        authority: "emulator.invalid",
     },
 ];
 
@@ -96,10 +96,10 @@ fn authority_and_path(case: &str, issuer: &str) -> (String, String) {
     (rest[..slash].to_string(), rest[slash..].to_string())
 }
 
-/// RULE: see the module docs — the announced issuer's authority is the labelled endpoint
-/// host alone, and a fetch of the member's own URL is served under it.
+/// RULE: see the module docs — the announced issuer's authority is this emulator's own
+/// address, port included, and a fetch of the member's own URL is served under it.
 #[tokio::test]
-async fn the_announced_issuer_is_the_labelled_endpoint_host_and_is_fetchable_verbatim() {
+async fn the_announced_issuer_is_the_reached_endpoint_address_and_is_fetchable_verbatim() {
     for Served {
         case,
         base,
@@ -116,16 +116,15 @@ async fn the_announced_issuer_is_the_labelled_endpoint_host_and_is_fetchable_ver
         );
         let (issuer, _kubeconfig) = announced_issuer(&router, REGION, cluster).await;
 
-        // The AUTHORITY: the label and the endpoint's host alone, with nothing a reader
-        // of `<host><path>` would have to split off and nothing a URL of this member may
-        // not carry.
+        // The AUTHORITY: this emulator's own address, with nothing a URL of this member
+        // may not carry.
         let (announced, path) = authority_and_path(case, &issuer);
         assert_eq!(
             announced, authority,
-            "case {case:?}: the issuer must be announced under the labelled endpoint host, \
-             got {issuer:?}"
+            "case {case:?}: the issuer must be announced at the address this emulator is \
+             reached at, got {issuer:?}"
         );
-        for forbidden in [':', '@', '?', '#', '['] {
+        for forbidden in ['@', '?', '#', '['] {
             assert!(
                 !announced.contains(forbidden),
                 "case {case:?}: the issuer's authority must carry no {forbidden:?}, got \

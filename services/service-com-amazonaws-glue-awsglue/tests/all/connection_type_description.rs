@@ -287,11 +287,29 @@ fn assert_description(connection_type: &str, body: &Value) {
             "case {case}: the {environment} configuration must name its own environment, got \
              {configuration}"
         );
+        // The authentication a connection reached from ONE environment is created with is
+        // recorded per connector and per environment — a driver that reaches the source one way
+        // alone admits the one type that way takes — and is always a set of the ones the TYPE
+        // itself is published with. Which set each connector records is pinned per connector
+        // ([`crate::connection_type_federated_query_parameters`]).
+        let supported_there = connector_profile(connection_type)
+            .and_then(|profile| profile.environment_profile(environment))
+            .map_or_else(
+                || authentication_types.clone(),
+                |published| published.reported_authentication_types(&authentication_types),
+            );
         assert_eq!(
             list_of(configuration, "SupportedAuthenticationTypes"),
-            authentication_types,
-            "case {case}: the {environment} configuration must support the type's own \
-             authentication kinds, got {configuration}"
+            supported_there,
+            "case {case}: the {environment} configuration must support the kinds that \
+             environment's own driver takes, got {configuration}"
+        );
+        assert!(
+            supported_there
+                .iter()
+                .all(|kind| authentication_types.contains(kind)),
+            "case {case}: the {environment} configuration cannot support a kind the type is not \
+             published with, got {configuration}"
         );
         // A compute environment carries the type's own options and, where the connector's
         // catalog records a configuration of that environment, the options the driver it

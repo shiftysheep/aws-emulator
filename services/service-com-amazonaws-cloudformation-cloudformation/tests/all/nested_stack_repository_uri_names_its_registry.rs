@@ -201,9 +201,11 @@ fn assert_published_registry_authority(case: &str, held: &Value) -> String {
          {uri:?}"
     );
     assert!(
-        service_common::data_plane_addressing::authority_names_a_bound_socket(authority),
-        "case {case:?}: expected a `host:port` of the interface this emulator binds its listeners \
-         on, which is the address a client of this machine reaches, in {uri:?}"
+        service_common::data_plane_addressing::names_the_loopback_interface(
+            service_common::data_plane_addressing::host_only(authority)
+        ) && service_common::data_plane_addressing::addressed_port(Some(authority)).is_some(),
+        "case {case:?}: expected the holding registry's own host over a zone and port this \
+         emulator answers at, which is the address a client of this machine reaches, in {uri:?}"
     );
     authority.to_string()
 }

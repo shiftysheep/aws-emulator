@@ -2178,6 +2178,14 @@ pub struct AwsAccess {
     /// it to one. `None` for a run held to none, whose receives ask the queue for exactly the
     /// wait the program wrote.
     queue_polls: Option<::std::sync::Arc<::service_common::guest_queue_polls::GuestPollBudget>>,
+    /// The servers the MACHINE this run's program is inside is listening with, for a STREAM
+    /// SOCKET the program opens to an address of that machine itself
+    /// ([`::service_common::guest_machine_listeners`]). `None` for a run that is inside no such
+    /// machine — every run of a function, which is inside an execution environment and not a
+    /// machine with servers of its own.
+    listening: Option<
+        ::std::sync::Arc<dyn ::service_common::guest_machine_listeners::MachineListeners>,
+    >,
 }
 
 impl AwsAccess {
@@ -2203,7 +2211,36 @@ impl AwsAccess {
             session_sql: None,
             sdk: BundledSdk::default(),
             queue_polls: None,
+            listening: None,
         })
+    }
+
+    /// The same access, for a program running INSIDE a machine `listeners` answers the servers
+    /// of: a connection it opens to an address of that machine is then accepted by the server
+    /// listening on the port, and refused where nothing of the machine is
+    /// ([`::service_common::guest_machine_listeners`]).
+    ///
+    /// `None` leaves such a connection to be answered as every other address is, which is the
+    /// position a run inside no machine of this emulator is in.
+    #[must_use]
+    pub fn listening_with(
+        mut self,
+        listeners: Option<
+            ::std::sync::Arc<dyn ::service_common::guest_machine_listeners::MachineListeners>,
+        >,
+    ) -> Self {
+        self.listening = listeners;
+        self
+    }
+
+    /// The servers of the machine this run's program is inside, for the seam that opens a
+    /// connection to one of them ([`super::guest_socket`]).
+    #[must_use]
+    pub fn machine_listeners(
+        &self,
+    ) -> Option<::std::sync::Arc<dyn ::service_common::guest_machine_listeners::MachineListeners>>
+    {
+        self.listening.clone()
     }
 
     /// The same access, with the queue polls of this run drawing their wait from `budget`

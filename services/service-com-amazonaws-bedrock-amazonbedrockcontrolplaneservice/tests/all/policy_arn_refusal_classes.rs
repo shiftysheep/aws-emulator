@@ -7,23 +7,31 @@
 //!
 //! **An operation that reads a resource ARN itself refuses a value with 400
 //! `ValidationException` and one of two fixed sentences, chosen by what it READ in the value
-//! and not by which modelled clause the value broke: a value whose REGION FIELD places what it
+//! and not by which modelled clause the value broke: a value the member's own `@length` admits
+//! whose REGION FIELD places what it
 //! names at an endpoint this service does not serve — another Region — or that it read as that
 //! family's ARN in a partition this endpoint does not mint ARNs in reports that the ARN is not
 //! valid for the service region, and every other value the member's form refuses reports that
-//! the ARN is invalid.** The second class is everything left: a value that is no ARN, and one
-//! naming THIS endpoint's own Region that this service could not read as that family's ARN —
+//! the ARN is invalid.** The second class is everything left: a value that is no ARN, one whose
+//! region field is no region at all, one longer than any value this service READS as an ARN, and
+//! one naming THIS
+//! endpoint's own Region that this
+//! service could not read as that family's ARN —
 //! one of another service or another resource type, one whose account or partition field is
 //! not the field an ARN of that resource carries, one naming the resource type with nothing
-//! behind it, one carrying more behind that type than the resource id and version the model
-//! spells there, and one past the member's own `@length`.
+//! behind it and one carrying more behind that type than the resource id and version the model
+//! spells there.
 //!
 //! The REGION field is read where the ARN form puts it, so it places what the value names
 //! whatever the rest of the value spells: an ARN of another Region is refused as one this
 //! endpoint will not serve however the member's expression then rules on the service
 //! namespace, the account field, the policy id or the version behind it. That is what the
 //! corpus records — a value whose service namespace is not this service's and whose Region is
-//! not this endpoint's draws the region sentence.
+//! not this endpoint's draws the region sentence. The field has to BE a region, though: one
+//! spelled as every ARN pattern of this service spells it (`[a-z0-9-]{1,20}`), so a field past
+//! that length or carrying characters no region does names NO endpoint and leaves the value in
+//! the second class — and so does a value longer than the longest this service READS as an ARN,
+//! which is shorter than the member's own `@length` admits.
 //!
 //! Both sentences are RECORDED behaviour (`simparity-wire-aws-v1`), not modelled rules: the
 //! model states only that `ValidationException` is `@httpError 400`, and nothing in it marks
@@ -61,6 +69,13 @@ const UNREADABLE: &str = "The provided ARN is invalid.";
 /// (`@length(min: 1, max: 2048)`,
 /// `smithy_query(query="shape",shape="AutomatedReasoningPolicyArn")`).
 const ARN_MAX_LENGTH: usize = 2048;
+
+/// The longest value this control plane READS as an ARN (`crate::state::ARN_READ_MAX_LENGTH`),
+/// written out here so the recorded bound is pinned by this suite independently of the constant
+/// that produces it: the corpus records the export answering the region sentence for a policy
+/// ARN of another Region exactly this long and the unreadable-identifier sentence for the same
+/// value one character longer.
+const ARN_READ_MAX_LENGTH: usize = 1600;
 
 /// The extent of the resource field behind the policy's resource type, as the model spells
 /// what it holds (`automated-reasoning-policy/[a-z0-9]{12}(:([1-9][0-9]{0,11}))?`): a
@@ -204,14 +219,34 @@ fn cases() -> Vec<(&'static str, String, Expect)> {
             Expect::Sentence(UNREADABLE),
         ),
         (
+            // Longer than any value this service reads as an ARN: its region field places
+            // nothing, so this is a value the service could not read — the same answer its
+            // sibling row in another partition draws.
             "another Region, a resource field filling the member's whole length",
             padded_elsewhere(ARN_MAX_LENGTH),
-            Expect::Sentence(NOT_SERVED),
+            Expect::Sentence(UNREADABLE),
         ),
         (
             "another Region, one character past the member's length",
             padded_elsewhere(ARN_MAX_LENGTH + 1),
+            Expect::Sentence(UNREADABLE),
+        ),
+        (
+            // The longest value this service reads as an ARN, and one character past it: the
+            // first is placed by its region field and the second is not read at all.
+            "another Region, at the longest ARN this service reads",
+            padded_elsewhere(ARN_READ_MAX_LENGTH),
             Expect::Sentence(NOT_SERVED),
+        ),
+        (
+            "another Region, one character past the longest ARN this service reads",
+            padded_elsewhere(ARN_READ_MAX_LENGTH + 1),
+            Expect::Sentence(UNREADABLE),
+        ),
+        (
+            "another Region, far past the member's length",
+            padded_elsewhere(ARN_MAX_LENGTH * 2),
+            Expect::Sentence(UNREADABLE),
         ),
         (
             "another Region, the resource type with no id behind it",
@@ -224,14 +259,23 @@ fn cases() -> Vec<(&'static str, String, Expect)> {
             Expect::Sentence(NOT_SERVED),
         ),
         (
+            // The region FIELD places what the value names, and a field no region could be
+            // places it nowhere — so this is a value the service could not read, not one it
+            // will not serve. The field is a region while it is spelled as one, which the row
+            // below holds at the longest spelling a region takes.
             "a region field no region could be",
             in_region(&"a".repeat(21), "abcdef123456"),
+            Expect::Sentence(UNREADABLE),
+        ),
+        (
+            "a region field at the longest a region is spelled",
+            in_region(&"a".repeat(20), "abcdef123456"),
             Expect::Sentence(NOT_SERVED),
         ),
         (
             "a region field spelled in another case",
             in_region("EU-WEST-1", "abcdef123456"),
-            Expect::Sentence(NOT_SERVED),
+            Expect::Sentence(UNREADABLE),
         ),
         (
             "this endpoint's own Region, a policy id that is not one",

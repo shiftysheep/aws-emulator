@@ -82,15 +82,21 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// the next stage or roll back to the previous service revision."
     ///
     /// The action is taken on a hook that rollout is WAITING at
-    /// (`ContinueServiceDeployment$hookId`: "The ID of the PAUSED lifecycle hook to act
-    /// on"), and a hook id is SPENT by the action taken on it: the hook is no longer paused,
-    /// so a later request naming it again — the same action or the other one — names none of
-    /// the hooks this call can act on and is refused with the sentence that states exactly
-    /// that ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`], which words a `hookId` "either completed,
+    /// (`ContinueServiceDeployment$hookId`: "The ID of the PAUSED lifecycle hook to act on"),
+    /// and taking it is what CLOSES that hook's wait. The call is IDEMPOTENT in the action it
+    /// takes: a request repeating the action a hook has already had taken on it asks for a
+    /// state the hook already stands in, so it is answered as the call that has already had
+    /// its effect — nothing moves, no other hook is touched, and no wait is reopened. That is
+    /// what an at-least-once driver re-sending the same CONTINUE after a timeout sends.
+    ///
+    /// What the refusal is RESERVED for is a `hookId` naming none of the hooks this rollout can
+    /// be acted on at: an id the rollout never issued, one issued by another rollout, one whose
+    /// hook ended some other way than by this action (its wait ran out, the rollout was stopped
+    /// or rolled back, a function hook that is still running), and the OTHER action on a hook
+    /// already acted on — the sentence that states exactly that
+    /// ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`], which words such a `hookId` "either completed,
     /// unavailable, or not associated with the given Resource ARN"). Every refusal changes
-    /// nothing: a rollout that stands at no hook, a hook id that rollout holds none of, a hook
-    /// whose wait was taken away or ran out, a hook already acted on, and a rollback the
-    /// service has no earlier revision for.
+    /// nothing, the rollback a service has no earlier revision for included.
     ///
     /// A CONTINUE resolves only the hook it names: a stage carrying more than one hook holds
     /// the rollout until every one of them is resolved, so each of them takes an action of its
@@ -106,12 +112,20 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .service_deployments
             .get(arn)
             .ok_or(LifecycleHookRefusal::NoSuchDeployment)?;
-        let waiting = record
+        let stood_at = record
             .lifecycle_hooks
             .iter()
-            .any(|hook| hook.hook_id == hook_id && hook.status == LIFECYCLE_HOOK_AWAITING_ACTION);
-        if !waiting {
-            return Err(LifecycleHookRefusal::NotAwaitingAction);
+            .find(|hook| hook.hook_id == hook_id)
+            .ok_or(LifecycleHookRefusal::NotAwaitingAction)?;
+        if stood_at.status != LIFECYCLE_HOOK_AWAITING_ACTION {
+            // The hook is not waiting any more. A repeat of the action it was closed BY is
+            // that same call arriving again, which has already had its effect; anything else
+            // names a hook this call can no longer act on.
+            return if stood_at.taken_action.as_deref() == Some(action) {
+                Ok(())
+            } else {
+                Err(LifecycleHookRefusal::NotAwaitingAction)
+            };
         }
         let rolling_back = action == LIFECYCLE_HOOK_ACTION_ROLLBACK;
         // A ROLLBACK is taken BEFORE the hook is marked, so a rollback that cannot be

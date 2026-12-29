@@ -172,11 +172,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut store = state.lock();
             store.materialize_due_transitions();
 
-            // "You must specify either this or an EnvironmentName, or both. If
-            // you do not specify either, Elastic Beanstalk returns
-            // MissingRequiredParameter error"; "If no such environment is
-            // found, RequestEnvironmentInfo returns an InvalidParameterValue
-            // error."
+            // "If no such environment is found, RequestEnvironmentInfo returns
+            // an InvalidParameterValue error."
             let environment_id = store
                 .environment_id_for(
                     &region,
@@ -184,9 +181,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.environment_name.as_deref(),
                 )
                 .map_err(|refusal| match refusal {
+                    // "You must specify either this or an EnvironmentName, or
+                    // both." The operation's own documentation names
+                    // `MissingRequiredParameter` for naming neither, but the
+                    // recorded refusal is the generic query `MissingParameter`,
+                    // naming the two members a caller may use
+                    // ([`crate::state::MISSING_ENVIRONMENT_SELECTOR_MESSAGE`]),
+                    // which is what the other environment reads of this service
+                    // answer it with.
                     crate::state::EnvironmentRefusal::NoIdentifier => {
-                        RequestEnvironmentInfoError::missing_required_parameter(
-                            "Must specify either EnvironmentId or EnvironmentName.",
+                        RequestEnvironmentInfoError::missing_parameter(
+                            crate::state::MISSING_ENVIRONMENT_SELECTOR_MESSAGE,
                         )
                     }
                     crate::state::EnvironmentRefusal::NotFound(message) => {
@@ -228,9 +233,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // call to discard, rather than forgetting the files it owes object
             // storage.
             let discarded = store.take_deleted_environment_info();
-            // `InfoType` is `@required` and modelled as an enum, so the
-            // boundary validator has already refused a request that names none
-            // or one outside `ENVIRONMENT_INFO_TYPE_VALUES`.
+            // `InfoType` is `@required`, so a request that names none was
+            // refused at the boundary; its VALUE is not held to the enumerated
+            // type's declared set on the wire
+            // ([`crate::service::unapplied_environment_info_type`]), so what is
+            // compiled is decided by the value itself — the last lines of the
+            // log for a `tail`, the whole of it otherwise.
             let (activity, deployed) = store.environment_log_sources(
                 &environment_id,
                 crate::state::environment_info_log_lines(input.info_type.as_str()),

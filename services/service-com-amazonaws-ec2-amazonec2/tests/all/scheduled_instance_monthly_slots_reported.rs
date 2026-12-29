@@ -100,11 +100,10 @@ fn utc(secs: i64) -> NaiveDateTime {
         .naive_utc()
 }
 
-/// `at` as the ISO 8601 UTC instant a `DateTime` member is written in.
+/// `at` as the ISO 8601 UTC instant a `DateTime` member is written in: the fixed millisecond
+/// form EC2 writes every timestamp member in, so a whole second carries the `.000` group.
 fn iso8601(at: NaiveDateTime) -> String {
-    DateTime::from_secs(at.and_utc().timestamp())
-        .fmt(Format::DateTime)
-        .expect("an instant inside the representable range")
+    super::ec2_query::reported_instant(DateTime::from_secs(at.and_utc().timestamp()))
 }
 
 /// An ISO 8601 member as the instant it names, or `None` when it is absent or unreadable.
@@ -300,7 +299,8 @@ fn calendar_timeline(term_start: NaiveDateTime, interval: u32, now: NaiveDateTim
 async fn a_reported_monthly_slot_falls_on_the_last_day_of_a_month_too_short_for_the_term() {
     let (router, engine) = emulator();
 
-    // (case, the term's start, the interval in months, the end of the term's last slot)
+    // (case, the term's start, the interval in months, the end of the term's last slot as the
+    // response reports it — EC2 writes every timestamp member in the fixed millisecond form)
     //
     // Each expected value is the walk of the term written out: the start, a step of `interval`
     // months at a time with the day held inside the month, stopping at the last slot still
@@ -312,14 +312,14 @@ async fn a_reported_monthly_slot_falls_on_the_last_day_of_a_month_too_short_for_
             "the 31st every second month, ending in a 30-day November",
             "2024-01-31T01:23:45Z",
             2,
-            "2024-11-30T07:23:45Z",
+            "2024-11-30T07:23:45.000Z",
         ),
         (
             // 2024-01-31, +4 months at a time: May 31, Sep 30; Jan 31 2025 is past the term.
             "the 31st every fourth month, ending in a 30-day September",
             "2024-01-31T01:23:45Z",
             4,
-            "2024-09-30T07:23:45Z",
+            "2024-09-30T07:23:45.000Z",
         ),
         (
             // 2023-05-31, +6 months at a time: Nov 30; May 31 2024 is past the term, which
@@ -327,21 +327,21 @@ async fn a_reported_monthly_slot_falls_on_the_last_day_of_a_month_too_short_for_
             "the 31st every sixth month, ending in a 30-day November",
             "2023-05-31T12:00:00Z",
             6,
-            "2023-11-30T18:00:00Z",
+            "2023-11-30T18:00:00.000Z",
         ),
         (
             // 2022-03-29, +11 months: Feb 28 2023, the last slot the term has room for.
             "the 29th every eleventh month, ending in a 28-day February",
             "2022-03-29T22:45:00Z",
             11,
-            "2023-03-01T04:45:00Z",
+            "2023-03-01T04:45:00.000Z",
         ),
         (
             // 2021-04-30, +10 months: Feb 28 2022, the last slot the term has room for.
             "the 30th every tenth month, ending in a 28-day February",
             "2021-04-30T06:30:00Z",
             10,
-            "2022-02-28T12:30:00Z",
+            "2022-02-28T12:30:00.000Z",
         ),
         (
             // 2023-03-31, +3 months at a time: Jun 30, Sep 30, Dec 31; Mar 31 2024 is past the
@@ -350,7 +350,7 @@ async fn a_reported_monthly_slot_falls_on_the_last_day_of_a_month_too_short_for_
             "the 31st every third month, ending in a month that has the day",
             "2023-03-31T00:00:00Z",
             3,
-            "2023-12-31T06:00:00Z",
+            "2023-12-31T06:00:00.000Z",
         ),
     ];
 

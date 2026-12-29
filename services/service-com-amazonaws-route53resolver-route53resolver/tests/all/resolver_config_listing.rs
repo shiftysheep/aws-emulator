@@ -373,9 +373,9 @@ async fn every_vpc_the_service_knows_of_is_listed_once_with_its_own_configuratio
     }
 
     // The order is the account's own inventory first, in the order that
-    // inventory reports it, and then the VPCs only this service's records name,
-    // in the order the service came to know of them — so a VPC the service
-    // learns of later only appends past what a caller already read.
+    // inventory reports it — the order of the ids Amazon EC2 allotted its VPCs —
+    // and then the VPCs only this service's records name, in the order the
+    // service came to know of them.
     let order: Vec<String> = listed
         .iter()
         .map(|item| string_member(item, "ResourceId"))
@@ -401,15 +401,49 @@ async fn every_vpc_the_service_knows_of_is_listed_once_with_its_own_configuratio
     .await;
     settle().await;
     let after = walk(&router, &json!({}), "after one more VPC becomes known").await;
+    // The VPC the service has just learned of is one the account's own inventory HOLDS, and
+    // that inventory reports its VPCs in its own order — the order of the ids Amazon EC2
+    // allotted them, which carry no ordinal — so the new entry takes its own place in that
+    // order rather than always the last. What the rule guarantees is that every configuration
+    // a caller already read is still reported, unchanged, beside exactly one new entry, and
+    // that the whole listing still follows the collection's order.
     assert_eq!(
-        after[..listed.len()],
-        listed[..],
-        "case \"after one more VPC becomes known\": the entries already reported must stay where they were, got {after:?}"
+        after.len(),
+        listed.len() + 1,
+        "case \"after one more VPC becomes known\": exactly the new VPC must be added, got {after:?}"
+    );
+    for entry in &listed {
+        assert!(
+            after.contains(entry),
+            "case \"after one more VPC becomes known\": the configuration {entry} already \
+             reported must still be reported unchanged, got {after:?}"
+        );
+    }
+    let new_entry = listed_entry(&after, "vpc-00000000000000025").unwrap_or_else(|| {
+        panic!("case \"after one more VPC becomes known\": the new VPC must be listed, got {after:?}")
+    });
+    assert_eq!(
+        string_member(&new_entry, "ResourceId"),
+        "vpc-00000000000000025",
+        "case \"after one more VPC becomes known\": the new entry must be the VPC the write \
+         named, got {new_entry}"
+    );
+    let order_after: Vec<String> = after
+        .iter()
+        .map(|item| string_member(item, "ResourceId"))
+        .collect();
+    let held_after = router.held_vpc_ids();
+    let mut by_rule_after: Vec<String> = held_after.clone();
+    by_rule_after.extend(
+        order_after
+            .iter()
+            .filter(|resource_id| !held_after.contains(resource_id))
+            .cloned(),
     );
     assert_eq!(
-        string_member(&after[listed.len()], "ResourceId"),
-        "vpc-00000000000000025",
-        "case \"after one more VPC becomes known\": the new VPC must be the entry added, got {after:?}"
+        order_after, by_rule_after,
+        "case \"after one more VPC becomes known\": the inventory's VPCs must lead, then the \
+         VPCs only a record names"
     );
 }
 

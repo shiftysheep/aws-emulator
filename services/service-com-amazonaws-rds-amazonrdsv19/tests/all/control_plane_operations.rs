@@ -42,6 +42,8 @@ use service_com_amazonaws_rds_amazonrdsv19::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::cluster_automated_backup_arn_resource_id::assert_arn_form;
+
 use crate::db_instances::{
     call, emulator, expect_error, expect_ok, optional_text, subtrees, text, texts,
     wait_for_settle, REGION,
@@ -2195,14 +2197,15 @@ async fn cluster_automated_backups_are_projected_from_the_cluster_they_are_of() 
             "true",
             "case {case:?}: {reported}"
         );
-        // The ARN names the backup by the SOURCE CLUSTER's own resource id: the resource-id
-        // segment of a `cluster-auto-backup` ARN is the `DbClusterResourceId` the same
-        // envelope reports, of the Region the source cluster was created in.
-        let arn = text(&reported, "DBClusterAutomatedBackupsArn");
-        assert_eq!(
-            arn,
-            format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster-auto-backup:{resource_id}"),
-            "case {case:?}: expected a cluster-auto-backup ARN carrying {resource_id}: {arn}"
+        // The ARN names the backup by the BACKUP's own id: the resource-id segment of a
+        // `cluster-auto-backup` ARN is that id rather than the `DbClusterResourceId` the same
+        // envelope reports, and it is scoped to the Region the source cluster was created in
+        // — asserted through the one reading of that form
+        // (`crate::cluster_automated_backup_arn_resource_id`).
+        let arn = assert_arn_form(case, "the active backup's report", REGION, &reported);
+        assert!(
+            arn.contains(":cluster-auto-backup:"),
+            "case {case:?}: the report names the backup by its own ARN: {reported}"
         );
         assert_eq!(
             texts(&reported, "EarliestTime").len(),

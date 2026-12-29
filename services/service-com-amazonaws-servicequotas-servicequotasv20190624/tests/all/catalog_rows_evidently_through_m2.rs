@@ -96,9 +96,10 @@ const ROWS: &[PublishedRow] = &[
     .fixed()
     .describe("The maximum number of Suppression Rules allowed per account."),
     // kendra — two query planes, the extracted-text SIZE (published in megabytes and as a HARD
-    // limit of ingestion) and the user-group list of a query attribute, beside the thesauri and
-    // developer-edition indexes of the account, whose own sentences no source available here
-    // states.
+    // limit of ingestion) and the user-group list of a query attribute, beside the thesauri of
+    // an index, whose own sentence no source available here states, and the developer-edition
+    // indexes of the account (whose sentence `published_rows_kendra_through_lookoutvision.rs`
+    // pins).
     published_row(
         "kendra",
         "L-740FA277",
@@ -208,8 +209,8 @@ const ROWS: &[PublishedRow] = &[
     .fixed(),
     published_row("lex", "L-3D56827F", "Custom slot types per bot locale (V2)", 100.0).fixed(),
     // license-manager — the three sentences this service publishes as a TOTAL rather than a
-    // maximum, the rules of a ruleset being a hard limit, beside three planes whose own
-    // sentences no source available here states.
+    // maximum, the rules of a ruleset being a hard limit, beside three planes whose sentences
+    // `published_rows_kendra_through_lookoutvision.rs` pins beside the rest of their classes.
     published_row(
         "license-manager",
         "L-30F617EC",
@@ -248,7 +249,9 @@ const ROWS: &[PublishedRow] = &[
         "L-D603D41E",
         "License asset groups per account",
         25.0,
-    ),
+    )
+    .fixed()
+    .describe("Total number of license asset groups that can be created per account."),
     // logs — the BURST plane of one operation, which publishes no window and no series, beside
     // the sustained rate of another, metered by that operation's own call count under the
     // service's AWS/Usage name; both are published as HARD limits, and the Live Tail session

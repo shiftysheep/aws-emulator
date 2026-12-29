@@ -92,6 +92,10 @@ pub mod recorded_response_members;
 /// the recorded elements above are written at, from the other side.
 pub mod empty_tag_sets;
 
+/// The fractional-second WIDTH every instant of a response leaves this service at, applied at
+/// that same seam: the fixed millisecond form EC2 renders a timestamp member in.
+pub mod reported_timestamps;
+
 /// The resources an EC2 request ADDRESSES, as the ARNs IAM judges its action against: what
 /// [`authorization_refusal`] reads out of the request so the gate can decide an action that
 /// supports resource-level permissions.
@@ -402,12 +406,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // refusals this service's HANDLERS give for the rules the model cannot express
             // are a different path and already carry EC2's own codes (`crate::state`).
             Refusal::Invalid(violations) => {
+                // EC2's own code and sentence for this refusal, where this service has them:
+                // read first, because it is also what says whether the refusal is the SERVICE's
+                // own request validation or a rule the model alone imposes
+                // ([`parameter_refusals::ec2_refusal`]).
+                let worded_by_this_service = parameter_refusals::ec2_refusal(violations);
                 // The `DryRun` PROBE, which stands in front of this whole refusal: the flag is
                 // answered without the request being made, so a value the request stated is
                 // never held to the rules the model declares for it — the verdict is stated
                 // around dispatch, where the request is at hand ([`dry_run`]), and this is
                 // where the refusal it stands in front of becomes known.
-                dry_run::refused_against_a_modelled_value(violations);
+                dry_run::refused_against_a_modelled_value(
+                    violations,
+                    worded_by_this_service.is_some(),
+                );
                 // The RESOURCE the request names first: EC2 resolves the resource a request is
                 // OF — the form of its id, then whether the account holds anything under it —
                 // before it answers for the request's own parameter values, so a request that
@@ -420,7 +432,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 // constraints is still refused with this parameter's own sentence
                 // ([`parameter_refusals::ec2_refusal`]).
                 resolution_order::unresolved_resource_refusal(&*self.envelope.engine)
-                    .or_else(|| parameter_refusals::ec2_refusal(violations))
+                    .or(worded_by_this_service)
             }
             // Authentication is the framework's answer to give, not this service's, and a
             // refusal carrying no violation has nothing for this service to name.
@@ -916,10 +928,18 @@ impl ServerProtocol for Ec2QueryEnvelope {
         // the `tagSet` of a reported shape that holds no tags ([`empty_tag_sets`]), which
         // the framework's writer renders as the empty element for a tag list that is
         // present and empty.
+        // And the same seam is where the WIDTH of every instant the body reports is settled:
+        // EC2 renders a timestamp member as ISO 8601 UTC with exactly three fractional-second
+        // digits, where the framework's writer prints whatever width the value happens to
+        // carry ([`reported_timestamps`]). Stated here, where every success body of this
+        // service is written, so one operation's `createTime` and another's `startTime`
+        // cannot leave in two forms.
         let recorded = recorded_response_members::RecordedMembersRef(body, operation_name);
         let without_empty_tag_sets = empty_tag_sets::WithoutEmptyTagSets(&recorded);
+        let at_this_services_precision =
+            reported_timestamps::in_this_services_precision(&without_empty_tag_sets);
         let mut response = self.inner.serialize_output(
-            &DecimalFloatsRef(&without_empty_tag_sets),
+            &DecimalFloatsRef(&at_this_services_precision),
             output_schema,
             operation_name,
             success_status,
@@ -1394,8 +1414,12 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
         // in front of their refusal ([`dry_run`]). It is stated here because that refusal is
         // found while the input is BUILT, which leaves no handler to answer the flag from its
         // own place in its own sequence — and a request the framework accepted reaches this
-        // with nothing recorded, so its operation's own answer stands.
-        if let Some(verdict) = dry_run::verdict_for_a_refused_probe(req) {
+        // with nothing recorded, so its operation's own answer stands. The operation's name is
+        // read for the same reason the gate above reads it: an operation that answers the probe
+        // only once it has read the request's own values keeps the refusal it was given.
+        if let Some(verdict) = modeled_operation_key(svc, req)
+            .and_then(|operation| dry_run::verdict_for_a_refused_probe(req, operation))
+        {
             response = verdict;
         }
         // The PARAMETER BINDER's own refusal, answered last because it is found while the

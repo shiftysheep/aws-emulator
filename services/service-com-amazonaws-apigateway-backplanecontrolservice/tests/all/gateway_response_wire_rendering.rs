@@ -396,7 +396,7 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
     // ends at the document, the refusals the EDGE itself writes, whose bodies carry no space,
     // the class the gateway sets NO error message for, whose
     // body is the JSON literal `null` the response type's own default template renders, and the
-    // one class whose own default body AWS terminates with a line feed.
+    // class a path the deployment holds no method for is answered through.
     let cases = [
         Case {
             name: "a TOKEN authorizer that produced no decision",

@@ -1458,9 +1458,9 @@ async fn a_stream_batch_past_the_default_without_a_batching_window_is_refused() 
 
 /// RULE: the same batching rule is checked against what an UPDATE would leave the pipe
 /// with, so an update that leaves a stream-sourced pipe batching past its default without a
-/// window is refused and changes nothing — while one whose stored configuration already
-/// carries the window its batch needs is accepted, because an update changes only the members
-/// it states.
+/// window is refused and changes nothing — and because the parameters object an update names
+/// is written whole, the window that makes the batch legal has to be stated in that same
+/// object rather than left to the stored configuration.
 #[tokio::test]
 async fn an_update_into_a_batch_past_the_default_without_a_window_changes_nothing() {
     // (the case and pipe name, the source, the parameters the pipe is created with, the
@@ -1495,10 +1495,9 @@ async fn an_update_into_a_batch_past_the_default_without_a_window_changes_nothin
         ),
         (
             // The same move on a Kinesis stream whose window the update does not state: the
-            // batch the update states is past the default and the window the create stated is
-            // a member this request says nothing about, so the configuration it leaves still
-            // carries both and the rule is satisfied.
-            "windowkeptbatchupdate",
+            // object the update names is written whole, so the window the create stated is
+            // dropped and the configuration the update would leave waits on nothing.
+            "windowdroppedbatchupdate",
             SOURCE_KINESIS,
             json!({
                 "KinesisStreamParameters": {
@@ -1510,6 +1509,29 @@ async fn an_update_into_a_batch_past_the_default_without_a_window_changes_nothin
             json!({
                 "RoleArn": ROLE,
                 "SourceParameters": {"KinesisStreamParameters": {"BatchSize": 500}},
+            }),
+            true,
+        ),
+        (
+            // The same stream with the window RESTATED beside the batch: accepted, because
+            // the object the update writes says how long the service may wait.
+            "windowrestatedbatchupdate",
+            SOURCE_KINESIS,
+            json!({
+                "KinesisStreamParameters": {
+                    "StartingPosition": "LATEST",
+                    "BatchSize": 10,
+                    "MaximumBatchingWindowInSeconds": 5,
+                },
+            }),
+            json!({
+                "RoleArn": ROLE,
+                "SourceParameters": {
+                    "KinesisStreamParameters": {
+                        "BatchSize": 500,
+                        "MaximumBatchingWindowInSeconds": 5,
+                    },
+                },
             }),
             false,
         ),
@@ -1554,8 +1576,8 @@ async fn an_update_into_a_batch_past_the_default_without_a_window_changes_nothin
         if !refused {
             assert_eq!(
                 answered.status, 200,
-                "case {case:?}: the configuration the update leaves names the window its \
-                 batch needs, so it must be accepted, got {answered:?}"
+                "case {case:?}: the object the update writes names the window its batch \
+                 needs, so it must be accepted, got {answered:?}"
             );
             continue;
         }

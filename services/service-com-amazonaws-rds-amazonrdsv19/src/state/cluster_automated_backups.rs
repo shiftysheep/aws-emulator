@@ -209,55 +209,92 @@ impl RetainedClusterBackupRecord {
     }
 }
 
-/// `arn:aws:rds:<region>:<account>:cluster-auto-backup:<DbClusterResourceId>` — the ARN
+/// `arn:aws:rds:<region>:<account>:cluster-auto-backup:cluster-backup-<token>` — the ARN
 /// form `DBClusterAutomatedBackupsArn` publishes.
+///
+/// The resource-id segment is the automated backup's OWN id
+/// ([`cluster_automated_backup_id`]), the form the model's one example of an ARN of this
+/// resource type writes it in, and not the `DbClusterResourceId` of the cluster the backup
+/// was taken of — that id is a member of the same envelope, and the two name different
+/// resources. It is not the `ab-` id of the DB INSTANCE plane either
+/// ([`instance_automated_backups_arn`]), which is that plane's own form; each plane names its
+/// backup by the id that plane publishes.
 ///
 /// A function of the source cluster's Region and its resource id, which "can't be changed and
 /// … is unique to an Amazon Web Services Region": one cluster has one automated backup, so
-/// the ARN is derived rather than minted beside it, and it still names the same backup after
-/// the cluster is deleted. The resource-id segment IS that cluster resource id — the same
-/// value the envelope reports beside the ARN as `DbClusterResourceId` — so a client that
-/// parses the ARN recovers the source cluster, and one that matches the ARN against that
-/// member finds the two agree. It is NOT the separate `ab-` automated-backup id of the DB
-/// INSTANCE plane ([`instance_automated_backups_arn`]), which is that plane's own form. The
-/// cluster's id reads back out of the ARN by taking the segment
-/// ([`cluster_resource_id_named_by`]).
+/// the ARN is derived rather than minted beside it, it is one value on every read, and it
+/// still names the same backup after the cluster is deleted.
 ///
 /// The one reading of that form, shared by the live cluster's
 /// projection ([`DbClusterRecord::automated_backup_arn`]) and by the retained record above,
-/// so a caller that read the ARN from either finds the same backup.
+/// so a caller that read the ARN from either finds the same backup. What a caller sends that
+/// ARN back in is resolved against this service's own state
+/// ([`ComAmazonawsRdsAmazonrdsv19State::cluster_resource_id_named_by`]).
 pub fn cluster_automated_backup_arn(region: &str, resource_id: &str) -> String {
     emulator_server::emulator_arn(
         ARN_NAMESPACE,
         region,
-        &format!("{CLUSTER_AUTOMATED_BACKUP_RESOURCE}:{resource_id}"),
+        &format!(
+            "{CLUSTER_AUTOMATED_BACKUP_RESOURCE}:{}",
+            cluster_automated_backup_id(region, resource_id)
+        ),
     )
 }
+
+/// The id of the automated backup of the DB cluster whose immutable `DbClusterResourceId` is
+/// `resource_id` in `region`: [`CLUSTER_AUTOMATED_BACKUP_ID_PREFIX`] and a fixed-width
+/// lowercase hexadecimal token.
+///
+/// That prefix and that alphabet are the ones the model's own example of a
+/// `cluster-auto-backup` ARN writes this resource's id in, and the alphabet the ARN of the
+/// neighbouring backup resource pins in its own pattern
+/// ([`cluster_group_automated_backup_id`]); the width is what the 16 opaque bytes a resource
+/// of this service is identified by render to in it.
+///
+/// DERIVED from the source cluster's Region and resource id rather than minted beside it, for
+/// the reason [`cluster_automated_backup_arn`] gives: one cluster has one automated backup,
+/// the resource id "can't be changed", so the id is stable across every read and still names
+/// the same backup after the cluster that owned it is gone. Two Regions name the backups they
+/// each hold by ids of their own, since the Region is part of what the token is a function of.
+pub fn cluster_automated_backup_id(region: &str, resource_id: &str) -> String {
+    format!(
+        "{CLUSTER_AUTOMATED_BACKUP_ID_PREFIX}{}",
+        super::minted_hex(
+            &format!("db-cluster-automated-backup:{region}:{resource_id}"),
+            CLUSTER_AUTOMATED_BACKUP_ID_TOKEN_LEN
+        )
+    )
+}
+
+/// The prefix the id of a DB cluster's automated backup carries, as the model's own example of
+/// a `cluster-auto-backup` ARN writes it.
+///
+/// `pub` because it is the form every surface that publishes such an ARN answers, so a caller
+/// of this crate reads the prefix from the one place that writes it.
+pub const CLUSTER_AUTOMATED_BACKUP_ID_PREFIX: &str = "cluster-backup-";
+
+/// How many characters the token behind that prefix carries: the width 16 opaque bytes render
+/// to in lowercase hexadecimal, the same width the cluster-group plane writes its own backup
+/// id's token in ([`cluster_group_automated_backup_id`]).
+pub const CLUSTER_AUTOMATED_BACKUP_ID_TOKEN_LEN: usize = 32;
 
 /// The resource type of a cluster automated backup's ARN.
 const CLUSTER_AUTOMATED_BACKUP_RESOURCE: &str = "cluster-auto-backup";
 
-/// The segment a cluster automated backup's ARN carries its source cluster's resource id
-/// behind, which is what that id is read back out of the ARN after.
+/// The segment a cluster automated backup's ARN carries its own id behind, which is what that
+/// id is read back out of the ARN after.
 const CLUSTER_AUTOMATED_BACKUP_ARN_SEGMENT: &str = ":cluster-auto-backup:";
 
-/// The source cluster's `DbClusterResourceId` that `value` names, whichever of the two
-/// spellings the operations that resolve a cluster automated backup accept it in: the resource
-/// id itself, or the backup's own ARN — "the DbClusterResourceId value of the source DB cluster
-/// or the Amazon Resource Name (ARN) of the automated backups"
-/// (`DeleteDBClusterAutomatedBackup`), which is also the pair the report's
-/// `db-cluster-resource-id` filter matches.
+/// The automated backup's own id that `value` names, when `value` is an ARN of that resource
+/// type: everything behind its [`CLUSTER_AUTOMATED_BACKUP_ARN_SEGMENT`]. `None` for a value
+/// that is no such ARN, and for one whose segment is EMPTY, which names no backup at all.
 ///
-/// The ARN carries that very resource id as its own resource-id segment
-/// ([`cluster_automated_backup_arn`]), so reading one back is taking the segment: minting and
-/// parsing are the ONE rule, and the ARN this service hands out is the ARN it resolves. A
-/// value that is no such ARN is the id itself, and whether it names a backup is the lookup's
-/// question; an ARN whose segment is EMPTY names no id at all, so the value stands as written,
-/// which resolves to nothing.
-pub fn cluster_resource_id_named_by(value: &str) -> String {
+/// Reading an id back out of the ARN is taking that segment, so minting and parsing are the
+/// ONE rule and the ARN this service hands out is the ARN it reads.
+pub fn cluster_automated_backup_id_named_by(value: &str) -> Option<&str> {
     match value.rsplit_once(CLUSTER_AUTOMATED_BACKUP_ARN_SEGMENT) {
-        Some((_, resource)) if !resource.is_empty() => resource.to_string(),
-        _ => value.to_string(),
+        Some((_, id)) if !id.is_empty() => Some(id),
+        _ => None,
     }
 }
 
@@ -322,6 +359,60 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         self.retained_cluster_backups_in(region)
             .into_iter()
             .find(|backup| backup.resource_id.eq_ignore_ascii_case(resource_id))
+    }
+
+    /// The source cluster's `DbClusterResourceId` that `value` names, whichever of the two
+    /// spellings the operations that resolve a cluster automated backup accept it in: the
+    /// resource id itself, or the backup's own ARN — "the DbClusterResourceId value of the
+    /// source DB cluster or the Amazon Resource Name (ARN) of the automated backups"
+    /// (`DeleteDBClusterAutomatedBackup`).
+    ///
+    /// The ARN names the backup by an id of the backup's OWN
+    /// ([`cluster_automated_backup_id`]), so reading one back is resolving that id against
+    /// this Region's own state: the one source cluster whose backup THIS Region names by that
+    /// id, whether the backup is the `active` one of a cluster the store still holds, the
+    /// `retained` record a delete left behind, or one this Region held and holds no more
+    /// ([`Self::once_held_cluster_automated_backup`]) — which is what lets a repeat delete
+    /// naming the ARN still be refused as backups that are gone. The ARN's own Region segment
+    /// is not what the lookup keys on: the request's Region is, since RDS is regional and the
+    /// store answers only for the Region the request was signed for.
+    ///
+    /// A value that is no such ARN is the resource id itself, and whether it names a backup is
+    /// the lookup's question; an ARN this Region knows no backup of stands as written, which
+    /// resolves to nothing.
+    pub fn cluster_resource_id_named_by(&self, region: &str, value: &str) -> String {
+        let Some(backup_id) = cluster_automated_backup_id_named_by(value) else {
+            return value.to_string();
+        };
+        self.cluster_resource_ids_with_automated_backups_in(region)
+            .into_iter()
+            .find(|resource_id| {
+                cluster_automated_backup_id(region, resource_id).eq_ignore_ascii_case(backup_id)
+            })
+            .unwrap_or_else(|| value.to_string())
+    }
+
+    /// Every `DbClusterResourceId` of `region` this store names a cluster automated backup
+    /// by, or named one by: the clusters holding their own `active` backup, the retained
+    /// records, and the ids the Region remembers holding a backup for
+    /// ([`Self::forget_cluster_automated_backup`]). Bounded by those three ranges' own
+    /// bounds.
+    fn cluster_resource_ids_with_automated_backups_in(&self, region: &str) -> Vec<String> {
+        self.clusters_in(region)
+            .into_iter()
+            .filter(|cluster| cluster.reports_own_automated_backup())
+            .map(|cluster| cluster.resource_id.clone())
+            .chain(
+                self.retained_cluster_backups_in(region)
+                    .into_iter()
+                    .map(|backup| backup.resource_id.clone()),
+            )
+            .chain(
+                self.forgotten_cluster_backup_ids_in(region)
+                    .into_iter()
+                    .map(|(resource_id, _)| resource_id),
+            )
+            .collect()
     }
 
     /// The DB cluster of `region` whose own `active` automated backup is the one

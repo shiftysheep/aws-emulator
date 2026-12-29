@@ -2007,7 +2007,10 @@ async fn each_stored_chunk_is_a_matroska_document_of_its_own() {
 }
 
 /// The `AWS_KINESISVIDEO_*` tag sets a `GetMedia` payload carries, one per delivered
-/// chunk, found by scanning for the framing element the response adds after each chunk.
+/// chunk, found by scanning for the framing element wherever the chunk it belongs to
+/// carries it — inside that chunk's own Segment for a chunk stored as a Matroska
+/// document, after the chunk for stored bytes that are no document at all
+/// (`crate::get_media::split_payload`).
 fn tags_of(payload: &[u8]) -> Vec<Vec<(String, String)>> {
     let mut found = Vec::new();
     for offset in 0..payload.len() {

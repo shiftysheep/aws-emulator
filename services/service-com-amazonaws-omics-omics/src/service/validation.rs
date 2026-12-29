@@ -30,7 +30,12 @@
 //! * one enumerated type admits a value the shipped model does not yet declare, and the
 //!   clause names the set the SERVICE publishes rather than the set the schema carries
 //!   ([`PUBLISHED_ENUM_VALUE_SETS`]). That is reference data about the type, keyed by the
-//!   declared set, so it holds for every member targeting it.
+//!   declared set, so it holds for every member targeting it;
+//! * a COLLECTION member's `@length` clause states the collection the request carried where
+//!   that collection is determined by its size alone — an empty list is `[]` and an empty map
+//!   `{}` — rather than the `<n> items` / `<n> entries` summary the validating walk writes in
+//!   place of a value it has no text for. That is a rendering of the collection CLASS and not
+//!   of one member, so it holds wherever a length bound reaches a collection of this model.
 //!
 //! The envelope, the clause, the member paths, the `@pattern` rendering (the expression
 //! without the whole-value anchors the model wraps it in) and every constraint class's
@@ -40,7 +45,7 @@
 
 use service_common::validation_message::{
     aws_validation_refusal_withholding_violations, in_hashed_enum_order, in_stated_enum_order,
-    StatedEnumValueSets,
+    quoting_an_empty_submitted_collection, StatedEnumValueSets,
 };
 use smithy_server_runtime::{Refusal, Refused, Violation};
 
@@ -58,12 +63,16 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
     // the service publishes for that type, then the order its table of them is walked — so
     // only the values and their order move and every other violation class comes back
     // untouched. Doing it on the one refusal this service states is what makes the listing
-    // hold for every enum of this model.
+    // hold for every enum of this model. A collection's own `@length` clause is restated here
+    // for the same reason: the collection AWS quotes is this service's rendering of every
+    // collection of this model, whether the violation came from the validating walk or from a
+    // constraint that walk cannot reach ([`super::union_member_constraints`]).
     let stated = Refusal::Invalid(
         violations
             .iter()
             .map(|violation| in_stated_enum_order(violation, PUBLISHED_ENUM_VALUE_SETS))
             .map(|violation| in_hashed_enum_order(&violation))
+            .map(quoting_an_empty_submitted_collection)
             .collect(),
     );
     aws_validation_refusal_withholding_violations(&stated, states_no_value)
@@ -283,6 +292,43 @@ mod tests {
             assert_eq!(
                 message, expected,
                 "case {label:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// A COLLECTION member's `@length` clause states the collection the request carried where
+    /// its size determines what that collection was — an empty list and an empty map — and
+    /// names the member and the requirement alone where it does not, because a collection of
+    /// any other size has no rendering the walk's own summary of it supplies. The rule holds
+    /// over whatever found the violation: the summary is the one interchange form both the
+    /// walk and a handler state a collection by.
+    #[tokio::test]
+    async fn an_empty_collections_length_clause_states_the_collection() {
+        // (what the collection was summarised as, the value half of the clause stated for it)
+        for (summarised, value) in [
+            ("0 items", "Value '[]'"),
+            ("0 entries", "Value '{}'"),
+            ("101 items", "Value"),
+            ("51 entries", "Value"),
+        ] {
+            let message = stated(
+                "StartRunBatch",
+                Violation {
+                    path: "batchRunSettings.inlineSettings".to_owned(),
+                    kind: ViolationKind::MinLength(1),
+                    value: Some(summarised.to_owned()),
+                    sensitive: false,
+                },
+            )
+            .await;
+            let expected = format!(
+                "1 validation error detected: {value} at 'batchRunSettings.inlineSettings' \
+                 failed to satisfy constraint: Member must have length greater than or equal \
+                 to 1"
+            );
+            assert_eq!(
+                message, expected,
+                "case {summarised:?}: expected {expected:?}, got {message:?}"
             );
         }
     }

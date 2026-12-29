@@ -134,7 +134,7 @@ const DESCRIPTOR_ROWS: &[DescriptorRow] = &[
         connection_type: "VERTICA",
         path: &["AthenaConnectionProperties", "spill_kms_key_id"],
         published: &[
-            ("DisplayName", "Spill KMS Key ID"),
+            ("DisplayName", "KMS Key ID"),
             ("Description", "KMS Key ID."),
             ("Order", "1"),
             (
@@ -283,7 +283,7 @@ async fn a_read_publishes_the_form_the_catalog_records() {
     let spill_key = &vertica["AthenaConnectionProperties"]["spill_kms_key_id"];
     assert_eq!(
         spill_key["Validations"][0]["Description"].as_str(),
-        Some("Entry must match the regular expression."),
+        Some("Entry must be a valid KMS key ID"),
         "case \"the key the spill is encrypted with\": got {spill_key}"
     );
     let pattern = spill_key["Validations"][0]["Patterns"][0]
@@ -291,13 +291,15 @@ async fn a_read_publishes_the_form_the_catalog_records() {
         .unwrap_or_else(|| panic!("the form must publish its pattern, got {spill_key}"));
     let compiled = regex::Regex::new(pattern)
         .unwrap_or_else(|error| panic!("the published pattern must compile, got {pattern:?} ({error})"));
+    // The ways a KEY is named to the engine that encrypts the spill with it: the key's own
+    // identifier and the ARN of a key, and neither an alias of one nor a value that is no key.
     for (value, matches) in [
         ("1234abcd-12ab-34cd-56ef-1234567890ab", true),
-        ("alias/spill", true),
         (
             "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab",
             true,
         ),
+        ("alias/spill", false),
         ("not a key", false),
     ] {
         assert_eq!(

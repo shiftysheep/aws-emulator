@@ -29,7 +29,9 @@
 //! in-process callback ([`caller_organization_id`]). A caller that belongs to an organization
 //! and has not enabled the integration is not integrated with it, and therefore not entitled
 //! to what it holds
-//! ([`ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::entitled_organization`]).
+//! ([`ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::entitled_organization`]),
+//! and the refusal it is given names the organization the call was judged against
+//! ([`not_authorized_for_organization`]).
 //!
 //! [key]: crate::ops::types::PREFERENCE_KEY_VALUES
 
@@ -84,33 +86,41 @@ pub async fn caller_organization_id(
     answer.organization?.id
 }
 
-/// `AccessDeniedException`'s own documented sentence (`smithy_query(query="shape",
-/// shape="AccessDeniedException")`): what this service states when the caller is entitled to
-/// no organization AT ALL, there being none to name — a standalone account, which no
-/// organizational record of any kind belongs to.
-pub const INSUFFICIENT_ACCESS_SENTENCE: &str =
-    "User does not have sufficient access to perform this action.";
+/// The organization this surface evaluates a caller against when AWS Organizations reports no
+/// organization for the account.
+///
+/// "Organizational Profiles are scoped to an AWS Organization … The organization is inferred
+/// from the caller's identity" (`smithy_query(query="doc",
+/// shape="CreateAgentOrganizationalProfile")`), so the organizational surface always has an
+/// organization it judges a caller against, and the only identity a request carries here is
+/// the account it is served for ([`::engine::emulator_account_id`]) — rendered in the
+/// published organization-id form (`o-` followed by the account's own characters) so a
+/// refusal quoting it reads as the organization identifier it is. Nothing is minted or
+/// stored: this is the identity the refusal names, never a record of AWS Organizations'.
+pub fn inferred_organization_id() -> String {
+    format!("o-{}", ::engine::emulator_account_id())
+}
 
 /// How this service states that the caller may not act on the organization it belongs to:
 /// the modelled `AccessDeniedException` (HTTP 403), whose message names that organization and
-/// nothing else — or, for an account that belongs to none, the sentence the shape itself
-/// documents ([`INSUFFICIENT_ACCESS_SENTENCE`]).
+/// nothing else.
 ///
-/// The organization sentence carries no failure-class tag, unlike the refusals this service
-/// words for a resource it could not resolve or a value it could not accept
-/// ([`tagged_message`]): the recorded refusal of an unentitled caller states it bare, and its
-/// only variable part is the organization id, which is read from the service that OWNS that
-/// record rather than from the request.
+/// The organization named is the one AWS Organizations reports for the calling account
+/// ([`caller_organization_id`]), and the one this surface infers from the caller's identity
+/// ([`inferred_organization_id`]) where that service reports none: a caller refused by the
+/// organizational surface is told WHICH organization the call was judged against either way,
+/// which is what a refusal naming no organization at all cannot say.
+///
+/// The sentence carries no failure-class tag, unlike the refusals this service words for a
+/// resource it could not resolve or a value it could not accept ([`tagged_message`]): the
+/// recorded refusal of an unentitled caller states it bare, and its only variable part is the
+/// organization id.
 pub fn not_authorized_for_organization(
     organization_id: Option<&str>,
 ) -> crate::ops::types::AccessDeniedException {
+    let organization_id = organization_id.map_or_else(inferred_organization_id, str::to_string);
     crate::ops::types::AccessDeniedException {
-        message: match organization_id {
-            Some(organization_id) => {
-                format!("Caller is not authorized for organization {organization_id}")
-            }
-            None => INSUFFICIENT_ACCESS_SENTENCE.to_string(),
-        },
+        message: format!("Caller is not authorized for organization {organization_id}"),
     }
 }
 
@@ -164,7 +174,8 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
     /// (`CreateAgentOrganizationalProfile` doc), and that integration is the one preference
     /// `PreferenceKey` publishes: a caller that has not enabled it is not integrated with its
     /// organization, so it is not entitled to anything that organization holds and the
-    /// refusal says so ([`not_authorized_for_organization`]). Enabling it
+    /// refusal says so, naming the organization the caller was judged against
+    /// ([`not_authorized_for_organization`]). Enabling it
     /// (`PutAgentPreferences`) is what makes the caller entitled, and disabling it takes the
     /// entitlement away again; an account that belongs to NO organization is entitled to none
     /// whatever its preferences say.
@@ -191,8 +202,9 @@ mod tests {
 
     /// The entitlement follows BOTH halves: the organization the owning service reports the
     /// account belongs to, and the integration this service holds the preference for. An
-    /// account that belongs to none is entitled to none, and its refusal names no
-    /// organization because there is none to name.
+    /// account that belongs to none is entitled to none, and its refusal names the
+    /// organization this surface infers from the caller's identity, there being no record of
+    /// one to read.
     #[test]
     fn entitlement_needs_an_organization_and_the_integration() {
         let mut store = ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::default();
@@ -240,12 +252,15 @@ mod tests {
                      belongs to, got {decided:?}"
                 ),
                 Err(denied) => {
-                    let expected = match belongs_to {
-                        Some(organization) => {
-                            format!("Caller is not authorized for organization {organization}")
-                        }
-                        None => INSUFFICIENT_ACCESS_SENTENCE.to_string(),
-                    };
+                    // Every refusal of the organizational surface names an organization: the
+                    // one the account belongs to, or the one inferred from the caller's
+                    // identity where it belongs to none, spelled out here from the emulator's
+                    // one account constant rather than read back out of the code under test.
+                    let named = belongs_to.map_or_else(
+                        || format!("o-{}", ::engine::emulator_account_id()),
+                        str::to_string,
+                    );
+                    let expected = format!("Caller is not authorized for organization {named}");
                     assert_eq!(
                         denied.message, expected,
                         "case {case:?}: expected the refusal {expected:?}, got {denied:?}"

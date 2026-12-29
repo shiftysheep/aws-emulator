@@ -30,16 +30,23 @@
 //! refused as the write is taken rather than left to surface on an invocation — or never:
 //!
 //! * this account and Region hold no key the identifier resolves to;
-//! * the key is an ASYMMETRIC key, whose material is a key pair performing public-key
-//!   cryptography, so no data key is ever generated under it ([`asymmetric_kms_key_refusal`]);
+//! * the key is not a SYMMETRIC ENCRYPTION key — its material is a key pair performing
+//!   public-key cryptography, or it is a MAC key, which authenticates rather than encrypts —
+//!   so no data key is ever generated under it ([`asymmetric_kms_key_refusal`]);
 //! * the key is in a `KeyState` that admits no cryptographic use at all — disabled, pending
 //!   deletion, still being created — so the key exists but cannot be used, and the identical
 //!   write is taken once its owner enables it.
 //!
 //! The kind of key is judged ahead of the state it is in, because the kind is what the key IS:
-//! no state a caller could move an asymmetric key into would make it one this service can
+//! no state a caller could move a key of the wrong kind into would make it one this service can
 //! encrypt under, while a key of the right kind in a state that admits no use is refused only
 //! for as long as it stays in it.
+//!
+//! EVERY kind that is not a symmetric encryption key is refused in the ONE sentence that states
+//! the requirement — the service tells the caller it requires symmetric keys to encrypt and
+//! decrypt its data at rest — because what the caller has to correct is the same in each case:
+//! the key spec is unusable, whichever unusable spec it is. It is not worded as a key this
+//! service cannot reach, which would send a caller to re-grant access it already holds.
 //!
 //! ## Only an identifier that could name a key is resolved at all
 //!
@@ -78,12 +85,14 @@ pub fn kms_key_refusal(kms_key_arn: &str) -> String {
     )
 }
 
-/// How EventBridge Scheduler words a refusal of a write whose customer managed key is an
-/// ASYMMETRIC KMS key — one whose material is a key pair, so no data key is ever generated
-/// under it.
+/// How EventBridge Scheduler words a refusal of a write whose customer managed key is not a
+/// SYMMETRIC ENCRYPTION key — one whose material is a key pair, and one that authenticates
+/// rather than encrypts — so no data key is ever generated under it.
 ///
 /// FIXED text around ONE variable part: the key the request named, interpolated as the request
-/// stated it, because that is the reference the client has to correct.
+/// stated it, because that is the reference the client has to correct. The service states the
+/// requirement it holds the key to rather than the particular spec the key carries, so one
+/// sentence words the refusal for every kind of key that is not a symmetric encryption key.
 #[must_use]
 pub fn asymmetric_kms_key_refusal(kms_key_arn: &str) -> String {
     format!(
@@ -109,8 +118,9 @@ pub fn unusable_kms_key_refusal(kms_key_arn: &str, key_state: &str) -> String {
 }
 
 /// Refuse a write whose `KmsKeyArn` names a key this service could not encrypt a schedule
-/// under: one KMS answers this account and Region hold none of, one whose key material is a
-/// key pair, and one in a key state that admits no cryptographic use (see the module docs).
+/// under: one KMS answers this account and Region hold none of, one that is not a symmetric
+/// encryption key, and one in a key state that admits no cryptographic use (see the module
+/// docs).
 ///
 /// `None` for a write that states no key at all, which asks for no customer managed key and so
 /// has nothing to resolve, for a value that names no key KMS could hold, which has nothing to
@@ -133,16 +143,15 @@ pub async fn kms_key_violation(
     match ::service_common::kms_key::described_key(ctx, region, key_arn).await {
         ::service_common::kms_key::KeyAnswer::Absent => Some(kms_key_refusal(key_arn)),
         ::service_common::kms_key::KeyAnswer::Described(described) => {
-            if described.is_asymmetric() {
+            // EVERY kind of key no data key can be generated under — a key pair of any spec, a
+            // MAC key, a key whose usage is not encryption — fails the ONE requirement this
+            // service holds a schedule's key to, so one sentence states it for all of them.
+            if !described.is_symmetric_encryption() {
                 return Some(asymmetric_kms_key_refusal(key_arn));
             }
-            if let Some(state) = described.state_that_admits_no_use() {
-                return Some(unusable_kms_key_refusal(key_arn, state));
-            }
-            // A key of any other kind no data key can be generated under — a MAC key, a key
-            // whose usage is not encryption — is a key this service cannot reach to encrypt
-            // the schedule with, which is what this sentence states.
-            (!described.is_symmetric_encryption()).then(|| kms_key_refusal(key_arn))
+            described
+                .state_that_admits_no_use()
+                .map(|state| unusable_kms_key_refusal(key_arn, state))
         }
         ::service_common::kms_key::KeyAnswer::Unknown => None,
     }

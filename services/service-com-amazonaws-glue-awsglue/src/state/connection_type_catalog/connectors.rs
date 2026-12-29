@@ -154,6 +154,14 @@ pub struct PropertySpec {
     /// connection-properties documentation that describes the connection type
     /// ([`connection_properties_section_url`]).
     pub documented: bool,
+    /// The create property this descriptor's value is read from where the caller states none
+    /// under this key, where the catalog records one: a driver's own option for the database
+    /// or the schema a job works in is filled from the connection property that names it.
+    /// `None` where the catalog records no such reference.
+    pub reference: Option<&'static str>,
+    /// Whether the value may still be changed once the connection has been created, where the
+    /// catalog records that at all. `None` where it records nothing of it.
+    pub updatable: Option<bool>,
     /// Whether the value is one the connector's own AUTHORIZATION EXCHANGE calls for — a
     /// parameter of the leg that obtains the token — so that it is due of a create stating the
     /// grant that exchange obtains its token by and of no other
@@ -191,6 +199,8 @@ impl PropertySpec {
             format: None,
             order: None,
             documented: false,
+            reference: None,
+            updatable: None,
             due_of_the_connectors_grant: false,
         }
     }
@@ -314,6 +324,23 @@ impl PropertySpec {
         self
     }
 
+    /// The same descriptor, whose value is read from this CREATE PROPERTY where the caller
+    /// states none under the descriptor's own key: a driver's option for the database or the
+    /// schema a job works in is filled from the connection property that names it, so the
+    /// catalog publishes which property that is beside the template the value is written into.
+    pub const fn referencing(mut self, property: &'static str) -> Self {
+        self.reference = Some(property);
+        self
+    }
+
+    /// The same descriptor, of a value a later update may NOT rewrite: the catalog records
+    /// that of a value the service itself fills in for its own exchange, which the caller
+    /// reads and never restates.
+    pub const fn fixed_once_created(mut self) -> Self {
+        self.updatable = Some(false);
+        self
+    }
+
     /// The same descriptor, of a value the connector's own authorization exchange calls for: due
     /// of a create that states the grant that exchange obtains its token by, and of no other.
     pub const fn due_of_the_connectors_grant(mut self) -> Self {
@@ -384,6 +411,12 @@ impl PropertySpec {
         }
         if let Some(documentation_url) = self.documented.then_some(documentation_url) {
             reported = documented(reported, documentation_url);
+        }
+        if let Some(reference) = self.reference {
+            reported.reference = Some(reference.to_string());
+        }
+        if let Some(updatable) = self.updatable {
+            reported.updatable = Some(updatable);
         }
         reported
     }
@@ -956,6 +989,24 @@ const fn entity_name(description: &'static str) -> PropertySpec {
 /// API addresses the entity by, written as its words and the separators a nested one is
 /// addressed through.
 pub(super) const ENTITY_NAME_PATTERN: &str = r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$";
+
+/// The form the entity option of the CRM read over the provider's v1.0 API takes: the entities
+/// that provider's own API publishes and no other name, which is what its row records for the
+/// option instead of the form every entity name is written in ([`ENTITY_NAME_PATTERN`]).
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+const FRESHSALES_ENTITY_PATTERN: &str = "^(sales_accounts|contacts)$";
+
+/// The form the catalog publishes for the authorization endpoint of the collaboration
+/// platform's own provider: the authorize endpoint of ONE tenant on that provider's identity
+/// host, the tenant being the label of the path a create fills in. Recorded per connector, like
+/// every other published form of an address.
+const MICROSOFT_TEAMS_AUTHORIZATION_CODE_URL_PATTERN: &str =
+    r"^https:\/\/login\.microsoftonline\.com\/([-0-9a-zA-Z]+)\/oauth2\/v2.0\/authorize";
+
+/// What that form requires of the value.
+const MICROSOFT_TEAMS_AUTHORIZATION_CODE_URL_VALIDATION: &str =
+    "Entry must be in valid Microsoft Teams Authorization Code URL format.";
 
 /// What that form requires of the value.
 pub(super) const ENTITY_NAME_VALIDATION: &str = "Entry must be in entity name format";
@@ -1579,14 +1630,32 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     )
     .required()
     .credential()]),
-    profile("FRESHSALES").credentials(&[
-        PropertySpec::new("apiKey", "Your Freshsales API key.")
-            .required()
-            .credential(),
-        PropertySpec::new("apiSecretKey", "Your Freshsales API secret key.")
-            .required()
-            .credential(),
-    ]),
+    // The CRM read with the pair of credentials the account issues, under the keys that provider
+    // names them by and with the provider's own instruction for the first of them: one version of
+    // its API a job reads through, and the entities that version publishes.
+    profile("FRESHSALES")
+        .credentials(&[
+            // The provider names the keys it issues itself, and this connector's row publishes
+            // each of them under the key as that provider writes it.
+            PropertySpec::new("apiKey", "Please provide 'token' as value.")
+                .required()
+                .credential()
+                .labelled("apiKey"),
+            PropertySpec::new("apiSecretKey", "Your Freshsales API secret key.")
+                .required()
+                .credential()
+                .labelled("apiSecretKey"),
+        ])
+        .options(&[
+            api_version("Select the Freshsales API version.")
+                .required()
+                .admitting(&[value("v1.0")])
+                .defaulting_to("v1.0"),
+            // The entities of this product a job reads are the ones the provider's own API
+            // publishes, so the form the option's value takes admits those names and no other.
+            entity_name("Select the Freshsales entity a job reads.")
+                .matching(FRESHSALES_ENTITY_PATTERN, ENTITY_NAME_VALIDATION),
+        ]),
     // The delivery platform read with the API key the account issues, under the key the provider
     // names it by: the key itself, the one version of its API a job reads through, and the secret
     // of this cloud every create of such a connection names the credentials in.
@@ -1842,13 +1911,24 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             "https://{SUBDOMAIN}.zendesk.com/oauth/tokens",
             "Zendesk token URL.",
         )])
-        // The connector publishes its own account of the endpoint the user is sent to, which
-        // names the product and the environment of it the published address addresses.
-        .oauth2(&[PropertySpec::new(
-            "AuthorizationCodeUrl",
-            "Select an authentication code URL to access Zendesk Production (default option).",
-        )
-        .published()])
+        // The connector publishes its own account of each endpoint, which names the product and
+        // the environment of it the published address addresses. Both are addressed on the
+        // TENANT's own host, so the value is the caller's to pick rather than one the service
+        // supplies, and the token endpoint — without which no token can be obtained — is due of
+        // every create and matched against the form that provider writes it in.
+        .oauth2(&[
+            PropertySpec::new(
+                "AuthorizationCodeUrl",
+                "Select an authentication code URL to access Zendesk Production (default \
+                 option).",
+            ),
+            PropertySpec::new(
+                "TokenUrl",
+                "Select a token URL to access Zendesk Production (default option).",
+            )
+            .required()
+            .matching(ZENDESK_TOKEN_URL_PATTERN, ZENDESK_TOKEN_URL_VALIDATION),
+        ])
         .asking_for("read write"),
     profile("JIRACLOUD")
         // The site the issues are read from is the tenant's own Atlassian domain, which is what
@@ -2086,6 +2166,16 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         // the authorization exchange rather than on the create.
         .supplied_at_authentication()
         .documented()])
+        // The form the catalog publishes for this provider's authorization endpoint: the
+        // address of the tenant's own authorize endpoint on the provider's identity host, the
+        // tenant being the part of it a create fills in. Recorded per connector, like every
+        // other published form of an address ([`PublishedForm`]).
+        .oauth2(&[PropertySpec::restating("AuthorizationCodeUrl")
+            .published()
+            .matching(
+                MICROSOFT_TEAMS_AUTHORIZATION_CODE_URL_PATTERN,
+                MICROSOFT_TEAMS_AUTHORIZATION_CODE_URL_VALIDATION,
+            )])
         .authorization_urls(&[described_value(
             "https://login.microsoftonline.com/{TENANT_ID}/oauth2/v2.0/authorize",
             "MicrosoftTeams auth code URL.",
@@ -2453,12 +2543,20 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     // key that vendor's own API takes it under: a bearer token the connector presents, or the
     // key pair a store's REST API is called with.
     profile("STRIPE")
-        .credentials(&[PropertySpec::new(
-            "bearerToken",
-            "Your Stripe secret API key, presented as a bearer token.",
-        )
-        .required()
-        .credential()])
+        .options(&[
+            api_version("Select the Stripe API version.")
+                .required()
+                .admitting(STRIPE_API_VERSIONS)
+                .defaulting_to(STRIPE_DEFAULT_API_VERSION),
+            entity_name("Select your Stripe entity."),
+        ])
+        .credentials(&[PropertySpec::new("bearerToken", "Enter your Stripe API key.")
+            .required()
+            .credential()
+            // Recorded: the provider calls the value it issues an API KEY, which is the label
+            // the catalog publishes it under rather than the scheme the connector presents it
+            // in.
+            .labelled("API Key")])
         // Recorded: a create of one of these names the secret its credential is held in.
         .requiring_the_stored_secret(),
     // The store platform whose REST API is called with the consumer key and secret of a key pair
@@ -2478,7 +2576,10 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
                 .admitting(WOOCOMMERCE_API_VERSIONS)
                 .defaulting_to(WOOCOMMERCE_DEFAULT_API_VERSION)
                 .scoped_to(&[DATA_OPERATION_READ, DATA_OPERATION_WRITE]),
-            entity_name("The resource of the WooCommerce REST API a job reads."),
+            // Recorded: the resource of that API is both read and written through this
+            // connector, so the entity option applies to each of those operations.
+            entity_name("The resource of the WooCommerce REST API a job reads.")
+                .scoped_to(&[DATA_OPERATION_READ, DATA_OPERATION_WRITE]),
         ])
         .describing_authentication(&[(
             AUTHENTICATION_TYPE_CUSTOM,
@@ -2487,14 +2588,13 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .credentials(&[
             PropertySpec::new(
                 "consumerKey",
-                "The consumer key of the WooCommerce REST API key pair this connection reads \
-                 the store with.",
+                "Your WooCommerce instance's REST API consumer key.",
             )
             .required()
             .credential(),
             PropertySpec::new(
                 "consumerSecret",
-                "The consumer secret of that WooCommerce REST API key pair.",
+                "Your WooCommerce instance's REST API consumer secret.",
             )
             .required()
             .credential(),
@@ -2599,7 +2699,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .listening_on("3306")
         .in_environments(FEDERATED_JDBC_ENVIRONMENTS),
     profile("POSTGRESQL")
-        .properties(FEDERATED_JDBC_PROPERTIES)
+        .properties(FEDERATED_WAREHOUSE_PROPERTIES)
         .replacing(&[ENFORCE_SSL_PROPERTY])
         .listening_on("5432")
         .in_environments(FEDERATED_JDBC_ENVIRONMENTS),
@@ -2641,13 +2741,15 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             )
             .required()
             .documented(),
+            // RECORDED: the catalog publishes no FORM for either of the cluster's two ports —
+            // unlike the port a database server listens on ([`ENGINE_PORT`]) — so neither
+            // descriptor carries a pattern a client would match the value against.
             PropertySpec::new(
                 "HBASE_PORT",
                 "Enter the port the HBase master node of that cluster serves on.",
             )
             .required()
             .labelled("HBase Port")
-            .matching(PORT_NUMBER_PATTERN, PORT_NUMBER_VALIDATION)
             .documented(),
             PropertySpec::new(
                 "ZOOKEEPER_PORT",
@@ -2655,7 +2757,6 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             )
             .required()
             .labelled("ZooKeeper Port")
-            .matching(PORT_NUMBER_PATTERN, PORT_NUMBER_VALIDATION)
             .documented(),
         ])
         .in_environments(HBASE_ENVIRONMENTS),
@@ -2823,22 +2924,10 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("WORKDAYICEBERGRESTCATALOG")
         .properties(WORKDAY_REST_CATALOG_PROPERTIES)
         .granting(OAUTH2_GRANT_REFRESH_TOKEN)
-        .oauth2(&[
-            PropertySpec::new(
-                "Authorization",
-                "The credential the catalog's own token exchange is called with.",
-            )
-            .credential()
-            .located_in(PROPERTY_LOCATION_HEADER),
-            PropertySpec::new(
-                "Polaris-Realm",
-                "The realm of the catalog that token exchange is addressed in.",
-            )
-            .located_in(PROPERTY_LOCATION_HEADER),
-        ])
+        .oauth2(POLARIS_CATALOG_OAUTH2_PROPERTIES)
         .asking_for(POLARIS_PRINCIPAL_ROLE_SCOPE),
     // The warehouse reached by the connector that addresses it under its own `sf`-prefixed
-    // keys: a connection names the warehouse a statement runs on, the schema it reads and how
+    // keys: a connection names the schema a job reads, the warehouse a statement runs on and how
     // deep the warehouse's own namespace the tables it publishes are addressed through, and
     // what a job states beside them is the time zone its timestamps are read and written in.
     // Its own authorization is the warehouse USER a statement runs as and the key pair that
@@ -2852,7 +2941,11 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .options(&[PropertySpec::new(
             "TIMEZONE",
             "Select the time zone a job's timestamps are read and written in.",
-        )])
+        )
+        .labelled("Time Zone")
+        // The time zone is the one a transfer's timestamps are converted through, so it
+        // applies to a read and to a write alike.
+        .scoped_to(&[DATA_OPERATION_READ, DATA_OPERATION_WRITE])])
         .oauth2(&[
             PropertySpec::new(
                 "USERNAME",
@@ -2883,19 +2976,26 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .properties(FEDERATED_WAREHOUSE_PROPERTIES)
         .replacing(&[ENFORCE_SSL_PROPERTY])
         .listening_on("5439")
-        .in_environments(FEDERATED_JDBC_ENVIRONMENTS),
+        .in_environments(FEDERATED_WAREHOUSE_ENVIRONMENTS),
     // The document stores, reached by the one connection string their driver connects with and
     // publishing the parts of that address, the database their credentials are authenticated
     // against and the encryption of the connection beside it ([`DOCUMENT_STORE_PROPERTIES`]),
-    // on the port such a store's own server listens on.
+    // on the port such a store's own server listens on. The one a FEDERATED CATALOG queries too
+    // is configured in that environment with the connector that query reaches it through
+    // ([`FEDERATED_DOCUMENT_STORE_ENVIRONMENTS`]).
     profile("MONGODB")
         .properties(DOCUMENT_STORE_PROPERTIES)
         .listening_on("27017")
+        // The form this connector's row records for the secret its credentials may be held in:
+        // what the catalog publishes of that value is recorded per connector
+        // ([`ConnectorProfile::secret_form`]), and this row states the ARN form of an identity
+        // resource over the one a row recording none is served.
+        .matching_the_secret(SECRET_ARN_PATTERN, ARN_VALIDATION_DESCRIPTION)
         .in_environments(DOCUMENT_STORE_ENVIRONMENTS),
     profile("DOCUMENTDB")
         .properties(DOCUMENT_STORE_PROPERTIES)
         .listening_on("27017")
-        .in_environments(DOCUMENT_STORE_ENVIRONMENTS),
+        .in_environments(FEDERATED_DOCUMENT_STORE_ENVIRONMENTS),
     // The search engine reached over its own HTTP API: a create names the endpoint of the
     // domain it serves, and what each runtime is configured with is its own connector's
     // settings ([`SEARCH_ENGINE_ENVIRONMENTS`]).
@@ -2912,6 +3012,10 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     // SERVICE ACCOUNT of the project, which is what that provider calls the two halves of an
     // account's own credential, read one version of that API at a time.
     profile("MIXPANEL")
+        // The mechanism this provider's API takes is named in that API's own vocabulary, where
+        // it is spelled as the value spells it rather than as the word the catalog names an
+        // account's credentials by.
+        .describing_authentication(&[(AUTHENTICATION_TYPE_BASIC, "BASIC Authentication")])
         .basic_credentials(&[
             PropertySpec::new(
                 USERNAME_PROPERTY,
@@ -2997,20 +3101,23 @@ const WORKDAY_REST_CATALOG_PROPERTIES: &[PropertySpec] = &[
 ];
 
 /// The create properties the WAREHOUSE addressed by its connector's own `sf`-prefixed keys
-/// publishes beside the ones every relational engine does: the warehouse a statement runs on,
-/// the schema a job reads, and how deep the warehouse's own namespace the tables a job
-/// addresses are published through.
+/// publishes beside the ones every relational engine does: the warehouse a statement runs on, the
+/// schema a job reads, how deep the warehouse's own namespace the tables a job addresses are
+/// published through, the parameters the driver appends to the address it connects with, the
+/// casing a federated catalog matches the warehouse's object names by, and how the connection
+/// vends the credentials a job reads its tables with.
 ///
-/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]): the warehouse a
+/// statement runs on is a property a create may leave unset, because a job states the warehouse
+/// its own statements run on just the same.
 const SNOWFLAKE_WAREHOUSE_PROPERTIES: &[PropertySpec] = &[
     PropertySpec::new(
-        "WAREHOUSE",
+        WAREHOUSE_PROPERTY,
         "Enter the name of the warehouse a job's statements are run on.",
     )
-    .required()
     .documented(),
     PropertySpec::new(
-        "SCHEMA",
+        SCHEMA_PROPERTY,
         "Enter the name of the schema a job reads or writes through this connection.",
     )
     .documented(),
@@ -3020,11 +3127,82 @@ const SNOWFLAKE_WAREHOUSE_PROPERTIES: &[PropertySpec] = &[
          are addressed through.",
     )
     .documented(),
+    ENGINE_DRIVER_PARAMETERS,
+    ENGINE_CATALOG_CASING,
+    REST_CATALOG_CREDENTIAL_VENDING,
 ];
 
 /// The scope the token of a catalog server of the POLARIS kind is asked for: the access its own
 /// principal roles are granted under, which is what such a catalog's token exchange asks for.
 const POLARIS_PRINCIPAL_ROLE_SCOPE: &str = "PRINCIPAL_ROLE:ALL";
+
+/// The descriptors the OAuth2 configuration of a catalog server of the POLARIS kind publishes
+/// over the shared ones: the two HEADERS its own token exchange is called with — the credential
+/// and the realm the exchange is addressed in, each a value the SERVICE fills in for that
+/// exchange and the caller only reads, so each is published with the stand-in the catalog
+/// records for it, at the phase the exchange happens in, and as a value no later update
+/// rewrites — the catalog ACCOUNT a statement runs as and the key pair it authenticates with,
+/// and the two credentials the CALLER fills in, presented as an ordered pair at the positions
+/// this row lists them at.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]): the stand-in
+/// value, the header prose, the label of the caller's own client secret and the positions of
+/// the pair follow from neither the member names nor the grant.
+const POLARIS_CATALOG_OAUTH2_PROPERTIES: &[PropertySpec] = &[
+    PropertySpec::new(
+        "Authorization",
+        "Authorization header for Polaris token endpoint",
+    )
+    .published()
+    .located_in(PROPERTY_LOCATION_HEADER)
+    .supplied_at_authentication()
+    .defaulting_to(POLARIS_HEADER_PLACEHOLDER)
+    .fixed_once_created(),
+    PropertySpec::new(
+        "Polaris-Realm",
+        "Polaris realm header for Polaris token endpoint",
+    )
+    .published()
+    .located_in(PROPERTY_LOCATION_HEADER)
+    .supplied_at_authentication()
+    .defaulting_to(POLARIS_HEADER_PLACEHOLDER)
+    .fixed_once_created(),
+    PropertySpec::new(
+        "USERNAME",
+        "Enter the catalog user a job's statements are run as.",
+    )
+    .required(),
+    PropertySpec::new(
+        "PRIVATE_KEY_PEM",
+        "The PEM-encoded private key of that catalog user's key pair.",
+    )
+    .credential(),
+    // The credential of the client application the caller registered with THIS provider,
+    // restating the one account the configuration publishes of it
+    // ([`PropertySpec::restating`]) under the label this row records for it and at the
+    // position it presents it at.
+    PropertySpec::restating("USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET")
+        .credential()
+        .labelled(POLARIS_USER_MANAGED_CLIENT_SECRET_DISPLAY_NAME)
+        .at_position(1),
+    PropertySpec::new("REFRESH_TOKEN", REFRESH_TOKEN_DESCRIPTION)
+        .credential()
+        .at_position(2),
+];
+
+/// The value the catalog publishes for a header its own token exchange fills in: a STAND-IN,
+/// which is what the catalog records as the value of a header no create supplies — the exchange
+/// writes the real one when it runs.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+const POLARIS_HEADER_PLACEHOLDER: &str = "PLACE_HOLDER_FOR_NOW";
+
+/// The label such a catalog's row publishes the caller's own client secret under: the client
+/// application the secret belongs to, spelled in full, over the shorter label the shared
+/// descriptor carries
+/// ([`USER_MANAGED_CLIENT_SECRET_DISPLAY_NAME`](super::USER_MANAGED_CLIENT_SECRET_DISPLAY_NAME)).
+const POLARIS_USER_MANAGED_CLIENT_SECRET_DISPLAY_NAME: &str =
+    "User Managed Client Application Client Secret";
 
 /// The address the Commerce Cloud provider issues a realm's tokens at, which is the one such
 /// endpoint it runs.
@@ -3443,6 +3621,17 @@ const SERVICENOW_INSTANCE_URL: &str = "https://{SUBDOMAIN}.service-now.com";
 /// [`SERVICENOW_INSTANCE_URL`].
 const ZENDESK_INSTANCE_URL: &str = "https://{SUBDOMAIN}.zendesk.com";
 
+/// The form that provider's own TOKEN endpoint is written in, as this connector's row records
+/// it: the token endpoint of ONE Zendesk account, addressed on that account's own subdomain of
+/// the provider's host — the subdomain written as one label of a host name. See
+/// [`PAYPAL_TOKEN_URL_PATTERN`](super::PAYPAL_TOKEN_URL_PATTERN) for the rule a connector's own
+/// published form follows.
+const ZENDESK_TOKEN_URL_PATTERN: &str =
+    r"^https:\/\/[\w-]{1,63}\.zendesk\.com\/oauth\/tokens$";
+
+/// What that form requires of the value, as this connector's row words it.
+const ZENDESK_TOKEN_URL_VALIDATION: &str = "entry must be in valid zendesk token url";
+
 /// The address a Salesforce Marketing Cloud tenant's own REST API is served on, under the same
 /// rule; see [`SERVICENOW_INSTANCE_URL`].
 const MARKETING_CLOUD_INSTANCE_URL: &str = "https://{SUBDOMAIN}.rest.marketingcloudapis.com";
@@ -3475,6 +3664,19 @@ const WOOCOMMERCE_API_VERSIONS: &[PublishedValue] = &[described_value(
 /// The version of that API a read goes through unless a job states another; see
 /// [`WOOCOMMERCE_API_VERSIONS`].
 const WOOCOMMERCE_DEFAULT_API_VERSION: &str = "v3";
+
+/// The versions of the Stripe API this connector reads an entity through, each under the
+/// release of that API it names.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]): the catalog
+/// publishes the ONE release of that API this connector reads through, under the label the
+/// provider names that release by.
+const STRIPE_API_VERSIONS: &[PublishedValue] =
+    &[described_value("v1", "Stripe v1 API version.").named("v1")];
+
+/// The version of that API a read goes through unless a job states another; see
+/// [`STRIPE_API_VERSIONS`].
+const STRIPE_DEFAULT_API_VERSION: &str = "v1";
 
 /// The address of the PayPal token endpoint, one per environment of the product, each under
 /// the label of the environment it issues tokens for ([`PRODUCTION_ENVIRONMENT`]) and with the

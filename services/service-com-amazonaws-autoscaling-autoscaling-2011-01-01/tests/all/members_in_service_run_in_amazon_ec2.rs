@@ -32,8 +32,8 @@ use std::time::{Duration, Instant};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::{
-    borrowed, create_launch_template, create_target_group, ec2_query, elbv2_query, emulator, p,
-    query, seed_subnets, tag_value, tag_values, vpc_of,
+    borrowed, create_launch_template, create_target_group, ec2_instance_state, elbv2_query,
+    emulator, p, query, seed_subnets, tag_values, vpc_of,
 };
 
 /// How long a row waits for the launch it drives, and how often it looks.
@@ -280,18 +280,6 @@ async fn members(
     let mut ids = tag_values(&body, "InstanceId");
     ids.sort();
     (ids, tag_values(&body, "LifecycleState"))
-}
-
-/// What Amazon EC2 reports one instance's state as, read from a `DescribeInstances` that named
-/// exactly that instance — so the state belongs to it and to no other member.
-async fn ec2_instance_state(router: &MultiServiceRouter, case: &str, instance_id: &str) -> String {
-    let (status, body) =
-        ec2_query(router, "DescribeInstances", &[p("InstanceId.1", instance_id)]).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: DescribeInstances({instance_id:?}) expected 200, got {status}: {body}"
-    );
-    tag_value(&tag_value(&body, "instanceState"), "name")
 }
 
 /// Ask the group for `capacity`, without honouring its cooldown.

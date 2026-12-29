@@ -12,8 +12,15 @@
 //! modelled `EntityNotFoundException`.
 //!
 //! An update names its columns under the same rule a create does: a column the Data Catalog
-//! does not record for the table is refused with the modelled `InvalidInputException`
+//! does not record for the table — in either column list or in the row predicate — is refused
+//! with the modelled `InvalidInputException`
 //! ([`crate::state::unknown_filter_column`]).
+//!
+//! A `VersionId` the request STATES is the version it read the filter at, and the version is
+//! the service's own counter: one that is not the version the stored filter carries says the
+//! filter moved on since, so the update is refused with the modelled
+//! `ConcurrentModificationException` and the stored filter is left as it stands. An update
+//! stating no version asks for no such check.
 //!
 //! ## Shape of an operation
 //!
@@ -199,6 +206,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what it does not name is not part of the filter afterwards. The version is the
         // service's counter and advances with the change, whatever `VersionId` the request
         // carried.
+        //
+        // What a STATED `VersionId` does is identify the version the request read the filter
+        // at: "the ID of the data cells filter version" is the service's own counter, so a
+        // value that is not the one the stored filter carries says the filter moved on since
+        // it was read, and the update is refused as the concurrent modification it would be
+        // rather than written over the newer definition. An update that states no version asks
+        // for no such check and is applied.
+        if let Some(stated) = filter.version_id.as_deref() {
+            if Some(stated) != held.version_id.as_deref() {
+                return Err(
+                    UpdateDataCellsFilterErrorModeled::ConcurrentModificationException(
+                        ConcurrentModificationException {
+                            message: Some(
+                                crate::state::FILTER_MODIFIED_CONCURRENTLY.to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
         let version = crate::state::next_filter_version(held.version_id.as_deref());
         let updated = crate::state::stored_data_cells_filter(filter, version.clone());
         store.data_cells_filters.insert(key, updated);

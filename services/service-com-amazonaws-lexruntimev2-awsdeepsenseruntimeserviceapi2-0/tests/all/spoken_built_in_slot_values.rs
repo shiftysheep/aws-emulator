@@ -14,16 +14,30 @@
 //! the turn resolves the slot to it, exactly as the typed path does — the two
 //! being one turn once the words are known.
 //!
-//! RULE 2: a slot holding a single value is reported with the `value` that holds
-//! it and no other member. Every member of `Slot` is optional, and three of them
-//! carry a value — the `value` of a single value, the `values` of a list and the
-//! `subSlots` of a composite — with `shape` MARKING a reader's value as being in
-//! one of the other two: "when the `shape` value is `List`, it indicates that the
-//! `values` field contains a list of slot values" (`Slot$shape`). So a slot
-//! holding one value is answered with that `value` alone — nothing to point a
-//! reader past it, and no list of values to point at.
+//! RULE 1a (the same rule, over what the bot WROTE around the value): which
+//! values of a slot's type can be heard in its position does not depend on how
+//! long the bot's own wording around that position is, nor on where in that
+//! type's catalogue the value sits — the words the user says for the slot are the
+//! type's, and the wording is the bot's. So a value said inside a long sample
+//! utterance resolves the slot as the same value said inside a short one does,
+//! and the last value the type names is heard as its first is; while words that
+//! are no value of the type resolve nothing, whichever wording surrounds them.
 //!
-//! The rows span what each rule generalises over: for rule 1, which built-in type
+//! RULE 2: a slot holding a single value is reported with the `value` that holds
+//! it, under the `shape` that names that member, and nothing else. Every member of
+//! `Slot` is optional, and three of them carry a value — the `value` of a single
+//! value, the `values` of a list and the `subSlots` of a composite — with `shape`
+//! NAMING which of them a reader's value is in: "when the `shape` value is `List`,
+//! it indicates that the `values` field contains a list of slot values. When the
+//! value is `Scalar`, it indicates that the `value` field contains a single value"
+//! (`Slot$shape`). So a slot holding one value is answered with that `value` under
+//! the shape `Scalar`, and no list of values beside it.
+//!
+//! The rows span what each rule generalises over: for rule 1a, how long the bot's
+//! own wording around the slot is (a short sample utterance against one of more
+//! than twice the words), where in the type's catalogue the value said sits (its
+//! first, one in its middle, its last) and whether what was said in the slot's
+//! position is a value of the type at all; for rule 1, which built-in type
 //! the slot names (one normalizing a number, one normalizing a time), which value
 //! of it was said, and whether it was said inside the utterance that named the
 //! intent or as the answer to the slot's own prompt; for rule 2, which path
@@ -374,12 +388,142 @@ async fn a_spoken_value_of_a_built_in_slot_type_fills_the_slot() {
     }
 }
 
-/// RULE 2: a slot holding one value carries that `value` and no other member —
-/// no shape and no list beside it — whatever filled it, whosever type it is, and
+/// RULE 1a: which values of a slot's type can be heard in its position is the
+/// TYPE's business, so it does not depend on the bot's wording around that
+/// position nor on where in the type's catalogue the value sits — and words that
+/// are no value of the type resolve nothing, whichever wording surrounds them.
+#[tokio::test]
+async fn a_spoken_value_is_heard_whatever_wording_the_bot_wrote_around_it() {
+    let emulator = Emulator::new();
+    // The same intent and the same `AMAZON.Number` slot, written once with a
+    // short utterance around the slot and once with one of more than twice the
+    // words — the only difference between the two bots.
+    let short = spoken_bot(
+        &emulator,
+        "ShortWordingBot",
+        "ReserveCabin",
+        "nights",
+        AMAZON_NUMBER,
+        "reserve a cabin for {nights} nights",
+        "reserve a cabin",
+    )
+    .await;
+    let long = spoken_bot(
+        &emulator,
+        "LongWordingBot",
+        "ReserveCabin",
+        "nights",
+        AMAZON_NUMBER,
+        "I would like to reserve a cabin for {nights} nights",
+        "I would like to reserve a cabin",
+    )
+    .await;
+
+    // (case, the bot, the sentence said, the value the slot must then hold)
+    //
+    // The rows differ along how long the bot's own wording around the slot is,
+    // where in the catalogue of `AMAZON.Number` the value said sits — its first
+    // one-word reading, one in the middle and its last, which a catalogue read
+    // only as far as its first few values would never offer — and whether what
+    // was said in the slot's position is a value of the type at all.
+    let rows: Vec<(&str, &SpokenBot, &str, Option<&str>)> = vec![
+        (
+            "a value said inside a short wording",
+            &short,
+            "reserve a cabin for one nights",
+            Some("1"),
+        ),
+        (
+            "the same value said inside a long wording",
+            &long,
+            "I would like to reserve a cabin for one nights",
+            Some("1"),
+        ),
+        (
+            "a value from the middle of the catalogue, long wording",
+            &long,
+            "I would like to reserve a cabin for four nights",
+            Some("4"),
+        ),
+        (
+            "the same value, short wording",
+            &short,
+            "reserve a cabin for four nights",
+            Some("4"),
+        ),
+        (
+            "the last value of the catalogue, long wording",
+            &long,
+            "I would like to reserve a cabin for nine nights",
+            Some("9"),
+        ),
+        (
+            "the last value of the catalogue, short wording",
+            &short,
+            "reserve a cabin for nine nights",
+            Some("9"),
+        ),
+        (
+            "a word the type can read as no number, long wording",
+            &long,
+            "I would like to reserve a cabin for pickle nights",
+            None,
+        ),
+        (
+            "a word the type can read as no number, short wording",
+            &short,
+            "reserve a cabin for pickle nights",
+            None,
+        ),
+        (
+            "another word outside the type, long wording",
+            &long,
+            "I would like to reserve a cabin for cardboard nights",
+            None,
+        ),
+    ];
+
+    for (index, (case, spoken_bot, said, owed)) in rows.iter().enumerate() {
+        let session = format!("spoken-wording-{index}");
+        let state = speak(&emulator, &spoken_bot.bot, &session, case, said).await;
+        let held = slot_value(&state, spoken_bot.slot);
+        let owed_resolved: Vec<String> = owed.iter().map(|value| (*value).to_string()).collect();
+        assert_eq!(
+            (held.0.as_deref(), held.1.as_slice()),
+            (*owed, owed_resolved.as_slice()),
+            "case {case:?}: expected the slot to hold {owed:?}, got {state}"
+        );
+
+        // ROUND TRIP: what the turn resolved is session state, so the
+        // conversation reads back with it.
+        let read = emulator
+            .send("GET", &spoken_bot.bot.session(&session), None)
+            .await;
+        assert_eq!(
+            read.status,
+            200,
+            "case {case:?}: the session must read back, got {} {:?}",
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
+        let stored = read.json();
+        let stored_state = stored
+            .get("sessionState")
+            .unwrap_or_else(|| panic!("case {case:?}: GetSession reports the session state"));
+        assert_eq!(
+            slot_value(stored_state, spoken_bot.slot),
+            held,
+            "case {case:?}: GetSession reports what the turn stored, got {stored}"
+        );
+    }
+}
+
+/// RULE 2: a slot holding one value carries that `value` under the shape
+/// `Scalar` and no list beside it — whatever filled it, whosever type it is, and
 /// whether or not the type settled on one reading — in the turn's own session
 /// state and in the state read back.
 #[tokio::test]
-async fn a_slot_holding_one_value_carries_that_value_alone() {
+async fn a_slot_holding_one_value_carries_that_value_under_the_scalar_shape() {
     let emulator = Emulator::new();
     // A slot of a type the BOT declares, with its own vocabulary and synonyms.
     let pizza = crate::recognize_text_nlu::pizza_bot(
@@ -435,16 +579,21 @@ async fn a_slot_holding_one_value_carries_that_value_alone() {
         let members = slot_members(state, slot).unwrap_or_else(|| {
             panic!("case {case:?}: the slot must be filled, got {turn}")
         });
-        let due: BTreeSet<String> = ["value".to_string()].into_iter().collect();
+        let due: BTreeSet<String> = ["shape".to_string(), "value".to_string()]
+            .into_iter()
+            .collect();
         assert_eq!(
             members, due,
-            "case {case:?}: a slot holding one value carries that value alone, got {state}"
+            "case {case:?}: a slot holding one value carries that value and the shape \
+             naming the member it is in, got {state}"
         );
         assert_eq!(
-            state.pointer(&format!("/intent/slots/{slot}/shape")),
-            None,
-            "case {case:?}: the one value is the slot's own `value`, so nothing marks a \
-             reader past it, got {state}"
+            state
+                .pointer(&format!("/intent/slots/{slot}/shape"))
+                .and_then(Value::as_str),
+            Some("Scalar"),
+            "case {case:?}: the one value is the slot's own `value`, which is the member \
+             the shape Scalar names, got {state}"
         );
 
         let read = emulator.send("GET", &bot.session(&session), None).await;

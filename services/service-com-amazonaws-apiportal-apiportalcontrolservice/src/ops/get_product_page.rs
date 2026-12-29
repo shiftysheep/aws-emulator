@@ -175,9 +175,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let not_found = || {
+        let not_found = |message: &str| {
             GetProductPageErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::PRODUCT_PAGE_NOT_FOUND_MESSAGE.to_string(),
+                message: message.to_string(),
             })
         };
 
@@ -189,13 +189,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle(now);
 
+        // The path names the parent product and then the page under it, and the refusal
+        // names the first of the two this store cannot resolve.
         let page = store
-            .products
-            .get(&input.product_id)
-            .and_then(|product| product.pages.get(&input.product_page_id));
-        let Some(page) = page else {
-            return Err(not_found().into());
-        };
+            .product_page(&input.product_id, &input.product_page_id)
+            .map_err(not_found)?;
 
         Ok(GetProductPageOutput {
             product_page_id: page.product_page_id.clone(),

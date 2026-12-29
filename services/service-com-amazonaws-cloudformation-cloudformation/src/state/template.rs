@@ -2692,8 +2692,9 @@ fn physical_name(
     {
         return issued;
     }
-    let nested_name = declared_name_path(&declared.resource_type)
-        .and_then(|path| property_at(&declared.properties, path))
+    let nested_name = declared_name_paths(&declared.resource_type)
+        .iter()
+        .find_map(|path| property_at(&declared.properties, path))
         .and_then(|value| text(value, naming, 0, budget));
     let declared_name = nested_name.or_else(|| {
         name_property_candidates(&declared.resource_type)
@@ -2878,6 +2879,15 @@ pub fn conditionally_replacing_paths(resource_type: &str) -> &'static [&'static 
             "VectorKnowledgeBaseConfiguration",
             "EmbeddingModelArn",
         ]],
+        // An ACM ACME DOMAIN VALIDATION is the other: `UpdateAcmeDomainValidation` takes the
+        // whole prevalidation configuration, so what that property states IS applied to the
+        // validation the stack has — bar the hosted zone the prevalidation record was published
+        // into, which is fixed when the validation is made
+        // ([`crate::state::provisioner::acm_resources::ACME_DOMAIN_VALIDATION_CONDITIONALLY_REPLACING`]
+        // records why).
+        crate::state::provisioner::acm_resources::ACM_ACME_DOMAIN_VALIDATION => {
+            crate::state::provisioner::acm_resources::ACME_DOMAIN_VALIDATION_CONDITIONALLY_REPLACING
+        }
         _ => &[],
     }
 }
@@ -3398,6 +3408,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     BEDROCK_BLUEPRINT,
     BEDROCK_DATA_AUTOMATION_LIBRARY,
     BEDROCK_DATA_AUTOMATION_PROJECT,
+    // The Amazon Bedrock RETRIEVAL INSTRUCTION, publishing the id Amazon Bedrock Agent mints
+    // for it — the identity its `Ref` returns — and the ARN built around that id.
+    BEDROCK_RETRIEVAL_INSTRUCTION,
     // Every Amazon Bedrock AgentCore type but the resource policy, each publishing the
     // identifier that control plane mints for the resource and the ARN built around it. (A
     // resource POLICY publishes none: it is a document attached to another resource, and the
@@ -3444,6 +3457,13 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The Amazon Detective behavior graph, publishing the one value its type returns: the ARN
     // Detective draws for it, which is also what its `Ref` resolves to.
     DETECTIVE_GRAPH,
+    // The four AWS Global Accelerator types, each publishing the ARN that service mints for it
+    // — what its `Ref` resolves to as well — and the accelerator publishing the DNS name it
+    // announces beside the second one a dual-stack accelerator also has.
+    crate::state::provisioner::global_accelerator::GLOBALACCELERATOR_ACCELERATOR,
+    crate::state::provisioner::global_accelerator::GLOBALACCELERATOR_CROSS_ACCOUNT_ATTACHMENT,
+    crate::state::provisioner::global_accelerator::GLOBALACCELERATOR_ENDPOINT_GROUP,
+    crate::state::provisioner::global_accelerator::GLOBALACCELERATOR_LISTENER,
     // The three Amazon AppStream 2.0 APPLICATION-and-IDENTITY estate types that publish a
     // read-only value: the app block and the application, each publishing the ARN that service
     // builds around their name — what either `Ref` resolves to as well — beside the instant it

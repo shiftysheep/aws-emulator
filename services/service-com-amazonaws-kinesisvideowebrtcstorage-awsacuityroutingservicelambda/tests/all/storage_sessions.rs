@@ -998,9 +998,12 @@ async fn every_producer_join_pushes_its_own_sdp_offer_to_the_channels_master() {
     ];
 
     let emulator = Emulator::with_signaling_plane();
-    let announced = signaling::state::ensure_wss_endpoint(&*emulator.engine)
-        .await
-        .expect("the signaling data plane's socket must open");
+    let announced = signaling::state::ensure_wss_endpoint(
+        &*emulator.engine,
+        signaling::state::AnnouncedRole::Master,
+    )
+    .await
+    .expect("the signaling data plane's socket must open");
 
     for (case, channel_arn, joins) in rows {
         register_channel(&emulator, channel_arn);

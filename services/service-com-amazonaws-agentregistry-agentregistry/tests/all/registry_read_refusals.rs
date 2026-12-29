@@ -1046,6 +1046,72 @@ async fn a_filter_of_a_single_valued_dimension_must_carry_exactly_one_value() {
     }
 }
 
+/// RULE: whether a filter of a dimension a record has exactly ONE value in may carry two
+/// values is decided by the COUNT it carries and never by WHICH values those are, so every
+/// pair of that dimension's own values is refused `400 ValidationException` with the one
+/// sentence that names the filter and quotes none of its values — while every pair of the
+/// values of a dimension a record carries a SET of values in is served, and so is every single
+/// value of either.
+///
+/// The rows span every ORDERED pair of distinct values each member of
+/// `RegistryRecordFilterName` declares, read off the model's own value sets
+/// ([`dimension_values`]), so no pair is the one the rule was written for: a handler refusing
+/// only the values of one recorded request would pass no other row. The count-and-position
+/// axes of the same rule are
+/// `a_filter_of_a_single_valued_dimension_must_carry_exactly_one_value`'s.
+#[tokio::test]
+async fn a_single_valued_dimension_is_refused_for_every_pair_of_its_own_values() {
+    let router = seeded_router();
+    for filter_name in REGISTRY_RECORD_FILTER_NAME_VALUES.iter().copied() {
+        let values = dimension_values(filter_name);
+        assert!(
+            values.len() > 1,
+            "case {filter_name:?}: a dimension with one value has no pair to narrow to, got \
+             {values:?}"
+        );
+        for first in values.iter().copied() {
+            // The control: that same value ALONE is served, so a pair below is refused for
+            // being a pair and not for naming a value the dimension does not have.
+            let case = format!("{filter_name}={first} alone");
+            let (status, body) = post(
+                &router,
+                &list_path(REGISTRY),
+                &json!({ "filters": [filter(filter_name, &[first])] }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: one value of the dimension is served, got {status}: {body}"
+            );
+
+            for second in values.iter().copied().filter(|value| *value != first) {
+                let case = format!("{filter_name}={first:?} together with {second:?}");
+                let body = json!({ "filters": [filter(filter_name, &[first, second])] });
+                if admits_a_set_of_values(filter_name) {
+                    // The contrast dimension: a record carries a SET of its values, so a
+                    // filter of it narrows to the alternatives it names rather than being
+                    // refused for naming two.
+                    let (status, response) = post(&router, &list_path(REGISTRY), &body).await;
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: a dimension a record carries a set of values in takes \
+                         a pair of them, got {status}: {response}"
+                    );
+                    continue;
+                }
+                assert_filter_refused(
+                    &router,
+                    &case,
+                    REGISTRY,
+                    &body,
+                    &exactly_one_value(filter_name),
+                )
+                .await;
+            }
+        }
+    }
+}
+
 /// A filter's single value must be one the dimension it names HAS, whatever form the
 /// offending value takes: a value of the other dimension, one of its own values in
 /// another casing or with a suffix, a value of another enumerated type of this model, a

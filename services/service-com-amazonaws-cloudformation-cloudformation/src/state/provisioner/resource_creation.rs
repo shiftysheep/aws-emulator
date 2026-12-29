@@ -439,6 +439,51 @@ impl Provisioner {
             Self::GlueTableOptimizer => {
                 create_glue_table_optimizer(ctx, region, resource).await
             }
+            // Neither a classifier, a connection, a partition nor a user-defined function
+            // publishes a `Tags` property: none is a resource AWS Glue holds tags on, so no
+            // tags are propagated to one and the declared document is the create's request,
+            // with the name or the values CloudFormation decided set where the owning call
+            // takes them.
+            Self::GlueClassifier => create_glue_classifier(ctx, region, resource).await,
+            Self::GlueConnection => create_glue_connection(ctx, region, resource).await,
+            Self::GluePartition => create_glue_partition(ctx, region, resource).await,
+            Self::GlueUserDefinedFunction => {
+                create_glue_user_defined_function(ctx, region, resource).await
+            }
+            // A connection type registration, a registry, a schema set, a data-quality ruleset,
+            // a custom entity type and a workflow ARE taggable: each type's `Tags` property is
+            // the tag MAP its own create takes, so each carries the stack's tags beside its own.
+            Self::GlueConnectionType => {
+                register_glue_connection_type(ctx, region, resource, propagated).await
+            }
+            Self::GlueRegistry => create_glue_registry(ctx, region, resource, propagated).await,
+            Self::GlueSchema => create_glue_schema(ctx, region, resource, propagated).await,
+            Self::GlueDataQualityRuleset => {
+                create_glue_data_quality_ruleset(ctx, region, resource, propagated).await
+            }
+            Self::GlueCustomEntityType => {
+                create_glue_custom_entity_type(ctx, region, resource, propagated).await
+            }
+            Self::GlueWorkflow => create_glue_workflow(ctx, region, resource, propagated).await,
+            // A schema version, a version's metadata pair, a catalog's encryption
+            // configuration, an integration resource's processing properties and a security
+            // configuration publish no `Tags` property either, and none of their calls takes
+            // tags.
+            Self::GlueSchemaVersion => {
+                register_glue_schema_version(ctx, region, resource).await
+            }
+            Self::GlueSchemaVersionMetadata => {
+                put_glue_schema_version_metadata(ctx, region, resource).await
+            }
+            Self::GlueDataCatalogEncryptionSettings => {
+                put_glue_data_catalog_encryption_settings(ctx, region, resource).await
+            }
+            Self::GlueIntegrationResourceProperty => {
+                create_glue_integration_resource_property(ctx, region, resource).await
+            }
+            Self::GlueSecurityConfiguration => {
+                create_glue_security_configuration(ctx, region, resource).await
+            }
             // `AWS::Grafana::Workspace` publishes no `Tags` property either, so the type
             // is not taggable and no stack tags are propagated to it.
             Self::GrafanaWorkspace => create_workspace(ctx, region, resource).await,
@@ -1053,6 +1098,12 @@ impl Provisioner {
                 cognito_user_pool_bindings::create_terms(ctx, region, resource).await
             }
             Self::AcmAcmeEndpoint => create_acme_endpoint(ctx, region, resource, propagated).await,
+            // A DOMAIN VALIDATION of such an endpoint publishes `Tags` too, and
+            // `CreateAcmeDomainValidation` takes the same `[{Key, Value}]` list, so one a stack
+            // creates carries the tags CloudFormation gives it beside the declared ones.
+            Self::AcmAcmeDomainValidation => {
+                create_acme_domain_validation(ctx, region, resource, propagated).await
+            }
             Self::AcmAcmeExternalAccountBinding => {
                 create_acme_external_account_binding(ctx, region, resource, propagated).await
             }
@@ -1451,6 +1502,18 @@ impl Provisioner {
             }
             Self::BedrockPromptVersion => {
                 Box::pin(create_bedrock_prompt_version(
+                    ctx, region, resource, propagated,
+                ))
+                .await
+            }
+            // `AWS::Bedrock::RetrievalInstruction` publishes `Tags` as a MAP, which is the
+            // shape `CreateRetrievalInstruction`'s own `tags` member takes, so an instruction a
+            // stack creates carries the tags CloudFormation gives it beside the ones the
+            // declaration asks for. Boxed like the arms above: it builds the whole declared
+            // document as a request, so boxing keeps the future of this arm off the stack frame
+            // this one `match` shares with every other.
+            Self::BedrockRetrievalInstruction => {
+                Box::pin(create_bedrock_retrieval_instruction(
                     ctx, region, resource, propagated,
                 ))
                 .await
@@ -2043,6 +2106,21 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 create_detective_graph(ctx, region, resource, propagated).await
             }
+            // Each `AWS::GlobalAccelerator::*` type's properties are its create's own members,
+            // named identically on both sides; the two taggable ones publish `Tags` as the
+            // `[{Key, Value}]` list `CreateAccelerator` and `CreateCrossAccountAttachment`
+            // each take, so an accelerator and an attachment a stack creates carry the tags
+            // CloudFormation gives them beside the ones their declaration asks for.
+            Self::GlobalAccelerator(resource_kind) => {
+                Box::pin(create_global_accelerator_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // `AWS::CodeGuruProfiler::ProfilingGroup` publishes `Tags` as a MAP, which is the
             // shape `CreateProfilingGroup`'s own `tags` member takes, so a profiling group a
             // stack creates carries exactly the tags its declaration asks for.
@@ -2533,6 +2611,9 @@ impl Provisioner {
                 // certificate's and an external account binding's are left off the same way
                 // an ACME endpoint's are.
                 | Self::AcmAcmeExternalAccountBinding
+                // ...and on `CreateAcmeDomainValidation`'s own `Tags` list, in that same
+                // check, so a domain validation's are left off the same way.
+                | Self::AcmAcmeDomainValidation
                 | Self::AcmCertificate
                 // Amazon Web Services Private CA refuses a tag key in the reserved
                 // namespace on `CreateCertificateAuthority` and on

@@ -115,45 +115,30 @@ impl From<CreateEmailContactErrorModeled> for CreateEmailContactError {
     }
 }
 
-/// Every violation of a modelled `@pattern` of this operation's input the framework's
-/// centralized walk does not refuse as the model reads that expression, in the order the
-/// input shape declares the members they belong to: `name` against `EmailContactName`'s
-/// character class, `emailAddress` against `EmailContactAddress`' expression read with the
-/// ECMA-262 `.` the model means, and the KEYS of `tags` against `TagKey`'s expression.
+/// Every violation of a modelled `@pattern` of this operation's input at a position the
+/// shared walk in front of this service cannot reach: the KEYS of `tags`, held to `TagKey`'s
+/// expression.
 ///
-/// An expression is judged here for either of two reasons, and each applier states which
-/// one is its own: the walk cannot apply the expression AT ALL — its engine refuses to
-/// compile it, or the walk never visits the member it belongs to, and an expression it
-/// cannot compile admits every value — or the walk compiles it and applies a READING of it
-/// LOOSER than the model's, admitting values the modelled expression excludes. `name` and
-/// the keys of `tags` are here for the first reason, `emailAddress` for the second
-/// (`crate::state::satisfies_email_contact_name_pattern`,
-/// `crate::state::satisfies_email_contact_address_pattern`,
-/// `crate::state::satisfies_tag_key_pattern`). So a violation this judge states can be one
-/// the walk stated too, which the front that merges the two keeps as ONE clause
-/// (`crate::service::validation::ModelledValidation`).
+/// A map KEY is that one position. The framework's validating walk captures a key as a path
+/// segment rather than as a leaf of its own, so the walk that reads an operation's positions
+/// off its input SCHEMA (`crate::service::applied_patterns`) names none for it — while
+/// `name`'s and `emailAddress`' classes, which that walk does reach, are held against the
+/// request there and are named by no code here.
 ///
-/// The ONE place this operation's hand-applied expressions are judged, so the refusal the
-/// boundary front words before the handler runs
-/// (`crate::service::validation::ModelledValidation`, which states these beside the
-/// violations the walk DID find, in one answer) and the one this handler words for a
-/// request that reached it cannot judge different values. All of them are judged before any
-/// is refused, so a request outside several of these expressions is told about every one.
+/// The ONE place this operation's map-key expression is judged, so the refusal the boundary
+/// front words before the handler runs (`crate::service::validation::ModelledValidation`,
+/// which states these beside the violations the walk DID find and beside the ones the shared
+/// walk found, in one answer) and the one this handler words for a request that reached it
+/// cannot judge different values.
 pub(crate) fn hand_applied_pattern_violations(
     input: &CreateEmailContactInput,
 ) -> Vec<crate::state::PatternViolation> {
-    let mut offences = crate::state::email_contact_name_violations("name", &input.name);
-    offences.extend(crate::state::email_contact_address_violations(
-        "emailAddress",
-        &input.email_address,
-    ));
-    if let Some(tags) = input.tags.as_ref() {
-        offences.extend(crate::state::tag_map_key_violations(
-            "tags",
-            tags.keys().map(String::as_str),
-        ));
+    match input.tags.as_ref() {
+        Some(tags) => {
+            crate::state::tag_map_key_violations("tags", tags.keys().map(String::as_str))
+        }
+        None => Vec::new(),
     }
-    offences
 }
 
 /// The `CreateEmailContact` operation.
@@ -196,13 +181,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // 0..200 length and value length are modelled in a form the centralized walk
         // applies. Every modelled `@pattern` in this input is one that walk does not
         // refuse as the model reads it — two of them its engine cannot apply at all, and
-        // `emailAddress`' it compiles but reads more loosely than the model — so this
-        // operation states all three itself ([`hand_applied_pattern_violations`]). Both kinds are judged BEFORE the request
+        // `emailAddress`' it compiles but reads more loosely than the model. `name`'s and
+        // `emailAddress`' classes sit at positions the shared walk in front of this service
+        // reads off this operation's input schema
+        // (`crate::service::applied_patterns`); the KEYS of `tags` sit at the one position
+        // that walk cannot name, so this operation states them itself
+        // ([`hand_applied_pattern_violations`]). All of them are judged BEFORE the request
         // reaches this body, by the boundary front that states what the walk found and
-        // what this operation found in ONE refusal
+        // what the appliers found in ONE refusal
         // (`crate::service::validation::ModelledValidation`) rather than making the caller
-        // discover them one round trip at a time. The check stays here as the second line
-        // of defence for a request that reaches the handler without passing that front,
+        // discover them one round trip at a time. The map-key check stays here as the second
+        // line of defence for a request that reaches the handler without passing that front,
         // and it runs before the store is touched, because a create the shape refuses
         // persists nothing.
         // This call changes stored state, so it is ATTRIBUTED to the identity the request
@@ -217,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateEmailContactErrorModeled::InternalServerException(
-                audited.store_unavailable("the email contact store is unavailable"),
+                audited.store_unavailable(crate::state::STORE_UNAVAILABLE),
             )
         })?;
 
@@ -265,77 +254,31 @@ mod tests {
     use std::collections::{BTreeSet, HashMap};
 
     use super::*;
-    use crate::state::{
-        declared_violations, EMAIL_CONTACT_ADDRESS_PATTERN, EMAIL_CONTACT_NAME_PATTERN,
-        MAX_TAG_KEY_LEN, TAG_KEY_PATTERN,
-    };
+    use crate::state::{declared_violations, MAX_TAG_KEY_LEN, TAG_KEY_PATTERN};
 
-    /// Why the framework's centralized constraint walk lets a value this operation refuses
-    /// through — the criterion [`hand_applied_pattern_violations`] states, as the two cases
-    /// it is.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum WalkReading {
-        /// The walk refuses NOTHING against the expression: its engine will not compile it,
-        /// or the member it belongs to is one the walk never visits. A row carrying this
-        /// reason is refused by the modelled expression under any reading of it.
-        Unapplied,
-        /// The walk applies the expression — it refuses the value carried here, which its
-        /// OWN reading excludes — but reads it more LOOSELY than the model does, so it
-        /// admits values the modelled expression excludes.
-        Looser {
-            /// A value of the same member the walk itself refuses against this expression,
-            /// which is what shows the walk applies it at all.
-            refused_by_the_walk: &'static str,
-        },
-    }
+    /// The member path a clause blames a refused tag KEY: the map member it arrived in. The
+    /// centralized walk visits no map key at all, so there is no element position of its
+    /// spelling to name.
+    const TAG_MAP_MEMBER: &str = "tags";
 
-    /// The one line terminator the walk's own reading of an expression's `.` excludes, so a
-    /// value whose only offence is that character is refused by the walk as well as by this
-    /// operation.
-    const TERMINATOR_THE_WALK_EXCLUDES: &str = "oncall@example.com\n";
-
-    /// Which member of this operation's input a value travels through.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Member {
-        Name,
-        EmailAddress,
-        TagKey,
-    }
-
-    impl Member {
-        /// The member path a clause blames a value that arrived through this member: the
-        /// input member itself, a map KEY blaming the map member it arrived in.
-        fn path(self) -> &'static str {
-            match self {
-                Member::Name => "name",
-                Member::EmailAddress => "emailAddress",
-                Member::TagKey => "tags",
-            }
-        }
-    }
-
-    /// One value this operation refuses against a modelled `@pattern` it judges itself, and
-    /// how the walk reads that expression.
+    /// One tag KEY this operation refuses against the modelled `@pattern` it judges itself,
+    /// and the expression it was held to.
     #[derive(Debug)]
     struct Site {
         /// What the row is a case of, named in every assertion it drives.
         case: &'static str,
-        /// The member the offending value arrives through.
-        member: Member,
-        /// The modelled expression the value is held to, as this service publishes it.
+        /// The modelled expression the key is held to, as this service publishes it.
         pattern: &'static str,
-        /// A value this operation refuses against `pattern`, inside every other modelled
+        /// A key this operation refuses against `pattern`, inside every other modelled
         /// constraint of its member.
         refused: String,
-        /// Why the walk admits `refused` even so.
-        reading: WalkReading,
     }
 
     impl Site {
         /// The violation this operation must state for [`Site::refused`]: the member path
         /// blamed and the modelled expression it was held to.
         fn expected_clause(&self) -> Vec<(String, String)> {
-            vec![(self.member.path().to_string(), self.pattern.to_string())]
+            vec![(TAG_MAP_MEMBER.to_string(), self.pattern.to_string())]
         }
     }
 
@@ -349,122 +292,46 @@ mod tests {
     const ADMITTED_TAG_KEY: &str = "team";
     const ADMITTED_TAG_VALUE: &str = "payments";
 
-    /// Every value-and-reason the criterion covers, spanning both reasons an expression is
-    /// judged by hand and all three expressions this operation judges: a character class
-    /// the walk's engine will not compile, a map-key look-ahead it will not compile either,
-    /// and an expression it compiles and reads more loosely than the model.
+    /// Every value-and-reason the criterion covers: the modelled `TagKey` expression this
+    /// operation judges itself, over the map KEYS it arrives through.
     ///
-    /// The rows differ along the OFFENCE as well as the member: a character outside the
-    /// class, a letter of another script, a line terminator, the reserved key namespace and
-    /// a key past the length the expression's own quantifier admits.
+    /// The rows differ along the OFFENCE: the reserved key namespace the expression's
+    /// look-ahead excludes, a character its `.` does not match, and a key past the length its
+    /// own quantifier admits.
     fn hand_applied_sites() -> Vec<Site> {
         vec![
             Site {
-                case: "a name carrying a character the modelled class excludes",
-                member: Member::Name,
-                pattern: EMAIL_CONTACT_NAME_PATTERN,
-                refused: "oncall primary".to_string(),
-                reading: WalkReading::Unapplied,
-            },
-            Site {
-                // Not one character of the class, so no reading of the expression admits
-                // it — and the walk still states nothing, because it applies none of it.
-                case: "a name carrying no character of the modelled class at all",
-                member: Member::Name,
-                pattern: EMAIL_CONTACT_NAME_PATTERN,
-                refused: "+++".to_string(),
-                reading: WalkReading::Unapplied,
-            },
-            Site {
-                // ECMA-262's `\w` is ASCII-only, so a letter of another script is outside
-                // the class however many letters it is made of.
-                case: "a name carrying a letter outside the ASCII `\\w` the class means",
-                member: Member::Name,
-                pattern: EMAIL_CONTACT_NAME_PATTERN,
-                refused: "oncall-privé".to_string(),
-                reading: WalkReading::Unapplied,
-            },
-            Site {
-                case: "a name carrying a line terminator",
-                member: Member::Name,
-                pattern: EMAIL_CONTACT_NAME_PATTERN,
-                refused: "oncall\u{2028}primary".to_string(),
-                reading: WalkReading::Unapplied,
-            },
-            Site {
-                case: "an address carrying a carriage return",
-                member: Member::EmailAddress,
-                pattern: EMAIL_CONTACT_ADDRESS_PATTERN,
-                refused: "oncall@example.com\r".to_string(),
-                reading: WalkReading::Looser {
-                    refused_by_the_walk: TERMINATOR_THE_WALK_EXCLUDES,
-                },
-            },
-            Site {
-                case: "an address carrying a line separator",
-                member: Member::EmailAddress,
-                pattern: EMAIL_CONTACT_ADDRESS_PATTERN,
-                refused: "oncall@exa\u{2028}mple.com".to_string(),
-                reading: WalkReading::Looser {
-                    refused_by_the_walk: TERMINATOR_THE_WALK_EXCLUDES,
-                },
-            },
-            Site {
-                case: "an address carrying a paragraph separator",
-                member: Member::EmailAddress,
-                pattern: EMAIL_CONTACT_ADDRESS_PATTERN,
-                refused: "\u{2029}oncall@example.com".to_string(),
-                reading: WalkReading::Looser {
-                    refused_by_the_walk: TERMINATOR_THE_WALK_EXCLUDES,
-                },
-            },
-            Site {
                 case: "a tag key in the namespace the expression's look-ahead excludes",
-                member: Member::TagKey,
                 pattern: TAG_KEY_PATTERN,
                 refused: "aws:created-by".to_string(),
-                reading: WalkReading::Unapplied,
             },
             Site {
                 case: "a tag key carrying a line terminator",
-                member: Member::TagKey,
                 pattern: TAG_KEY_PATTERN,
                 refused: "owner\u{2029}".to_string(),
-                reading: WalkReading::Unapplied,
             },
             Site {
                 // One character past the maximum `.{1,128}` admits — the bound travels with
                 // the expression, `TagKey` carrying no separate `@length`.
                 case: "a tag key one character past the maximum the expression admits",
-                member: Member::TagKey,
                 pattern: TAG_KEY_PATTERN,
                 refused: "k".repeat(MAX_TAG_KEY_LEN + 1),
-                reading: WalkReading::Unapplied,
             },
         ]
     }
 
-    /// This operation's input carrying `value` in `member` and a value every modelled
-    /// constraint admits in each of the others — so the expression under test is the only
-    /// thing that can refuse the request.
-    fn input_carrying(member: Member, value: &str) -> CreateEmailContactInput {
-        let admitted_tags =
+    /// This operation's input carrying `key` among the `tags` keys and a value every modelled
+    /// constraint admits in each of the other members — so the expression under test is the
+    /// only thing that can refuse the request.
+    fn input_carrying_tag_key(key: &str) -> CreateEmailContactInput {
+        let mut tags =
             HashMap::from([(ADMITTED_TAG_KEY.to_string(), ADMITTED_TAG_VALUE.to_string())]);
-        let mut input = CreateEmailContactInput {
+        tags.insert(key.to_string(), ADMITTED_TAG_VALUE.to_string());
+        CreateEmailContactInput {
             name: ADMITTED_NAME.to_string(),
             email_address: ADMITTED_ADDRESS.to_string(),
-            tags: Some(admitted_tags.clone()),
-        };
-        match member {
-            Member::Name => input.name = value.to_string(),
-            Member::EmailAddress => input.email_address = value.to_string(),
-            Member::TagKey => {
-                let mut tags = admitted_tags;
-                tags.insert(value.to_string(), ADMITTED_TAG_VALUE.to_string());
-                input.tags = Some(tags);
-            }
+            tags: Some(tags),
         }
-        input
     }
 
     /// What [`hand_applied_pattern_violations`] states for `input`, as the framework's own
@@ -499,17 +366,16 @@ mod tests {
             .collect()
     }
 
-    /// The criterion: a modelled `@pattern` is judged by this operation wherever the
-    /// centralized walk does not refuse what the model excludes — whether because the walk
-    /// applies none of that expression or because it applies a looser reading of it — and for
-    /// every such value this operation states the violation itself.
+    /// The criterion: a modelled `@pattern` of a MAP KEY is judged by this operation,
+    /// because the centralized walk visits no map key at all — and for every key the
+    /// expression excludes this operation states the violation itself, at the map member.
     #[test]
     fn every_pattern_this_operation_judges_itself_is_one_the_walk_admits() {
         for site in hand_applied_sites() {
-            let input = input_carrying(site.member, &site.refused);
+            let input = input_carrying_tag_key(&site.refused);
             let walked = walked_patterns(&input);
             assert!(
-                !walked.contains(&(site.member.path().to_string(), site.pattern.to_string())),
+                !walked.contains(&(TAG_MAP_MEMBER.to_string(), site.pattern.to_string())),
                 "case {:?}: the centralized walk must admit {:?}, got {walked:?}",
                 site.case,
                 site.refused,
@@ -522,132 +388,89 @@ mod tests {
                 "case {:?}: expected {expected:?}, got {stated:?}",
                 site.case,
             );
-
-            if let WalkReading::Looser {
-                refused_by_the_walk,
-            } = site.reading
-            {
-                let also = walked_patterns(&input_carrying(site.member, refused_by_the_walk));
-                assert!(
-                    also.contains(&(site.member.path().to_string(), site.pattern.to_string())),
-                    "case {:?}: the centralized walk must apply {:?} and refuse {:?} by it, \
-                     got {also:?}",
-                    site.case,
-                    site.pattern,
-                    refused_by_the_walk,
-                );
-            }
         }
     }
 
-    /// Why the address expression is judged here is the walk's READING of it and not its
-    /// absence: the walk applies that expression and refuses what its own reading excludes,
-    /// so on such a value both readings agree and the two appliers state the same clause.
+    /// A key every modelled constraint admits is nothing for this judge to state, and a map
+    /// the request did not carry at all is nothing either — so the clauses above are the
+    /// expression deciding against the key rather than the judge deciding against the member.
     #[test]
-    fn the_walk_applies_the_address_expression_and_agrees_outside_its_looser_reading() {
-        // (case, the address, whether BOTH readings admit it)
+    fn a_tag_map_inside_the_expression_is_not_refused() {
+        // (case, the input)
         let rows = [
             (
-                "an address carrying the one line terminator both readings exclude",
-                TERMINATOR_THE_WALK_EXCLUDES,
-                false,
+                "a map whose every key the expression admits",
+                input_carrying_tag_key("owner"),
             ),
             (
-                "an address with no separator, which neither reading admits",
-                "oncall.example.com",
-                false,
+                "a key at the maximum the expression admits",
+                input_carrying_tag_key(&"k".repeat(MAX_TAG_KEY_LEN)),
             ),
             (
-                "an address with nothing before the separator",
-                "@example.com",
-                false,
+                "a key whose reserved prefix is not at its start",
+                input_carrying_tag_key("not-aws:owner"),
             ),
             (
-                "an address every reading admits",
-                "oncall@example.com",
-                true,
+                "no tags member at all",
+                CreateEmailContactInput {
+                    name: ADMITTED_NAME.to_string(),
+                    email_address: ADMITTED_ADDRESS.to_string(),
+                    tags: None,
+                },
             ),
         ];
-        let clause = (
-            "emailAddress".to_string(),
-            EMAIL_CONTACT_ADDRESS_PATTERN.to_string(),
-        );
-        for (case, address, admitted) in rows {
-            let input = input_carrying(Member::EmailAddress, address);
-            let walked = walked_patterns(&input);
-            assert_eq!(
-                walked.contains(&clause),
-                !admitted,
-                "case {case:?}: the centralized walk must {}refuse {address:?}, got \
-                 {walked:?}",
-                if admitted { "not " } else { "" },
-            );
+        for (case, input) in rows {
             let stated = judged(&input);
-            assert_eq!(
+            assert!(
                 stated.is_empty(),
-                admitted,
-                "case {case:?}: this operation must {}refuse {address:?}, got {stated:?}",
-                if admitted { "not " } else { "" },
+                "case {case:?}: expected no clause, got {stated:?}"
             );
         }
     }
 
-    /// The table spans every expression this operation judges itself, and both reasons one
-    /// is judged here: an input outside all three states one violation per member, in the
-    /// order the input shape declares them, and each of those member-and-expression pairs
-    /// has a row.
+    /// The table spans every expression this operation judges itself: an input whose map
+    /// carries a refused key states one violation, blaming the map member, and that
+    /// member-and-expression pair is the one every row of the table drives.
     #[test]
     fn the_table_spans_every_pattern_this_operation_judges_itself() {
         let input = CreateEmailContactInput {
-            name: "oncall primary".to_string(),
-            email_address: "oncall@example.com\r".to_string(),
+            name: ADMITTED_NAME.to_string(),
+            email_address: ADMITTED_ADDRESS.to_string(),
             tags: Some(HashMap::from([(
                 "aws:created-by".to_string(),
                 ADMITTED_TAG_VALUE.to_string(),
             )])),
         };
         let stated = judged(&input);
-        let expected = vec![
-            ("name".to_string(), EMAIL_CONTACT_NAME_PATTERN.to_string()),
-            (
-                "emailAddress".to_string(),
-                EMAIL_CONTACT_ADDRESS_PATTERN.to_string(),
-            ),
-            ("tags".to_string(), TAG_KEY_PATTERN.to_string()),
-        ];
+        let expected = vec![(TAG_MAP_MEMBER.to_string(), TAG_KEY_PATTERN.to_string())];
         assert_eq!(
             stated, expected,
             "case \"an input outside every pattern this operation judges itself\": expected \
              {expected:?}, got {stated:?}",
         );
 
-        let sites = hand_applied_sites();
-        let tabled: BTreeSet<(&str, &str)> = sites
+        // Both halves of each pair are READ BACK rather than written here: the expression from
+        // the row's own `pattern`, and the member path from what the judge stated for that
+        // row's input. A row whose expression is not the one the judge quotes, or whose key
+        // the judge states nothing for, fails here.
+        let tabled: BTreeSet<(String, String)> = hand_applied_sites()
             .iter()
-            .map(|site| (site.member.path(), site.pattern))
+            .map(|site| {
+                let stated_for_row = judged(&input_carrying_tag_key(&site.refused));
+                let (path, _) = stated_for_row
+                    .first()
+                    .unwrap_or_else(|| {
+                        panic!("case {:?}: the judge must state a clause", site.case)
+                    })
+                    .clone();
+                (path, site.pattern.to_string())
+            })
             .collect();
-        let judged_pairs: BTreeSet<(&str, &str)> = stated
-            .iter()
-            .map(|(path, pattern)| (path.as_str(), pattern.as_str()))
-            .collect();
+        let judged_pairs: BTreeSet<(String, String)> = stated.iter().cloned().collect();
         assert_eq!(
             tabled, judged_pairs,
-            "case \"every member and expression the judge states\": expected \
-             {judged_pairs:?}, got {tabled:?}",
-        );
-
-        let reasons: Vec<WalkReading> = sites.iter().map(|site| site.reading).collect();
-        assert!(
-            reasons.contains(&WalkReading::Unapplied),
-            "case \"an expression the walk applies none of\": the table must carry a row for \
-             that reason, got {reasons:?}",
-        );
-        assert!(
-            reasons
-                .iter()
-                .any(|reading| matches!(reading, WalkReading::Looser { .. })),
-            "case \"an expression the walk reads more loosely than the model\": the table \
-             must carry a row for that reason, got {reasons:?}",
+            "case \"every member and expression the judge states\": expected {judged_pairs:?}, \
+             got {tabled:?}",
         );
     }
 }

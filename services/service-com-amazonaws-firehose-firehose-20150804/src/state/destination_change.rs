@@ -22,14 +22,25 @@
 //!   `FailedEventsOnly`" (`SplunkDestinationUpdate$S3BackupMode`) and "Once you set the mode
 //!   as `AllData`, you can not change it to `FailedDataOnly`"
 //!   (`SnowflakeDestinationUpdate$S3BackupMode`) are one rule over the destination kinds
-//!   whose update member documents it ([`narrowed_s3_backup`]).
+//!   whose update member documents it ([`narrowed_s3_backup`]);
+//! * and the append-only delivery an Apache Iceberg Tables destination performs — "whether
+//!   all incoming data for this delivery stream will be append only (inserts only and not for
+//!   updates and deletes) for Iceberg delivery" (`AppendOnly`) — is settled when the
+//!   destination is CREATED: `AppendOnly` on an update re-states what is in force rather than
+//!   moving it, so an update of a destination already delivering append-only that does not
+//!   state it is refused ([`disabled_append_only`]) and a served update leaves the setting the
+//!   create settled standing.
 //!
-//! Asked as ONE question ([`unsupported_destination_change`]) about the configuration in
-//! force and the one the update would leave behind, and answered — like every other argument
-//! fault of that operation — with the modelled `InvalidArgumentException`, BEFORE the
-//! destination or the stream's version counter is touched: a refused update neither
-//! reconfigures the stream nor consumes the version id a client holds.
+//! The first two are asked as ONE question ([`unsupported_destination_change`]) about the
+//! configuration in force and the one the update would leave behind; the third is asked of
+//! the configuration in force and the update AS SUPPLIED, because a member the update leaves
+//! out is exactly what it refuses. Each is answered — like every other argument fault of that
+//! operation — with the modelled `InvalidArgumentException`, BEFORE the destination or the
+//! stream's version counter is touched: a refused update neither reconfigures the stream nor
+//! consumes the version id a client holds.
 
+use crate::ops::types::IcebergDestinationUpdate;
+use crate::state::destination_defaults::DEFAULT_APPEND_ONLY;
 use crate::state::DestinationConfigKind;
 
 /// Why Firehose does not apply the difference between the destination configuration
@@ -42,6 +53,45 @@ pub fn unsupported_destination_change(
 ) -> Option<String> {
     toggled_dynamic_partitioning(in_force, resulting)
         .or_else(|| narrowed_s3_backup(in_force, resulting))
+}
+
+/// Why Firehose does not apply `update` to the destination `in_force`: the append-only
+/// delivery an Apache Iceberg Tables destination already performs is not a setting an update
+/// may take back off, worded as the refusal states it; `None` when the update states that
+/// delivery as it stands, when the destination does not deliver append-only, and for a
+/// destination of any other kind.
+///
+/// The setting is SETTLED when the destination is created, and `AppendOnly` on the update is a
+/// re-statement of what is in force rather than a move of it. Two consequences, both recorded
+/// behaviour of `UpdateDestination` (the model documents the member's default and no rule for
+/// the move):
+///
+/// * an update of a destination delivering append-only has to state it: unlike a parameter the
+///   documented merge inherits, an `AppendOnly` the update leaves out is read as the member's
+///   own default ([`DEFAULT_APPEND_ONLY`]) rather than as the stored value, so omitting it
+///   asks for the same thing as stating it `false` and is refused in the same words;
+/// * and the value a served update states is not taken up: the setting it reports afterwards —
+///   the one `DescribeDeliveryStream` answers, so a client reads which setting is in force
+///   rather than guessing — is the one the create settled.
+pub fn disabled_append_only(
+    in_force: &DestinationConfigKind,
+    update: &IcebergDestinationUpdate,
+) -> Option<String> {
+    let delivering_append_only = append_only(in_force)?;
+    (delivering_append_only && !update.append_only.unwrap_or(DEFAULT_APPEND_ONLY))
+        .then(|| crate::service::UNSUPPORTED_APPEND_ONLY_DISABLE.to_string())
+}
+
+/// Whether append-only delivery is in force for a destination; `None` for a destination kind
+/// the feature takes no part in ("This feature is only applicable for Apache Iceberg Tables" —
+/// `AppendOnly`).
+fn append_only(config: &DestinationConfigKind) -> Option<bool> {
+    match config {
+        DestinationConfigKind::Iceberg(config) => {
+            Some(config.append_only.unwrap_or(DEFAULT_APPEND_ONLY))
+        }
+        _ => None,
+    }
 }
 
 /// The refusal for an update that would turn dynamic partitioning on, or off, for the Amazon

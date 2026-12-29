@@ -358,30 +358,16 @@ fn asserted_sentence_and_call(case: &str, quoted: &str, status: u16) -> (String,
 }
 
 /// The extended Amazon S3 destination Amazon Data Firehose itself reports for the stream `name`
-/// — the configuration in force — read through that service's own `awsJson1_1` wire (its model
-/// declares `awsJson1_1`, and its service shape gives the `X-Amz-Target` prefix
-/// `Firehose_20150804`).
+/// — the configuration in force — read through that service's own `awsJson1_1` wire, over this
+/// target's one spelling of such a request ([`crate::harness::firehose`]).
 async fn reported_destination(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri(format!("https://firehose.{REGION}.amazonaws.com/"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", "Firehose_20150804.DescribeDeliveryStream")
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/firehose/aws4_request, \
-                 SignedHeaders=host;x-amz-target, Signature=0123456789abcdef"
-            ),
-        )
-        .body(bytes::Bytes::from(
-            json!({ "DeliveryStreamName": name }).to_string(),
-        ))
-        .expect("a well-formed Firehose request");
-    let response = router.dispatch(request).await;
-    let code = response.status().as_u16();
-    let body = response.into_body().to_vec();
-    let document: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let (code, document) = crate::harness::firehose(
+        router,
+        REGION,
+        "DescribeDeliveryStream",
+        &json!({ "DeliveryStreamName": name }),
+    )
+    .await;
     assert_eq!(
         code, 200,
         "case {case:?}: DescribeDeliveryStream({name}) must answer 200, got {code} {document}"

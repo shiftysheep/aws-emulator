@@ -53,8 +53,10 @@ const GROUP_ID: &str = "PAY-1";
 /// The leaf control every decision in this suite is about.
 const CONTROL_ID: &str = "PAY-1.1";
 
-/// The identifiers of that control's two requirements.
-const REQUIREMENTS: [&str; 2] = ["REQ-1", "REQ-2"];
+/// The identifiers of that control's two requirements, as this service ISSUES them — a
+/// requirement is addressed within its control, so the identifier is the control's own followed by
+/// the requirement's sequence number (`state::issued_requirement_id`).
+const REQUIREMENTS: [&str; 2] = ["PAY-1.1-R1", "PAY-1.1-R2"];
 
 /// The reason the first declaration of a case carries.
 const REASON: &str = "card data is handled by the processor";

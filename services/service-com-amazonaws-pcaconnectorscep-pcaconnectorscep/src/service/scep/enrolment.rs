@@ -226,8 +226,11 @@ fn enrol<Eng: Send + Sync + 'static>(
     let Some(password) = challenge_password(&certification_request) else {
         return Ok(Outcome::Rejected(FailInfo::UnpermittedTransaction));
     };
-    // The device's own certificate, which the answer is encrypted back to.
-    let Some(recipient) = message.certificates.first().cloned() else {
+    // The device's own certificate, which the answer is encrypted back to: the one this
+    // message's signer NAMES, which is how the same message's signature was checked. A
+    // `SignedData` carries its certificates as a SET, so the device's own is found by the
+    // identifier the message states for it and not by where the set's own ordering put it.
+    let Some(recipient) = message.signer_certificate.clone() else {
         return Ok(Outcome::Rejected(FailInfo::UnpermittedTransaction));
     };
 

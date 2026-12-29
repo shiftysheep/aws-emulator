@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ARN spellings an `AWS::Logs::LogGroup`'s resource model carries.
+//! The ARN an `AWS::Logs::LogGroup`'s resource model carries, and the one it does not.
 //!
-//! The rule every case here holds the emulator to: **the resource model this API reports
-//! carries every read-only property the type's registry schema declares, with the value the
-//! OWNING service computes for it — so a type whose owning service publishes TWO ARN
-//! spellings for a resource, each declared as a property of its own, has both of them in
-//! every model a read or a listing reports.** For a log group those are `Arn`, the spelling
-//! CloudWatch Logs scopes a group's events with (`logs:DescribeLogGroups$logGroups$arn`, "this
-//! version of the ARN includes a trailing :* after the log group name"), and `LogGroupArn`,
-//! the spelling without that suffix (`logs:DescribeLogGroups$logGroups$logGroupArn`, "this
-//! version of the ARN doesn't include a trailing :* after the log group name") — the one that
-//! service's own `logGroupIdentifier` inputs and the `resourceArn` of its tagging operations
-//! take. A client reads the property to feed it into those calls, and cannot derive it by
-//! trimming the other without guessing at a value AWS publishes.
+//! The rule every case here holds the emulator to: **the resource model this API reports is the
+//! type's registry schema and only it, so a log group carries the ONE ARN property that schema
+//! declares — `Arn`, the spelling CloudWatch Logs scopes a group's events with
+//! (`logs:DescribeLogGroups$logGroups$arn`, "this version of the ARN includes a trailing :*
+//! after the log group name") — and the OTHER spelling that service's own reader answers
+//! beside it (`logGroupArn`, "this version of the ARN doesn't include a trailing :* after the
+//! log group name") is no property of this type and is projected into no model.** A client
+//! diffs the model it reads against its desired state, or round-trips it into an update, so a
+//! key the schema does not declare is drift that does not exist and a document a
+//! schema-validating client rejects — which is the same reason `storedBytes` is projected into
+//! no model either.
 //!
 //! The rows differ along what the rule generalises over: which surface created the group
 //! (this API or the owning service's own write API), the shape of the group's name, the class
@@ -30,16 +29,17 @@ use super::emulator::{
     code, descriptions, message, properties_of, text, Emulator, SIGNING_REGION,
 };
 
-/// The type whose owning service publishes both ARN spellings.
+/// The type whose owning service publishes two ARN spellings, of which the schema declares one.
 const LOG_GROUP: &str = "AWS::Logs::LogGroup";
 
 /// The schema property carrying the spelling with the trailing `:*`.
 const ARN: &str = "Arn";
 
-/// The schema property carrying the spelling without it.
-const LOG_GROUP_ARN: &str = "LogGroupArn";
+/// The spelling the owning service's own reader answers beside it, which this type's schema
+/// declares no property for.
+const UNDECLARED_ARN_PROPERTY: &str = "LogGroupArn";
 
-/// The suffix one spelling carries and the other does not.
+/// The suffix the declared spelling carries and the undeclared one does not.
 const EVENT_SCOPE_SUFFIX: &str = ":*";
 
 /// One row of the table: how the group came to exist and what it is.
@@ -118,21 +118,16 @@ async fn described(emulator: &Emulator, case: &str, name: &str) -> Value {
         })
 }
 
-/// Hold `model` to both spellings, against the `entry` the owning service's reader answered.
-fn assert_both_spellings(case: &str, model: &Value, entry: &Value) {
+/// Hold `model` to the one declared spelling, against the `entry` the owning service's reader
+/// answered: the declared property carries that reader's scoped ARN, and the reader's OTHER
+/// spelling — which it really does answer — appears in the model under no key at all.
+fn assert_one_spelling(case: &str, model: &Value, entry: &Value) {
     let reported = model[ARN].as_str().unwrap_or_default().to_string();
-    let without = model[LOG_GROUP_ARN].as_str().unwrap_or_default().to_string();
     assert_eq!(
         model[ARN].as_str(),
         entry["arn"].as_str(),
         "case {case:?}: expected {ARN} to be the spelling the owning service's reader \
          answers, got {model:?} against {entry:?}"
-    );
-    assert_eq!(
-        model[LOG_GROUP_ARN].as_str(),
-        entry["logGroupArn"].as_str(),
-        "case {case:?}: expected {LOG_GROUP_ARN} to be the spelling the owning service's \
-         reader answers, got {model:?} against {entry:?}"
     );
     assert!(
         reported.ends_with(EVENT_SCOPE_SUFFIX),
@@ -140,24 +135,36 @@ fn assert_both_spellings(case: &str, model: &Value, entry: &Value) {
          {reported:?}"
     );
     assert!(
-        !without.ends_with(EVENT_SCOPE_SUFFIX),
-        "case {case:?}: expected {LOG_GROUP_ARN} to carry no event scope, got {without:?}"
+        reported.starts_with(&format!("arn:aws:logs:{SIGNING_REGION}:")),
+        "case {case:?}: expected {ARN} in the Region the call was signed for, got {reported:?}"
     );
-    assert_eq!(
-        reported,
-        format!("{without}{EVENT_SCOPE_SUFFIX}"),
-        "case {case:?}: expected the two spellings to be the same ARN, got {reported:?} and \
-         {without:?}"
+
+    // The owning service's reader really does answer the other spelling, so the row is
+    // discriminating: a model projecting what that reader answers would carry it.
+    let answered = entry["logGroupArn"].as_str().unwrap_or_default();
+    assert!(
+        !answered.is_empty() && !answered.ends_with(EVENT_SCOPE_SUFFIX),
+        "case {case:?}: the owning service's reader must answer the unscoped spelling for the \
+         row to discriminate, got {entry:?}"
     );
     assert!(
-        without.starts_with(&format!("arn:aws:logs:{SIGNING_REGION}:")),
-        "case {case:?}: expected {LOG_GROUP_ARN} in the Region the call was signed for, got \
-         {without:?}"
+        model.get(UNDECLARED_ARN_PROPERTY).is_none(),
+        "case {case:?}: {UNDECLARED_ARN_PROPERTY} is no property of {LOG_GROUP}, so no model \
+         may carry it, got {model:?}"
+    );
+    let keys: Vec<String> = model
+        .as_object()
+        .map(|members| members.keys().cloned().collect())
+        .unwrap_or_default();
+    assert!(
+        !keys.iter().any(|key| model[key].as_str() == Some(answered)),
+        "case {case:?}: the unscoped spelling must appear under no key of the model, got \
+         {model:?}"
     );
 }
 
 #[tokio::test]
-async fn a_read_model_carries_both_arn_spellings_the_owning_service_publishes() {
+async fn a_read_model_carries_only_the_arn_spelling_the_schema_declares() {
     let emulator = Emulator::with_cloudwatch_logs();
     let rows = [
         Group {
@@ -182,7 +189,7 @@ async fn a_read_model_carries_both_arn_spellings_the_owning_service_publishes() 
             created_natively: false,
         },
         Group {
-            case: "a tag set, which the model carries beside the ARNs",
+            case: "a tag set, which the model carries beside the ARN",
             name: "arn.spellings-tagged",
             properties: vec![("Tags", json!([{ "Key": "team", "Value": "platform" }]))],
             created_natively: false,
@@ -201,7 +208,7 @@ async fn a_read_model_carries_both_arn_spellings_the_owning_service_publishes() 
         let entry = described(&emulator, case, row.name).await;
 
         let model = emulator.properties(LOG_GROUP, &identifier).await;
-        assert_both_spellings(case, &model, &entry);
+        assert_one_spelling(case, &model, &entry);
 
         // The listing projects the resource the same way, so the model is the resource's
         // rather than one call's.
@@ -210,12 +217,12 @@ async fn a_read_model_carries_both_arn_spellings_the_owning_service_publishes() 
             .into_iter()
             .find(|description| text(description, "Identifier") == identifier)
             .unwrap_or_else(|| panic!("case {case:?}: the listing must report the group"));
-        assert_both_spellings(case, &properties_of(&found), &entry);
+        assert_one_spelling(case, &properties_of(&found), &entry);
     }
 }
 
 #[tokio::test]
-async fn the_reported_spelling_is_the_one_the_owning_services_own_calls_take() {
+async fn the_reported_spelling_is_stable_and_the_undeclared_one_is_the_owning_services_own() {
     let emulator = Emulator::with_cloudwatch_logs();
     let tags = json!([{ "Key": "team", "Value": "platform" }]);
     let identifier = emulator
@@ -225,22 +232,21 @@ async fn the_reported_spelling_is_the_one_the_owning_services_own_calls_take() {
         )
         .await;
     let model = emulator.properties(LOG_GROUP, &identifier).await;
-    let without = model[LOG_GROUP_ARN]
-        .as_str()
+    let scoped = model[ARN].as_str().unwrap_or_default().to_string();
+    let without = scoped
+        .strip_suffix(EVENT_SCOPE_SUFFIX)
         .unwrap_or_default()
         .to_string();
-    let scoped = model[ARN].as_str().unwrap_or_default().to_string();
 
-    // The tagging surface of the owning service reads `resourceArn` AS AN ARN, and the
-    // spelling it takes is the one with no event scope on it: the property's whole point is
-    // that a client feeds it onward rather than trimming the other.
+    // The unscoped spelling is the owning service's own value, not this type's: its tagging
+    // surface takes it and the scoped one is no value that surface accepts.
     let listed = emulator
         .logs_ok("ListTagsForResource", json!({ "resourceArn": &without }))
         .await;
     assert_eq!(
         listed["tags"],
         json!({ "team": "platform" }),
-        "expected the tag set of the group the reported {LOG_GROUP_ARN} names, got {listed:?}"
+        "expected the tag set of the group that ARN names, got {listed:?}"
     );
     let (status, body) = emulator
         .logs("ListTagsForResource", json!({ "resourceArn": &scoped }))
@@ -250,8 +256,8 @@ async fn the_reported_spelling_is_the_one_the_owning_services_own_calls_take() {
         "the scoped spelling is no value that surface takes, got {status} with {body:?}"
     );
 
-    // And the same spelling is what that service's `logGroupIdentifier` inputs take: a switch
-    // turned through it is the one this API's read then reports.
+    // A switch turned through that surface is the one this API's read then reports, and the
+    // model still carries the one ARN property, unchanged.
     emulator
         .logs_ok(
             "PutLogGroupDeletionProtection",
@@ -262,65 +268,46 @@ async fn the_reported_spelling_is_the_one_the_owning_services_own_calls_take() {
     assert_eq!(
         after["DeletionProtectionEnabled"],
         json!(true),
-        "expected the switch turned through the reported {LOG_GROUP_ARN}, got {after:?}"
+        "expected the switch turned through the owning service's own ARN, got {after:?}"
     );
     assert_eq!(
-        after[LOG_GROUP_ARN].as_str(),
-        Some(without.as_str()),
+        after[ARN].as_str(),
+        Some(scoped.as_str()),
         "a read-only property is stable across reads, got {after:?}"
+    );
+    assert!(
+        after.get(UNDECLARED_ARN_PROPERTY).is_none(),
+        "{UNDECLARED_ARN_PROPERTY} is no property of {LOG_GROUP}, got {after:?}"
     );
 }
 
 #[tokio::test]
-async fn a_patch_may_not_name_either_spelling() {
+async fn a_patch_may_not_name_the_declared_spelling() {
     let emulator = Emulator::with_cloudwatch_logs();
     let identifier = emulator
         .provision(LOG_GROUP, &desired_state("arn-spellings-patched", &[]))
         .await;
     let before = emulator.properties(LOG_GROUP, &identifier).await;
 
-    // (case, the patch, the pointers the refusal names)
-    let rows: [(&str, Value, &str); 3] = [
-        (
-            "the scoped spelling",
-            json!([{ "op": "replace", "path": "/Arn", "value": "arn:aws:logs:::bogus:*" }]),
-            "/properties/Arn",
-        ),
-        (
-            "the spelling the owning service's own calls take",
-            json!([{ "op": "replace", "path": "/LogGroupArn", "value": "arn:aws:logs:::bogus" }]),
-            "/properties/LogGroupArn",
-        ),
-        (
-            "both at once, listed as the schema declares them",
-            json!([
-                { "op": "replace", "path": "/LogGroupArn", "value": "arn:aws:logs:::bogus" },
-                { "op": "replace", "path": "/Arn", "value": "arn:aws:logs:::bogus:*" },
-            ]),
-            "/properties/Arn, /properties/LogGroupArn",
-        ),
-    ];
-
-    for (case, patch, pointers) in rows {
-        let (status, body) = emulator.update(LOG_GROUP, &identifier, &patch, None).await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected HTTP 400, got {status} with body {body:?}"
-        );
-        assert_eq!(
-            code(&body),
-            "ValidationException",
-            "case {case:?}: unexpected error code in {body:?}"
-        );
-        assert_eq!(
-            message(&body),
-            format!("Invalid patch update: readOnlyProperties [{pointers}] cannot be updated"),
-            "case {case:?}: unexpected wording"
-        );
-        let after = emulator.properties(LOG_GROUP, &identifier).await;
-        assert_eq!(
-            after, before,
-            "case {case:?}: expected the refused patch to leave the model alone, got {after:?}"
-        );
-    }
+    let patch = json!([{ "op": "replace", "path": "/Arn", "value": "arn:aws:logs:::bogus:*" }]);
+    let (status, body) = emulator.update(LOG_GROUP, &identifier, &patch, None).await;
+    assert_eq!(
+        status, 400,
+        "expected HTTP 400, got {status} with body {body:?}"
+    );
+    assert_eq!(
+        code(&body),
+        "ValidationException",
+        "unexpected error code in {body:?}"
+    );
+    assert_eq!(
+        message(&body),
+        "Invalid patch update: readOnlyProperties [/properties/Arn] cannot be updated",
+        "unexpected wording"
+    );
+    let after = emulator.properties(LOG_GROUP, &identifier).await;
+    assert_eq!(
+        after, before,
+        "expected the refused patch to leave the model alone, got {after:?}"
+    );
 }

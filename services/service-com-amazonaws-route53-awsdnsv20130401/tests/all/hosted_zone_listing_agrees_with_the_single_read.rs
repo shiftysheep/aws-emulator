@@ -308,15 +308,24 @@ async fn a_listing_row_is_the_same_hosted_zone_as_the_zones_own_read() {
                  HostedZone, got {listed:?} from the listing and {single:?} from the read"
             );
             // And not by both reporting nothing: the projection the two agree on carries the
-            // members the shape describes a zone by.
+            // members the shape describes a zone by. The feature members are a PUBLIC zone's
+            // — a private zone reports a feature only once something configures it on the
+            // zone — so they are asserted on the rows that carry them.
+            let private = row.extra.contains("<PrivateZone>true</PrivateZone>");
+            let feature_members: &[&str] = if private {
+                &[]
+            } else {
+                &["<ChangeHistory>", "<ChangeGuardrails>"]
+            };
             for member in [
                 "<Name>",
                 "<CallerReference>",
                 "<ResourceRecordSetCount>",
                 "<HostedZoneTier>",
-                "<ChangeHistory>",
-                "<ChangeGuardrails>",
-            ] {
+            ]
+            .iter()
+            .chain(feature_members)
+            {
                 assert!(
                     listed.contains(member),
                     "case {case:?}: the projection the two reads agree on must carry \

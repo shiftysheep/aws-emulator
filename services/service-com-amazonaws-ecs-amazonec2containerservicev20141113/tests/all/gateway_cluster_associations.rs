@@ -683,36 +683,30 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
         );
     }
 
-    // A status filter naming a value the association's own enum does not publish is refused for
-    // that value, as the sibling gateway listings refuse theirs: a lower-case spelling of a
-    // published status, and a value that is no association status at all.
-    for (refused_case, request, value) in [
-        (
-            "a lower-case status filter",
-            json!({ "status": ["active"] }),
-            "active",
-        ),
+    // A status filter naming a value the association's own enum does not publish is SERVED by
+    // this listing — it names a status no association is in, so it selects nothing — against the
+    // sibling gateway listings, which refuse theirs: a lower-case spelling of a published status,
+    // and a value that is no association status at all.
+    for (served_case, request) in [
+        ("a lower-case status filter", json!({ "status": ["active"] })),
         (
             "a status filter naming no association status at all",
             json!({ "status": ["RETIRED"] }),
-            "RETIRED",
         ),
     ] {
-        let (answered_code, answered) = refusal(
+        let body = ok(
             &router,
             "ListGatewayClusterAssociations",
             request,
-            refused_case,
+            served_case,
         )
         .await;
         assert_eq!(
-            (answered_code.as_str(), answered.as_str()),
-            (
-                CLIENT_EXCEPTION,
-                format!("Invalid status filter value: {value}").as_str()
-            ),
-            "case {refused_case:?}: expected the refusal of {value:?}, got {answered_code} with \
-             {answered:?}"
+            body["gatewayClusterAssociations"]
+                .as_array()
+                .map(Vec::len),
+            Some(0),
+            "case {served_case:?}: expected a served, empty listing, got {body}"
         );
     }
 

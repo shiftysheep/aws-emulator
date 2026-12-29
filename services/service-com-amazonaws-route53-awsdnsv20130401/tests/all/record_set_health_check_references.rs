@@ -58,7 +58,7 @@ struct Row {
 const ROWS: &[Row] = &[
     Row {
         case: "an HTTP check on an address referenced by a weighted A record",
-        config: "<Type>HTTP</Type><IPAddress>192.0.2.47</IPAddress><Port>80</Port>\
+        config: "<Type>HTTP</Type><IPAddress>8.8.8.47</IPAddress><Port>80</Port>\
                  <ResourcePath>/</ResourcePath><RequestInterval>30</RequestInterval>\
                  <FailureThreshold>3</FailureThreshold>",
         name: "weighted.health-check-refs.example.",
@@ -82,7 +82,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         case: "a TCP check referenced by a latency AAAA record",
-        config: "<Type>TCP</Type><IPAddress>192.0.2.50</IPAddress><Port>8080</Port>",
+        config: "<Type>TCP</Type><IPAddress>8.8.8.50</IPAddress><Port>8080</Port>",
         name: "latency.health-check-refs.example.",
         rr_type: "AAAA",
         ttl: "120",
@@ -187,7 +187,7 @@ async fn a_record_set_may_reference_a_health_check_the_account_holds() {
     let child = create_health_check(
         &router,
         "health-check-refs-child",
-        "<Type>TCP</Type><IPAddress>192.0.2.60</IPAddress><Port>443</Port>",
+        "<Type>TCP</Type><IPAddress>8.8.8.60</IPAddress><Port>443</Port>",
     )
     .await;
     let child_id = health_check_id(&child, "the child health check");
@@ -292,7 +292,7 @@ async fn one_batch_may_reference_several_health_checks() {
     let first = create_health_check(
         &router,
         "batch-first",
-        "<Type>HTTP</Type><IPAddress>192.0.2.70</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.70</IPAddress><Port>80</Port>",
     )
     .await;
     let first_id = health_check_id(&first, "the first health check");
@@ -338,7 +338,7 @@ async fn an_id_that_names_no_health_check_refuses_the_whole_batch() {
     let gone = create_health_check(
         &router,
         "missing-deleted",
-        "<Type>HTTP</Type><IPAddress>192.0.2.80</IPAddress><Port>80</Port>",
+        "<Type>HTTP</Type><IPAddress>8.8.8.80</IPAddress><Port>80</Port>",
     )
     .await;
     let gone_id = health_check_id(&gone, "the deleted health check");
@@ -353,7 +353,7 @@ async fn an_id_that_names_no_health_check_refuses_the_whole_batch() {
     let held = create_health_check(
         &router,
         "missing-held",
-        "<Type>TCP</Type><IPAddress>192.0.2.81</IPAddress><Port>443</Port>",
+        "<Type>TCP</Type><IPAddress>8.8.8.81</IPAddress><Port>443</Port>",
     )
     .await;
     let held_id = health_check_id(&held, "the held health check");

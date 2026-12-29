@@ -10,9 +10,10 @@
 //! > hooks holds the rollout at all of them at once — one `AWAITING_ACTION`
 //! > `lifecycleHookDetails` entry with a `hookId` of its own per configured hook — and each of
 //! > them takes its own `ContinueServiceDeployment`: the rollout leaves the stage only once
-//! > every hook of it has been acted on. A `hookId` is SPENT by the action taken on it, so
-//! > presenting it again while the rollout still stands at the stage is refused. Only a stage
-//! > ONE hook names twice is one pause, since that is one hook.
+//! > every hook of it has been acted on. The action a hook was closed by is IDEMPOTENT — the
+//! > same action presented again on that hook has already had its effect and is answered as
+//! > such, reopening nothing — while the OTHER action names a hook this call can no longer act
+//! > on. Only a stage ONE hook names twice is one pause, since that is one hook.
 //!
 //! The docs the rule is read off:
 //!
@@ -338,20 +339,35 @@ async fn every_pause_hook_of_one_stage_waits_with_an_id_of_its_own() {
                 waiting_hook_ids(&standing, case).contains(&last),
                 "case {case:?}: expected the hooks not acted on to keep waiting, got {standing}"
             );
-            // The id that action was taken with is SPENT: presenting it again names none of
-            // the hooks this call can act on, and changes nothing.
+            // The action that hook was closed BY is idempotent: presenting the same CONTINUE
+            // again has already had its effect, so it is answered rather than refused, and it
+            // reopens nothing — neither that hook's wait nor the other hooks' own.
+            let answered = continue_deployment(&router, &arn, spent, "CONTINUE", case).await;
+            assert_eq!(
+                answered, arn,
+                "case {case:?}: expected a repeat of the same action to be answered with the \
+                 rollout's own ARN"
+            );
+            let repeated = describe_deployment(&router, &arn, case).await;
+            assert_eq!(
+                waiting_hook_ids(&repeated, case),
+                waiting_hook_ids(&standing, case),
+                "case {case:?}: expected a repeat to reopen no hook's wait, got {repeated}"
+            );
+            // The OTHER action names a hook this call can no longer act on, and changes
+            // nothing.
             let (code, message) = refusal(
                 &router,
                 "ContinueServiceDeployment",
-                json!({ "serviceDeploymentArn": &arn, "hookId": spent, "action": "CONTINUE" }),
+                json!({ "serviceDeploymentArn": &arn, "hookId": spent, "action": "ROLLBACK" }),
                 case,
             )
             .await;
             assert_eq!(
                 (code.as_str(), message.as_str()),
                 (INVALID_PARAMETER, HOOK_UNAVAILABLE_MESSAGE),
-                "case {case:?}: expected a spent hookId to be refused, got {code} with \
-                 {message:?}"
+                "case {case:?}: expected the other action on a closed hook to be refused, got \
+                 {code} with {message:?}"
             );
         }
 

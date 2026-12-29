@@ -5,9 +5,14 @@
 //! custom framework VERSION that holds the group, so `GetControl` reports the very record this
 //! create wrote and the group is no longer empty. An environment, a framework version or a
 //! parent control group no create minted is the modelled `ResourceNotFoundException`, an
-//! identifier the framework version already holds is the modelled `ConflictException`, and a
-//! framework version already holding as many controls as it may is refused. This is the ONLY
-//! file to touch for this operation.
+//! identifier a node of the framework version's control tree already holds — a leaf control or
+//! a control group, which share one namespace — is the modelled `ConflictException`, an
+//! identifier not written in upper case, or a requirement list naming a requirement by a form
+//! that names none of the control's or naming one of them twice, is
+//! the modelled `ValidationException`, and a framework version already holding as many controls
+//! as it may is refused. A framework version that has been published holds the definition the
+//! publish released, so a create into it is the modelled `ConflictException` as well. This is the
+//! ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -166,6 +171,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Everything the REQUEST alone decides is judged first, before any owner is resolved
+        // and before anything is stored: the request is wrong whatever the store holds, and a
+        // create this service refuses must leave the identifier it named free for the corrected
+        // one that follows.
+        //
+        // An identifier a node of a framework's control tree is created under is written in the
+        // case AWS's own managed control identifiers are written in, which the modelled pattern
+        // (whose character class admits both cases) does not express — so a create naming a
+        // lower-cased one is refused here, stating the identifier it would have to resend.
+        if crate::state::control_id_is_lower_cased(&input.control_id) {
+            return Err(CreateControlErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::control_id_not_upper_case_message(&input.control_id),
+                },
+            )
+            .into());
+        }
+        // A requirement names one sequence number of the control it belongs to, so an entry
+        // naming no requirement of it at all is a malformed list rather than anything about the
+        // store.
+        let submitted_requirements = input.requirements.as_deref().unwrap_or_default();
+        if let Some(requirement_id) =
+            crate::state::unsupported_requirement_id(&input.control_id, submitted_requirements)
+        {
+            return Err(CreateControlErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::requirement_id_unsupported_form_message(
+                        &input.control_id,
+                        &requirement_id,
+                    ),
+                },
+            )
+            .into());
+        }
+        // A requirement is addressed by the identifier this service issues for it within its
+        // control, so two entries of the submitted list that issue the same identifier are one
+        // requirement submitted twice.
+        if let Some((first, second, requirement_id)) =
+            crate::state::colliding_requirements(&input.control_id, submitted_requirements)
+        {
+            return Err(CreateControlErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::duplicate_requirement_message(
+                        &first,
+                        &second,
+                        &input.control_id,
+                        &requirement_id,
+                    ),
+                },
+            )
+            .into());
+        }
+        // Every requirement names one requirement of this control, so each is held under the
+        // identifier this service issues for it.
+        let stored_requirements =
+            crate::state::issued_requirements(&input.control_id, input.requirements.as_ref());
+        // "Supplying at least one intent makes the control eligible for automated scanning", so a
+        // create asking an assessment to SCAN a control it classified by no intent leaves nothing
+        // to evaluate.
+        if crate::state::workflow_needs_a_control_intent(
+            input.workflow_type.as_ref(),
+            input.control_intents.as_ref(),
+        ) {
+            return Err(CreateControlErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::workflow_without_a_control_intent_message(
+                        input.workflow_type.as_deref().unwrap_or_default(),
+                    ),
+                },
+            )
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateControlErrorModeled::InternalServerException(InternalServerException {
                 message: crate::state::no_store_message(),
@@ -194,21 +272,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: crate::state::framework_not_found_message(&input.framework),
                 })
             })?;
+        // A published framework version is a released one: what it holds is the definition the
+        // publish released, so this create would change it (see
+        // `crate::state::StoredFramework::is_published`) and is refused before any of the
+        // request's own identifiers are looked up.
+        if framework.is_published() {
+            return Err(CreateControlErrorModeled::ConflictException(ConflictException {
+                message: crate::state::framework_published_message(
+                    &input.framework,
+                    &input.framework_version,
+                ),
+            })
+            .into());
+        }
         // "The identifier of the parent control group": a control is created INSIDE a group, so
         // a `parentControlId` the framework version holds no group under is that group's
-        // not-found rather than a control hanging off nothing.
+        // not-found rather than a control hanging off nothing. The create NAMES the group rather
+        // than reading it, so the refusal names the identifier it named.
         if !framework
             .control_groups
             .contains_key(&input.parent_control_id)
         {
             return Err(CreateControlErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: crate::state::control_group_not_found_message(
-                        &input.framework,
+                    message: crate::state::named_control_group_not_found_message(
                         &input.parent_control_id,
                     ),
                 },
             )
+            .into());
+        }
+        // A control group and a leaf control are two kinds of node of ONE control tree, so they
+        // are identified out of one namespace within a framework version: an identifier a group
+        // of this version already holds is taken, and a create naming it is refused rather than
+        // leaving the version holding two nodes no later call could tell apart.
+        if framework.control_groups.contains_key(&input.control_id) {
+            return Err(CreateControlErrorModeled::ConflictException(ConflictException {
+                message: crate::state::control_group_holds_id_message(&input.control_id),
+            })
             .into());
         }
         // Read before the map is borrowed for the insert below: whether this framework version
@@ -245,7 +346,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     group_id: input.parent_control_id,
                     title: input.title,
                     description: input.description,
-                    requirements: input.requirements,
+                    // Each requirement is held under the identifier this service ISSUES for it,
+                    // so a read reports the identifier a finding, an assessment result or a
+                    // remediation task references it by rather than whichever accepted form the
+                    // request wrote it as.
+                    requirements: stored_requirements,
                     workflow_type: crate::state::workflow_type_of(
                         input.workflow_type,
                         input.control_intents.as_ref(),

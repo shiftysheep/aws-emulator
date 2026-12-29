@@ -190,12 +190,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The one member this operation takes: a request that carries it REPLACES the stored
         // collection, one that does not leaves it as it stands — so an update that changed
-        // only the execution role leaves the settings the profile already had, and a profile
-        // that was never given settings still carries none. The replacement is stored exactly
-        // as it was sent, as the create's is: no member under `UserSettings` has a modelled
-        // default, so nothing is resolved into it.
+        // only the execution role leaves the settings the profile already had. The replacement
+        // is resolved as the create's is
+        // ([`crate::state::resolved_user_profile_settings`]), so the member the service
+        // resolves for a profile is reported whichever write last stated the collection.
         if let Some(settings) = input.user_settings {
-            profile.user_settings = Some(settings);
+            profile.user_settings = crate::state::resolved_user_profile_settings(Some(settings));
         }
         // This call is a mutation, so `LastModifiedTime` moves to now even when the request
         // carried no member that changed a value.

@@ -155,6 +155,17 @@ pub async fn published_extension_ids(router: &MultiServiceRouter) -> Vec<String>
         .collect()
 }
 
+/// The NAME part of an `ExtensionId` — "its namespace and name joined by a colon" — which is
+/// what the extension itself is called.
+///
+/// Here rather than in a suite because more than one suite holds a published value against the
+/// extension it belongs to, and the id is where the extension's own name is written.
+pub fn extension_name(extension: &str) -> &str {
+    extension
+        .split_once(':')
+        .map_or(extension, |(_, name)| name)
+}
+
 /// The releases `ListExtensionVersions` reports for `extension`, as the items it answered,
 /// in the order it reported them.
 pub async fn released_versions(router: &MultiServiceRouter, extension: &str) -> Vec<Value> {

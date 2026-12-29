@@ -76,7 +76,7 @@ pub(super) static SEVENTH_GENERATION_GRAVITON_MEMORY_STORAGE_INSTANCE_TYPE_FACTS
         // The sustained bandwidth of this row carries a fraction of an Mbps, so its two readings
         // do not divide into each other: the integer Mbps member reports the whole 1,250 below the
         // figure while the MB/s one publishes the megabytes of the whole figure.
-        .ebs_baseline_throughput(156.25039999999998)
+        .ebs_baseline_throughput(GRAVITON3_XLARGE_BASELINE_MEGABYTES_PER_SECOND)
         .instance_store(1, 237)
         .network("Up to 12.5 Gigabit")
         .network_bandwidth(1.876, GRAVITON3_NARROW_BURST_GBPS)

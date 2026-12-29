@@ -79,6 +79,11 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # service names one (`state::artifact_session` scopes a job worker's session to the
 # artifact objects by their ARNs) rather than spelling an S3 ARN of its own.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The artifact store's `encryptionKey` is a key of the KMS service, named in any form KMS
+# accepts, so the key a job worker's session is granted the use of is resolved against that
+# service's own store rather than from a second reading of a key reference here
+# (`state::artifact_session`).
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # Parses a webhook filter's `jsonPath` so `PutWebhook` refuses one that is not a
 # JsonPath expression, rather than this crate hand-writing the grammar, and evaluates it
 # against the payload a trigger request carries
@@ -129,10 +134,6 @@ service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # action's work to reach.
 service-com-amazonaws-ecr-amazonec2containerregistry-v20150921 = { workspace = true }
 service-com-amazonaws-codebuild-codebuild-20161006 = { workspace = true }
-# KMS is mounted beside codepipeline in the artifact-store-encryption suite, because the
-# key an artifact store declares is a key of that service: without it mounted there is no
-# key for an artifact's encryption to be taken from.
-service-com-amazonaws-kms-trentservice = { workspace = true }
 # CloudTrail is mounted beside codepipeline in the audited-approval suites, because the
 # management events this service records are read back through `cloudtrail:LookupEvents`:
 # without it mounted there is no reader for the records a served call leaves.

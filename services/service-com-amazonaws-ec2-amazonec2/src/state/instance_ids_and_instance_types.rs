@@ -440,7 +440,7 @@ pub fn instance_id_is_abbreviated(id: &str) -> bool {
 /// the resource it names before it looks anything up, which is why a value it cannot decode
 /// is answered `Invalid<Kind>.Malformed` and not as a resource that does not exist. The
 /// digits are the identifier itself: the one this service's mint for every other kind
-/// counts up ([`ComAmazonawsEc2Amazonec2State::next_id`]) and the one its instance mint
+/// allots ([`ComAmazonawsEc2Amazonec2State::next_id`]) and the one its instance mint
 /// draws ([`ComAmazonawsEc2Amazonec2State::mint_instance_id`]), so reading them back is how
 /// this emulator decodes one.
 ///
@@ -449,10 +449,10 @@ pub fn instance_id_is_abbreviated(id: &str) -> bool {
 /// The highest identifier any mint of this store allots to a resource.
 ///
 /// Every identifier this service hands out is drawn from the BOTTOM of the 64-bit space the
-/// long id form carries: [`ComAmazonawsEc2Amazonec2State::next_id`] counts every kind but two
-/// up from one, and the mints that draw rather than count start their runs far below this
-/// figure and climb in bounded steps
-/// ([`ComAmazonawsEc2Amazonec2State::mint_image_id`],
+/// long id form carries: the mints that allot one rather than counting it start their runs far
+/// below this figure and climb in bounded steps
+/// ([`ComAmazonawsEc2Amazonec2State::next_id`],
+/// [`ComAmazonawsEc2Amazonec2State::mint_image_id`],
 /// [`ComAmazonawsEc2Amazonec2State::mint_instance_id`]). So an identifier ABOVE this ceiling is
 /// one no mint of this service composed and none can reach, which is what
 /// [`long_form_identifier_is_allottable`] asks on behalf of the id kinds whose own recorded
@@ -513,8 +513,9 @@ impl ComAmazonawsEc2Amazonec2State {
     /// The identifiers this service has issued are the ones it has ALLOCATED:
     /// [`Self::mint_instance_id`] draws an INSTANCE's own and records it
     /// ([`Self::instance_identifier_was_issued`]), whatever became of the instance;
-    /// [`Self::next_id`] counts every other kind, so an identifier at or below THAT one that
-    /// no instance was allocated was spent on another resource. An identifier neither has
+    /// [`Self::next_id`] allots every other kind one out of its own run, so an identifier that
+    /// run SPENT ([`Self::allotted_long_identifier_was_spent`]) on no
+    /// instance was spent on another resource. An identifier neither has
     /// issued is one this service has issued to nothing at all, which is left to the lookup —
     /// the same conservative direction [`Self::id_was_issued`] takes: a value the service may
     /// yet issue is reported as a resource that does not exist rather than as an id it cannot
@@ -526,7 +527,7 @@ impl ComAmazonawsEc2Amazonec2State {
     pub fn instance_id_identifies_another_resource(&self, instance_id: &str) -> bool {
         long_form_identifier(instance_id).is_some_and(|identifier| {
             !self.instance_identifier_was_issued(identifier)
-                && identifier <= u128::from(self.id_counter)
+                && self.allotted_long_identifier_was_spent(identifier)
         })
     }
 
@@ -1609,12 +1610,17 @@ pub fn iso8601_utc(at: SystemTime) -> String {
 }
 
 /// A `SystemTime` as the modelled timestamp type.
+///
+/// The seconds and the sub-second part are carried across SEPARATELY, so the value is the
+/// instant that was handed in rather than the nearest one a floating-point count of seconds can
+/// name: a count of seconds since the epoch exhausts a `f64`'s significant digits well before
+/// the nanosecond, so converting through one moves a present-day instant by up to a microsecond
+/// — enough to report a whole millisecond less than the instant stored, once the rendering is
+/// held to milliseconds ([`crate::service::reported_timestamps`]).
 pub fn system_time_to_date_time(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    let seconds = at
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64();
-    ::aws_smithy_types::DateTime::from_secs_f64(seconds)
+    let since_epoch = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let seconds = i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX);
+    ::aws_smithy_types::DateTime::from_secs_and_nanos(seconds, since_epoch.subsec_nanos())
 }
 
 /// The `Operator` a resource of THIS account reports: no service provider manages it.
@@ -3907,6 +3913,62 @@ pub(super) fn default_ena_queues_per_interface(vcpus: i32) -> i32 {
     )
 }
 
+/// Whether the number of ENA queues of one instance type can be CHANGED
+/// (`NetworkInfo$FlexibleEnaQueuesSupport`): the published answer where the catalog holds the
+/// type's row, else the adapter feature of the Nitro hardware generation named by
+/// [`FIRST_NITRO_CLOCK_GENERATION`].
+///
+/// The ONE reading of that member, so the report of it and everything that follows from it —
+/// the queue ceilings the type's cards publish ([`network_cards`]) — cannot disagree about
+/// whether a type's queues can be reconfigured at all.
+pub(super) fn flexible_ena_queues_supported(
+    name: &InstanceTypeName<'_>,
+    facts: Option<&'static PublishedInstanceTypeFacts>,
+) -> bool {
+    facts
+        .and_then(|facts| facts.flexible_ena_queues_supported)
+        .unwrap_or_else(|| has_nitro_feature(name, FIRST_NITRO_CLOCK_GENERATION))
+}
+
+/// The queues ONE network card of a size holds for each of that size's vCPUs
+/// (`NetworkCardInfo$MaximumEnaQueueCount`): the count the published ladders of the adapters
+/// that take a configurable queue count carry at every width of them.
+const ENA_QUEUES_PER_VCPU: i32 = 4;
+
+/// The most ENA queues ONE interface of a size of `vcpus` may be given
+/// (`NetworkCardInfo$MaximumEnaQueueCountPerInterface`) where the catalog publishes no ceiling
+/// of the type's own: the power of two the size's vCPUs reach, never beyond the
+/// [`WHOLE_HOST_ENA_QUEUES_PER_INTERFACE`] of the adapter itself.
+///
+/// The published ladders of every adapter whose queue count can be changed climb that way —
+/// a size of 48 vCPUs publishes the 64 its vCPUs reach, and every size of half a host or more
+/// the adapter's own ceiling — so a type the catalog holds no published figure for is answered
+/// off the same ladder rather than left with no ceiling at all.
+pub(super) fn derived_ena_queue_limit_per_interface(vcpus: i32) -> i32 {
+    let reach = u32::try_from(vcpus.max(MIN_ENA_QUEUES_PER_INTERFACE))
+        .unwrap_or(1)
+        .next_power_of_two();
+    i32::try_from(reach)
+        .unwrap_or(i32::MAX)
+        .min(WHOLE_HOST_ENA_QUEUES_PER_INTERFACE)
+}
+
+/// And the queues that whole card holds (`NetworkCardInfo$MaximumEnaQueueCount`) on the same
+/// terms: [`ENA_QUEUES_PER_VCPU`] for each of the size's vCPUs, or — on a size so narrow that
+/// its interfaces cannot be given that many between them — the queues its
+/// `interfaces_on_card` interfaces are given together at the ceiling `per_interface` one of
+/// them may reach.
+pub(super) fn derived_ena_queue_limit_per_card(
+    vcpus: i32,
+    interfaces_on_card: i32,
+    per_interface: i32,
+) -> i32 {
+    vcpus
+        .saturating_mul(ENA_QUEUES_PER_VCPU)
+        .min(interfaces_on_card.saturating_mul(per_interface))
+        .max(MIN_ENA_QUEUES_PER_INTERFACE)
+}
+
 /// The Gigabit figure the row's published "Network performance" column names, and whether the
 /// column names it as the figure the type SUSTAINS rather than one it bursts up to: `25
 /// Gigabit` is sustained, `Up to 25 Gigabit` is a ceiling, and a column published as words
@@ -4071,6 +4133,18 @@ pub(super) fn network_cards(
     let published_queue_count = facts.and_then(|facts| facts.maximum_ena_queue_count);
     let published_queue_count_per_interface =
         facts.and_then(|facts| facts.maximum_ena_queue_count_per_interface);
+    // A type whose queue count can be CHANGED (`NetworkInfo$FlexibleEnaQueuesSupport`) publishes
+    // what it may be changed to: the queues one of its cards holds and the most any one
+    // interface of that card may be given are the bounds that reconfiguration is held to, so a
+    // card of such a type reports both rather than leaving a client no ceiling to size a request
+    // from. Where the catalog holds no published figure for the type, the two are derived off
+    // the same ladder every published row of such an adapter follows
+    // ([`derived_ena_queue_limit_per_interface`]); a row that publishes either figure is
+    // reported exactly as it stands, a bare metal size's card publishing a per-interface ceiling
+    // with no total of its own.
+    let derived_limits = published_queue_count.is_none()
+        && published_queue_count_per_interface.is_none()
+        && flexible_ena_queues_supported(name, facts);
     let additional_interfaces =
         facts.and_then(|facts| facts.additional_flexible_network_interfaces);
     // The DEFAULT card of a type whose cards are not all alike: an accelerated type whose Elastic
@@ -4085,16 +4159,27 @@ pub(super) fn network_cards(
                 .flatten();
             let (baseline_gbps, peak_gbps) =
                 own_card.unwrap_or((per_card_baseline_gbps, per_card_peak_gbps));
+            let interfaces_on_card = interfaces_per_card(index);
+            // The ceiling one interface of THIS card may reach, and the queues the card holds
+            // across the interfaces attached to it.
+            let queue_count_per_interface = published_queue_count_per_interface
+                .or_else(|| derived_limits.then(|| derived_ena_queue_limit_per_interface(vcpus)));
+            let queue_count = published_queue_count.or_else(|| {
+                let per_interface = queue_count_per_interface?;
+                derived_limits.then(|| {
+                    derived_ena_queue_limit_per_card(vcpus, interfaces_on_card, per_interface)
+                })
+            });
             NetworkCardInfo {
                 network_card_index: Some(index),
                 network_performance: Some(per_card_performance.clone()),
-                maximum_network_interfaces: Some(interfaces_per_card(index)),
+                maximum_network_interfaces: Some(interfaces_on_card),
                 additional_flexible_network_interfaces: additional_interfaces,
                 baseline_bandwidth_in_gbps: Some(baseline_gbps),
                 peak_bandwidth_in_gbps: Some(peak_gbps),
                 default_ena_queue_count_per_interface: default_queues,
-                maximum_ena_queue_count: published_queue_count,
-                maximum_ena_queue_count_per_interface: published_queue_count_per_interface,
+                maximum_ena_queue_count: queue_count,
+                maximum_ena_queue_count_per_interface: queue_count_per_interface,
                 interface_types: Some(if own_card.is_some() {
                     vec![INTERFACE_TYPE_INTERFACE.to_string()]
                 } else {
@@ -4483,14 +4568,12 @@ pub fn instance_type_info(instance_type: &str) -> Option<InstanceTypeInfo> {
             ),
             // "Indicates whether changing the number of ENA queues is supported"
             // (`$FlexibleEnaQueuesSupport`), reported as the enum member it is for every
-            // type rather than only for the types that have it: the published row where the
-            // catalog holds one, else the adapter feature of the Nitro hardware generation
-            // named by [`FIRST_NITRO_CLOCK_GENERATION`].
-            flexible_ena_queues_support: Some(supported_or_not(
-                facts
-                    .and_then(|facts| facts.flexible_ena_queues_supported)
-                    .unwrap_or(nitro_clock),
-            )),
+            // type rather than only for the types that have it, through the ONE reading of
+            // that member ([`flexible_ena_queues_supported`]), which is also what says
+            // whether the type's cards publish the ceilings that change is held to.
+            flexible_ena_queues_support: Some(supported_or_not(flexible_ena_queues_supported(
+                &name, facts,
+            ))),
             // "Indicates conntrack information for the instance type"
             // (`NetworkInfo$ConnectionTrackingConfiguration`): the idle timeouts a security
             // group's connection tracking applies by default, reported for every instance

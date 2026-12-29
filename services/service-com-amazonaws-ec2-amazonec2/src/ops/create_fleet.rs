@@ -319,20 +319,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
         // "The unit for the target capacity. You can specify this parameter only when using
-        // attributed-based instance type selection. Default: `units` (the number of
-        // instances)" (`$TargetCapacityUnitType`) — and attribute-based selection is
-        // `InstanceRequirements`, which this launch path does not resolve (see
-        // [`resolve_pools`]), so a target capacity in any other unit has nothing to measure.
+        // attributed-based instance type selection" (`$TargetCapacityUnitType`) — and
+        // attribute-based selection is `InstanceRequirements`, which this launch path does not
+        // resolve (see [`resolve_pools`]), so a target capacity in any other unit has nothing
+        // to measure. The member is the FLEET's only when the request named one: a fleet whose
+        // capacity is the plain number of instances carries no unit of its own, so the one it
+        // reports is the one it was asked for and nothing is reported for a fleet that was
+        // asked for none.
         let capacity_unit_type = modelled_catalog_word(
             target.target_capacity_unit_type.as_deref(),
             TARGET_CAPACITY_UNIT_TYPE_VALUES,
             "targetCapacityUnitType",
-            Some(TARGET_CAPACITY_UNIT_TYPE_UNITS),
-        )?
-        .unwrap_or(TARGET_CAPACITY_UNIT_TYPE_UNITS);
-        if capacity_unit_type != TARGET_CAPACITY_UNIT_TYPE_UNITS {
+            None,
+        )?;
+        if capacity_unit_type.is_some_and(|unit| unit != TARGET_CAPACITY_UNIT_TYPE_UNITS) {
+            let named = capacity_unit_type.unwrap_or_default();
             return Err(Scaffolded::invalid_parameter_combination(format!(
-                "targetCapacityUnitType '{capacity_unit_type}' may be specified only with \
+                "targetCapacityUnitType '{named}' may be specified only with \
                  attribute-based instance type selection, which names the instance types \
                  through launchTemplateConfigs.overrides.instanceRequirements"
             )));
@@ -454,7 +457,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             on_demand_target_capacity: Some(on_demand_target),
             spot_target_capacity: Some(spot_target),
             default_target_capacity_type: Some(default_capacity_type.to_string()),
-            target_capacity_unit_type: Some(capacity_unit_type.to_string()),
+            target_capacity_unit_type: capacity_unit_type.map(str::to_string),
         };
         let (on_demand_capacity, spot_capacity) =
             fleet_capacity_split(&target_capacity_specification);

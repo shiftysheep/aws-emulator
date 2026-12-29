@@ -281,6 +281,11 @@ pub use service_connect::*;
 mod service_connect_cloud_map;
 pub use service_connect_cloud_map::*;
 
+/// The Cloud Map namespace create Amazon ECS files for such a name, which that service carries
+/// out asynchronously, and the span before the namespace is there to be read.
+mod service_connect_namespace_creates;
+pub use service_connect_namespace_creates::*;
+
 /// The Cloud Map services Amazon ECS creates for a service that enables Service Connect, and
 /// the `serviceConnectResources` its deployment publishes them as.
 mod service_connect_registry;
@@ -916,6 +921,8 @@ pub use container_agent_versions::*;
 /// The TASK record's own readings and moves: what a stored task answers about where it is in
 /// its lifecycle, and the transitions it takes.
 mod task_record;
+mod daemon_records;
+pub use daemon_records::*;
 
 /// The region an ARN carries when the request is unsigned (so it has no SigV4
 /// credential scope to read a region from). `emulator_arn`'s own documented default.
@@ -1205,12 +1212,21 @@ pub const MAX_NAME_LENGTH: usize = 255;
 /// records for an operator-initiated stop.
 pub const DEFAULT_STOPPED_REASON: &str = "Task stopped by user";
 
-/// How many clusters this emulator holds, across EVERY Region together. EMULATOR-CHOSEN, so
+/// How many clusters this emulator HOLDS, across EVERY Region together. EMULATOR-CHOSEN, so
 /// a caller cannot grow the in-memory store without limit — and counted over the whole map
 /// rather than per Region, so a caller that varies the Region its calls are signed for adds a
 /// key to the same budget rather than a budget of its own
 /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::cluster_capacity_reached`]).
-pub const MAX_CLUSTERS: usize = 64;
+///
+/// It is a bound on the records the account HOLDS: a cluster a client deleted is not one of
+/// them, and the tombstone kept so the delete can still be reported yields its place to the
+/// next create rather than refusing it
+/// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::held_cluster_count`]). Sized in
+/// the same order as this store's other bounds ([`MAX_TASKS`], [`MAX_TASK_DEFINITIONS`]), since
+/// a cluster record is of the same order of size as theirs and "Clusters per account" is a
+/// quota Amazon ECS itself sets far above any of them: a figure an ordinary session of a client
+/// that stands estates up and takes them down again never meets.
+pub const MAX_CLUSTERS: usize = 1024;
 
 /// How many task-definition revisions this emulator holds, across every family.
 /// EMULATOR-CHOSEN, for the same reason as [`MAX_CLUSTERS`].
@@ -4123,6 +4139,14 @@ pub struct ClusterRecord {
     /// soon as they MOVE rather than only when the spacing has elapsed (see
     /// [`ComAmazonawsEcsAmazonec2containerservicev20141113State::due_container_insights`]).
     pub insights_published_tally: Option<(usize, usize, usize)>,
+    /// When `DeleteCluster` tombstoned this record, and `None` for a cluster the account
+    /// still holds.
+    ///
+    /// "Clusters with an INACTIVE status may remain discoverable in your account for a period
+    /// of time", so a tombstone is kept — and when the store's own bound needs the room, the
+    /// one that has been dead longest is the one it comes from
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::insert_cluster`]).
+    pub tombstoned_at: Option<SystemTime>,
 }
 
 impl ClusterRecord {
@@ -4268,87 +4292,6 @@ impl DaemonTaskDefinitionRecord {
             registered_by: Some(self.registered_by.clone()),
             delete_requested_at: self.delete_requested_at,
             status: Some(self.status.clone()),
-        }
-    }
-}
-
-/// A DAEMON, as `CreateDaemon` created it.
-///
-/// "A daemon deploys cross-cutting software agents such as security monitoring,
-/// telemetry, and logging independently across your Amazon ECS infrastructure": it is a
-/// resource of its own cluster, built on the daemon task definition it runs and the
-/// capacity providers whose container instances it runs on — which is why those two are
-/// stored as what the create RESOLVED them to rather than as the references it carried.
-#[derive(Debug, Clone)]
-pub struct DaemonRecord {
-    pub name: String,
-    pub arn: String,
-    pub cluster_name: String,
-    pub cluster_arn: String,
-    /// `DaemonStatus`: [`DAEMON_ACTIVE`] for a daemon that was created and not deleted.
-    pub status: String,
-    /// The daemon task-definition REVISION this daemon runs, as its ARN — the revision
-    /// the create resolved, so a later registration in the same family does not move it.
-    pub daemon_task_definition_arn: String,
-    /// The capacity providers the daemon deploys onto, by NAME (the key
-    /// `capacity_providers` holds them under), in the order the request named them.
-    pub capacity_provider_names: Vec<String>,
-    /// `deploymentConfiguration`: "Optional deployment parameters that control how the
-    /// daemon rolls out updates". `None` when the create named none, which is what the
-    /// member being optional means.
-    pub deployment_configuration: Option<DaemonDeploymentConfiguration>,
-    /// `propagateTags`, one of the `DaemonPropagateTags` values. "If you don't specify a
-    /// value, the tags aren't propagated" — the same `NONE` [`PROPAGATE_TAGS_NONE`]
-    /// spells for the service-level member.
-    pub propagate_tags: String,
-    pub enable_ecs_managed_tags: bool,
-    pub enable_execute_command: bool,
-    /// `critical`: "If the critical parameter of a daemon is true, and the daemon task
-    /// fails, stops, or becomes unhealthy, Amazon ECS drains the container instance",
-    /// defaulted at creation ([`DAEMON_CRITICAL_DEFAULT`]) so every read reports it.
-    pub critical: bool,
-    /// How the Fargate task size of the daemon's tasks is settled, which every revision
-    /// of the daemon is captured with and every read of such a revision reports
-    /// ([`DAEMON_FARGATE_TASK_SIZE_STRATEGY`]).
-    pub fargate_task_size_strategy: String,
-    pub tags: Vec<Tag>,
-    /// The `clientToken` the create carried, so a repeat of the SAME create is answered
-    /// with the stored daemon instead of a second one.
-    pub client_token: Option<String>,
-    /// `CreateDaemonResponse$deploymentArn`: "The Amazon Resource Name (ARN) of the
-    /// initial daemon deployment" — the rollout the daemon's CREATION started, which is a
-    /// property of the daemon fixed at that instant: every answer to a create of this
-    /// daemon reports it, however many rollouts have followed
-    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::start_daemon_deployment`],
-    /// which fills it in with the first rollout and leaves it alone afterwards).
-    pub initial_deployment_arn: String,
-    /// The MOST RECENT daemon deployment of this daemon, which is what
-    /// `DaemonDetail$deploymentArn` reports ("the most recent daemon deployment") — the
-    /// initial one until a rollout replaces it.
-    pub deployment_arn: String,
-    /// The daemon REVISION the daemon is deploying now: the snapshot the latest rollout
-    /// captured ([`DaemonRevisionRecord`]). `None` only for a daemon no rollout has been
-    /// started for.
-    pub current_revision_arn: Option<String>,
-    /// When the daemon RECORD itself is gone, for a daemon whose delete has been asked for
-    /// — and `None` for every other daemon. Stored and compared, never slept on
-    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::advance_daemon_deployments`]).
-    pub removal_due_at: Option<SystemTime>,
-    pub created_at: DateTime,
-    /// `DaemonSummary$updatedAt`: "when the daemon was last updated" — the creation
-    /// instant until something updates the daemon.
-    pub updated_at: DateTime,
-}
-
-impl DaemonRecord {
-    /// The `DaemonSummary` a listing reports for this daemon — "A summary of a daemon",
-    /// built from the stored record so a listing cannot drift from what was created.
-    pub fn summary(&self) -> DaemonSummary {
-        DaemonSummary {
-            daemon_arn: Some(self.arn.clone()),
-            status: Some(self.status.clone()),
-            created_at: Some(self.created_at),
-            updated_at: Some(self.updated_at),
         }
     }
 }
@@ -4646,6 +4589,11 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// service configuration naming the same namespace by name be read as ONE namespace with no
     /// cross-store read under this store's guard.
     pub service_connect_namespace_names: HashMap<String, String>,
+    /// Cloud Map namespace `Id` -> the create Amazon ECS has FILED for it and Cloud Map has not
+    /// carried out yet, for a cluster default that named a name nothing held (see
+    /// [`service_connect_namespace_creates`]). Taken off the clock, so an entry lives for one
+    /// span, and bounded like every map here.
+    pub service_connect_namespace_creates: BTreeMap<String, ServiceConnectNamespaceCreate>,
     /// `capacityProviderName` -> the capacity provider. Provider names are unique within
     /// the account ("The name of the capacity provider" identifies it, and a
     /// `capacityProviderStrategy` entry names one by that name alone), which is exactly

@@ -202,7 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         let key = (
-            region,
+            region.clone(),
             input.db_cluster_parameter_group_name.to_ascii_lowercase(),
         );
         let Some(group) = store.db_cluster_parameter_groups.get(&key) else {
@@ -322,12 +322,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::MAX_PARAMETERS_PER_GROUP
             )));
         }
+        let group_name = group.name.clone();
+        // One recorded event per parameter the change settles, in the order the request
+        // named them, rendered BEFORE the settings are moved into the group: a change to a
+        // parameter of a parameter group is a configuration change of that group, which this
+        // front door records under the one event source type both levels of group publish
+        // under and publishes to every event subscription scoped to it
+        // (`crate::state::events::DB_PARAMETER_GROUP_UPDATED`). The message names the three
+        // values the change itself carries — the parameter, the value and the apply method
+        // this request settled, which for a request that named none is the one the
+        // parameter's own apply type implies.
+        let recorded: Vec<String> = settings
+            .iter()
+            .map(|(name, setting)| {
+                crate::state::events::parameter_updated_message(
+                    name,
+                    &setting.value,
+                    &setting.apply_method,
+                )
+            })
+            .collect();
         for (name, setting) in settings {
             group.parameters.insert(name, setting);
         }
 
+        let source_arn = crate::state::parameter_group_event_source_arn(&region, &group_name);
+        for message in recorded {
+            store.record_event_with_message_at(
+                &region,
+                crate::state::events::DB_PARAMETER_GROUP_UPDATED,
+                &group_name,
+                source_arn.clone(),
+                message,
+                crate::state::now_as_wire_timestamp(),
+            );
+        }
+
         Ok(ModifyDBClusterParameterGroupOutput {
-            db_cluster_parameter_group_name: Some(group.name.clone()),
+            db_cluster_parameter_group_name: Some(group_name),
         })
     }
 }

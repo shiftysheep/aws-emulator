@@ -511,6 +511,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &compression,
                         options.as_ref(),
                         &declared_types,
+                        // An import's source carries ITEMS, so every record of an object is
+                        // read on its own ([`crate::state::RecordReading`]).
+                        crate::state::RecordReading::Import,
                     )
                 })
                 .await;

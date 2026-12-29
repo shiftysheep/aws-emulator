@@ -128,6 +128,13 @@ const POLICY_ARN_MAX_LENGTH: usize = 2048;
 const JOB_IDENTIFIER_MAX_LENGTH: usize = 1011;
 const PROGRAM_IDENTIFIER_MAX_LENGTH: usize = 115;
 
+/// The longest value this control plane READS as an ARN
+/// (`crate::state::ARN_READ_MAX_LENGTH`), written out here so the recorded bound is pinned by
+/// this suite independently of the constant that produces it. It is SHORTER than the member's
+/// own `@length` maximum, so a value between the two is inside the member's whole form and is
+/// still not read as an ARN.
+const ARN_READ_MAX_LENGTH: usize = 1600;
+
 /// The `@length` MINIMUM `TrustedAccessProgramIdentifier` declares — the one member of the
 /// three whose minimum a value can fall below while still carrying something.
 const PROGRAM_IDENTIFIER_MIN_LENGTH: usize = 3;
@@ -268,9 +275,8 @@ fn cases() -> Vec<Case> {
         },
         Case {
             // The same class of value as the first row, spelled as a policy ARN of ANOTHER
-            // REGION: the region FIELD places what the value names at an endpoint this one
-            // does not serve however wide the resource field behind it is, so it is the region
-            // sentence and not the identifier one.
+            // REGION: a value this long is not one this service reads as an ARN, so its region
+            // field places nothing and the identifier sentence answers it too.
             case: "a policy ARN of another region past its member's length, exported",
             method: "GET",
             path: format!(
@@ -278,12 +284,12 @@ fn cases() -> Vec<Case> {
                 label(&elsewhere_policy_arn(POLICY_ARN_MAX_LENGTH + 1))
             ),
             body: None,
-            expect: Expect::Sentence(ARN_NOT_SERVED_FOR_REGION),
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
         },
         Case {
-            // The same ARN INSIDE the member's length: its resource field carries more than
-            // the id and version a policy ARN spells there, and its region field still names
-            // the endpoint that would serve it, so the region sentence answers it too.
+            // The same ARN INSIDE the member's length but longer than any value this service
+            // reads as an ARN: its region field places nothing, so this is the identifier
+            // sentence too.
             case: "a policy ARN of another region whose resource field is past its extent",
             method: "GET",
             path: format!(
@@ -291,7 +297,7 @@ fn cases() -> Vec<Case> {
                 label(&elsewhere_policy_arn(POLICY_ARN_MAX_LENGTH))
             ),
             body: None,
-            expect: Expect::Sentence(ARN_NOT_SERVED_FOR_REGION),
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
         },
         Case {
             // RECORDED: a policy ARN of another region whose policy id is one character wider
@@ -649,19 +655,33 @@ fn cases() -> Vec<Case> {
             expect: Expect::Read,
         },
         Case {
-            // RECORDED: the ARN is well formed and inside the member's length, and its
-            // PARTITION is not one this endpoint serves — the one field the expression leaves
-            // unbounded is the partition's suffix, so padding it to the bound is padding that
-            // field. An ARN of a partition this endpoint does not serve names no policy it
-            // could address, so it is refused ahead of the lookup.
-            case: "a well-formed policy ARN at its member's length bound, exported (recorded)",
+            // RECORDED: the ARN is well formed and no longer than the longest ARN this control
+            // plane reads, and its PARTITION is not one this endpoint serves — the one field the
+            // expression leaves unbounded is the partition's suffix, so padding it to that bound
+            // is padding that field. An ARN of a partition this endpoint does not serve names no
+            // policy it could address, so it is refused ahead of the lookup.
+            case: "a well-formed policy ARN at the longest this service reads, exported (recorded)",
             method: "GET",
             path: format!(
                 "/automated-reasoning-policies/{}/export",
-                label(&padded_policy_arn(POLICY_ARN_MAX_LENGTH))
+                label(&padded_policy_arn(ARN_READ_MAX_LENGTH))
             ),
             body: None,
             expect: Expect::Sentence(ARN_NOT_SERVED_FOR_REGION),
+        },
+        Case {
+            // RECORDED: the same ARN one character longer is not read as an ARN at all, so
+            // neither the partition nor the region it spells places anything and the identifier
+            // sentence answers it — although the member's own `@length` admits it.
+            case: "a well-formed policy ARN one past the longest this service reads, exported \
+                   (recorded)",
+            method: "GET",
+            path: format!(
+                "/automated-reasoning-policies/{}/export",
+                label(&padded_policy_arn(ARN_READ_MAX_LENGTH + 1))
+            ),
+            body: None,
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
         },
         Case {
             case: "a well-formed job ARN nothing minted, read",

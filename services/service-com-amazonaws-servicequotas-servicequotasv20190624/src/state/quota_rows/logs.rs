@@ -22,6 +22,13 @@ const LOGS_USAGE_SERVICE: &str = "Logs";
 /// the rate the class is published at rather than one row's own.
 const THROTTLE_TRANSACTIONS_PER_SECOND: f64 = 5.0;
 
+/// The limit this service publishes a per-operation API BURST at, in transactions per second.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which states this figure
+/// for the bearer-token authentication burst and for the import-task read burst alike, so it
+/// is the rate the burst class is published at rather than one row's own.
+const BURST_TRANSACTIONS_PER_SECOND: f64 = 10.0;
+
 /// One of this service's API operation names, hyphenated and in lower case, as its published
 /// sentences name the calls they bound.
 ///
@@ -47,11 +54,20 @@ fn hyphenated(api_name: &str) -> String {
 /// around that operation's own hyphenated name, the BURST clause included and with no closing
 /// stop.
 fn throttle_description(api_name: &str, in_a_burst: bool) -> String {
+    throttle_description_of_call(&hyphenated(api_name), in_a_burst)
+}
+
+/// The same sentence with the throttled call named as the recorded listing names it in that
+/// row's own sentence.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which words most of its
+/// throttle rows around the operation's hyphenated name ([`throttle_description`]) but states
+/// the import-task read's burst around the operation's own spelling. Which spelling a row's
+/// sentence carries is therefore a fact of the code rather than of the class, so each row
+/// names the one its own listing states.
+fn throttle_description_of_call(call: &str, in_a_burst: bool) -> String {
     let burst = if in_a_burst { " in a burst" } else { "" };
-    format!(
-        "The maximum number of {} calls per second per account/per region{burst}",
-        hyphenated(api_name)
-    )
+    format!("The maximum number of {call} calls per second per account/per region{burst}")
 }
 
 /// One Amazon CloudWatch Logs API THROTTLE-LIMIT quota: `<api> throttle limit in transactions
@@ -100,11 +116,22 @@ pub(in crate::state) fn logs_quotas() -> Vec<QuotaRow> {
         // recorded listing carries for it.
         quota(
             "PutBearerTokenAuthentication throttle limit in transactions per second in a burst",
-            10.0,
+            BURST_TRANSACTIONS_PER_SECOND,
         )
         .code("L-FB8CE9B0")
         .fixed()
         .describe(&throttle_description("PutBearerTokenAuthentication", true)),
+        // The BURST plane of the import-task read, published at the same rate and in the same
+        // shape, with the call named in its sentence as the recorded listing states it under
+        // this code: the operation's own spelling rather than the hyphenated form its siblings
+        // carry.
+        quota(
+            "DescribeImportTasks throttle limit in transactions per second in a burst",
+            BURST_TRANSACTIONS_PER_SECOND,
+        )
+        .code("L-AF821D83")
+        .fixed()
+        .describe(&throttle_description_of_call("DescribeImportTasks", true)),
         // The SUSTAINED rate of the subscription-filter read, over the one-second window
         // and metered by that operation's own call count.
         logs_throttle_limit("DescribeSubscriptionFilters", THROTTLE_TRANSACTIONS_PER_SECOND)
@@ -119,13 +146,23 @@ pub(in crate::state) fn logs_quotas() -> Vec<QuotaRow> {
             .code("L-F738B5C5"),
         logs_throttle_limit("DeleteSubscriptionFilter", THROTTLE_TRANSACTIONS_PER_SECOND)
             .code("L-56B91A0A"),
+        // The sustained rates of the log-group tag read and of the metric-filter delete, each
+        // at the limit the recorded listing states for its code, over the one-second window and
+        // metered by that operation's own call count.
+        logs_throttle_limit("ListTagsLogGroup", THROTTLE_TRANSACTIONS_PER_SECOND)
+            .code("L-3E4C85B1"),
+        logs_throttle_limit("DeleteMetricFilter", THROTTLE_TRANSACTIONS_PER_SECOND)
+            .code("L-363FC8B0"),
         // The log groups ONE Live Tail session may scan: a counted plane of a session rather
         // than a throttled call, so it publishes no window and no series, and AWS publishes it
-        // as a hard limit of the session. Its own sentence is in neither this service's
-        // throttle form nor any other form available here, so the row carries none rather than
-        // a sentence worded here.
+        // as a hard limit of the session. The recorded listing states its sentence under the
+        // code, and that sentence is the catalog's counted-plane phrase with NO closing stop,
+        // which is the form the row is built in.
         quota("Log groups scanned per Live Tail session", 10.0)
             .code("L-4A1D48B1")
-            .fixed(),
+            .fixed()
+            .describe(&maximum_number_phrase(
+                "log groups that can be scanned per Live Tail session",
+            )),
     ]
 }

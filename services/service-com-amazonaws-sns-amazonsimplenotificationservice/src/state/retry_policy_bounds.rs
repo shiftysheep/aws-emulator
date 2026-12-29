@@ -6,7 +6,11 @@
 //! service would never run under is refused rather than stored: "the value must be a
 //! delivery policy document" ([`super::delivery_policy_refusal`]) judges the document's
 //! SHAPE, and the rules here judge its retry policy member by member — the numbers against
-//! their published bounds, and the backoff curve against the published vocabulary.
+//! their published bounds, and the backoff curve against the published vocabulary. The
+//! document's OTHER bounded member, the rate its throttle policy asks for, is judged beside
+//! them ([`super::throttle_policy_bounds`]) by the two entry points below: one write of a
+//! delivery policy is held to every published bound of the document it wrote, whichever
+//! section carries the member at fault.
 //!
 //! The same retry policy appears in both documents a delivery policy is written as — a
 //! topic's `http.defaultHealthyRetryPolicy` and a subscription's own
@@ -20,8 +24,8 @@
 //! real account refuses too.
 
 use super::{
-    ConfiguredDeliveryPolicy, ConfiguredRetryPolicy, ConfiguredSubscriptionDeliveryPolicy,
-    DELIVERY_POLICY_ATTRIBUTE,
+    AttributeMember, ConfiguredDeliveryPolicy, ConfiguredRetryPolicy,
+    ConfiguredSubscriptionDeliveryPolicy, DELIVERY_POLICY_ATTRIBUTE,
 };
 
 /// The member a SUBSCRIPTION's delivery policy carries its retry policy under: the
@@ -167,30 +171,45 @@ fn retry_policy_refusal(retry: &ConfiguredRetryPolicy, path: &str) -> Option<Str
         .or_else(|| backoff_function_reason(retry, path))
 }
 
-/// The WHOLE message a write of a SUBSCRIPTION's `DeliveryPolicy` is refused with when
-/// the retry policy it names is outside its documented bounds, or `None` when it is
-/// within them.
+/// The WHOLE message a write of a SUBSCRIPTION's `DeliveryPolicy` is refused with when a
+/// bounded member of the document it wrote is outside its published bound, or `None` when
+/// every one of them is within it.
+///
+/// The sentence is reported under the member the write arrived in
+/// ([`super::AttributeMember`]), like every other refusal of an attribute's value and like
+/// the same fault in a TOPIC's document below: a document carried in the `Attributes` MAP of
+/// a `Subscribe` is told which member of the request holds the value at fault, while one
+/// given the attribute BY NAME needs no such frame. Recorded evidence: a `Subscribe` whose
+/// `Attributes` map carries a delivery policy asking for a throttle rate below the published
+/// floor answers `400 InvalidParameter` with `Invalid parameter: Attributes Reason:
+/// DeliveryPolicy: throttlePolicy.maxReceivesPerSecond must be >= 1`, where the retry bound
+/// written through `SetSubscriptionAttributes` carries no member frame.
 ///
 /// A value whose SHAPE is not a delivery policy document at all carries no bounded
 /// member either, so it is `None` here and refused by
 /// [`super::subscription_delivery_policy_refusal`] instead.
-pub fn subscription_delivery_policy_bounds_refusal(value: &str) -> Option<String> {
+pub fn subscription_delivery_policy_bounds_refusal(
+    value: &str,
+    member: AttributeMember,
+) -> Option<String> {
     let configured = serde_json::from_str::<ConfiguredSubscriptionDeliveryPolicy>(value).ok()?;
-    let reason = retry_policy_refusal(
-        configured.healthy_retry_policy.as_ref()?,
-        SUBSCRIPTION_RETRY_POLICY_PATH,
-    )?;
-    Some(format!(
-        "Invalid parameter: {DELIVERY_POLICY_ATTRIBUTE}: {reason}"
-    ))
+    let retry = configured
+        .healthy_retry_policy
+        .as_ref()
+        .and_then(|retry| retry_policy_refusal(retry, SUBSCRIPTION_RETRY_POLICY_PATH))
+        .map(|reason| member.refusal(DELIVERY_POLICY_ATTRIBUTE, &reason));
+    retry.or_else(|| {
+        super::throttle_policy_bounds::subscription_throttle_policy_refusal(value, member)
+    })
 }
 
-/// The WHOLE message a write of a TOPIC's `DeliveryPolicy` is refused with when the
-/// retry policy it defaults its HTTP/S deliveries to is outside its documented bounds,
-/// or `None` when it is within them.
+/// The WHOLE message a write of a TOPIC's `DeliveryPolicy` is refused with when a bounded
+/// member of the document it wrote is outside its published bound, or `None` when every one
+/// of them is within it.
 ///
-/// The same bounds as a subscription's, because it is the same retry policy: a topic
-/// writes it one level down, under the protocol it states the defaults for.
+/// The same bounds as a subscription's, because they are the same retry policy and the same
+/// throttle policy: a topic writes both one level down, under the protocol it states the
+/// defaults for.
 ///
 /// The sentence is reported under the member the write arrived in
 /// ([`super::AttributeMember`]), like every other refusal of a topic attribute's value: a
@@ -198,12 +217,14 @@ pub fn subscription_delivery_policy_bounds_refusal(value: &str) -> Option<String
 /// holds the value at fault, while one given the attribute BY NAME needs no such frame.
 pub fn topic_delivery_policy_bounds_refusal(
     value: &str,
-    member: super::AttributeMember,
+    member: AttributeMember,
 ) -> Option<String> {
     let configured = serde_json::from_str::<ConfiguredDeliveryPolicy>(value).ok()?;
-    let reason = retry_policy_refusal(
-        configured.http?.default_healthy_retry_policy.as_ref()?,
-        TOPIC_RETRY_POLICY_PATH,
-    )?;
-    Some(member.refusal(DELIVERY_POLICY_ATTRIBUTE, &reason))
+    let retry = configured
+        .http
+        .as_ref()
+        .and_then(|http| http.default_healthy_retry_policy.as_ref())
+        .and_then(|retry| retry_policy_refusal(retry, TOPIC_RETRY_POLICY_PATH))
+        .map(|reason| member.refusal(DELIVERY_POLICY_ATTRIBUTE, &reason));
+    retry.or_else(|| super::throttle_policy_bounds::topic_throttle_policy_refusal(value, member))
 }

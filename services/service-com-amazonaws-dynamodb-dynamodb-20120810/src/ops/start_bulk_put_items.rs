@@ -182,13 +182,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .input_compression_type
             .clone()
             .unwrap_or_else(|| crate::state::DEFAULT_INPUT_COMPRESSION_TYPE.to_string());
-        // A source in the Amazon Ion encoding is not read yet, so a bulk put of one is
-        // refused as unimplemented rather than accepted and answered with an operation that
-        // read nothing — exactly as `ImportTable` refuses it.
-        if format == crate::state::INPUT_FORMAT_ION {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "StartBulkPutItems with InputFormat ION",
-            ));
+        // The DESTINATION's encryption has to be one destination: "specify this value when
+        // S3SseAlgorithm is KMS. Don't specify it when the algorithm is AES256"
+        // (`OutputS3Configuration$S3SseKmsKeyId`), so a request naming a key beside the
+        // S3-managed algorithm asks for two encryptions at once and is REFUSED — nothing is
+        // recorded and nothing is written, because resolving the contradiction either way
+        // would seal the output under something other than what the caller asked for.
+        if let Some(defect) = crate::state::output_encryption_defect(
+            destination.s3_sse_algorithm.as_deref(),
+            destination.s3_sse_kms_key_id.as_deref(),
+        ) {
+            return Err(lift(defect));
         }
 
         // WHO this request speaks for, resolved before this service's store is locked
@@ -320,6 +324,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &compression,
                         None,
                         &declared_types,
+                        // A bulk put's source carries WRITE REQUESTS, whose members are a
+                        // closed set: a record carrying a top-level field outside it ends the
+                        // read of its object ([`crate::state::RecordReading`]).
+                        crate::state::RecordReading::BulkPut,
                     )
                 })
                 .await;
@@ -399,6 +407,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 counts.failed = counts.failed.saturating_add(applied.failed_item_count);
                 counts.written = applied.written_item_count;
                 counts.stored_bytes = applied.stored_bytes;
+                counts.global_index_bytes = applied.global_index_bytes;
+                counts.local_index_bytes = applied.local_index_bytes;
                 dropped.extend(read.errors);
                 dropped.extend(applied.errors);
                 skipped = applied.condition_check_failures;
@@ -447,6 +457,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             failed_item_count: counts.failed,
             processed_input_bytes: counts.input_bytes,
             bulk_put_bytes: counts.stored_bytes,
+            global_index_bytes: counts.global_index_bytes.clone(),
+            local_index_bytes: counts.local_index_bytes.clone(),
             failure,
         };
         audited(Self::NAME, ctx, &operation, &s3_source.s3_bucket);
@@ -510,6 +522,11 @@ struct Counts {
     input_bytes: i64,
     /// The item bytes the writes it made added to the table.
     stored_bytes: i64,
+    /// What those writes added to each global secondary index the operation affected, and to
+    /// each local one ([`crate::state::AppliedBulkPut::global_index_bytes`]).
+    global_index_bytes: ::std::collections::BTreeMap<String, i64>,
+    /// The same, per local secondary index.
+    local_index_bytes: ::std::collections::BTreeMap<String, i64>,
 }
 
 /// The `S3BucketSource` an `InputS3Configuration` names, so the source is read and

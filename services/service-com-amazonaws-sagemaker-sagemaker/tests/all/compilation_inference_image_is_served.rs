@@ -14,8 +14,8 @@
 //! > caller wrote, and therefore one whose registry is this service's to choose — has to carry an
 //! > address this emulator answers that registry at, which is the authority Amazon ECR of this
 //! > emulator PUBLISHES its repositories at (`Repository$repositoryUri`'s own authority), never a
-//! > host AWS publishes a registry under, because nothing on the machine this emulator runs on
-//! > resolves such a host to this process.
+//! > host in a zone AWS serves its own registries under, because nothing on the machine this
+//! > emulator runs on resolves such a host to this process.
 //!
 //! The rows differ along what the rule generalises over: the framework the model was trained in
 //! (which decides the repository component), the form the cloud target takes (an instance family,
@@ -217,11 +217,17 @@ async fn the_inference_image_is_reported_at_an_address_this_emulator_serves() {
              got {} in {reported:?}",
             reported.len()
         );
-        // The authority is an address of this emulator and NOT a host AWS publishes a registry
-        // under, which is the whole point of the rule: a client resolves no such host here.
-        assert!(
-            !reported.contains(".dkr.ecr."),
-            "case {case:?}: the path must name no AWS registry host, got {reported:?}"
-        );
+        // The authority is an address of this emulator and NOT a host in a zone AWS serves its own
+        // registries under, which is the whole point of the rule: a client resolves no such host
+        // here.
+        let authority = reported
+            .split_once('/')
+            .map_or(reported.as_str(), |(authority, _path)| authority);
+        for suffix in ::service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES {
+            assert!(
+                !::service_common::data_plane_addressing::host_only(authority).ends_with(suffix),
+                "case {case:?}: the path must name no host in a zone AWS serves, got {reported:?}"
+            );
+        }
     }
 }

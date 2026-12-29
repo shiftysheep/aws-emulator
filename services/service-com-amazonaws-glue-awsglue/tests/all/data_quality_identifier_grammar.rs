@@ -218,7 +218,7 @@ async fn a_well_formed_pair_is_resolved_instead_of_refused_as_malformed() {
             ),
             (
                 "GetDataQualityModel",
-                messages::data_quality_model_profile_not_found(&profile),
+                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
             ),
         ] {
             let (status, answer) = call(

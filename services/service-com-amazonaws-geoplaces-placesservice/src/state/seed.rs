@@ -233,9 +233,17 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             ("government_office", "Government Office"),
         ])
         .with_contacts(&["+1 202-456-1111"], &["https://www.whitehouse.gov"])
+        // The third-party suppliers that carry this place too, each with the id it
+        // is filed under in that supplier's own system
+        // ([`CrossReferenceRecord`]). The supplier names are the ones
+        // `CrossReference$Source` gives as its examples ("for example, Yelp or
+        // TripAdvisor"), and each id is written in the form that supplier spells
+        // its own ids in. A place no supplier reference is recorded for carries
+        // none, which most of this catalog does.
+        .with_cross_references(&[("TripAdvisor", "g28970-d104020")])
         .with_opening_hours(&["Tue-Sat: 08:00 - 12:30"])
         .with_access_points(&[[-77.036_560, 38.897_100]])
-        .with_time_zone(eastern.0, eastern.1, eastern.2),
+        .in_time_zone(eastern),
         PlaceRecord::new(
             "1600 Pennsylvania Avenue NW",
             PLACE_TYPE_POINT_ADDRESS,
@@ -248,7 +256,7 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             },
         )
         .with_access_points(&[[-77.036_530, 38.897_600]])
-        .with_time_zone(eastern.0, eastern.1, eastern.2),
+        .in_time_zone(eastern),
         PlaceRecord::new(
             "National Air and Space Museum",
             PLACE_TYPE_POINT_OF_INTEREST,
@@ -262,8 +270,9 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         )
         .with_categories(&[("museum", "Museum"), ("tourist_attraction", "Tourist Attraction")])
         .with_contacts(&["+1 202-633-2214"], &["https://airandspace.si.edu"])
+        .with_cross_references(&[("TripAdvisor", "g28970-d106092")])
         .with_opening_hours(&["Mon-Sun: 10:00 - 17:30"])
-        .with_time_zone(eastern.0, eastern.1, eastern.2),
+        .in_time_zone(eastern),
         PlaceRecord::new(
             "Lincoln Memorial",
             PLACE_TYPE_POINT_OF_INTEREST,
@@ -276,7 +285,7 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             },
         )
         .with_categories(&[("monument", "Monument"), ("tourist_attraction", "Tourist Attraction")])
-        .with_time_zone(eastern.0, eastern.1, eastern.2),
+        .in_time_zone(eastern),
         PlaceRecord::new(
             "Founding Farmers",
             PLACE_TYPE_POINT_OF_INTEREST,
@@ -294,8 +303,9 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         // `Id` reported beside it ([`food_type_id`]).
         .with_food_types(&["American", "Farm to Table"])
         .with_contacts(&["+1 202-822-8783"], &["https://www.wearefoundingfarmers.com"])
+        .with_cross_references(&[("Yelp", "founding-farmers-washington")])
         .with_opening_hours(&["Mon-Fri: 11:00 - 22:00", "Sat-Sun: 09:00 - 22:00"])
-        .with_time_zone(eastern.0, eastern.1, eastern.2),
+        .in_time_zone(eastern),
         PlaceRecord::new(
             "Washington",
             PLACE_TYPE_LOCALITY,
@@ -303,7 +313,7 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             washington.clone(),
         )
         .with_map_view([-77.119_76, 38.791_65, -76.909_40, 38.995_55])
-        .with_time_zone(eastern.0, eastern.1, eastern.2),
+        .in_time_zone(eastern),
         PlaceRecord::new(
             "Space Needle",
             PLACE_TYPE_POINT_OF_INTEREST,
@@ -321,9 +331,15 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             ("observation_deck", "Observation Deck"),
         ])
         .with_contacts(&["+1 206-905-2100"], &["https://www.spaceneedle.com"])
+        // A place several suppliers carry: the references are reported in the order
+        // the data records them.
+        .with_cross_references(&[
+            ("TripAdvisor", "g60878-d103372"),
+            ("Yelp", "space-needle-seattle"),
+        ])
         .with_opening_hours(&["Mon-Sun: 09:00 - 22:00"])
         .with_access_points(&[[-122.349_200, 47.620_300]])
-        .with_time_zone(pacific.0, pacific.1, pacific.2),
+        .in_time_zone(pacific),
         PlaceRecord::new(
             "400 Broad Street",
             PLACE_TYPE_POINT_ADDRESS,
@@ -336,7 +352,7 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
                 ..seattle.clone()
             },
         )
-        .with_time_zone(pacific.0, pacific.1, pacific.2),
+        .in_time_zone(pacific),
         PlaceRecord::new(
             "Pike Place Market",
             PLACE_TYPE_POINT_OF_INTEREST,
@@ -351,8 +367,9 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         )
         .with_categories(&[("market", "Market"), ("tourist_attraction", "Tourist Attraction")])
         .with_contacts(&["+1 206-682-7453"], &["https://www.pikeplacemarket.org"])
+        .with_cross_references(&[("Yelp", "pike-place-market-seattle")])
         .with_opening_hours(&["Mon-Sun: 09:00 - 18:00"])
-        .with_time_zone(pacific.0, pacific.1, pacific.2),
+        .in_time_zone(pacific),
         PlaceRecord::new(
             "STARBUCKS RESERVE ROASTERY",
             PLACE_TYPE_POINT_OF_INTEREST,
@@ -369,8 +386,9 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         .with_food_types(&["Coffee"])
         .with_business_chains(&["Starbucks"])
         .with_contacts(&["+1 206-624-0173"], &["https://www.starbucksreserve.com"])
+        .with_cross_references(&[("Yelp", "starbucks-reserve-roastery-seattle")])
         .with_opening_hours(&["Mon-Sun: 07:00 - 21:00"])
-        .with_time_zone(pacific.0, pacific.1, pacific.2),
+        .in_time_zone(pacific),
         PlaceRecord::new(
             "Seattle",
             PLACE_TYPE_LOCALITY,
@@ -382,7 +400,7 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             "AQAAADgAS4dlANlTcJAwxzkQeY4KmDsNP_-mbI9KgIrdgBJy84gfbsSLbZGuZFNi0t5RW4yDS2sWLBA3xaF0T_lgjPYHVrFMDllob_vUqyz9hUkyF68F5Y5-4DE66Q",
         )
         .with_map_view([-122.436_13, 47.495_58, -122.236_48, 47.734_16])
-        .with_time_zone(pacific.0, pacific.1, pacific.2),
+        .in_time_zone(pacific),
         PlaceRecord::new(
             "Tour Eiffel",
             PLACE_TYPE_POINT_OF_INTEREST,
@@ -408,9 +426,10 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             ("monument", "Monument"),
         ])
         .with_contacts(&["+33 892 70 12 39"], &["https://www.toureiffel.paris"])
+        .with_cross_references(&[("TripAdvisor", "g187147-d188151")])
         .with_opening_hours(&["Mon-Sun: 09:30 - 23:45"])
         .with_access_points(&[[2.294_400, 48.858_000]])
-        .with_time_zone(central_european.0, central_european.1, central_european.2),
+        .in_time_zone(central_european),
         PlaceRecord::new(
             "Paris",
             PLACE_TYPE_LOCALITY,
@@ -418,7 +437,7 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             paris.clone(),
         )
         .with_map_view([2.224_20, 48.815_57, 2.469_92, 48.902_15])
-        .with_time_zone(central_european.0, central_european.1, central_european.2),
+        .in_time_zone(central_european),
         // The administrative levels a structured query resolves at: a district, a
         // sub-region (county), the regions (states) and the countries.
         PlaceRecord::new(
@@ -432,7 +451,7 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             },
         )
         .with_map_view([-122.327_20, 47.609_00, -122.303_00, 47.641_80])
-        .with_time_zone(pacific.0, pacific.1, pacific.2),
+        .in_time_zone(pacific),
         PlaceRecord::new(
             "King County",
             PLACE_TYPE_SUB_REGION,
@@ -444,7 +463,7 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             },
         )
         .with_map_view([-122.541_00, 47.077_60, -121.065_60, 47.780_40])
-        .with_time_zone(pacific.0, pacific.1, pacific.2),
+        .in_time_zone(pacific),
         PlaceRecord::new(
             "Washington",
             PLACE_TYPE_REGION,
@@ -457,7 +476,7 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             },
         )
         .with_map_view([-124.848_97, 45.543_54, -116.915_99, 49.002_49])
-        .with_time_zone(pacific.0, pacific.1, pacific.2),
+        .in_time_zone(pacific),
         PlaceRecord::new(
             "District of Columbia",
             PLACE_TYPE_REGION,
@@ -470,7 +489,7 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             },
         )
         .with_map_view([-77.119_76, 38.791_65, -76.909_40, 38.995_55])
-        .with_time_zone(eastern.0, eastern.1, eastern.2),
+        .in_time_zone(eastern),
         PlaceRecord::new(
             "Ile-de-France",
             PLACE_TYPE_REGION,
@@ -483,7 +502,7 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             },
         )
         .with_map_view([1.446_10, 48.120_30, 3.559_20, 49.241_20])
-        .with_time_zone(central_european.0, central_european.1, central_european.2),
+        .in_time_zone(central_european),
         PlaceRecord::new(
             "United States",
             PLACE_TYPE_COUNTRY,
@@ -803,6 +822,7 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         )
         .with_categories(&[("tourist_attraction", "Tourist Attraction"), ("bridge", "Bridge")])
         .with_contacts(&["+1 415-921-5858"], &["https://www.goldengate.org"])
+        .with_cross_references(&[("TripAdvisor", "g60713-d102412")])
         .with_access_points(&[[-122.477_700, 37.807_700]])
         .in_time_zone(pacific),
         PlaceRecord::new(
@@ -968,6 +988,7 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         .with_localized_titles(&[("en", "Louvre Museum"), ("es", "Museo del Louvre")])
         .with_categories(&[("museum", "Museum"), ("tourist_attraction", "Tourist Attraction")])
         .with_contacts(&["+33 1 40 20 53 17"], &["https://www.louvre.fr"])
+        .with_cross_references(&[("TripAdvisor", "g187147-d188757")])
         .with_opening_hours(&["Wed-Mon: 09:00 - 18:00"])
         .in_time_zone(central_european),
         PlaceRecord::new(

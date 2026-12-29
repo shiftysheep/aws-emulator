@@ -23,11 +23,20 @@
 //!
 //! # The clock, and who materialises it
 //!
-//! Two changes are owed by the passage of time alone, so they are recorded as DUE
-//! INSTANTS on the stored record and materialised by [`ComAmazonawsMpaAwsfluffycoreserviceState::materialize_due`],
-//! which every handler calls before it reads or writes. Nothing sleeps.
+//! A change owed by the passage of time alone is recorded as a DUE INSTANT on the stored
+//! record and materialised by [`ComAmazonawsMpaAwsfluffycoreserviceState::materialize_due`],
+//! one pass per class of change — the bullets below ARE that enumeration, rather than a
+//! number restated here for them. Nothing sleeps.
 //!
-//! Each one is stamped with the instant it was DUE rather than with the instant it was
+//! WHO runs that pass is stated here and nowhere else: a handler that reads or writes a
+//! stored RECORD runs it before it answers. The published policy catalog is the one
+//! exception — nothing in this model creates, updates or deletes a policy and no catalog
+//! entry changes with time — so `ListPolicies`, `ListPolicyVersions` and
+//! `GetPolicyVersion` take the store immutably and materialise nothing. A handler header
+//! points here rather than restating either half, and the suite
+//! `clock_materialisation_rule.rs` holds this statement to the handlers themselves.
+//!
+//! Each change is stamped with the instant it was DUE rather than with the instant it was
 //! materialised, and two of them that bear on the same record are applied in the order
 //! those instants fall, so the store a handler reads is the store a caller who polled at
 //! every instant would have seen — and never a function of when the next request arrived.
@@ -1090,14 +1099,16 @@ pub fn create_tags_refusal(
 /// tags, more than [`MAX_TAGS_PER_RESOURCE`], earns.
 ///
 /// The message names the member, how many tags the request carried and the ceiling, and no
-/// value the request carried: a `TagKey` and a `TagValue` are `@sensitive`.
+/// value the request carried: a `TagKey` and a `TagValue` are `@sensitive`. The count is
+/// read off the request all the same, so the sentence goes through [`bounded_message`] like
+/// every other message this module interpolates a request value into.
 #[must_use]
 pub fn tags_past_resource_ceiling(tag_count: usize) -> ValidationException {
     ValidationException {
-        message: format!(
+        message: bounded_message(format!(
             "Tags names {tag_count} tags, more than the maximum of \
              {MAX_TAGS_PER_RESOURCE} tags allowed per resource."
-        ),
+        )),
     }
 }
 
@@ -1198,12 +1209,19 @@ pub enum DeletionScheduleRefusal {
 impl DeletionScheduleRefusal {
     /// The sentence a handler words its refusal with, so one cause is never answered with
     /// the other's sentence and no refusal names a rule the request did not break.
+    ///
+    /// The window sentence quotes the `PendingWindowDays` the REQUEST carried, so — like
+    /// every refusal built by interpolating a request value — it is held to the bound its
+    /// own `Message` member declares ([`bounded_message`]), here rather than in each
+    /// handler that lifts it onto the error its class earns.
     #[must_use]
     pub fn message(self) -> String {
         match self {
-            Self::WindowDays(days) => format!(
+            Self::WindowDays(days) => bounded_message(format!(
                 "PendingWindowDays ({days}) must be between 1 and {MAX_PENDING_WINDOW_DAYS} days."
-            ),
+            )),
+            // The server-side cause quotes nothing the request carried: its sentence is
+            // this crate's own constant.
             Self::Uncomputable => UNCOMPUTABLE_DELETION_SCHEDULE.to_string(),
         }
     }
@@ -2142,6 +2160,33 @@ impl IdentitySource {
         self.associate_with_instance();
         self.deletion_due = Some(deletion_due);
         true
+    }
+
+    /// The `StatusCode` / `StatusMessage` pair every read of this source reports for it —
+    /// `GetIdentitySource` and `ListIdentitySources` answer from this ONE decision, so the
+    /// two reads of one source can never report different status detail for it.
+    ///
+    /// Every `IdentitySourceStatusCode` the model declares is a FAILURE reason
+    /// (`smithy_query(query="shape",shape="IdentitySourceStatusCode")`: `ACCESS_DENIED`,
+    /// `DELETION_FAILED`, `IDC_INSTANCE_NOT_FOUND`, `IDC_INSTANCE_NOT_VALID`) and
+    /// `StatusMessage` explains one, so a source carries them only where a failure was
+    /// recorded on it. Nothing in this emulator records one: the statuses a stored source
+    /// is in are `CREATING`, `ACTIVE` and `DELETING`, so every source either read reports
+    /// carries neither member. The match is exhaustive over [`IdentitySourceStatus`], so a
+    /// status this service starts reaching has to answer the question here rather than
+    /// inherit an answer.
+    #[must_use]
+    pub fn status_report(&self) -> (Option<String>, Option<String>) {
+        match self.status {
+            IdentitySourceStatus::Creating
+            | IdentitySourceStatus::Active
+            | IdentitySourceStatus::Deleting => (None, None),
+            // `ERROR` is the one status that stands for a failure, and no operation of
+            // this model reports the association failure it would come from, so nothing
+            // puts a stored source in it and there is no recorded reason to report. A
+            // reason is never invented here: it would be a code no failure produced.
+            IdentitySourceStatus::Error => (None, None),
+        }
     }
 }
 
@@ -3453,8 +3498,10 @@ impl ComAmazonawsMpaAwsfluffycoreserviceState {
         OwedSessionAnswer::Approved { at, answered }
     }
 
-    /// Apply every change the clock already owes at `now`, so each handler reads a
-    /// store that is current. Idempotent, and a no-op when nothing is due.
+    /// Apply every change the clock already owes at `now`, so a caller that runs this pass
+    /// works on a store that is current. Idempotent, and a no-op when nothing is due. WHICH
+    /// callers run it is the module header's rule ("The clock, and who materialises it"),
+    /// stated there and not restated here.
     ///
     /// Only clock-owed changes happen here: an invitation response that has come due, the
     /// approval and activation of a change a team was asked for, the approval of a
@@ -4461,6 +4508,11 @@ where
 ///
 /// `approver_count` is a count of the list in memory, so it is held to the `i32` the
 /// members it is compared and reported against are modelled as.
+///
+/// The sentence quotes `MinApprovalsRequired` as the REQUEST carried it, so it is held —
+/// like every refusal that quotes a request value back ([`bounded_message`]) — to the bound
+/// its own `Message` member declares, here rather than in either of the two handlers that
+/// lift it.
 #[must_use]
 pub fn unsatisfiable_m_of_n(
     strategy: StoredApprovalStrategy,
@@ -4469,10 +4521,10 @@ pub fn unsatisfiable_m_of_n(
     let approver_count = i32::try_from(approver_count).unwrap_or(i32::MAX);
     let min_approvals_required = strategy.min_approvals_required();
     (min_approvals_required > approver_count).then(|| ValidationException {
-        message: format!(
+        message: bounded_message(format!(
             "ApprovalStrategy.MofN.MinApprovalsRequired ({min_approvals_required}) must not \
              exceed the number of Approvers ({approver_count})."
-        ),
+        )),
     })
 }
 
@@ -4776,11 +4828,13 @@ pub fn required_resource_not_found() -> ResourceNotFoundException {
 /// no surrounding prose: on this family the not-found message IS the identifier of the
 /// resource that was not found, which is what a caller reads out of it. `ResourceArn` is
 /// `@length(max: 1000)` here — exactly the bound on `ResourceNotFoundException$Message`
-/// — so the value always fits the message it becomes and is never cut.
+/// — so the value always fits the message it becomes and is never cut; it goes through
+/// [`bounded_message`] all the same, because the bound of a message built from a request
+/// value is held in ONE place and never argued from how long that value happens to be.
 #[must_use]
 pub fn tagged_resource_not_found(resource_arn: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: resource_arn.to_string(),
+        message: bounded_message(resource_arn.to_string()),
     }
 }
 

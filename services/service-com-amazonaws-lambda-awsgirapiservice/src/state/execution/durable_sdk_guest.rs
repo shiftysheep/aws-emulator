@@ -1165,7 +1165,12 @@ class DurableContext:
                 )
             if state == "TIMED_OUT":
                 error = answered.get("error") or {}
-                raise CallbackTimeoutError(error.get("errorMessage") or "")
+                # The window's own close carries the service's error TYPE for that class and no
+                # sentence wording it, so the exception the waiting handler catches names the
+                # class, exactly as a failed callback's does above.
+                raise CallbackTimeoutError(
+                    error.get("errorMessage") or error.get("errorType") or ""
+                )
             # Still waiting: the window is the host's, and so is the instant it closes. The
             # wait between two readings is this EXECUTION's wait rather than the invocation's —
             # a durable execution suspends while it waits for something outside itself — so the

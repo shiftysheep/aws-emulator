@@ -60,10 +60,11 @@ impl OutboundWebIdentityFederation {
     }
 
     /// The OpenID Connect discovery document this issuer publishes, built on the issuer URL
-    /// the account was given ([`openid_configuration`]).
+    /// the account was given and the algorithms its tokens are signed under
+    /// ([`openid_configuration`]).
     #[must_use]
     pub fn openid_configuration(&self) -> ::serde_json::Value {
-        openid_configuration(&self.issuer_identifier)
+        openid_configuration(&self.issuer_identifier, JWT_SIGNING_ALGORITHMS)
     }
 
     /// The key a token signed under `algorithm` is signed with, CLONED out of the store, or

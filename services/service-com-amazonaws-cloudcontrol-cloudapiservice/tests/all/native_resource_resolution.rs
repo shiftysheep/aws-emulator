@@ -64,11 +64,6 @@ fn expected_model(name: &str, retention: Option<i64>) -> Value {
             super::emulator::SIGNING_REGION,
             &format!("log-group:{name}:*"),
         ),
-        "LogGroupArn": engine::emulator_arn(
-            "logs",
-            super::emulator::SIGNING_REGION,
-            &format!("log-group:{name}"),
-        ),
         "DataProtectionPolicy": {},
         "FieldIndexPolicies": [],
         "DeletionProtectionEnabled": false,

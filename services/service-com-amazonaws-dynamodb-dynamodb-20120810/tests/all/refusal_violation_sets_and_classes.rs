@@ -39,11 +39,13 @@ use crate::emulator::{
     call, describe_when_active, emulator, error_code, error_type, message, ok, ACCOUNT, REGION,
 };
 
-/// The invalid-token sentence every refusal of an unusable resume token opens with.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// The whole refusal an unusable resume token earns: the invalid-token lead-in over the clause
+/// the key schema states for a key that is not the one it declares.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
-/// The clause a read states for a `Key` member that is not the table's primary key, which a
-/// refused resume token never carries: a cursor earns the sentence above and nothing after it.
+/// The clause the key schema states for a key that is not the one it declares, which is the
+/// REASON half of that message.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The envelope that counts ONE clause.
@@ -269,9 +271,9 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
                 request["KeyConditionExpression"] = json!(format!("{attribute} = :p"));
                 request["ExpressionAttributeValues"] = json!({":p": value.clone()});
             }
-            // Every read states the one invalid-token sentence for every token it cannot place
-            // in the schema it pages: the key schema's own mismatch clause belongs to a `Key`
-            // member and never behind this sentence.
+            // Every read states the one message for every token it cannot place in the schema
+            // it pages: the invalid-token lead-in over the clause the key schema states for a
+            // key that is not the one it declares.
             let expected = START_KEY_INVALID;
             let stated = refusal(&router, &case, operation, request).await;
             assert_eq!(
@@ -279,12 +281,11 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
                 "case {case:?}: expected exactly {expected:?}, got {stated:?}"
             );
             assert!(
-                !stated.contains(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} belongs to a `Key` member \
-                 rather than behind the invalid-token sentence, got {stated:?}"
+                stated.ends_with(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} is the reason behind the \
+                 invalid-token lead-in, got {stated:?}"
             );
-            // Whichever half it states, the message is fixed text: nothing the token named
-            // reaches it.
+            // The message is fixed text for the class: nothing the token named reaches it.
             for named in ["pk", "sk", "gpk", "gsk", "spare", "other", INDEX] {
                 assert!(
                     !stated.contains(named),
@@ -323,14 +324,14 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
 /// gives a value of `WriteRequests`, itself `@length{min:1,max:25}`).
 const MAX_WRITE_REQUESTS: usize = 25;
 
-/// RULE 2: a per-table list OUTSIDE that bound is refused against the MAP MEMBER, quoting the
-/// whole submitted map and stating the value shape's whole requirement set.
+/// RULE 2: a per-table list OUTSIDE that bound is refused AT THE ENTRY that carried it, naming
+/// the path down to that entry's collection and the end of the bound its list left.
 #[tokio::test]
-async fn a_batch_write_list_past_its_bound_states_the_map_member_and_quotes_the_map() {
+async fn a_batch_write_list_past_its_bound_states_the_entry_that_carried_it() {
     let router = seeded().await;
 
     // Each row: how many write requests the list carries, whether they are puts or deletes, and
-    // the key form the map holds the entry under — the clause quotes the whole submitted map
+    // the key form the map holds the entry under — the clause names the entry's own collection
     // whichever form the key took and whatever the list holds.
     let rows: [(&str, usize, bool); 4] = [
         ("one request past the bound, deletes", MAX_WRITE_REQUESTS + 1, false),
@@ -357,10 +358,8 @@ async fn a_batch_write_list_past_its_bound_states_the_map_member_and_quotes_the_
         )
         .await;
         let expected = format!(
-            "{ONE_CLAUSE}Value '{}' at 'requestItems' failed to satisfy constraint: Map value \
-             must satisfy constraint: [Member must have length less than or equal to \
-             {MAX_WRITE_REQUESTS}, Member must have length greater than or equal to 1]",
-            crate::coral_value_rendering::write_request_items(&request_items)
+            "{ONE_CLAUSE}Value at 'RequestItems.{PAIR}.member' failed to satisfy constraint: \
+             Member must have length less than or equal to {MAX_WRITE_REQUESTS}"
         );
         assert_eq!(
             stated, expected,
@@ -557,11 +556,12 @@ async fn an_export_of_a_table_that_is_not_there_is_refused_before_its_filter_is_
         );
     }
 
-    // THE CONTROL: the same filter against a table that IS there is refused for the filter, so
-    // the rows above are about the check order and not about a filter nothing reads.
-    let stated = refusal(
+    // THE CONTROL: the same filter against a table that IS there is not told the miss — the
+    // criteria of a table the account holds are read against that table, and what answers
+    // instead is that table's own precondition for an export (its point-in-time recovery is
+    // off, which `tests/all/export_precondition_precedes_filter_criteria.rs` drives in full).
+    let (status, body) = call(
         &router,
-        "the same filter against a table that exists",
         "ExportTableToPointInTime",
         json!({"TableArn": format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{PAIR}"),
                "S3Bucket": "a-bucket",
@@ -569,9 +569,15 @@ async fn an_export_of_a_table_that_is_not_there_is_refused_before_its_filter_is_
                "FilterSpecification": {"ExpressionAttributeNames": {"": "pk"}}}),
     )
     .await;
+    let stated = message(&body);
+    assert_eq!(
+        status, 400,
+        "case the same filter against a table that exists: expected a 400, got {status} with \
+         {body}"
+    );
     assert!(
         !stated.contains("Table not found"),
-        "case the same filter against a table that exists: expected the filter's own refusal, \
+        "case the same filter against a table that exists: expected anything but the miss, \
          got {stated:?}"
     );
 }
